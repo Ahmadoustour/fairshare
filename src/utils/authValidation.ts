@@ -53,7 +53,7 @@ export function validateUsernameFormat(
       valid: false,
       message: isArabic
         ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
-        : 'English letters, numbers, dot, underscore only',
+        : 'English letters, numbers, dot, underscore only without spaces',
     };
   }
   if (!/^[a-zA-Z0-9]/.test(clean)) {

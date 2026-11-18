@@ -2264,7 +2264,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const summary = generateWhatsAppSummary(multiContact, multiTxs, net, 'USD', false);
 
           // Summary includes header and net accurately normalized in USD ($171.11)
-          expect(summary).toContain('FairShare Ledger Summary');
+          expect(summary).toContain('Account & Expense Report from FairShare');
           expect(summary).toContain('171.11');
 
           // Must never combine 100 + 50 + 1,500,000 into a bogus single total like "1500150"
@@ -2275,7 +2275,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           // Per-Transaction WhatsApp Share (Single transaction detail instead of bulk dump)
           const singleMsg = generateTransactionWhatsAppMessage(multiTxs[0], multiContact.name, false);
-          expect(singleMsg).toContain('FairShare Transaction Details');
+          expect(singleMsg).toContain('Financial Transaction Details via FairShare');
           expect(singleMsg).toContain('100');
           expect(singleMsg).not.toContain('1500000');
         });

@@ -153,10 +153,10 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
           {security.method === 'pattern'
             ? isArabic
               ? 'ارسم النمط لفتح حسابك'
-              : 'Draw pattern to open your account'
+              : 'Draw pattern to unlock your account'
             : isArabic
             ? 'اكتب الكود لفتح حسابك'
-            : 'Enter code to open your account'}
+            : 'Enter code to unlock your account'}
         </p>
 
         {/* Error Feedback */}
@@ -201,6 +201,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
             onBiometric={handleBiometricUnlock}
             showBiometric={security.biometricsEnabled}
             isError={isError}
+            lang={lang}
           />
         )}
       </div>
@@ -228,7 +229,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
               <p className="text-xs text-slate-300 leading-relaxed font-normal px-2">
                 {isArabic
                   ? 'لحماية بياناتك، سيتم تسجيل الخروج من الحساب نهائياً وإلغاء القفل لتسجيل الدخول مجدداً ببياناتك المعتمدة.'
-                  : 'For your security, you will be logged out completely and redirected to log in with your credentials.'}
+                  : 'For your security, you will be logged out permanently and the lock will be removed so you can log in again with your verified credentials.'}
               </p>
             </div>
             <div className="flex items-center gap-2.5 justify-center pt-1.5">
@@ -237,7 +238,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
                 onClick={onResetSecurity}
                 className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white text-xs font-bold transition-all cursor-pointer shadow-md shadow-rose-600/30 active:scale-95"
               >
-                {isArabic ? 'تسجيل الخروج والانتقال للدخول' : 'Log Out & Proceed to Login'}
+                {isArabic ? 'تسجيل الخروج والانتقال للدخول' : 'Log Out & Go to Login'}
               </button>
               <button
                 type="button"

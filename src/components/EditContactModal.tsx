@@ -162,7 +162,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               </label>
               {isOnlineContact && (
                 <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1">
-                  🔒 {isArabic ? 'مقفل بالسيرفر' : 'Locked'}
+                  🔒 {isArabic ? 'مقفل بالسيرفر' : 'Locked on Server'}
                 </span>
               )}
             </div>
@@ -184,7 +184,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               <p className="text-[10px] text-slate-500 dark:text-zinc-500 mt-1 leading-tight">
                 {isArabic
                   ? '🔒 اسم المستخدم الرسمي مقفل ومربوط بالهوية المشفرة بالسيرفر لمنع انتقال الديون أو الخلط المالي.'
-                  : '🔒 Official username is locked to protect bilateral financial integrity.'}
+                  : '🔒 Official username is locked and tied to encrypted server identity to prevent debt transfer or financial mix-up.'}
               </p>
             )}
           </div>

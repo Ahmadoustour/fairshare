@@ -1,5 +1,6 @@
 import React from 'react';
 import { Delete, Fingerprint } from 'lucide-react';
+import { Language } from '../utils/translations';
 
 interface PinKeypadProps {
   pin: string;
@@ -9,6 +10,7 @@ interface PinKeypadProps {
   onBiometric?: () => void;
   showBiometric?: boolean;
   isError?: boolean;
+  lang?: Language;
 }
 
 const KEYPAD_BUTTONS = [
@@ -31,6 +33,7 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
   onBiometric,
   showBiometric = false,
   isError = false,
+  lang = 'ar',
 }) => {
   const handleDigit = (digit: string) => {
     if (pin.length < maxDigits) {
@@ -98,7 +101,7 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
             <button
               type="button"
               onClick={onBiometric}
-              title="بصمة الإصبع"
+              title={lang === 'ar' ? 'بصمة الإصبع' : 'Fingerprint'}
               className="w-17 h-17 sm:w-19 sm:h-19 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center active:scale-95 transition-all cursor-pointer shadow-sm shadow-emerald-500/10"
             >
               <Fingerprint className="w-7 h-7 stroke-[2.2]" />
@@ -124,7 +127,7 @@ export const PinKeypad: React.FC<PinKeypadProps> = ({
         <button
           type="button"
           onClick={handleDelete}
-          aria-label="حذف"
+          aria-label={lang === 'ar' ? 'حذف' : 'Delete'}
           disabled={pin.length === 0}
           className={`w-17 h-17 sm:w-19 sm:h-19 mx-auto rounded-full flex items-center justify-center active:scale-95 transition-all select-none ${
             pin.length > 0

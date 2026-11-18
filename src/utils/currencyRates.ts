@@ -373,7 +373,7 @@ export function getPaymentMethodPhrase(
       return isArabic ? `عوائد نقدية ${currencyStr}` : `Cash Income ${currencyStr}`;
     }
     if (flowOrIsCredit === 'EXPENSE') {
-      return isArabic ? `مصاريف ونفقات ${currencyStr}` : `Direct Expense ${currencyStr}`;
+      return isArabic ? `مصاريف ونفقات ${currencyStr}` : `Expenses ${currencyStr}`;
     }
     const isCred = flowOrIsCredit === 'THEY_GAVE_YOU';
     if (isArabic) {
@@ -433,8 +433,8 @@ export function getTransactionTermBadge(
       return hasTerm ? 'مصاريف بأجل ⏳' : 'مصاريف من دون أجل';
     }
     return hasTerm
-      ? (isFriend ? 'Expense Request (Dated) ⏳' : 'Expenses (Dated) ⏳')
-      : (isFriend ? 'Expense Request (Undated)' : 'Expenses (Undated)');
+      ? (isFriend ? 'Expense Payment Request (Dated) ⏳' : 'Expenses (Dated) ⏳')
+      : (isFriend ? 'Expense Payment Request (Undated)' : 'Expenses (Undated)');
   }
 
   if (isIncome) {
@@ -457,8 +457,8 @@ export function getTransactionTermBadge(
       return hasTerm ? 'دين لك بأجل ⏳' : 'دين لك من دون أجل';
     }
     return hasTerm
-      ? (isFriend ? 'Debt Request (Owed to You) ⏳' : 'Debt Owed to You (Dated) ⏳')
-      : (isFriend ? 'Debt Request (Owed to You - Undated)' : 'Debt Owed to You (Undated)');
+      ? (isFriend ? 'Debt Request Owed to You (Dated) ⏳' : 'Debt Owed to You (Dated) ⏳')
+      : (isFriend ? 'Debt Request Owed to You (Undated)' : 'Debt Owed to You (Undated)');
   }
 
   if (isArabic) {
@@ -468,8 +468,8 @@ export function getTransactionTermBadge(
     return hasTerm ? 'دين عليك بأجل ⏳' : 'دين عليك من دون أجل';
   }
   return hasTerm
-    ? (isFriend ? 'Debt Request (You Owe) ⏳' : 'Debt You Owe (Dated) ⏳')
-    : (isFriend ? 'Debt Request (You Owe - Undated)' : 'Debt You Owe (Undated)');
+    ? (isFriend ? 'Debt Request You Owe (Dated) ⏳' : 'Debt You Owe (Dated) ⏳')
+    : (isFriend ? 'Debt Request You Owe (Undated)' : 'Debt You Owe (Undated)');
 }
 
 

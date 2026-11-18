@@ -7727,7 +7727,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(waReportEn).not.toContain('\u202E');
         expect(waReportEn).not.toContain('5e+');
         expect(waReportEn).toContain('FairShare');
-        expect(waReportEn).toContain('Net Status');
+        expect(waReportEn).toContain('Final Net');
 
         // Test Arabic summary
         const waReportAr = generateWhatsAppSummary(contact, multiCurTxs, net, 'USD', true);
@@ -7746,7 +7746,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(singleMsgAr).not.toContain('15000000'); // Does NOT leak or dump other transactions!
 
         const singleMsgEn = generateTransactionWhatsAppMessage(singleTx, contact.name, false);
-        expect(singleMsgEn).toContain('FairShare Transaction Details');
+        expect(singleMsgEn).toContain('Financial Transaction Details via FairShare');
         expect(singleMsgEn).toContain('500');
 
         // Valid encodeURIComponent for WhatsApp share link
@@ -8102,9 +8102,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           date: '2026-10-18T08:00:00Z',
         };
         const way3Msg = generateTransactionWhatsAppMessage(way3Tx, 'Sub Debtor', false);
-        expect(way3Msg).toContain('FairShare Transaction Details');
+        expect(way3Msg).toContain('Financial Transaction Details via FairShare');
         expect(way3Msg).toContain('Sub Debtor');
-        expect(way3Msg).toContain('Credit to you');
+        expect(way3Msg).toContain('Debt owed to you');
         expect(way3Msg).toContain('50');
 
         // WAY 4: Sub Creditor <-> Online Debtor Transaction

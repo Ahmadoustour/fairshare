@@ -436,7 +436,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         onShowToast(
           isArabic
             ? `❌ فشل تحديث البيانات: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
-            : `❌ Failed to update profile: ${res.error || 'Server connection failed'}`
+            : `❌ Failed to update profile: ${translateServerMessage(res.error, lang) || 'Unable to connect to server'}`
         );
         return;
       }
@@ -530,7 +530,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           onShowToast(
             isArabic
               ? `❌ فشل حفظ الصورة في السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
-              : `❌ Failed to save photo to server: ${res.error || 'Server connection failed'}`
+              : `❌ Failed to save photo to server: ${translateServerMessage(res.error, lang) || 'Unable to connect to server'}`
           );
           return;
         }
@@ -594,7 +594,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         onShowToast(
           isArabic
             ? `❌ فشل تحديث السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
-            : `❌ Failed to update server: ${res.error || 'Server error'}`
+            : `❌ Failed to update server: ${translateServerMessage(res.error, lang) || 'Unable to connect to server'}`
         );
         return;
       }
@@ -660,7 +660,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setEmailError(
         isArabic
           ? 'صيغة البريد الإلكتروني غير صحيحة، يرجى كتابة بريد صالح بين 6 و 128 حرفاً (مثال: name@domain.com)'
-          : 'Invalid email format (must be between 6 and 128 characters)'
+          : 'Invalid email format, please enter a valid email between 6 and 128 characters (e.g. name@domain.com)'
       );
       return;
     }
@@ -747,7 +747,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
-      setEmailError(err || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Error sending verification code'));
+      setEmailError(err || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Could not send verification code'));
     }
   };
 
@@ -798,7 +798,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
-      setEmailError(err || (isArabic ? 'تعذر إعادة إرسال رمز التحقق' : 'Error resending code'));
+      setEmailError(err || (isArabic ? 'تعذر إعادة إرسال رمز التحقق' : 'Could not resend verification code'));
     }
   };
 
@@ -929,7 +929,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (targetUsername) CooldownStorage.set('email_verify_' + targetUsername, rem);
         setVerifyResendCooldown(rem);
       }
-      setVerifyError(safeString(res.error) || (isArabic ? 'تعذر إرسال الرمز' : 'Error sending code'));
+      setVerifyError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إرسال الرمز' : 'Could not send code'));
     }
   };
 
@@ -961,7 +961,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (targetUsername) CooldownStorage.set('email_verify_' + targetUsername, rem);
         setVerifyResendCooldown(rem);
       }
-      setVerifyError(safeString(res.error) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Error resending code'));
+      setVerifyError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend code'));
     }
   };
 
@@ -991,7 +991,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setVerifyOtpInput('');
       onShowToast(isArabic ? 'تم توثيق وتأكيد بريدك الإلكتروني بنجاح ✓' : 'Email verified successfully ✓');
     } else {
-      setVerifyError(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
+      setVerifyError(translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
     }
   };
 
@@ -1011,7 +1011,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     if (!oldPasswordInput || !newPasswordInput || !confirmPasswordInput) {
-      setPasswordError(isArabic ? 'يرجى ملء جميع الحقول المطلوبة' : 'Fill all fields');
+      setPasswordError(isArabic ? 'يرجى ملء جميع الحقول المطلوبة' : 'Please fill in all required fields');
       return;
     }
 
@@ -1032,7 +1032,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     if (newPasswordInput === oldPasswordInput) {
-      setPasswordError(isArabic ? 'كلمة المرور الجديدة مطابقة للقديمة، يرجى اختيار كلمة مرور جديدة' : 'Choose a new password');
+      setPasswordError(isArabic ? 'كلمة المرور الجديدة مطابقة للقديمة، يرجى اختيار كلمة مرور جديدة' : 'New password matches the old one, please choose a different password');
       return;
     }
 
@@ -1064,7 +1064,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
         message: isArabic
           ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-          : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
+          : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
       }, targetUserId);
       if (activeAccount?.id && activeAccount.id !== targetUserId) {
         notificationService.addNotification({
@@ -1072,16 +1072,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
             ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
+            : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);
       setOldPasswordInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully (24-hour financial cool-down active)');
+      onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully ✓ (24-hour sensitive actions freeze to protect your account)');
     } else {
-      setPasswordError(safeString(res.error) || (isArabic ? 'تعذر تغيير كلمة المرور' : 'Error updating password'));
+      setPasswordError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر تغيير كلمة المرور' : 'Could not change password'));
     }
   };
 
@@ -1094,7 +1094,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setPasswordError(
         isArabic
           ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). تتطلب استعادة كلمة المرور اتصالاً نشطاً بالشبكة لإرسال رمز التحقق إلى بريدك.'
-          : 'No internet connection (4G or Wi-Fi). Password reset requires an active connection.'
+          : 'No internet connection (4G or Wi-Fi). Password reset requires an active network connection to send a verification code to your email.'
       );
       return;
     }
@@ -1117,7 +1117,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (targetEmail) CooldownStorage.set('password_reset_' + targetEmail, 60);
       if (targetUsername) CooldownStorage.set('password_reset_' + targetUsername, 60);
       setResetOtpCooldown(60);
-      onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to email');
+      onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to your registered email successfully (check Inbox & Spam)');
     } else {
       if ((res as any).remainingSeconds) {
         const rem = Number((res as any).remainingSeconds);
@@ -1126,7 +1126,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (targetUsername) CooldownStorage.set('password_reset_' + targetUsername, rem);
         setResetOtpCooldown(rem);
       }
-      setPasswordError(safeString(res.error) || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Error sending reset OTP'));
+      setPasswordError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Could not send reset code'));
     }
   };
 
@@ -1140,13 +1140,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setPasswordError(
         isArabic
           ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تعيين كلمة المرور الجديدة اتصالاً نشطاً بالشبكة لتحديث السيرفر.'
-          : 'No internet connection (4G or Wi-Fi). Resetting password requires an active connection.'
+          : 'No internet connection (4G or Wi-Fi). Setting the new password requires an active network connection to update the server.'
       );
       return;
     }
 
     if (!forgotOtpInput.trim() || !newPasswordInput || !confirmPasswordInput) {
-      setPasswordError(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة' : 'Fill all fields');
+      setPasswordError(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة' : 'Please enter the verification code and new password');
       return;
     }
 
@@ -1191,7 +1191,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
             ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
+            : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
         }, resolvedResetAccountId);
       }
       if (activeAccount?.id && activeAccount.id !== resolvedResetAccountId) {
@@ -1200,7 +1200,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
             ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
+            : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);
@@ -1209,9 +1209,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setForgotOtpInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      onShowToast(isArabic ? 'تمت استعادة وتعيين كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password reset successfully (24-hour financial cool-down active)');
+      onShowToast(isArabic ? 'تمت استعادة وتعيين كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password reset successfully ✓ (24-hour sensitive actions freeze to protect your account)');
     } else {
-      setPasswordError(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP'));
+      setPasswordError(translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
     }
   };
 
@@ -1261,9 +1261,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               pinCode: pinInput,
             });
             setSecurityStep('main');
-            onShowToast(isArabic ? 'تم تفعيل رمز PIN بنجاح' : 'PIN lock active');
+            onShowToast(isArabic ? 'تم تفعيل رمز PIN بنجاح' : 'PIN lock activated successfully');
           } else {
-            setErrorMsg(isArabic ? 'الرمز غير متطابق، أعد المحاولة' : 'PIN does not match');
+            setErrorMsg(isArabic ? 'الرمز غير متطابق، أعد المحاولة' : 'PIN does not match, please try again');
             setPinConfirm('');
           }
         }
@@ -1274,7 +1274,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Handle Pattern Setup
   const handlePatternComplete = (points: number[]) => {
     if (points.length < 4) {
-      setErrorMsg(isArabic ? 'النمط يجب أن يحتوي على 4 نقاط على الأقل' : 'Connect at least 4 dots');
+      setErrorMsg(isArabic ? 'النمط يجب أن يحتوي على 4 نقاط على الأقل' : 'Pattern must connect at least 4 dots');
       setPatternAttemptKey((k) => k + 1);
       return;
     }
@@ -1298,9 +1298,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         setIsConfirmingPattern(false);
         setPatternInput([]);
         setPatternAttemptKey(0);
-        onShowToast(isArabic ? 'تم تفعيل قفل النمط بنجاح' : 'Pattern lock active');
+        onShowToast(isArabic ? 'تم تفعيل قفل النمط بنجاح' : 'Pattern lock activated successfully');
       } else {
-        setErrorMsg(isArabic ? 'النمط غير متطابق، حاول مجدداً' : 'Pattern does not match');
+        setErrorMsg(isArabic ? 'النمط غير متطابق، حاول مجدداً' : 'Pattern does not match, try again');
         setPatternAttemptKey((k) => k + 1);
       }
     }
@@ -1460,7 +1460,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   {isArabic ? 'البيانات الشخصية' : 'Personal Information'}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isArabic ? 'معلومات صاحب الحساب الحالي' : 'Active profile details'}
+                  {isArabic ? 'معلومات صاحب الحساب الحالي' : 'Current account holder details'}
                 </p>
               </div>
 
@@ -1477,7 +1477,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 transition-all cursor-pointer"
                 >
                   <Edit2 className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'تعديل البيانات' : 'Edit Info'}</span>
+                  <span>{isArabic ? 'تعديل البيانات' : 'Edit Details'}</span>
                 </button>
               )}
             </div>
@@ -1516,7 +1516,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
                       >
                         <Camera className="w-3.5 h-3.5" />
-                        <span>{isArabic ? 'اختيار صورة جديدة' : 'Choose photo'}</span>
+                        <span>{isArabic ? 'اختيار صورة جديدة' : 'Choose New Photo'}</span>
                       </button>
 
                       {avatarImage && (
@@ -1526,7 +1526,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer active:scale-95"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>{isArabic ? 'إزالة الصورة' : 'Remove'}</span>
+                          <span>{isArabic ? 'إزالة الصورة' : 'Remove Photo'}</span>
                         </button>
                       )}
                     </div>
@@ -1535,7 +1535,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   {/* Avatar Color Theme (Initials background color) */}
                   <div className="space-y-1.5 pt-2">
                     <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
-                      {isArabic ? 'لون الرمز الافتراضي' : 'Default Color Theme'}
+                      {isArabic ? 'لون الرمز الافتراضي' : 'Default Avatar Color'}
                     </label>
                     <div className="flex items-center gap-2 flex-wrap p-0.5">
                       {UNIFIED_AVATAR_COLORS.map((col) => {
@@ -1632,7 +1632,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   </div>
                   {authUser && (
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'اسم المستخدم (User ID):' : 'Username:'}</span>
+                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'اسم المستخدم (User ID):' : 'Username (User ID):'}</span>
                       <span className="font-mono font-bold text-blue-600 dark:text-blue-400">@{authUser.username}</span>
                     </div>
                   )}
@@ -1669,7 +1669,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         {checkAccountVerified(activeAccount) ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 flex items-center gap-1">
                             <CheckCircle2 className="w-3 h-3" />
-                            <span>{isArabic ? 'موثق ومؤكد ✓' : 'Verified ✓'}</span>
+                            <span>{isArabic ? 'موثق ومؤكد ✓' : 'Verified & Confirmed ✓'}</span>
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-500 border border-amber-500/30 flex items-center gap-1">
@@ -1709,7 +1709,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
                     >
                       <Edit2 className="w-3 h-3" />
-                      <span>{isArabic ? 'تعديل البريد' : 'Change'}</span>
+                      <span>{isArabic ? 'تعديل البريد' : 'Change Email'}</span>
                     </button>
                   </div>
                 </div>
@@ -1809,7 +1809,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           >
                             {verifyLoading
                               ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
-                              : (isArabic ? 'تأكيد الرمز وتوثيق البريد' : 'Confirm & Verify')}
+                              : (isArabic ? 'تأكيد الرمز وتوثيق البريد' : 'Confirm Code & Verify Email')}
                           </button>
                           <button
                             type="button"
@@ -1904,7 +1904,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             ) : authUser.emailVerified ? (
                               <span>{isArabic ? 'إرسال رمز الأمان للبريد الحالي الموثق' : 'Send Security OTP to Current Email'}</span>
                             ) : (
-                              <span>{isArabic ? 'إرسال كود التحقق للبريد الجديد' : 'Send OTP to New Email'}</span>
+                              <span>{isArabic ? 'إرسال كود التحقق للبريد الجديد' : 'Send Verification Code to New Email'}</span>
                             )}
                           </button>
                           <button
@@ -1930,7 +1930,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                   : 'Security code sent to your current verified email:')
                               : (isArabic
                                   ? 'تم إرسال رمز التحقق إلى بريدك الجديد:'
-                                  : '6-digit verification code sent to your new email:')}
+                                  : 'Verification code sent to your new email:')}
                           </div>
                           <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
                             {emailSentToRecipient || (authUser.emailVerified ? authUser.email : newEmailInput)}
@@ -2018,10 +2018,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <KeyRound className="w-4 h-4 text-emerald-500 flex-shrink-0" />
                     <div>
                       <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {isArabic ? 'كلمة المرور' : 'Password Security'}
+                        {isArabic ? 'كلمة المرور' : 'Password'}
                       </h4>
                       <p className="text-[11px] text-slate-500">
-                        {isArabic ? 'تغيير أو استعادة كلمة المرور' : 'Update or reset password'}
+                        {isArabic ? 'تغيير أو استعادة كلمة المرور' : 'Change or reset password'}
                       </p>
                     </div>
                   </div>
@@ -2036,7 +2036,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
                   >
                     <Edit2 className="w-3 h-3" />
-                    <span>{isArabic ? 'تعديل كلمة السر' : 'Change'}</span>
+                    <span>{isArabic ? 'تعديل كلمة السر' : 'Change Password'}</span>
                   </button>
                 </div>
 
@@ -2070,7 +2070,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             : 'text-slate-600 dark:text-zinc-400'
                         }`}
                       >
-                        {isArabic ? 'عبر الإيميل' : 'Forgot Password (OTP)'}
+                        {isArabic ? 'عبر الإيميل' : 'Via Email'}
                       </button>
                     </div>
 
@@ -2194,7 +2194,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               {isArabic
                                 ? `سيتم إرسال كود تحقق مؤلف من 6 أرقام إلى بريدك الإلكتروني المسجل (${authUser.email}) لتأكيد هويتك وتعيين كلمة سر جديدة.`
-                                : `A 6-digit verification code will be sent to (${authUser.email}) to verify your identity.`}
+                                : `A 6-digit verification code will be sent to your registered email (${authUser.email}) to verify your identity and set a new password.`}
                             </p>
 
                             <button
@@ -2310,7 +2310,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               >
                                 {passwordLoading
                                   ? (isArabic ? 'جارٍ الحفظ...' : 'Saving...')
-                                  : (isArabic ? 'تأكيد وحفظ كلمة السر' : 'Confirm & Save')}
+                                  : (isArabic ? 'تأكيد وحفظ كلمة السر' : 'Confirm & Save Password')}
                               </button>
                               <button
                                 type="button"
@@ -2361,7 +2361,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border border-slate-200 dark:border-slate-700 active:scale-95"
               >
                 <UserPlus className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
-                <span>{isArabic ? 'تسجيل حساب جديد' : 'Register New'}</span>
+                <span>{isArabic ? 'تسجيل حساب جديد' : 'Register New Account'}</span>
               </button>
               <button
                 type="button"
@@ -2475,7 +2475,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {isArabic
                       ? `سيتم حذف حساب "${accountToDelete.name}" فقط من السيرفر وكافة الأجهزة وإبطال جلساته فوراً دون المساس ببقية الحسابات المسجلة. بينما ستبقى معاملاتك عند الطرف الآخر مؤرشفة ومقفلة باسم المستخدم وبجانبه «الحساب محذوف».`
-                      : `Permanently deletes only "${accountToDelete.name}" from servers & all devices without affecting other accounts. Counterparty records remain archived & locked with username alongside «Deleted Account».`}
+                      : `Permanently deletes only "${accountToDelete.name}" from servers & all devices and revokes its sessions immediately without affecting other registered accounts. Counterparty records remain archived & locked with username alongside «Deleted Account».`}
                   </p>
                 </div>
 
@@ -2500,7 +2500,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       <AlertCircle className="w-4 h-4 flex-shrink-0" />
                       <span>{isArabic ? 'يتعذر حذف الحساب حالياً لوجود التزامات مفتوحة:' : 'Cannot delete account yet due to open items:'}</span>
                     </div>
-                    {delPreflight.error && <p>{delPreflight.error}</p>}
+                    {delPreflight.error && <p>{translateServerMessage(delPreflight.error, lang)}</p>}
                     {delPreflight.blockers && (
                       <ul className="list-disc ps-5 space-y-0.5 text-[11px]">
                         {Array.isArray(delPreflight.blockers.unsettledCurrencies) &&
@@ -2592,10 +2592,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                   onShowToast(
                                     otpRes.otp
                                       ? `${isArabic ? 'تم إرسال رمز الحذف: ' : 'Deletion OTP: '}${otpRes.otp}`
-                                      : (otpRes.message || (isArabic ? 'تم إرسال رمز التحقق لبريدك الإلكتروني' : 'Verification OTP sent to your email'))
+                                      : (translateServerMessage(otpRes.message, lang) || (isArabic ? 'تم إرسال رمز التحقق لبريدك الإلكتروني' : 'Verification OTP sent to your email'))
                                   );
                                 } else {
-                                  setDelError(otpRes.error || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Could not send verification OTP'));
+                                  setDelError(translateServerMessage(otpRes.error, lang) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Could not send verification OTP'));
                                 }
                               } finally {
                                 setDelOtpLoading(false);
@@ -2662,7 +2662,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             setDelOtpSent(false);
                             setDelOtp('');
                           }
-                          setDelError(res.error || (isArabic ? 'تعذر إتمام حذف الحساب' : 'Failed to delete account'));
+                          setDelError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إتمام حذف الحساب' : 'Could not complete account deletion'));
                         } else {
                           setAccountToDelete(null);
                         }
@@ -2690,12 +2690,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {isArabic ? 'أمان وقفل الحساب' : 'Account Passcode & Lock'}
+                {isArabic ? 'أمان وقفل الحساب' : 'Account Security & Lock'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isArabic
                   ? 'يُحفظ محلياً على هاتفك فقط ولا يرسل للسيرفر نهائياً'
-                  : 'Kept strictly local on device hardware, never sent to server'}
+                  : 'Saved locally on your phone only and never sent to the server'}
               </p>
             </div>
             <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
@@ -2711,7 +2711,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <KeyRound className="w-5 h-5 text-emerald-500 flex-shrink-0" />
                   <div>
                     <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                      {isArabic ? 'قفل التطبيق' : 'App Passcode Lock'}
+                      {isArabic ? 'قفل التطبيق' : 'App Lock'}
                     </h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {security.isEnabled
@@ -2802,6 +2802,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       setPinConfirm((p) => p.slice(0, -1));
                     }
                   }}
+                  lang={lang}
                 />
               </div>
 

@@ -1285,10 +1285,10 @@ export default function App() {
     setAuthUser(null);
     setAuthInitialMode('LOGIN');
     showToast(
-      reason ||
+      translateServerMessage(reason, settings.language) ||
         (settings.language === 'ar'
           ? 'تم تسجيل الخروج إجبارياً بسبب حذف الحساب أو إبطال الجلسة'
-          : 'Signed out: account deleted or session revoked')
+          : 'Forcefully signed out due to account deletion or session revocation')
     );
   };
 
@@ -2209,7 +2209,7 @@ export default function App() {
                     showToast(
                       settings.language === 'ar'
                         ? `✓ تم تأكيد واعتماد المعاملة المالية رسمياً من الطرف الآخر (${ntxAmt} ${ntxCurr})!`
-                        : `✓ Transaction confirmed by counterparty!`
+                        : `✓ Transaction officially confirmed and approved by the other party (${ntxAmt} ${ntxCurr})!`
                     );
                   }
                 }
@@ -2247,7 +2247,7 @@ export default function App() {
                       showToast(
                         settings.language === 'ar'
                           ? `✕ قام @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} بإلغاء المعاملة المعلقة`
-                          : `✕ Transaction cancelled by sender`
+                          : `✕ @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} cancelled the pending transaction`
                       );
                     } else {
                       const reqKind = inferTransactionRequestKind(ntx);
@@ -2279,7 +2279,7 @@ export default function App() {
                       showToast(
                         settings.language === 'ar'
                           ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
-                          : `✕ Transaction rejected by counterparty`
+                          : `✕ Counterparty rejected the financial transaction${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
                       );
                     }
                   }
@@ -2506,7 +2506,9 @@ export default function App() {
                     ? (isInc
                         ? `📈 وصلك طلب زيادة مبلغ الدين من @${pm.requestedBy} (+${diffAbs} ${pm.currency})`
                         : `📉 وصلك طلب تخفيض مبلغ الدين من @${pm.requestedBy} (-${diffAbs} ${pm.currency})`)
-                    : `@${pm.requestedBy} requested debt ${isInc ? 'increase' : 'reduction'}`
+                    : (isInc
+                        ? `📈 Debt increase request received from @${pm.requestedBy} (+${diffAbs} ${pm.currency})`
+                        : `📉 Debt reduction request received from @${pm.requestedBy} (-${diffAbs} ${pm.currency})`)
                 );
               }
 
@@ -2910,7 +2912,7 @@ export default function App() {
         showToast(
           isArabic
             ? '⚠️ المعاملات المباشرة مخصصة لجهات الاتصال فقط. المعاملات مع الأصدقاء (@username) تتم حصراً عبر خيار «طلب دين من صديق» لاعتمادها.'
-            : '⚠️ Direct transactions are restricted to contacts. Transactions with friends must be sent as requests.'
+            : '⚠️ Direct transactions are for contacts only. Transactions with friends (@username) must use "Debt Request to Friend" for approval.'
         );
         return;
       }
@@ -2942,7 +2944,7 @@ export default function App() {
         showToast(
           isArabic
             ? `⚠️ رصيد المحفظة غير كافٍ (${formatRawInCurrency(currentCash, walletCurr, true)}). لا يمكن تسجيل مصاريف أو دين لك بدون رصيد كافٍ في المحفظة.`
-            : `⚠️ Insufficient wallet balance (${formatRawInCurrency(currentCash, walletCurr, false)}). You cannot record an expense or loan without sufficient funds.`
+            : `⚠️ Insufficient wallet balance (${formatRawInCurrency(currentCash, walletCurr, false)}). Cannot record an expense or a debt owed to you without sufficient wallet funds.`
         );
         return;
       }
@@ -3311,7 +3313,7 @@ export default function App() {
             }
             syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
             if (res.success && res.message) {
-              showToast(res.message);
+              showToast(translateServerMessage(res.message, settings.language));
             }
           })
           .catch(() => {
@@ -3325,8 +3327,8 @@ export default function App() {
         syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
         showToast(
           isArabic
-            ? `تم إرسال القيد (${formatted}) وبانتظار تأكيد وصحة المعلومات من الطرف الآخر`
-            : `Online entry sent (+${formatted}) - awaiting peer verification`
+            ? `تم إرسال القيد (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) وبانتظار تأكيد وصحة المعلومات من الطرف الآخر`
+            : `Online entry sent (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) - awaiting peer verification`
         );
       }
     } else if (isDirectCashflow) {
@@ -3381,14 +3383,14 @@ export default function App() {
       if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
         showToast(
           isArabic
-            ? `تم تسجيل دين مباشر لك بنجاح (+${formatted}) على ${txData.contactName}`
-            : `Direct loan recorded (+${formatted}) to ${txData.contactName}`
+            ? `تم تسجيل دين مباشر لك بنجاح (-${formatted}) على ${txData.contactName}`
+            : `Direct debt owed to you recorded (-${formatted}) on ${txData.contactName}`
         );
       } else {
         showToast(
           isArabic
-            ? `تم تسجيل دين مباشر عليك بنجاح (-${formatted}) لـ ${txData.contactName}`
-            : `Direct debt recorded (-${formatted}) from ${txData.contactName}`
+            ? `تم تسجيل دين مباشر عليك بنجاح (+${formatted}) لـ ${txData.contactName}`
+            : `Direct debt you owe recorded (+${formatted}) to ${txData.contactName}`
         );
       }
     } else {
@@ -3722,7 +3724,15 @@ export default function App() {
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
               ? '✓ تم حذف معاملة الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
               : '✓ تم حذف المعاملة وتحديث السجل بنجاح')
-          : '✓ Transaction deleted and balances updated'
+          : (tx.status === 'REJECTED'
+              ? '✓ Rejected transaction deleted from log successfully'
+              : tx.status === 'PENDING_APPROVAL'
+              ? '✓ Pending transaction request cancelled and withdrawn successfully'
+              : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
+              ? '✓ Debt transaction deleted, amount refunded to wallet cash, and contact balance updated'
+              : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
+              ? '✓ Debt transaction deleted, amount deducted from wallet cash, and contact balance updated'
+              : '✓ Transaction deleted and log updated successfully')
       );
       return;
     }
@@ -3807,7 +3817,9 @@ export default function App() {
         ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.isDirectCashflow && ((tx.signedAmount || 0) > 0 || tx.type === 'INCOME'))
             ? '✓ تم حذف معاملة العوائد وتعديل رصيد الكاش بنجاح'
             : '✓ تم حذف معاملة المصاريف وتعديل رصيد الكاش بنجاح')
-        : t.txDeletedSuccess
+        : (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.isDirectCashflow && ((tx.signedAmount || 0) > 0 || tx.type === 'INCOME'))
+            ? '✓ Income transaction deleted and cash balance updated successfully'
+            : '✓ Expense transaction deleted and cash balance updated successfully')
     );
   };
 
@@ -4109,7 +4121,9 @@ export default function App() {
             ? (isInitiatedByMe
                 ? '⏳ يوجد طلب سداد معلق بالفعل أرسلته لهذا الصديق وبانتظار موافقته واعتماده. لا يمكن إرسال طلب سداد آخر حتى يتم البت فيه.'
                 : '⏳ يوجد طلب سداد معلق بالفعل مرسل إليك من هذا الصديق وبانتظار موافقتك. لا يمكن إرسال طلب سداد جديد في نفس الوقت.')
-            : '⏳ A settlement request is already pending between you two. Please resolve it first.'
+            : (isInitiatedByMe
+                ? '⏳ You already sent a pending settlement request to this friend awaiting approval. Cannot send another until it is resolved.'
+                : '⏳ A pending settlement request from this friend is already awaiting your approval. Cannot send a new settlement request at the same time.')
         );
         return;
       }
@@ -4244,7 +4258,7 @@ export default function App() {
       showToast(
         isArabic
           ? `تم إرسال طلب سداد إلى الدائن (${contact.name}) وبانتظار تأكيد استلامه للمبلغ`
-          : `Settlement request sent to creditor - awaiting approval`
+          : `Settlement request sent to creditor (${contact.name}) - awaiting receipt confirmation`
       );
       return;
     }
@@ -4563,7 +4577,7 @@ export default function App() {
             : `تم تأكيد استلام المبلغ وتصفية الحساب مع ${contact.name}! الرصيد 0.00 ✓`)
         : (isPartial
             ? `✓ Partial payment (${settleAmountInDisplay} ${displayCurr}) recorded with ${contact.name}`
-            : `Settled up with ${contact.name}! Balance is now 0.00`)
+            : `Payment receipt confirmed and account settled with ${contact.name}! Balance 0.00 ✓`)
     );
   };
 
@@ -4687,7 +4701,7 @@ export default function App() {
         showToast(
           isArabic
             ? '⏳ يوجد طلب سداد معلق بالفعل بينك وبين هذا الصديق وبانتظار البت فيه (إما القبول أو الرفض). لا يمكن إرسال طلب سداد جديد في نفس الوقت.'
-            : '⏳ A settlement request is already pending between you two. Please resolve it first.'
+            : '⏳ A settlement request is already pending between you and this friend awaiting a decision (accept or reject). Cannot send a new settlement request at the same time.'
         );
         return;
       }
@@ -4713,13 +4727,21 @@ export default function App() {
         debtCurrency: txCurr,
         exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
         date: settleNowIso,
-        note: isPartial
-          ? isCrossCurrency
-            ? `طلب تأكيد سداد جزئي بقيمة ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (يعادل ${payAmt} ${txCurr})`
-            : `طلب تأكيد سداد جزئي بقيمة ${payAmt} ${txCurr}`
-          : isCrossCurrency
-          ? `طلب تأكيد سداد وتصفية كامل الدين (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
-          : `طلب تأكيد سداد وتصفية كامل الدين بقيمة ${payAmt} ${txCurr}`,
+        note: isArabic
+          ? (isPartial
+              ? isCrossCurrency
+                ? `طلب تأكيد سداد جزئي بقيمة ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (يعادل ${payAmt} ${txCurr})`
+                : `طلب تأكيد سداد جزئي بقيمة ${payAmt} ${txCurr}`
+              : isCrossCurrency
+              ? `طلب تأكيد سداد وتصفية كامل الدين (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
+              : `طلب تأكيد سداد وتصفية كامل الدين بقيمة ${payAmt} ${txCurr}`)
+          : (isPartial
+              ? isCrossCurrency
+                ? `Partial settlement claim of ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (equiv. ${payAmt} ${txCurr})`
+                : `Partial settlement claim of ${payAmt} ${txCurr}`
+              : isCrossCurrency
+              ? `Full debt settlement claim (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
+              : `Full debt settlement claim of ${payAmt} ${txCurr}`),
       };
 
       const settlementTx: Transaction = {
@@ -4879,13 +4901,21 @@ export default function App() {
       debtCurrency: txCurr,
       exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : 1,
       date: new Date().toISOString(),
-      note: isPartial
-        ? isCrossCurrency
-          ? `سداد جزئي بقيمة ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (يعادل ${payAmt} ${txCurr})`
-          : `سداد جزئي بقيمة ${payAmt} ${txCurr}`
-        : isCrossCurrency
-        ? `سداد وتصفية كامل الدين (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
-        : 'سداد وتصفية كامل الدين',
+      note: isArabic
+        ? (isPartial
+            ? isCrossCurrency
+              ? `سداد جزئي بقيمة ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (يعادل ${payAmt} ${txCurr})`
+              : `سداد جزئي بقيمة ${payAmt} ${txCurr}`
+            : isCrossCurrency
+            ? `سداد وتصفية كامل الدين (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
+            : 'سداد وتصفية كامل الدين')
+        : (isPartial
+            ? isCrossCurrency
+              ? `Partial payment of ${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} (equiv. ${payAmt} ${txCurr})`
+              : `Partial payment of ${payAmt} ${txCurr}`
+            : isCrossCurrency
+            ? `Settled full debt (${paymentMeta!.paidAmount} ${paymentMeta!.paymentCurrency} = ${payAmt} ${txCurr})`
+            : 'Settled full debt'),
     };
 
     let updatedTxs = transactions.map((t) => {
@@ -4950,13 +4980,13 @@ export default function App() {
       showToast(
         isArabic
           ? `✓ تم تسجيل الدفعة الجزئية (${payAmt}). المتبقي (${newRemaining}) وأجل السداد سارٍ حتى ${tx.dueDate ? new Date(tx.dueDate).toLocaleDateString('ar-SA') : 'اكتمال السداد'}`
-          : `✓ Partial payment (${payAmt}) recorded. (${newRemaining}) remaining.`
+          : `✓ Partial payment (${payAmt}) recorded. (${newRemaining}) remaining; due date remains active until ${tx.dueDate ? new Date(tx.dueDate).toLocaleDateString('en-US') : 'full settlement'}`
       );
     } else {
       showToast(
         isArabic
           ? `✓ تم تأكيد استلام المبلغ وتصفية المعاملة #${tx.id.slice(-6)} بنجاح!`
-          : `✓ Payment received and transaction settled successfully!`
+          : `✓ Payment receipt confirmed and transaction #${tx.id.slice(-6)} settled successfully!`
       );
     }
   };
@@ -5610,7 +5640,7 @@ export default function App() {
       showToast(
         isArabic
           ? 'عذراً! لا يمكن حذف جهات الاتصال الموثقة مع مستخدمي الأونلاين لحماية النزاهة المالية (استخدم الأرشفة بعد السداد)'
-          : 'Cannot delete verified online peers in Online mode'
+          : 'Sorry! Verified online contacts cannot be deleted in Online mode to protect financial integrity (use Archive after settlement)'
       );
       return;
     }
@@ -5619,7 +5649,7 @@ export default function App() {
       showToast(
         isArabic
           ? `⚠️ لا يمكن حذف جهة اتصال لها أو عليها رصيد قائم (${targetContact.netBalanceUSD > 0 ? `مدين لك: ${targetContact.netBalanceUSD}` : `أنت مدين له: ${Math.abs(targetContact.netBalanceUSD)}`} USD). يجب تصفية وسداد الرصيد بالكامل ليصبح 0.00 أولاً.`
-          : `⚠️ Cannot delete contact with active balance (${targetContact.netBalanceUSD} USD). Balance must be fully settled (0.00) first.`
+          : `⚠️ Cannot delete a contact with an open balance (${Math.abs(targetContact.netBalanceUSD)} USD). Balance must be settled in full to 0.00 first.`
       );
       return;
     }
@@ -5813,7 +5843,7 @@ export default function App() {
         showToast(
           isArabic
             ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${formatRawInCurrency(actualRepaid, targetCurrency, true)})`
-            : `The amount is less than the settled amount (Minimum allowed amount: ${formatRawInCurrency(actualRepaid, targetCurrency, false)})`
+            : `The amount is less than the paid amount (Minimum allowed amount: ${formatRawInCurrency(actualRepaid, targetCurrency, false)})`
         );
         return;
       }
@@ -6644,7 +6674,7 @@ export default function App() {
           })
         );
         if (res.success && res.message) {
-          showToast(res.message);
+          showToast(translateServerMessage(res.message, settings.language));
           // Sync backup only after server successfully applies edit-pending
           syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, nextWalletCashPending, effectiveSettingsForSync);
         } else if (res.error) {
@@ -7094,7 +7124,7 @@ export default function App() {
         showToast(
           isArabic
             ? `⛔ لا يمكن اقتراح هذا المبلغ لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون أقل من 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, currency, true)}) لتصفية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
-            : `⛔ Proposed amount leaves remaining debt below 0.05.`
+            : `⛔ Cannot propose this amount because the remaining balance after previous payments would be less than 0.05. Please adjust the amount to match what was paid (${formatRawInCurrency(actualRepaid, currency, false)}) to settle the debt or increase it so at least 0.05 remains.`
         );
         return;
       }
@@ -7287,7 +7317,7 @@ export default function App() {
           return;
         }
       } catch (err: any) {
-        showToast(err?.message || (isArabic ? 'تعذر إرسال طلب المفاوضة' : 'Failed to send negotiation proposal'));
+        showToast(translateServerMessage(err?.message, settings.language) || (isArabic ? 'تعذر إرسال طلب المفاوضة' : 'Failed to send negotiation proposal'));
         return;
       }
     }
@@ -7379,7 +7409,7 @@ export default function App() {
             status: 'REJECTED' as const,
             canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
             rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
-            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)' : 'Rejected by you')),
+            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)' : 'Rejected by you (payment receipt not confirmed)')),
             updatedAt: verifyNowIso,
           };
         }
@@ -7415,7 +7445,9 @@ export default function App() {
               payerUsername: payerUserClean,
               amount: curRem,
               date: verifyNowIso,
-              note: `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`,
+              note: isArabic
+                ? `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`
+                : `Full debt settlement confirmed by ${activeAccount.name} ✓`,
             });
             const updatedDebt: Transaction = {
               ...tx,
@@ -7469,7 +7501,9 @@ export default function App() {
               debtCurrency: debtCurr,
               exchangeRate: isCross && settleAmt > 0 ? settleInDebt / settleAmt : 1,
               date: new Date().toISOString(),
-              note: `تم تأكيد استلام سداد بقيمة ${settleAmt} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`,
+              note: isArabic
+                ? `تم تأكيد استلام سداد بقيمة ${settleAmt} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`
+                : `Repayment of ${settleAmt} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`,
             });
             const updatedDebt: Transaction = {
               ...tx,
@@ -7658,7 +7692,7 @@ export default function App() {
             showToast(
               isArabic
                 ? '⚠️ تعذر التأكيد: قام الطرف الآخر بإلغاء المعاملة قبل قليل، وتم تحديث السجل كمعاملة ملغاة!'
-                : '⚠️ Cannot confirm: Transaction was cancelled by counterparty moments ago!'
+                : '⚠️ Cannot confirm: The other party cancelled this transaction moments ago, and the log has been updated as cancelled!'
             );
             broadcastRealtimeSync();
           } else {
@@ -7787,7 +7821,7 @@ export default function App() {
       actionType === 'CONFIRM'
         ? (isArabic
             ? '✓ تم تأكيد صحة المعاملة رسمياً، وأصبح السجل موثقاً وغير قابل للحذف!'
-            : 'Transaction verified and permanently locked!')
+            : '✓ Transaction officially verified, and the record is now permanently locked against deletion!')
         : isSenderCancelling
         ? (isArabic ? '✓ تم إلغاء المعاملة المعلقة بنجاح' : '✓ Pending transaction cancelled successfully')
         : (isArabic ? 'تم رفض المعاملة' : 'Transaction rejected')
@@ -8747,7 +8781,7 @@ export default function App() {
 
     broadcastRealtimeSync();
     showToast(
-      res.message ||
+      translateServerMessage(res.message, lang) ||
         (isArabic
           ? 'تم إلغاء الصداقة من الطرفين مع حفظ المعاملات الموثقة في السجل بوسم (صديق سابق)'
           : 'Mutual unfriend completed; verified history kept locked as Former Friend')
@@ -9386,8 +9420,8 @@ export default function App() {
                 : activeTab === 'FEED'
                 ? (isArabic ? 'متابعة العمليات النقدية، الديون، والطلبات المعلقة' : 'Track cashflows, debts & pending requests')
                 : activeTab === 'ARCHIVE'
-                ? (isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Archived settled persons & records')
-                : (isArabic ? 'إدارة الحساب، كلمة المرور، وأمان الحساب' : 'Manage profile, credentials & account lock')
+                ? (isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Settled people & transaction records')
+                : (isArabic ? 'إدارة الحساب، كلمة المرور، وأمان الحساب' : 'Manage account, password, and account security')
             }
             tabletNav={
               <TabletNavBar

@@ -100,7 +100,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
       return;
     }
     if (transaction.status === 'REJECTED') {
-      setError(isArabic ? 'لا يمكن تمديد معاملة مالية مرفوضة أو ملغاة' : 'Cannot extend a rejected transaction');
+      setError(isArabic ? 'لا يمكن تمديد معاملة مالية مرفوضة أو ملغاة' : 'Cannot extend a rejected or cancelled financial transaction');
       return;
     }
     if (requiresApproval && transaction.pendingExtension?.status === 'PENDING') {
@@ -118,7 +118,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
       setError(
         isArabic
           ? 'يجب أن يكون أجل سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي'
-          : 'New due date must be at least 3 hours into the future'
+          : 'Debt due date must be at least 3 hours from now'
       );
       return;
     }

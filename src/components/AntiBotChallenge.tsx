@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, RefreshCw, CheckCircle2, Bot, AlertCircle } from 'lucide-react';
 import { apiService } from '../services/apiService';
-import { Language } from '../utils/translations';
+import { Language, translateServerMessage } from '../utils/translations';
 
 interface AntiBotChallengeProps {
   onVerified: (isVerified: boolean, token?: string) => void;
@@ -170,10 +170,10 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setIsVerified(false);
       setIsBotDetected(true);
       setErrorMsg(
-        res.error ||
+        translateServerMessage(res.error, lang) ||
         (isAr
           ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق وحظر المحاولة.'
-          : 'Automated bot activity detected. Verification blocked.')
+          : 'Unauthorized bot activity detected (Bot Detected). Verification rejected and attempt blocked.')
       );
       onVerified(false, undefined);
       setLoading(false);
@@ -227,7 +227,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
               {isVerified
                 ? (isAr ? 'تم التحقق البشري بنجاح' : 'Human verification passed')
                 : isBotDetected
-                ? (isAr ? 'تم حظر المحاولة الآلية لمنع الاستغلال' : 'Attempt blocked to prevent automation')
+                ? (isAr ? 'تم حظر المحاولة الآلية لمنع الاستغلال' : 'Automated attempt blocked to prevent exploitation')
                 : (isAr ? 'فحص أمان' : 'Security check')}
             </div>
           </div>

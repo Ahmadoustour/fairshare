@@ -369,7 +369,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                 {isArabic ? 'طلبات الصداقة والربط' : 'Friend & Connection Requests'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                {isArabic ? 'إدارة الأصدقاء الموثقين بالسيرفر مع مهلة 48 ساعة' : 'Manage verified online friends with 48h TTL'}
+                {isArabic ? 'إدارة الأصدقاء الموثقين بالسيرفر مع مهلة 48 ساعة' : 'Manage server-verified friends with a 48h window'}
               </p>
             </div>
           </div>
@@ -410,7 +410,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             }`}
           >
             <UserPlus className="w-3.5 h-3.5 text-blue-500" />
-            <span>{isArabic ? 'إرسال طلب' : 'Send New'}</span>
+            <span>{isArabic ? 'إرسال طلب' : 'Send Request'}</span>
           </button>
         </div>
 
@@ -497,7 +497,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                         className="py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-98 disabled:opacity-50"
                       >
                         <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                        <span>{isArabic ? 'قبول الصداقة' : 'Accept Friend'}</span>
+                        <span>{isArabic ? 'قبول الصداقة' : 'Accept Friendship'}</span>
                       </button>
                     </div>
                   </div>

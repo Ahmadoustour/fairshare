@@ -200,8 +200,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 ? `تم تسجيل الدخول بنجاح إلى حساب "${name}" في تطبيق FairShare.`
                 : 'تم تسجيل الدخول بنجاح إلى حسابك في تطبيق FairShare.')
             : (name
-                ? `Signed in to account "${name}" successfully.`
-                : 'Signed in to your account successfully.'),
+                ? `Signed in to account "${name}" successfully in FairShare.`
+                : 'Signed in to your account successfully in FairShare.'),
         };
       }
       case 'ACCOUNT_CREATED': {
@@ -219,7 +219,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           title: arabicMode ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: arabicMode
             ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. 24-hour security cool-down is active to protect your account.',
+            : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
         };
       }
       case 'SECURITY_EMAIL_CHANGED': {
@@ -255,7 +255,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           });
         }
         return {
-          title: item.title || (arabicMode ? '✅ تم قبول معاملة مالية جديدة' : '✅ Accepted'),
+          title: item.title || (arabicMode ? '✅ تم قبول معاملة مالية جديدة' : '✅ New Transaction Accepted'),
           message: item.message,
         };
       }
@@ -275,7 +275,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             title: arabicMode ? '✕ تم إلغاء المعاملة' : '✕ Transaction Cancelled',
             message: arabicMode
               ? ((item.meta?.isDeletedPeerSnapshot && cName) ? `تم إلغاء المعاملة المالية مع ${cName}.` : (item.message || (cName ? `تم إلغاء المعاملة المالية مع ${cName}.` : 'المعاملة ملغاة.')))
-              : (cName ? `Pending transaction with ${cName} was cancelled.` : 'Transaction cancelled.'),
+              : (cName ? `Transaction with ${cName} was cancelled.` : 'Transaction cancelled.'),
           };
         }
         const rk = (item.meta?.requestKind as RequestKind) || (
@@ -297,7 +297,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           });
         }
         return {
-          title: item.title || (arabicMode ? '❌ تم رفض معاملة مالية جديدة' : '❌ Rejected'),
+          title: item.title || (arabicMode ? '❌ تم رفض معاملة مالية جديدة' : '❌ New Transaction Rejected'),
           message: item.message,
         };
       }
@@ -327,8 +327,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       }
       case 'TRANSACTION_SETTLED': {
         return {
-          title: item.title || (arabicMode ? '🤝 تم سداد المعاملة' : '🤝 Payment Recorded'),
-          message: item.message || (arabicMode ? 'تم تسجيل المعاملة بنجاح.' : 'Payment recorded successfully.'),
+          title: item.title || (arabicMode ? '🤝 تم سداد المعاملة' : '🤝 Transaction Settled'),
+          message: item.message || (arabicMode ? 'تم تسجيل المعاملة بنجاح.' : 'Transaction recorded successfully.'),
         };
       }
       case 'DEBT_EXTENDED': {
@@ -572,7 +572,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  {isArabic ? 'مركز الإشعارات والتنبيهات' : 'Notifications Center'}
+                  {isArabic ? 'مركز الإشعارات والتنبيهات' : 'Notifications & Alerts Center'}
                 </h3>
                 {unreadCount > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
@@ -630,7 +630,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {isArabic ? 'الأمان والحساب' : 'Security & Login'}
+              {isArabic ? 'الأمان والحساب' : 'Security & Account'}
             </button>
             <button
               type="button"
@@ -706,7 +706,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                   }}
                   className="flex-1 py-2.5 px-4 rounded-xl text-xs font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm transition-colors"
                 >
-                  {isArabic ? 'نعم، مسح الكل' : 'Clear All'}
+                  {isArabic ? 'نعم، مسح الكل' : 'Yes, Clear All'}
                 </button>
               </div>
             </div>
@@ -721,7 +721,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 <Bell className="w-6 h-6 stroke-[1.6]" />
               </div>
               <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                {isArabic ? 'لا توجد إشعارات حالياً' : 'No notifications'}
+                {isArabic ? 'لا توجد إشعارات حالياً' : 'No notifications right now'}
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
                 {isArabic

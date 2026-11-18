@@ -556,7 +556,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         );
     const fallbackDirectName = amountSign === '+'
       ? (isArabic ? 'عوائد نقدية' : 'Cash Income')
-      : (isArabic ? 'مصاريف نقدية' : 'Direct Expense');
+      : (isArabic ? 'مصاريف نقدية' : 'Cash Expenses');
     const name = contactInput.trim() || (isDirectCashflow ? fallbackDirectName : '');
 
     if (!name) {
@@ -602,7 +602,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       setDuplicateWarning(
         isArabic
           ? '⚠️ المعاملات المباشرة مخصصة لجهات الاتصال فقط. المعاملات مع الأصدقاء (@username) تتم حصراً عبر خيار «طلب دين من صديق» لاعتمادها.'
-          : '⚠️ Direct transactions are restricted to contacts. Transactions with friends must be sent as requests.'
+          : '⚠️ Direct transactions are for contacts only. Peer transactions with friends (@username) must use "Debt Request to Friend" for approval.'
       );
       setIsSubmitting(false);
       return;
@@ -1004,16 +1004,16 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="flex items-center justify-between text-[11px] px-1 font-semibold text-slate-600 dark:text-zinc-400">
                 <span>
                   {amountSign === '+'
-                    ? (isArabic ? 'نوع تسجيل العوائد:' : 'Revenue Entry Type:')
+                    ? (isArabic ? 'نوع تسجيل العوائد:' : 'Income Entry Type:')
                     : (isArabic ? 'نوع تسجيل المصاريف:' : 'Expense Entry Type:')}
                 </span>
                 <span className={`text-[10px] font-mono font-bold ${onlineCashflowType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {onlineCashflowType === 'REQUEST'
                     ? (amountSign === '+'
-                        ? (isArabic ? '📩 طلب عائد من صديق' : '📩 Revenue Request from Friend')
-                        : (isArabic ? '📩 طلب سداد المصروف' : '📩 Expense Request from Friend'))
+                        ? (isArabic ? '📩 طلب عائد من صديق' : '📩 Income Request from Friend')
+                        : (isArabic ? '📩 طلب سداد المصروف' : '📩 Expense Payment Request'))
                     : (amountSign === '+'
-                        ? (isArabic ? '👤 عائد شخصي مباشر' : '👤 Direct Personal Revenue')
+                        ? (isArabic ? '👤 عائد شخصي مباشر' : '👤 Direct Personal Income')
                         : (isArabic ? '👤 مصروف شخصي مباشر' : '👤 Direct Personal Expense'))}
                 </span>
               </div>
@@ -1038,8 +1038,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span>📩</span>
                   <span>
                     {amountSign === '+'
-                      ? (isArabic ? 'طلب عائد من صديق' : 'Request from Friend')
-                      : (isArabic ? 'طلب سداد المصروف' : 'Expense Request from Friend')}
+                      ? (isArabic ? 'طلب عائد من صديق' : 'Income Request from Friend')
+                      : (isArabic ? 'طلب سداد المصروف' : 'Expense Payment Request')}
                   </span>
                 </button>
 
@@ -1062,7 +1062,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span>👤</span>
                   <span>
                     {amountSign === '+'
-                      ? (isArabic ? 'عائد شخصي مباشر' : 'Direct Personal Revenue')
+                      ? (isArabic ? 'عائد شخصي مباشر' : 'Direct Personal Income')
                       : (isArabic ? 'مصروف شخصي مباشر' : 'Direct Personal Expense')}
                   </span>
                 </button>
@@ -1075,20 +1075,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     {amountSign === '+'
                       ? (isArabic
                           ? '💡 طلب عائد من صديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
-                          : '💡 Revenue Request: Sent to accepted friends only (@username) requiring peer confirmation.')
+                          : '💡 Income Request from Friend: Sent to accepted friends only (@username) and requires their approval to record in the ledger.')
                       : (isArabic
                           ? '💡 طلب سداد المصروف: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ويتطلب موافقته لاعتماده في الدفتر.'
-                          : '💡 Expense Request: Sent to accepted friends only (@username) requiring peer confirmation.')}
+                          : '💡 Expense Payment Request: Sent to accepted friends only (@username) and requires their approval to record in the ledger.')}
                   </p>
                 ) : (
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
                     {amountSign === '+'
                       ? (isArabic
                           ? '💡 عائد شخصي مباشر: يُسجل فوراً بدون انتظار موافقة طرف آخر.'
-                          : '💡 Direct Personal Revenue: Recorded immediately without peer confirmation.')
+                          : '💡 Direct Personal Income: Recorded immediately without waiting for counterparty approval.')
                       : (isArabic
                           ? '💡 مصروف شخصي مباشر: يُسجل فوراً بدون انتظار موافقة طرف آخر.'
-                          : '💡 Direct Personal Expense: Recorded immediately without peer confirmation.')}
+                          : '💡 Direct Personal Expense: Recorded immediately without waiting for counterparty approval.')}
                   </p>
                 )}
               </div>
@@ -1101,12 +1101,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="flex items-center justify-between text-[11px] px-1 font-semibold text-slate-600 dark:text-zinc-400">
                 <span>
                   {amountSign === '+'
-                    ? (isArabic ? 'نوع تسجيل الدين عليك:' : 'Borrowed Debt Entry Type:')
-                    : (isArabic ? 'نوع تسجيل الدين لك:' : 'Lent Debt Entry Type:')}
+                    ? (isArabic ? 'نوع تسجيل الدين عليك:' : 'Debt You Owe Entry Type:')
+                    : (isArabic ? 'نوع تسجيل الدين لك:' : 'Debt Owed to You Entry Type:')}
                 </span>
                 <span className={`text-[10px] font-mono font-bold ${onlineDebtType === 'REQUEST' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {onlineDebtType === 'REQUEST'
-                    ? (isArabic ? '📩 طلب دين من صديق موثق' : '📩 Friend Request')
+                    ? (isArabic ? '📩 طلب دين من صديق موثق' : '📩 Debt Request to Verified Friend')
                     : (isArabic ? '👤 دين شخصي مباشر' : '👤 Direct Personal Debt')}
                 </span>
               </div>
@@ -1139,7 +1139,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   }`}
                 >
                   <span>📩</span>
-                  <span>{isArabic ? 'طلب دين من صديق' : 'Friend Request'}</span>
+                  <span>{isArabic ? 'طلب دين من صديق' : 'Debt Request to Friend'}</span>
                 </button>
 
                 <button
@@ -1169,13 +1169,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
                     {isArabic
                       ? '💡 دين شخصي مباشر: يُسجل فوراً لجهة الاتصال بدون انتظار موافقة طرف آخر.'
-                      : '💡 Direct Personal Debt: Recorded immediately for contact without peer confirmation.'}
+                      : '💡 Direct Personal Debt: Recorded immediately for contact without waiting for counterparty approval.'}
                   </p>
                 ) : (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
                     {isArabic
                       ? '💡 طلب دين من صديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ولا يمكن إضافة أسماء أو جهات اتصال من عندك.'
-                      : '💡 Friend Request: Sent to accepted friends only (@username). Adding custom names or contacts is not allowed.'}
+                      : '💡 Debt Request to Friend: Sent to accepted friends only (@username). Adding custom names or contacts is not allowed.'}
                   </p>
                 )}
               </div>
@@ -1441,13 +1441,23 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }}
                 className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold transition-all border ${
                   amountSign === '+'
-                    ? isRequestMode
+                    ? entryMode === 'DEBT'
+                      ? 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30 shadow-xs'
+                      : isRequestMode
                       ? 'bg-blue-50 text-blue-700 border-blue-300 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 shadow-xs'
                       : 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
                     : 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
                 }`}
               >
-                <ArrowDownLeft className={`w-4 h-4 stroke-[2.2] ${isRequestMode ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
+                <ArrowDownLeft
+                  className={`w-4 h-4 stroke-[2.2] ${
+                    entryMode === 'DEBT'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : isRequestMode
+                      ? 'text-blue-600 dark:text-blue-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                />
                 <span>{entryMode === 'DIRECT' ? t.incomePlus : t.theyGaveYou}</span>
               </button>
 
@@ -1459,23 +1469,35 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 }}
                 className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold transition-all border ${
                   amountSign === '-'
-                    ? 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30 shadow-xs'
+                    ? entryMode === 'DEBT'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
+                      : 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30 shadow-xs'
                     : 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
                 }`}
               >
-                <ArrowUpRight className="w-4 h-4 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+                <ArrowUpRight
+                  className={`w-4 h-4 stroke-[2.2] ${
+                    entryMode === 'DEBT'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                />
                 <span>{entryMode === 'DIRECT' ? t.expenseMinus : t.youPaidThem}</span>
               </button>
             </div>
 
             {/* Amount Input with Integrated Transaction Currency Selector */}
+            {(() => {
+              const isGreenAmount = entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+';
+              const useBlueAmount = entryMode === 'DIRECT' && amountSign === '+' && isRequestMode;
+              return (
             <div className="relative flex items-center">
               <span
                 className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} font-mono font-bold text-xl transition-colors ${
-                  amountSign === '+'
-                    ? isRequestMode
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
+                  useBlueAmount
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : isGreenAmount
+                    ? 'text-emerald-600 dark:text-emerald-400'
                     : 'text-rose-600 dark:text-rose-400'
                 }`}
               >
@@ -1488,10 +1510,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 onChange={(e) => handleAmountChange(e.target.value)}
                 placeholder="0.00"
                 className={`w-full ${isArabic ? 'pr-10 pl-28 text-right' : 'pl-10 pr-28 text-left'} py-3.5 bg-slate-50 dark:bg-zinc-950 border rounded-2xl text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-600 focus:outline-none transition-all tabular-nums ${
-                  amountSign === '+'
-                    ? isRequestMode
-                      ? 'border-blue-300 dark:border-blue-500/30 focus:border-blue-500'
-                      : 'border-emerald-300 dark:border-emerald-500/30 focus:border-emerald-500'
+                  useBlueAmount
+                    ? 'border-blue-300 dark:border-blue-500/30 focus:border-blue-500'
+                    : isGreenAmount
+                    ? 'border-emerald-300 dark:border-emerald-500/30 focus:border-emerald-500'
                     : 'border-rose-300 dark:border-rose-500/30 focus:border-rose-500'
                 }`}
                 required
@@ -1515,6 +1537,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 </select>
               </div>
             </div>
+              );
+            })()}
 
             {/* Live Minimum Amount Alert */}
             {rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) > 0 && parseAmountInput(rawAmountValue) < 0.05 && (
@@ -1557,7 +1581,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             {rawAmountValue && txCurrency !== 'USD' && (
               <div className="mt-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-950/80 border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-[11px] text-slate-700 dark:text-zinc-300">
                 <span className="flex items-center gap-1">
-                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'القيمة بالدولار بالسعر الحقيقي:' : 'Value in USD:'}</span>
+                  <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'القيمة بالدولار بالسعر الحقيقي:' : 'Value in USD at Real Rate:'}</span>
                   <strong className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                     ${Math.abs(signedAmountUSD).toFixed(2)}
                   </strong>
@@ -1611,14 +1635,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 flex items-center gap-1.5">
                 <Tag className="w-3.5 h-3.5" />
-                <span>{isArabic ? 'الأسباب' : 'Categories'}</span>
+                <span>{isArabic ? 'الأسباب' : 'Reasons'}</span>
               </label>
               <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
                 isRequestMode
                   ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10'
                   : 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
               }`}>
-                {selectedCategoryKeys.length} {isArabic ? 'أسباب مختارة' : 'selected'}
+                {selectedCategoryKeys.length} {isArabic ? 'أسباب مختارة' : 'reasons selected'}
               </span>
             </div>
 
@@ -1690,7 +1714,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
                   }`}
                 >
-                  <span className="flex items-center gap-1">🔒 {isArabic ? 'تثبيت المقابل بسعر اليوم' : 'Fixed Date Rate'}</span>
+                  <span className="flex items-center gap-1">🔒 {isArabic ? 'تثبيت المقابل بسعر اليوم' : "Fix Equivalent at Today's Rate"}</span>
                   <span className="text-[10px] font-normal opacity-85 leading-tight">
                     {entryMode === 'DEBT'
                       ? (isArabic ? 'يُسدد الدين مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Settled at exact equivalent locked today')
@@ -1708,7 +1732,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
                   }`}
                 >
-                  <span className="flex items-center gap-1">📈 {isArabic ? 'سعر الصرف وقت السداد الفعلي' : 'Floating Market Rate'}</span>
+                  <span className="flex items-center gap-1">📈 {isArabic ? 'سعر الصرف وقت السداد الفعلي' : 'Exchange Rate on Actual Payment Day'}</span>
                   <span className="text-[10px] font-normal opacity-85 leading-tight">
                     {entryMode === 'DEBT'
                       ? (isArabic ? 'يُسدد بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at live market rate on payment day')
@@ -1738,7 +1762,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => setDebtDueDate('')}
                   className="text-[11px] text-rose-500 hover:underline font-medium cursor-pointer"
                 >
-                  {isArabic ? 'إلغاء الموعد' : 'Clear'}
+                  {isArabic ? 'إلغاء الموعد' : 'Clear Date'}
                 </button>
               )}
             </div>
@@ -1754,7 +1778,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 border-slate-200 dark:border-zinc-800'
                   }`}
                 >
-                  {isArabic ? 'بدون أجل' : 'None'}
+                  {isArabic ? 'بدون أجل' : 'No Due Date'}
                 </button>
                 <button
                   type="button"
@@ -1843,8 +1867,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
                 (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
-                  : amountSign === '+'
-                  ? isRequestMode
+                  : (entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+')
+                  ? (entryMode === 'DIRECT' && isRequestMode)
                     ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-md active:scale-[0.99]'
                     : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'
                   : 'bg-rose-500 hover:bg-rose-400 text-white shadow-md active:scale-[0.99]'

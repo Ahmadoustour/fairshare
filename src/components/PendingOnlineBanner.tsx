@@ -266,7 +266,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
         <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
           <Layers className="w-3.5 h-3.5 text-amber-500" />
           <span>
-            {isArabic ? 'الطلبات المعلقة للبت' : 'Pending Requests'}
+            {isArabic ? 'الطلبات المعلقة للبت' : 'Pending Requests for Action'}
           </span>
           <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/30">
             {allPendingItems.length}
@@ -349,7 +349,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       <span>{timeBadge}</span>
                     </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-800 dark:text-blue-200 font-bold border border-blue-500/30 whitespace-nowrap">
-                      {isArabic ? 'بانتظار موافقتك' : 'Action Required'}
+                      {isArabic ? 'بانتظار موافقتك' : 'Awaiting Your Approval'}
                     </span>
                   </div>
                 </div>
@@ -490,7 +490,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       <span>{timeBadge}</span>
                     </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-800 dark:text-violet-200 font-bold border border-violet-500/30 whitespace-nowrap">
-                      {isArabic ? 'بانتظار موافقتك' : 'Action Required'}
+                      {isArabic ? 'بانتظار موافقتك' : 'Awaiting Your Approval'}
                     </span>
                   </div>
                 </div>
@@ -541,8 +541,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           // CASE 3: INCOMING NEW DEBT TRANSACTION OR SETTLEMENT REQUEST
           if (kind === 'INCOMING_PENDING') {
             const sender = (tx.senderUsername || tx.contactName || (isArabic ? 'صديقك' : 'Friend')).replace(/^@+/, '');
-            const isCredit = tx.signedAmount >= 0;
+            const isPlusSign = tx.signedAmount >= 0;
             const isSettlementClaim = isBannerSettlementClaim(tx);
+            const isGreenBadge = tx.isRequestCashflow
+              ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
+              : isSettlementClaim
+              ? tx.signedAmount >= 0
+              : (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
             const rounds = getNegotiationCountInLast24Hours(tx);
             const maxRounds = 3;
             const canNegotiate = !isSettlementClaim && rounds < maxRounds;
@@ -578,15 +583,15 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                         <>
                           <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                           {tx.flowType === 'EXPENSE'
-                            ? (isArabic ? '🧾 طلب اعتماد تسجيل مصروف (أونلاين)' : '🧾 Expense Request (Online)')
-                            : (isArabic ? '💰 طلب اعتماد تسجيل عوائد (أونلاين)' : '💰 Income Request (Online)')}
+                            ? (isArabic ? '🧾 طلب اعتماد تسجيل مصروف (أونلاين)' : '🧾 Expense Approval Request (Online)')
+                            : (isArabic ? '💰 طلب اعتماد تسجيل عوائد (أونلاين)' : '💰 Income Approval Request (Online)')}
                         </>
                       ) : (
                         <>
                           <BellRing className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                           {isArabic
                             ? 'طلب اعتماد معاملة مالية واردة (أونلاين)'
-                            : 'Incoming Transaction Request (Online)'}
+                            : 'Incoming Financial Transaction Approval Request (Online)'}
                         </>
                       )}
                     </span>
@@ -597,7 +602,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       <span>{timeBadge}</span>
                     </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-200 font-bold border border-amber-500/30 whitespace-nowrap">
-                      {isArabic ? 'بانتظار موافقتك' : 'Action Required'}
+                      {isArabic ? 'بانتظار موافقتك' : 'Awaiting Your Approval'}
                     </span>
                   </div>
                 </div>
@@ -611,18 +616,26 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     </div>
                     <div
                       className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold flex items-center gap-1 border flex-shrink-0 ${
-                        isCredit
+                        isGreenBadge
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                           : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                       }`}
                     >
-                      {isCredit ? (
-                        <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                      {isPlusSign ? (
+                        <ArrowDownLeft
+                          className={`w-3.5 h-3.5 stroke-[2.2] ${
+                            isGreenBadge ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        />
                       ) : (
-                        <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+                        <ArrowUpRight
+                          className={`w-3.5 h-3.5 stroke-[2.2] ${
+                            isGreenBadge ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        />
                       )}
                       <span>
-                        {isCredit ? '+' : '-'}
+                        {isPlusSign ? '+' : '-'}
                         {formatTransactionInCurrency(tx, currencyCode, isArabic)}
                       </span>
                     </div>
@@ -708,8 +721,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           // CASE 4: OUTGOING PENDING TRANSACTION (Sent by You, Awaiting Counterparty)
           if (kind === 'OUTGOING_PENDING') {
             const counterName = (tx.targetUsername || tx.contactName || '').replace(/^@+/, '');
-            const isCredit = tx.signedAmount >= 0;
+            const isPlusSign = tx.signedAmount >= 0;
             const isSettlementClaim = isBannerSettlementClaim(tx);
+            const isGreenBadge = tx.isRequestCashflow
+              ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
+              : isSettlementClaim
+              ? tx.signedAmount >= 0
+              : (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
 
             return (
               <div
@@ -735,10 +753,10 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                         : tx.isRequestCashflow
                         ? (isArabic
                             ? `⏳ طلب ${tx.flowType === 'EXPENSE' ? 'مصروف' : 'عوائد'} أرسلته (بانتظار موافقة الطرف الآخر)`
-                            : `⏳ Outgoing ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request (Awaiting Approval)`)
+                            : `⏳ Sent ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request (Awaiting Counterparty Approval)`)
                         : (isArabic
                             ? '⏳ معاملة دين أرسلتها (بانتظار موافقة الطرف الآخر)'
-                            : '⏳ Outgoing Request (Awaiting Approval)')}
+                            : '⏳ Debt Transaction Sent (Awaiting Counterparty Approval)')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -765,18 +783,26 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     </div>
                     <div
                       className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold flex items-center gap-1 border flex-shrink-0 ${
-                        isCredit
+                        isGreenBadge
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                           : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                       }`}
                     >
-                      {isCredit ? (
-                        <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                      {isPlusSign ? (
+                        <ArrowDownLeft
+                          className={`w-3.5 h-3.5 stroke-[2.2] ${
+                            isGreenBadge ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        />
                       ) : (
-                        <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 stroke-[2.2]" />
+                        <ArrowUpRight
+                          className={`w-3.5 h-3.5 stroke-[2.2] ${
+                            isGreenBadge ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        />
                       )}
                       <span>
-                        {isCredit ? '+' : '-'}
+                        {isPlusSign ? '+' : '-'}
                         {formatTransactionInCurrency(tx, currencyCode, isArabic)}
                       </span>
                     </div>
@@ -857,7 +883,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     <span className="text-xs font-bold text-blue-800 dark:text-blue-200">
                       {isArabic
                         ? (isIncrease ? '📈 طلب زيادة مبلغ الدين (أرسلته وبانتظار موافقته)' : '📉 طلب تخفيض مبلغ الدين (أرسلته وبانتظار موافقته)')
-                        : 'Modification Proposal Sent'}
+                        : (isIncrease ? '📈 Debt Increase Request (Sent, Awaiting Approval)' : '📉 Debt Reduction Request (Sent, Awaiting Approval)')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -897,7 +923,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'سحب وإلغاء طلب التعديل' : 'Cancel Proposal'}</span>
+                  <span>{isArabic ? 'سحب وإلغاء طلب التعديل' : 'Withdraw & Cancel Modification Request'}</span>
                 </button>
               </div>
             );
@@ -932,7 +958,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     <span className="text-xs font-bold text-violet-800 dark:text-violet-200">
                       {isArabic
                         ? '⏳ طلب تمديد مهلة الدين (أرسلته وبانتظار الموافقة)'
-                        : '⏳ Debt Extension Requested'}
+                        : '⏳ Debt Extension Request (Sent, Awaiting Approval)'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -950,7 +976,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
                       {renderPeerAvatar(tx, counterName)}
-                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'المرسل إليه (الدائن):' : 'Sent to:'}</span>
+                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'المرسل إليه (الدائن):' : 'Sent to (Creditor):'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-violet-600 dark:text-violet-400 break-all">@{counterName}</bdi>
                     </div>
                     <div className="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-violet-50 text-violet-700 border border-violet-200 dark:bg-violet-500/10 dark:text-violet-300 dark:border-violet-500/30">

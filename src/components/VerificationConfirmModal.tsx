@@ -93,13 +93,13 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
                 {isConfirm
                   ? isArabic
                     ? 'تأكيد صحة المعلومات (أونلاين)'
-                    : 'Confirm Transaction (Online)'
+                    : 'Confirm Information Accuracy (Online)'
                   : isArabic
                   ? 'رفض وإلغاء المعاملة'
-                  : 'Reject Transaction'}
+                  : 'Reject & Cancel Transaction'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isArabic ? 'تأكيد إضافي قبل اعتماد القيد المالي' : 'Double confirmation required'}
+                {isArabic ? 'تأكيد إضافي قبل اعتماد القيد المالي' : 'Additional confirmation before approving the entry'}
               </p>
             </div>
           </div>
@@ -120,10 +120,23 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
                 <User className="w-3.5 h-3.5 text-slate-400" />
                 <span>{transaction.contactName}</span>
               </span>
-              <span className="text-base font-extrabold font-mono text-slate-900 dark:text-white">
-                {transaction.signedAmount >= 0 ? '+' : '-'}
-                {formatTransactionInCurrency(transaction, currencyCode, isArabic)}
-              </span>
+              {(() => {
+                const isDirectCash = Boolean(transaction.isDirectCashflow || transaction.flowType === 'INCOME' || transaction.flowType === 'EXPENSE');
+                const isIncomeTx = transaction.flowType === 'INCOME' || (isDirectCash && transaction.signedAmount > 0);
+                const isExpenseTx = transaction.flowType === 'EXPENSE' || (isDirectCash && transaction.signedAmount < 0);
+                const isLentDebtTx = !isIncomeTx && !isExpenseTx && (transaction.flowType === 'YOU_PAID_THEM' || transaction.type === 'GIVE' || transaction.signedAmount < 0);
+                const isGreenModal = isIncomeTx || isLentDebtTx;
+                return (
+                  <span
+                    className={`text-base font-extrabold font-mono ${
+                      isGreenModal ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {transaction.signedAmount >= 0 ? '+' : '-'}
+                    {formatTransactionInCurrency(transaction, currencyCode, isArabic)}
+                  </span>
+                );
+              })()}
             </div>
 
             {transaction.note && (
@@ -151,12 +164,12 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
               {isConfirm ? (
                 <>
                   <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
-                  <span>{isArabic ? 'سجل غير قابل للحذف (أمان مالي):' : 'Immutable Record Notice:'}</span>
+                  <span>{isArabic ? 'سجل غير قابل للحذف (أمان مالي):' : 'Non-Deletable Record (Financial Security):'}</span>
                 </>
               ) : (
                 <>
                   <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-                  <span>{isArabic ? 'تنبيه الرفض والإلغاء:' : 'Rejection Warning:'}</span>
+                  <span>{isArabic ? 'تنبيه الرفض والإلغاء:' : 'Rejection & Cancellation Warning:'}</span>
                 </>
               )}
             </div>
@@ -164,10 +177,10 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
               {isConfirm
                 ? isArabic
                   ? 'بمجرد التأكيد، سيتم اعتماد هذا السجل رسميًا بين الطرفين ولن يتمكن أي طرف من حذف السجل نهائيًا لمنع التلاعب.'
-                  : 'Once confirmed, this transaction becomes an immutable verified ledger entry and CANNOT be deleted.'
+                  : 'Once confirmed, this record will be officially verified between both parties and neither party will ever be able to delete it, preventing tampering.'
                 : isArabic
                 ? 'عند الرفض، سيتم إلغاء تأثير هذه الحركة ولن يتم احتسابها في الرصيد الصافي بين الطرفين.'
-                : 'Rejecting this transaction will mark it as void and it will not affect the net debt.'}
+                : 'Upon rejection, the impact of this transaction will be cancelled and it will not be counted in the net balance between both parties.'}
             </p>
           </div>
 
@@ -181,7 +194,7 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
                 type="text"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
-                placeholder={isArabic ? 'مثال: المبلغ غير دقيق أو تم السداد مسبقاً' : 'e.g. incorrect amount'}
+                placeholder={isArabic ? 'مثال: المبلغ غير دقيق أو تم السداد مسبقاً' : 'e.g. Inaccurate amount or already settled'}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#161B28] border border-slate-200 dark:border-slate-800 text-xs focus:outline-none focus:border-rose-500 text-slate-900 dark:text-white"
               />
             </div>
@@ -214,10 +227,10 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
               {isConfirm
                 ? isArabic
                   ? 'أؤكد بصفتي الشخصية صحة تفاصيل هذا القيد والمبلغ المذكور.'
-                  : 'I explicitly confirm the correctness of this amount and details.'
+                  : 'I personally confirm the accuracy of this entry’s details and the stated amount.'
                 : isArabic
                 ? 'أؤكد رغبتي في إلغاء ورفض هذه المعاملة وعدم احتسابها.'
-                : 'I explicitly confirm rejecting this transaction.'}
+                : 'I confirm my wish to cancel and reject this transaction and exclude it from calculations.'}
             </span>
           </label>
         </div>
@@ -239,12 +252,12 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             {isConfirm ? (
               <>
                 <CheckCircle2 className="w-4 h-4" />
-                <span>{isArabic ? 'نعم، أؤكد واعتمد السجل' : 'Confirm & Verify'}</span>
+                <span>{isArabic ? 'نعم، أؤكد واعتمد السجل' : 'Yes, Confirm & Approve Record'}</span>
               </>
             ) : (
               <>
                 <XCircle className="w-4 h-4" />
-                <span>{isArabic ? 'نعم، رفض القيد نهائياً' : 'Reject Entry'}</span>
+                <span>{isArabic ? 'نعم، رفض القيد نهائياً' : 'Yes, Reject Entry Permanently'}</span>
               </>
             )}
           </button>

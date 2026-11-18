@@ -304,11 +304,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           CooldownStorage.set('password_reset_' + cleanEmail, rem);
           setForgotCooldown(rem);
         }
-        setErrorMessage(safeString(res.error) || (isArabic ? 'البريد الإلكتروني غير مسجل بالسيرفر' : 'Failed to send OTP'));
+        setErrorMessage(translateServerMessage(res.error, lang) || (isArabic ? 'البريد الإلكتروني غير مسجل بالسيرفر' : 'Email is not registered on the server'));
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(safeString(err?.message) || (isArabic ? 'حدث خطأ أثناء إرسال الرمز' : 'Error sending OTP'));
+      setErrorMessage(translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء إرسال الرمز' : 'An error occurred while sending the code'));
     }
   };
 
@@ -332,7 +332,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     if (!cleanOtp || !cleanNew || !cleanConfirm) {
-      setErrorMessage(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة وتأكيدها' : 'Fill all fields');
+      setErrorMessage(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة وتأكيدها' : 'Please enter the verification code, new password, and confirmation');
       return;
     }
 
@@ -357,7 +357,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     if (!isForgotBotVerified) {
-      setErrorMessage(isArabic ? 'تم رفض العملية: يجب إكمال التحقق البشري بنجاح أولاً ومنع نشاط البوت' : 'Operation blocked: Human verification required');
+      setErrorMessage(isArabic ? 'تم رفض العملية: يجب إكمال التحقق البشري بنجاح أولاً ومنع نشاط البوت' : 'Operation rejected: Human verification must be completed successfully first to prevent bot activity');
       return;
     }
 
@@ -383,15 +383,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           setAuthMode('LOGIN');
           setIdentifier(cleanEmail);
           setPassword(cleanNew);
-          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password reset successfully! (24-hour security cool-down active).');
+          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully ✓ (24-hour sensitive actions freeze to protect your account)');
         }
       } else {
         setLoading(false);
-        setErrorMessage(safeString(res.error) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid OTP code'));
+        setErrorMessage(translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(safeString(err?.message) || (isArabic ? 'حدث خطأ أثناء تغيير كلمة المرور' : 'Error resetting password'));
+      setErrorMessage(translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء تغيير كلمة المرور' : 'An error occurred while changing password'));
     }
   };
 
@@ -534,7 +534,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (isDisposableEmailClient(cleanEmail)) {
       const msg = isArabic
         ? 'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي (مثل tempmail و yopmail و mailinator). يرجى استخدام بريد إلكتروني دائم (مثل Gmail أو Outlook أو بريد مؤسسي).'
-        : 'Disposable or temporary email services are not permitted. Please use a permanent email address.';
+        : 'Disposable or temporary email services (like tempmail, yopmail, mailinator) are not allowed. Please use a permanent email address (such as Gmail, Outlook, or a corporate email).';
       setRegisterFieldErrors({ email: msg });
       setErrorMessage(msg);
       return;
@@ -624,7 +624,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setResendCooldown(60);
         setOtpInput('');
         setSuccessNotice(
-          res.message ||
+          translateServerMessage(res.message, lang) ||
             (isArabic
               ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam) وإدخال الرمز المكون من 6 أرقام.`
               : `Verification code sent to your email (${cleanEmail}). Please check your Inbox and Spam folder and enter the 6-digit code.`)
@@ -716,7 +716,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         onSuccess(res.user, true);
       } else {
         setErrorMessage(
-          translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid or expired OTP')
+          translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid verification code, please check the code and try again')
         );
       }
     } catch (err: any) {
@@ -755,11 +755,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           CooldownStorage.set('email_verify_' + cleanE, rem);
           setResendCooldown(rem);
         }
-        setErrorMessage(safeString(res.error) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend OTP'));
+        setErrorMessage(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend code'));
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(safeString(err?.message || err) || (isArabic ? 'خطأ في إعادة الإرسال' : 'Error resending code'));
+      setErrorMessage(translateServerMessage(err?.message || err, lang) || (isArabic ? 'خطأ في إعادة الإرسال' : 'Error resending code'));
     }
   };
 
@@ -849,7 +849,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 }`}
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                <span>{isArabic ? 'حساب جديد' : 'Register'}</span>
+                <span>{isArabic ? 'حساب جديد' : 'New Account'}</span>
               </button>
             </div>
           ) : (
@@ -929,7 +929,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <div className="relative my-2 flex items-center justify-center">
                     <div className="border-t border-slate-200 dark:border-slate-700 w-full" />
                     <span className="bg-slate-100 dark:bg-[#161B28] px-2 text-[10px] text-slate-400 font-medium absolute">
-                      {isArabic ? 'أو تسجيل الدخول ببيانات حساب آخر' : 'Or enter credentials below'}
+                      {isArabic ? 'أو تسجيل الدخول ببيانات حساب آخر' : 'Or sign in with another account'}
                     </span>
                   </div>
                 </div>
@@ -1034,7 +1034,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 ) : (
                   <>
                     <LogIn className="w-4 h-4" />
-                    <span>{isArabic ? 'تسجيل الدخول' : 'Sign In to FairShare'}</span>
+                    <span>{isArabic ? 'تسجيل الدخول' : 'Sign In'}</span>
                   </>
                 )}
               </button>
@@ -1089,7 +1089,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
                         : forgotCooldown > 0
                         ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${forgotCooldown < 10 ? '0' : ''}${forgotCooldown})`
-                        : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Reset Code to Email')}
+                        : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email')}
                     </span>
                   </button>
 
@@ -1193,7 +1193,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 mt-2"
                   >
                     {loading ? (
-                      <span>{isArabic ? 'جارٍ تغيير كلمة المرور...' : 'Resetting...'}</span>
+                      <span>{isArabic ? 'جارٍ تغيير كلمة المرور...' : 'Changing password...'}</span>
                     ) : (
                       <>
                         <KeyRound className="w-4 h-4" />
@@ -1592,7 +1592,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <form onSubmit={handleVerifyOtp} className="space-y-4">
               <div className="text-center space-y-1">
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {isArabic ? 'أدخل رمز التحقق (OTP) لتفعيل حسابك:' : 'Enter the verification OTP to activate:'}
+                  {isArabic ? 'أدخل رمز التحقق (OTP) لتفعيل حسابك:' : 'Enter the verification code (OTP) to activate your account:'}
                 </p>
                 <div className="flex items-center justify-center gap-2">
                   <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10 py-1 px-2.5 rounded-lg inline-block">
@@ -1607,7 +1607,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     }}
                     className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
                   >
-                    {isArabic ? '(تصحيح الإيميل؟)' : '(Wrong email?)'}
+                    {isArabic ? '(تصحيح الإيميل؟)' : '(Correct email?)'}
                   </button>
                 </div>
               </div>
@@ -1645,11 +1645,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
               >
                 {loading ? (
-                  <span>{isArabic ? 'جارٍ التحقق وتفعيل الحساب...' : 'Verifying...'}</span>
+                  <span>{isArabic ? 'جارٍ التحقق وتفعيل الحساب...' : 'Verifying & activating account...'}</span>
                 ) : (
                   <>
                     <ShieldCheck className="w-4 h-4" />
-                    <span>{isArabic ? 'تأكيد الرمز وإنشاء الحساب' : 'Verify & Activate Account'}</span>
+                    <span>{isArabic ? 'تأكيد الرمز وإنشاء الحساب' : 'Confirm Code & Create Account'}</span>
                   </>
                 )}
               </button>
@@ -1692,7 +1692,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <p className="text-[10px] text-center text-slate-400 dark:text-slate-500 pt-1 leading-relaxed">
             {isArabic
               ? 'ملاحظة الخصوصية: رمز القفل أو النمط يحفظ محلياً على جهازك فقط ولا يرسل للسيرفر أبداً.'
-              : 'Privacy Note: Device passcodes and lock patterns stay strictly local on your phone.'}
+              : 'Privacy Note: Lock PIN or pattern is saved locally on your device only and is never sent to the server.'}
           </p>
         </div>
       </div>

@@ -225,7 +225,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-slate-700 dark:text-zinc-200 font-semibold border-t border-slate-200 dark:border-zinc-800 pt-1">
-                    <span>{isArabic ? 'المتبقي على المدين بعد التخفيض:' : 'Remaining Debt:'}</span>
+                    <span>{isArabic ? 'المتبقي على المدين بعد التخفيض:' : 'Remaining Debt After Reduction:'}</span>
                     <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
                       {formatRawInCurrency(remainingAfter, activeCurrency, isArabic)}
                     </span>
@@ -238,7 +238,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
           {/* Optional Note / Reason */}
           <div className="space-y-1">
             <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block">
-              {isArabic ? 'ملاحظة أو سبب التنازل / التخفيض (اختياري):' : 'Note / Reason for Waiver (Optional):'}
+              {isArabic ? 'ملاحظة أو سبب التنازل / التخفيض (اختياري):' : 'Note / Reason for Waiver or Reduction (Optional):'}
             </label>
             <input
               type="text"

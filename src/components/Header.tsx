@@ -391,8 +391,8 @@ export const Header: React.FC<HeaderProps> = ({
                   ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
                   : 'bg-white dark:bg-[#121721] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 border-slate-200/90 dark:border-slate-800'
               }`}
-              title={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications'}
-              aria-label={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications'}
+              title={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications & Alerts'}
+              aria-label={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications & Alerts'}
             >
               <Bell className="w-4.5 h-4.5 sm:w-5 sm:h-5 stroke-[2]" />
               {unreadNotificationsCount > 0 && (
@@ -581,14 +581,14 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="grid grid-cols-2 gap-2 pt-2.5 mt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px]">
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'العوائد (دخل المحفظة):' : 'Returns:'}</span>
+              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'العوائد (دخل المحفظة):' : 'Income (Wallet Inflow):'}</span>
               <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
                 {hideBalances ? '••••' : `+${formatCurrencyValue(totalCashInflowUSD, currentCurrency, isArabic)}`}
               </span>
             </div>
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses:'}</span>
+              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses (Outflow):'}</span>
               <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
                 {hideBalances ? '••••' : `-${formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}`}
               </span>
@@ -626,17 +626,17 @@ export const Header: React.FC<HeaderProps> = ({
             {/* 2 Debt Indicators (Zeroed upon settlement) */}
             <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-100 dark:border-zinc-800 text-[11px]">
               <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
-                <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'عليك (أخذت منهم):' : 'You owe:'}</span>
+                <ArrowDownLeft className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'عليك (أخذت منهم):' : 'You owe (Took from them):'}</span>
                 <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                  {hideBalances ? '••••' : `-${formatCurrencyValue(totalDebtYouOweUSD, currentCurrency, isArabic)}`}
+                  {hideBalances ? '••••' : `+${formatCurrencyValue(totalDebtYouOweUSD, currentCurrency, isArabic)}`}
                 </span>
               </div>
               <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
-                <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'لك (أعطيتهم):' : 'Owed to you:'}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'لك (أعطيتهم):' : 'Owed to you (Gave them):'}</span>
                 <span className="font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                  {hideBalances ? '••••' : `+${formatCurrencyValue(totalDebtOwedToYouUSD, currentCurrency, isArabic)}`}
+                  {hideBalances ? '••••' : `-${formatCurrencyValue(totalDebtOwedToYouUSD, currentCurrency, isArabic)}`}
                 </span>
               </div>
             </div>

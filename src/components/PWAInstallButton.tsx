@@ -114,7 +114,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang }) => {
             <div className="space-y-3 text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
               <p className="flex items-start gap-2.5">
                 <span className="w-5 h-5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold flex items-center justify-center flex-shrink-0 text-[11px]">1</span>
-                <span>{isArabic ? 'اضغط على زر المشاركة (Share) في شريط Safari أسفل الشاشة.' : 'Tap the Share button in Safari.'}</span>
+                <span>{isArabic ? 'اضغط على زر المشاركة (Share) في شريط Safari أسفل الشاشة.' : "Tap the Share button in Safari's bottom bar."}</span>
               </p>
               <p className="flex items-start gap-2.5">
                 <span className="w-5 h-5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold flex items-center justify-center flex-shrink-0 text-[11px]">2</span>

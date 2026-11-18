@@ -124,7 +124,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
         setErrorMessage(
           isArabic
             ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${selectedCurrency})`
-            : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${selectedCurrency})`
+            : `The amount is less than the paid amount (Minimum allowed amount: ${actualRepaid} ${selectedCurrency})`
         );
         return;
       }
@@ -133,7 +133,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
         setErrorMessage(
           isArabic
             ? `المبلغ المقترح يترك رصيداً متبقياً (${remAfter} ${selectedCurrency}) وهو أقل من الحد الأدنى 0.05.`
-            : `Remaining debt after previous repayments would be less than 0.05.`
+            : `Proposed amount leaves a remaining balance (${remAfter} ${selectedCurrency}) below the 0.05 minimum.`
         );
         return;
       }
@@ -215,7 +215,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
               {/* Proposed Amount Input */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-                  {isArabic ? 'المبلغ المقترح للتفاوض:' : 'New Proposed Amount:'}
+                  {isArabic ? 'المبلغ المقترح للتفاوض:' : 'Proposed Negotiation Amount:'}
                 </label>
                 <div className="relative">
                   <input
@@ -242,7 +242,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                     <span>
                       {isArabic
                         ? `المبلغ أقل من المبلغ المسدد (أقل مبلغ مسموح به: ${actualRepaid} ${selectedCurrency})`
-                        : `The amount is less than the settled amount (Minimum allowed amount: ${actualRepaid} ${selectedCurrency})`}
+                        : `The amount is less than the paid amount (Minimum allowed amount: ${actualRepaid} ${selectedCurrency})`}
                     </span>
                   </div>
                 )}
@@ -269,7 +269,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
                   placeholder={
                     isArabic
                       ? 'مثال: خصم تكلفة وجبة الغداء، أو الاتفاق كان على 25 دولار...'
-                      : 'e.g. Lunch expense deduction, or agreed amount was $25...'
+                      : 'e.g. Deduct lunch cost, or agreed amount was $25...'
                   }
                   rows={2}
                   className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-blue-500 resize-none"

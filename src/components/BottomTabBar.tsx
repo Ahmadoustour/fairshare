@@ -236,7 +236,7 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
         }`}
       >
         <ShieldCheck className="w-4 h-4 flex-shrink-0" />
-        <span>{isArabic ? 'الحساب والأمان' : 'Security'}</span>
+        <span>{isArabic ? 'الحساب والأمان' : 'Account & Security'}</span>
       </button>
     </nav>
   );

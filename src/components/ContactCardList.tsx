@@ -21,7 +21,7 @@ import {
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency, getTransactionTermBadge, convertToBase } from '../utils/currencyRates';
 import { getRemainingTimeText } from '../services/notificationService';
-import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
+import { Language, TRANSLATIONS, translateCategory, translateServerMessage } from '../utils/translations';
 import { SettleConfirmModal, RepaymentPaymentMeta } from './SettleConfirmModal';
 import { EditContactModal } from './EditContactModal';
 import { AddContactModal } from './AddContactModal';
@@ -625,7 +625,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   {isArabic ? 'دين عليك' : 'Debt You Owe'}
                                 </span>
                                 <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
-                                  {hideBalances ? '••••' : `-${formatCurrencyValue(activeDebtGiven, currencyCode, isArabic)}`}
+                                  {hideBalances ? '••••' : `+${formatCurrencyValue(activeDebtGiven, currencyCode, isArabic)}`}
                                 </span>
                               </div>
 
@@ -634,7 +634,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   {isArabic ? 'دين لك' : 'Debt Owed to You'}
                                 </span>
                                 <span className="text-xs sm:text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
-                                  {hideBalances ? '••••' : `+${formatCurrencyValue(activeDebtPaid, currencyCode, isArabic)}`}
+                                  {hideBalances ? '••••' : `-${formatCurrencyValue(activeDebtPaid, currencyCode, isArabic)}`}
                                 </span>
                               </div>
                             </div>
@@ -645,7 +645,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 dark:text-zinc-300">
                               <span className="flex items-center gap-1.5">
                                 <TrendingUp className="w-3.5 h-3.5 text-blue-500" />
-                                <span>{isArabic ? 'المصاريف والعوائد' : 'Expenses & Returns'}</span>
+                                <span>{isArabic ? 'المصاريف والعوائد' : 'Expenses & Income'}</span>
                               </span>
                             </div>
                             <div className="grid grid-cols-2 gap-2">
@@ -677,15 +677,15 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => onOpenQuickInputForContact(contact.name, '+', contact.id, isFriendContact(contact))}
-                          className="py-1 px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
+                          className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/25 dark:border-rose-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>+</span>
-                          <span>{isArabic ? 'استلمت (+)' : 'Got (+)'}</span>
+                          <span>{isArabic ? 'استلمت (+)' : 'Received (+)'}</span>
                         </button>
 
                         <button
                           onClick={() => onOpenQuickInputForContact(contact.name, '-', contact.id, isFriendContact(contact))}
-                          className="py-1 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/25 dark:border-rose-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
+                          className="py-1 px-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 dark:border-emerald-500/30 text-xs font-semibold transition-colors flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
                         >
                           <span>-</span>
                           <span>{isArabic ? 'دفعت (-)' : 'Paid (-)'}</span>
@@ -775,7 +775,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
                               const isOnlineFriend = activeSyncMode === 'ONLINE' && isFriendContact(contact);
                               const buttonLabel = hasOpposingDebts
-                                ? (isArabic ? 'تصفية المقاصة' : 'Offset Settle')
+                                ? (isArabic ? 'تصفية المقاصة' : 'Offset Settlement')
                                 : isOnlineFriend && isYouOwe
                                 ? (isArabic ? 'طلب تصفية الحساب' : 'Request Account Settlement')
                                 : (isArabic ? 'تصفية الحساب' : 'Settle Account');
@@ -870,6 +870,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             const isActualIncome = tx.flowType === 'INCOME' || (isDirectCashflow && (tx.signedAmount ?? 0) > 0);
                             const isLentDebt = !isActualExpense && !isActualIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
                             const isGreenItem = isActualIncome || isLentDebt;
+                            const isPlusSign = isActualIncome || (!isActualExpense && !isLentDebt);
                             const translatedCat = translateCategory(tx.category, lang);
 
                             return (
@@ -895,7 +896,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                     {tx.settled && (
                                       <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-emerald-500/10 text-emerald-700 border-emerald-500/30 dark:text-emerald-300">
                                         <CheckCircle className="w-2.5 h-2.5 stroke-[2.5]" />
-                                        <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled ✓'}</span>
+                                        <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
                                       </span>
                                     )}
 
@@ -961,7 +962,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                               : 'text-rose-600 dark:text-rose-400'
                                           }`}
                                         >
-                                          {isGreenItem ? '+' : '-'}
+                                          {isPlusSign ? '+' : '-'}
                                           {tx.originalAmount && tx.originalCurrency
                                             ? formatRawInCurrency(tx.originalAmount, tx.originalCurrency, isArabic)
                                             : formatCurrencyValue(Math.abs(tx.signedAmount), currencyCode, isArabic)}
@@ -975,7 +976,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                               : 'text-rose-600 dark:text-rose-400'
                                           }`}
                                         >
-                                          {isArabic ? 'المتبقي: ' : 'Rem: '}{formatRawInCurrency(tx.remainingAmount, tx.originalCurrency || currencyCode, isArabic)}
+                                          {isArabic ? 'المتبقي: ' : 'Remaining: '}{formatRawInCurrency(tx.remainingAmount, tx.originalCurrency || currencyCode, isArabic)}
                                         </span>
                                       )}
                                     </div>
@@ -1052,7 +1053,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             ? `هل أنت متأكد من رغبتك في حذف جهة الاتصال "${contactToDelete?.name}" نهائياً من سجلاتك؟ سيتم إزالة كافة معاملاتها نهائياً.`
             : `Are you sure you want to permanently delete "${contactToDelete?.name}"? All associated transactions will be removed.`
         }
-        confirmBtnText={isArabic ? 'نعم، احذف نهائياً' : 'Yes, Delete'}
+        confirmBtnText={isArabic ? 'نعم، احذف نهائياً' : 'Yes, Delete Permanently'}
       />
 
       {/* Mutual Unfriend Confirmation Modal */}
@@ -1117,10 +1118,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                     const res = await onUnfriendPeer(friendToUnfriend);
                     if (res && res.success === false) {
                       setUnfriendError(
-                        res.error ||
-                          (isArabic
-                            ? 'تعذر إلغاء الصداقة: يرجى تصفية جميع الأرصدة والطلبات المعلقة أولاً'
-                            : 'Cannot unfriend: please settle all balances and pending requests first')
+                        translateServerMessage(
+                          res.error ||
+                            (isArabic
+                              ? 'تعذر إلغاء الصداقة: يرجى تصفية جميع الأرصدة والطلبات المعلقة أولاً'
+                              : 'Cannot unfriend: please settle all balances and pending requests first'),
+                          lang
+                        )
                       );
                     } else {
                       setFriendToUnfriend(null);

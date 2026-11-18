@@ -304,8 +304,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             ? 'طلب سداد المصروف بأجل ⏳'
             : 'طلب سداد المصروف من دون أجل'
           : hasTerm
-          ? 'Expense Request (Dated) ⏳'
-          : 'Expense Request (Undated)';
+          ? 'Expense Payment Request (Dated) ⏳'
+          : 'Expense Payment Request (Undated)';
       } else {
         badgeText = isArabic
           ? hasTerm
@@ -323,8 +323,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             ? 'طلب استلام عائد بأجل ⏳'
             : 'طلب استلام عائد من دون أجل'
           : hasTerm
-          ? 'Income Request (Dated) ⏳'
-          : 'Income Request (Undated)';
+          ? 'Income Receipt Request (Dated) ⏳'
+          : 'Income Receipt Request (Undated)';
       } else {
         badgeText = isArabic
           ? hasTerm
@@ -342,16 +342,16 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             ? 'طلب دين لك بأجل ⏳'
             : 'طلب دين لك من دون أجل'
           : hasTerm
-          ? 'Debt Request (Owed to You) ⏳'
-          : 'Debt Request (Owed to You)';
+          ? 'Debt Request Owed to You (Dated) ⏳'
+          : 'Debt Request Owed to You (Undated)';
       } else {
         badgeText = isArabic
           ? hasTerm
             ? 'دين مباشر لك بأجل ⏳'
             : 'دين مباشر لك من دون أجل'
           : hasTerm
-          ? 'Direct Debt (Owed to You) ⏳'
-          : 'Direct Debt (Owed to You)';
+          ? 'Direct Debt Owed to You (Dated) ⏳'
+          : 'Direct Debt Owed to You (Undated)';
       }
     } else {
       badgeColor = 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30';
@@ -361,16 +361,16 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             ? 'طلب دين عليك بأجل ⏳'
             : 'طلب دين عليك من دون أجل'
           : hasTerm
-          ? 'Debt Request (You Owe) ⏳'
-          : 'Debt Request (You Owe)';
+          ? 'Debt Request You Owe (Dated) ⏳'
+          : 'Debt Request You Owe (Undated)';
       } else {
         badgeText = isArabic
           ? hasTerm
             ? 'دين مباشر عليك بأجل ⏳'
             : 'دين مباشر عليك من دون أجل'
           : hasTerm
-          ? 'Direct Debt (You Owe) ⏳'
-          : 'Direct Debt (You Owe)';
+          ? 'Direct Debt You Owe (Dated) ⏳'
+          : 'Direct Debt You Owe (Undated)';
       }
     }
 
@@ -499,7 +499,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           <div className="flex items-center gap-1.5 flex-shrink-0">
             <span
               className={`font-mono font-bold text-xs tabular-nums ${
-                isCredit ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                isIncome || (!isExpense && !isCredit)
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
               }`}
             >
               {isCredit ? '+' : '-'}
@@ -644,7 +646,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               return (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800 text-[11px]">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المبلغ والعملة:' : 'Amount:'}</span>
+                    <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المبلغ والعملة:' : 'Amount & Currency:'}</span>
                     <span className="font-mono font-bold text-slate-900 dark:text-zinc-100">
                       {formattedOrigAmount}
                       {showBaseEquiv && (
@@ -694,13 +696,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   )}
                   {tx.settledAt && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ التسوية:' : 'Settled:'}</span>
+                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ التسوية:' : 'Settled Date:'}</span>
                       <span className="font-mono text-emerald-700 dark:text-emerald-400">{formatLocalDateTime(tx.settledAt, isArabic)}</span>
                     </div>
                   )}
                   {tx.archivedAt && (
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الأرشفة:' : 'Archived:'}</span>
+                      <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'تاريخ الأرشفة:' : 'Archived Date:'}</span>
                       <span className="font-mono text-slate-700 dark:text-zinc-300">{formatLocalDateTime(tx.archivedAt, isArabic)}</span>
                     </div>
                   )}
@@ -714,7 +716,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
                 <div>
                   <span className="text-slate-500 dark:text-zinc-400 block font-semibold text-[10px]">
-                    {isArabic ? 'الملاحظة المسجلة:' : 'Memo:'}
+                    {isArabic ? 'الملاحظة المسجلة:' : 'Recorded Note:'}
                   </span>
                   <p className="break-words mt-0.5">{tx.note}</p>
                 </div>
@@ -725,16 +727,16 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             {tx.settlementRateType && (
               <div className="flex items-center justify-between text-[11px] py-1.5 px-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800">
                 <span className="text-slate-500 dark:text-zinc-400">
-                  {isArabic ? '⚖️ اتفاقية سعر الصرف:' : '⚖️ Settlement Rate:'}
+                  {isArabic ? '⚖️ اتفاقية سعر الصرف:' : '⚖️ Exchange Rate Agreement:'}
                 </span>
                 <span className="font-bold text-slate-800 dark:text-zinc-200">
                   {tx.settlementRateType === 'FIXED_AT_CREATION'
                     ? isArabic
                       ? '🔒 سعر مثبت وقت الإنشاء'
-                      : '🔒 Fixed at creation'
+                      : '🔒 Fixed rate at creation'
                     : isArabic
                     ? '📈 سعر عائم وقت السداد'
-                    : '📈 Floating rate'}
+                    : '📈 Floating rate at settlement'}
                 </span>
               </div>
             )}
@@ -976,7 +978,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-              {isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Archived settled persons & records'}
+              {isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Settled persons & transaction records'}
             </p>
           </div>
         </div>
@@ -994,7 +996,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
           <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/70 dark:border-slate-800/60 flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium">
-              {isArabic ? 'المعاملات المؤرشفة' : 'Archived Records'}
+              {isArabic ? 'المعاملات المؤرشفة' : 'Archived Transactions'}
             </span>
             <span className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums">
               {totalArchivedTxsCount}
@@ -1121,7 +1123,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   : 'Search is scoped to the selected tab. Try switching between Friends and Contacts or changing your query.'
                 : isArabic
                 ? 'عند أرشفة أي شخص مسوّى الحساب أو إلغاء الصداقة، سينتقل هو وجميع معاملاته إلى هنا تلقائياً، ويمكنك تصفح تفاصيل كل معاملة أو استعادتها متى توفرت الشروط.'
-                : 'When you archive any settled person or unfriend a peer, their transactions are safely kept here with full expandable details.'}
+                : 'When you archive any settled person or unfriend a peer, they and all their transactions move here automatically. You can inspect each transaction in detail or restore them whenever eligible.'}
             </p>
           </div>
         ) : (
@@ -1155,7 +1157,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         </div>
                         <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
                           <span className="font-mono">
-                            {group.txs.length} {isArabic ? 'معاملة' : 'txs'}
+                            {group.txs.length} {isArabic ? 'معاملة' : 'transactions'}
                           </span>
                         </div>
                       </div>
@@ -1211,7 +1213,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                         </div>
                         <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
                           <span className="font-mono">
-                            {group.txs.length} {isArabic ? 'معاملة' : 'txs'}
+                            {group.txs.length} {isArabic ? 'معاملة' : 'transactions'}
                           </span>
                         </div>
                       </div>
@@ -1338,7 +1340,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           )}
                           <span>•</span>
                           <span className="font-mono">
-                            {contactTxs.length} {isArabic ? 'معاملة' : 'txs'}
+                            {contactTxs.length} {isArabic ? 'معاملة' : 'transactions'}
                           </span>
                         </div>
                       </div>

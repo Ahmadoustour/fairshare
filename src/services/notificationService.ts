@@ -211,7 +211,7 @@ export function buildExtensionAppliedNotification(params: {
   }
   return {
     title: 'Transaction Deadline Extended',
-    message: `${handle} extended the transaction deadline from ${oldStr} to ${newStr} for amount${amtPart}`,
+    message: `${handle} extended the transaction deadline from ${oldStr} to ${newStr} for${amtPart}`,
   };
 }
 
@@ -260,7 +260,7 @@ export function buildUnifiedDeadlineNotification(params: {
     title: isArabic ? '🚨 انتهى موعد الاستحقاق' : '🚨 Due Date Expired',
     message: isArabic
       ? `انتهى موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}) دون سداد حتى الآن.`
-      : `Due date expired for ${params.txKindLabelEn}${partyEn} of (${amtStr}) without settlement.`,
+      : `Due date expired for ${params.txKindLabelEn}${partyEn} of (${amtStr}) without settlement yet.`,
   };
 }
 

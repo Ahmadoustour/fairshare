@@ -298,7 +298,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               : hasOpposingDebts
               ? (targetName ? `Account Offset with ${targetName}` : 'Account Offset')
               : isSingleTx
-              ? (targetName ? `Debt Settlement with ${targetName}` : 'Debt Settlement')
+              ? (targetName ? `Transaction Settlement with ${targetName}` : 'Transaction Settlement')
               : (targetName ? `Account Settlement with ${targetName}` : 'Account Settlement')}
           </h3>
 
@@ -392,11 +392,11 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 <div className="p-3 rounded-xl bg-rose-500/10 border-2 border-rose-500/40 text-rose-800 dark:text-rose-300 text-xs font-semibold space-y-2 text-right isolate overflow-hidden transform-gpu">
                   <div className="flex items-center gap-2 text-rose-700 dark:text-rose-400 font-bold text-xs">
                     <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                    <span>{isArabic ? 'تنبيه ورفض: المبلغ المدخل أكبر من قيمة الدين المتبقي!' : 'Warning: Amount exceeds remaining debt!'}</span>
+                    <span>{isArabic ? 'تنبيه ورفض: المبلغ المدخل أكبر من قيمة الدين المتبقي!' : 'Warning & Rejected: Entered amount exceeds remaining debt!'}</span>
                   </div>
                   <div className="space-y-1 bg-rose-500/5 dark:bg-rose-950/20 p-2 rounded-lg border border-rose-500/20 text-[11px] leading-relaxed">
                     <div className="flex justify-between items-center">
-                      <span className="opacity-80">{isArabic ? 'أصل الدين المتبقي:' : 'Remaining Debt:'}</span>
+                      <span className="opacity-80">{isArabic ? 'أصل الدين المتبقي:' : 'Remaining Debt Principal:'}</span>
                       <strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>
                     </div>
                     <div className="flex justify-between items-center">
@@ -410,7 +410,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                       <span className="text-rose-900 dark:text-rose-200">{isArabic ? 'قيمة الزيادة المرفوضة:' : 'Excess Amount (Blocked):'}</span>
                       <strong className="font-mono text-rose-600 dark:text-rose-400">
                         +{formattedExcessInPay}
-                        {paymentCurrency !== debtCurrency && ` (يعادل +${formattedExcessInDebt})`}
+                        {paymentCurrency !== debtCurrency && ` (${isArabic ? 'يعادل' : 'equiv.'} +${formattedExcessInDebt})`}
                       </strong>
                     </div>
                   </div>
@@ -437,7 +437,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
               {isExact && (
                 <div className={`p-2 rounded-lg ${accentBg} border ${accentBorder} ${accentBadgeText} text-[11px] font-medium text-center isolate overflow-hidden transform-gpu flex items-center justify-center gap-1.5`}>
                   <span>✓</span>
-                  <span>{isArabic ? 'سداد وتصفية كامل الدين' : 'Full debt clearance'}</span>
+                  <span>{isArabic ? 'سداد وتصفية كامل الدين' : 'Pay & settle full debt'}</span>
                   <bdi className="font-mono font-bold" dir="ltr">100%</bdi>
                 </div>
               )}
@@ -453,7 +453,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                     <p className="font-normal text-[10px] mt-0.5 text-slate-600 dark:text-zinc-400">
                       {isArabic
                         ? `رصيدك الحالي: ${formatRawInCurrency(walletCash ?? 0, effWalletCurr, true)} والمطلوب: ${formatRawInCurrency(requiredCashInWallet, effWalletCurr, true)}. لا يمكنك سداد دين إلا بوجود رصيد كافٍ في المحفظة.`
-                        : `Current balance: ${formatRawInCurrency(walletCash ?? 0, effWalletCurr, false)}, Required: ${formatRawInCurrency(requiredCashInWallet, effWalletCurr, false)}. You cannot settle a debt without sufficient funds.`}
+                        : `Current balance: ${formatRawInCurrency(walletCash ?? 0, effWalletCurr, false)}, Required: ${formatRawInCurrency(requiredCashInWallet, effWalletCurr, false)}. You cannot settle a debt without sufficient wallet funds.`}
                     </p>
                   </div>
                 </div>
