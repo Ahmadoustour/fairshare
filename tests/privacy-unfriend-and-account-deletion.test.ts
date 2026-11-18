@@ -3350,7 +3350,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(html.indexOf('NEW_AFTER_REFRIEND_TX')).toBeLessThan(html.indexOf('OLD_BEFORE_UNFRIEND_TX'));
     });
 
-    it('6.8 Audit Regression: ArchiveView expanded details show Sender, Receiver, original currency equivalence, mod diffs (note/dueDate/reasons), cancelled status, and read-only lock', () => {
+    it('6.8 Audit Regression: ArchiveView expanded details omit removed summary grid while preserving exchange rate agreement, full mod/extension/payment log, memos, cancelled status, and read-only lock', () => {
       const myUid = generateRandomAccountId('usr');
       const peerUid = generateRandomAccountId('usr');
       const archFriend: Contact = {
@@ -3380,6 +3380,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         signedAmount: -100,
         originalAmount: 9000000,
         originalCurrency: 'LBP',
+        settlementRateType: 'FIXED_AT_CREATION',
         category: 'Food',
         reasons: ['Food', 'Travel'],
         note: 'FULL_ARCHIVE_MEMO',
@@ -3429,9 +3430,16 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         })
       );
 
-      expect(html).toContain('المُرسل:');
+      expect(html).not.toContain('المبلغ والعملة:');
+      expect(html).not.toContain('المُرسل:');
+      expect(html).not.toContain('المُستقبل:');
+      expect(html).not.toContain('تاريخ الإنشاء:');
+      expect(html).not.toContain('تاريخ التسوية:');
+      expect(html).not.toContain('تاريخ الأرشفة:');
+      expect(html).toContain('اتفاقية سعر الصرف:');
+      expect(html).toContain('سعر مثبت وقت الإنشاء');
+      expect(html).toContain('سجل التعديلات وتمديد المهلة والدفع (1)');
       expect(html).toContain('@me_user');
-      expect(html).toContain('المُستقبل:');
       expect(html).toContain('@layla');
       expect(html).toContain('مقفل للقراءة فقط');
       expect(html).toContain('ملغاة من قِبلك');

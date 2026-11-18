@@ -1158,14 +1158,12 @@ async function main() {
     const friendActionBtnCount = await formerArchBobCard.getByRole('button', { name: /حذف|تعديل|تمديد|تذكير/ }).count();
     const friendDetailChecks = {
       noActionBtns: friendActionBtnCount === 0,
-      amountLabel: Boolean(friendDetailsText?.includes('المبلغ والعملة:')),
-      baseEquiv: Boolean(friendDetailsText?.includes('≈')),
-      sender: Boolean(friendDetailsText?.includes('المُرسل:')),
-      receiver: Boolean(friendDetailsText?.includes('المُستقبل:')),
-      createdAt: Boolean(friendDetailsText?.includes('تاريخ الإنشاء:')),
-      dueAt: Boolean(friendDetailsText?.includes('تاريخ الأجل/الاستحقاق:')),
-      settledAt: Boolean(friendDetailsText?.includes('تاريخ التسوية:')),
-      archivedAt: Boolean(friendDetailsText?.includes('تاريخ الأرشفة:')),
+      noSummaryGrid:
+        !friendDetailsText?.includes('المبلغ والعملة:') &&
+        !friendDetailsText?.includes('المُرسل:') &&
+        !friendDetailsText?.includes('المُستقبل:') &&
+        !friendDetailsText?.includes('تاريخ التسوية:') &&
+        !friendDetailsText?.includes('تاريخ الأرشفة:'),
       memoLabel: Boolean(friendDetailsText?.includes('الملاحظة المسجلة:')),
       catLoan: Boolean(friendDetailsText?.includes('تسليف وتسديد')),
       catTravel: Boolean(friendDetailsText?.includes('سفر ورحلات')),
@@ -1197,16 +1195,15 @@ async function main() {
     assert(
       Boolean(settledDetailsText?.includes('مسدد بالكامل ✓')) &&
       Boolean(confirmedDetailsText?.includes('مؤكد')) &&
-      Boolean(settledDetailsText?.includes('المُرسل:')) &&
-      Boolean(settledDetailsText?.includes('المُستقبل:')) &&
-      Boolean(settledDetailsText?.includes('تاريخ الإنشاء:')) &&
-      Boolean(settledDetailsText?.includes('تاريخ الأجل/الاستحقاق:')) &&
-      Boolean(settledDetailsText?.includes('تاريخ التسوية:')) &&
-      Boolean(settledDetailsText?.includes('تاريخ الأرشفة:')) &&
+      !settledDetailsText?.includes('المبلغ والعملة:') &&
+      !settledDetailsText?.includes('المُرسل:') &&
+      !settledDetailsText?.includes('المُستقبل:') &&
+      !settledDetailsText?.includes('تاريخ التسوية:') &&
+      !settledDetailsText?.includes('تاريخ الأرشفة:') &&
       Boolean(settledDetailsText?.includes('Local contact settled detail')) &&
       Boolean(confirmedDetailsText?.includes('Local contact confirmed cashflow')) &&
       (await archLocalCard.getByRole('button', { name: /حذف|تعديل|تمديد|تذكير/ }).count()) === 0,
-      'Spec 4 (Archive Contacts Tab): Verified both "مسدد بالكامل ✓" & "مؤكد", parties, all dates, memos & read-only details'
+      'Spec 4 (Archive Contacts Tab): Verified both "مسدد بالكامل ✓" & "مؤكد", memos & read-only details'
     );
 
     // Spec 2 on Bob's LIVE open browser BEFORE RELOAD: poll auto-removes Alice!
