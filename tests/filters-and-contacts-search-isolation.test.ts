@@ -5,7 +5,14 @@ import {
   deduplicateContactsForCategory,
   filterContactsForTab,
   resolveCategoryAfterContactCreation,
+  hasTransactionDueDate,
+  getTransactionCashflowKind,
+  isDebtTransaction,
+  isUndatedConfirmedCashflow,
+  isTransactionSettled,
+  isTransactionUnsettled,
 } from '../src/utils/debtMatching';
+import { getTransactionTermBadge } from '../src/utils/currencyRates';
 import { matchesContact } from '../src/utils/searchUtils';
 
 describe('Deep Verification: Records Filters Precision & Friends/Contacts Search Isolation', () => {
@@ -541,67 +548,53 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
 
       for (const cat of categories) {
         const catTxs = dataset.filter((tx) => {
-          if (cat === 'EXPENSE') return tx.flowType === 'EXPENSE';
-          if (cat === 'INCOME') return tx.flowType === 'INCOME';
-          if (cat === 'DEBIT') return isDebtTx(tx) && tx.signedAmount < 0;
-          if (cat === 'CREDIT') return isDebtTx(tx) && tx.signedAmount > 0;
+          const cfKind = getTransactionCashflowKind(tx);
+          if (cat === 'EXPENSE') return cfKind === 'EXPENSE';
+          if (cat === 'INCOME') return cfKind === 'INCOME';
+          if (cat === 'DEBIT') return isDebtTransaction(tx) && tx.signedAmount < 0;
+          if (cat === 'CREDIT') return isDebtTransaction(tx) && tx.signedAmount > 0;
           return true;
         });
 
         for (const timing of timings) {
           for (const settlement of settlements) {
-            // Compute filtered transactions
+            // Compute filtered transactions using the real canonical helpers
             const filtered = catTxs.filter((tx) => {
-              if (timing === 'UNDATED' && hasDueDate(tx)) return false;
-              if (timing === 'DATED' && !hasDueDate(tx)) return false;
-              if (settlement === 'UNSETTLED' && !isTxUnsettled(tx)) return false;
-              if (settlement === 'SETTLED' && !isTxSettled(tx)) return false;
+              if (timing === 'UNDATED' && hasTransactionDueDate(tx)) return false;
+              if (timing === 'DATED' && !hasTransactionDueDate(tx)) return false;
+              if (settlement === 'UNSETTLED' && !isTransactionUnsettled(tx)) return false;
+              if (settlement === 'SETTLED' && !isTransactionSettled(tx)) return false;
               return true;
             });
 
             // Every item in filtered must satisfy all predicates
             expect(filtered.every((t) => {
-              if (cat === 'EXPENSE') return t.flowType === 'EXPENSE';
-              if (cat === 'INCOME') return t.flowType === 'INCOME';
-              if (cat === 'DEBIT') return isDebtTx(t) && t.signedAmount < 0;
-              if (cat === 'CREDIT') return isDebtTx(t) && t.signedAmount > 0;
+              const cfKind = getTransactionCashflowKind(t);
+              if (cat === 'EXPENSE') return cfKind === 'EXPENSE';
+              if (cat === 'INCOME') return cfKind === 'INCOME';
+              if (cat === 'DEBIT') return isDebtTransaction(t) && t.signedAmount < 0;
+              if (cat === 'CREDIT') return isDebtTransaction(t) && t.signedAmount > 0;
               return true;
             })).toBe(true);
 
             if (timing === 'UNDATED') {
-              expect(filtered.every((t) => !hasDueDate(t))).toBe(true);
+              expect(filtered.every((t) => !hasTransactionDueDate(t))).toBe(true);
             } else if (timing === 'DATED') {
-              expect(filtered.every((t) => hasDueDate(t))).toBe(true);
+              expect(filtered.every((t) => hasTransactionDueDate(t))).toBe(true);
             }
 
             if (settlement === 'UNSETTLED') {
-              expect(filtered.every((t) => isTxUnsettled(t))).toBe(true);
+              expect(filtered.every((t) => isTransactionUnsettled(t))).toBe(true);
             } else if (settlement === 'SETTLED') {
-              expect(filtered.every((t) => isTxSettled(t))).toBe(true);
+              expect(filtered.every((t) => isTransactionSettled(t))).toBe(true);
             }
           }
         }
       }
     });
 
-    it('Both Undated INCOME & Undated EXPENSE (Friends & Contacts, even legacy settled=false) classify as SETTLED and appear together in SETTLED filter', () => {
-      const hasTermDueDate = (t: Transaction): boolean =>
-        typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
-      const isTxSettled = (t: Transaction): boolean => {
-        if (!t || t.status === 'REJECTED') return false;
-        if (t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
-        if (t.settled === true) return true;
-        if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return true;
-        if (isDebtTx(t)) return false;
-        if (hasTermDueDate(t)) return false;
-        return true;
-      };
-      const isTxUnsettled = (t: Transaction): boolean => {
-        if (!t || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
-        return !isTxSettled(t);
-      };
-
-      const makeTx = (overrides: Partial<Transaction> & Pick<Transaction, 'id' | 'flowType' | 'signedAmount'>): Transaction => ({
+    it('Both Undated INCOME & Undated EXPENSE (Friends & Contacts, legacy/mirrored/requestCashflowKind) classify identically as SETTLED and appear together in SETTLED filter', () => {
+      const makeTx = (overrides: Partial<Transaction> & Pick<Transaction, 'id' | 'signedAmount'>): Transaction => ({
         contactName: 'peer',
         category: 'General',
         date: '2026-11-10T10:00:00Z',
@@ -609,27 +602,72 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       });
 
       const mixedCashflows: Transaction[] = [
-        // Contacts direct undated expense (legacy settled: false after storage reload)
-        makeTx({ id: 'cf_contact_exp', flowType: 'EXPENSE', signedAmount: -40, originalAmount: 40, isDirectCashflow: true, status: 'CONFIRMED', settled: false }),
-        // Contacts direct undated income (legacy settled: false after storage reload)
-        makeTx({ id: 'cf_contact_inc', flowType: 'INCOME', signedAmount: 60, originalAmount: 60, isDirectCashflow: true, status: 'CONFIRMED', settled: false }),
-        // Friend confirmed undated expense request (settled: undefined)
+        // 1. Contacts direct undated expense (legacy settled: false + stale remainingAmount after storage reload)
+        makeTx({ id: 'cf_contact_exp', flowType: 'EXPENSE', signedAmount: -40, originalAmount: 40, remainingAmount: 40, isDirectCashflow: true, status: 'CONFIRMED', settled: false }),
+        // 2. Contacts direct undated income (legacy settled: false + stale remainingAmount after storage reload)
+        makeTx({ id: 'cf_contact_inc', flowType: 'INCOME', signedAmount: 60, originalAmount: 60, remainingAmount: 60, isDirectCashflow: true, status: 'CONFIRMED', settled: false }),
+        // 3. Friend confirmed undated expense request (settled: undefined)
         makeTx({ id: 'cf_friend_exp', flowType: 'EXPENSE', signedAmount: -30, originalAmount: 30, isDirectCashflow: false, isRequestCashflow: true, targetUsername: 'ali', status: 'CONFIRMED', settled: undefined }),
-        // Friend confirmed undated mirrored income request (legacy settled: false)
-        makeTx({ id: 'cf_friend_inc', flowType: 'INCOME', signedAmount: 30, originalAmount: 30, isDirectCashflow: false, isRequestCashflow: true, senderUsername: 'ali', status: 'CONFIRMED', settled: false }),
-        // Dated unpaid income & expense (must stay UNSETTLED)
+        // 4. Friend confirmed undated mirrored income request (no flowType, only requestCashflowKind + legacy settled: false)
+        makeTx({ id: 'cf_friend_inc', requestCashflowKind: 'INCOME', signedAmount: 30, originalAmount: 30, isDirectCashflow: false, isRequestCashflow: true, senderUsername: 'ali', status: 'CONFIRMED', settled: false }),
+        // 5. Friend confirmed undated mirrored expense request (no flowType, only isRequestCashflow + negative signedAmount)
+        makeTx({ id: 'cf_friend_exp_mirror', signedAmount: -22, originalAmount: 22, isDirectCashflow: false, isRequestCashflow: true, targetUsername: 'ali', status: 'CONFIRMED', settled: false }),
+        // 6. Dated unpaid income & expense (must stay UNSETTLED)
         makeTx({ id: 'cf_dated_inc', flowType: 'INCOME', signedAmount: 80, originalAmount: 80, isDirectCashflow: true, dueDate: new Date(now + 86400000).toISOString(), status: 'CONFIRMED', settled: false, remainingAmount: 80 }),
         makeTx({ id: 'cf_dated_exp', flowType: 'EXPENSE', signedAmount: -90, originalAmount: 90, isDirectCashflow: true, dueDate: new Date(now + 86400000).toISOString(), status: 'CONFIRMED', settled: false, remainingAmount: 90 }),
-        // Pending & Rejected undated cashflows (must NOT appear as SETTLED or UNSETTLED)
+        // 7. Dated paid income & expense (must be SETTLED)
+        makeTx({ id: 'cf_dated_inc_paid', flowType: 'INCOME', signedAmount: 55, originalAmount: 55, isDirectCashflow: true, dueDate: new Date(now + 86400000).toISOString(), status: 'CONFIRMED', settled: true, remainingAmount: 0 }),
+        makeTx({ id: 'cf_dated_exp_paid', flowType: 'EXPENSE', signedAmount: -45, originalAmount: 45, isDirectCashflow: true, dueDate: new Date(now + 86400000).toISOString(), status: 'CONFIRMED', settled: true, remainingAmount: 0 }),
+        // 8. Pending / Rejected / Cancelled undated cashflows (must NOT appear as SETTLED or UNSETTLED)
         makeTx({ id: 'cf_pending_inc', flowType: 'INCOME', signedAmount: 25, originalAmount: 25, isDirectCashflow: false, isRequestCashflow: true, status: 'PENDING_APPROVAL', settled: false }),
+        makeTx({ id: 'cf_pending_exp', flowType: 'EXPENSE', signedAmount: -25, originalAmount: 25, isDirectCashflow: false, isRequestCashflow: true, status: 'PENDING', settled: false }),
         makeTx({ id: 'cf_rejected_inc', flowType: 'INCOME', signedAmount: 25, originalAmount: 25, isDirectCashflow: false, isRequestCashflow: true, status: 'REJECTED', settled: false }),
+        makeTx({ id: 'cf_cancelled_exp', flowType: 'EXPENSE', signedAmount: -25, originalAmount: 25, isDirectCashflow: false, isRequestCashflow: true, status: 'CANCELLED' as Transaction['status'], settled: false }),
       ];
 
-      const settledIds = mixedCashflows.filter(isTxSettled).map((t) => t.id);
-      const unsettledIds = mixedCashflows.filter(isTxUnsettled).map((t) => t.id);
+      const settledIds = mixedCashflows.filter(isTransactionSettled).map((t) => t.id);
+      const unsettledIds = mixedCashflows.filter(isTransactionUnsettled).map((t) => t.id);
 
-      expect(settledIds).toEqual(['cf_contact_exp', 'cf_contact_inc', 'cf_friend_exp', 'cf_friend_inc']);
+      expect(settledIds).toEqual([
+        'cf_contact_exp',
+        'cf_contact_inc',
+        'cf_friend_exp',
+        'cf_friend_inc',
+        'cf_friend_exp_mirror',
+        'cf_dated_inc_paid',
+        'cf_dated_exp_paid',
+      ]);
       expect(unsettledIds).toEqual(['cf_dated_inc', 'cf_dated_exp']);
+
+      // Symmetrical classification in ALL + SETTLED filter
+      const bothUndatedInSettled = mixedCashflows.filter(
+        (t) =>
+          (getTransactionCashflowKind(t) === 'INCOME' || getTransactionCashflowKind(t) === 'EXPENSE') &&
+          !hasTransactionDueDate(t) &&
+          isTransactionSettled(t)
+      );
+      expect(bothUndatedInSettled.map((t) => t.id)).toEqual([
+        'cf_contact_exp',
+        'cf_contact_inc',
+        'cf_friend_exp',
+        'cf_friend_inc',
+        'cf_friend_exp_mirror',
+      ]);
+
+      // Undated confirmed cashflows also pass isUndatedConfirmedCashflow symmetrically
+      expect(mixedCashflows.filter(isUndatedConfirmedCashflow).map((t) => t.id)).toEqual([
+        'cf_contact_exp',
+        'cf_contact_inc',
+        'cf_friend_exp',
+        'cf_friend_inc',
+        'cf_friend_exp_mirror',
+      ]);
+
+      // Term badge detects Friend mirrored requestCashflowKind symmetrically without classifying as debt
+      expect(getTransactionTermBadge(mixedCashflows[3], true)).toBe('طلب استلام عائد من دون أجل');
+      expect(getTransactionTermBadge(mixedCashflows[4], true)).toBe('طلب سداد المصروف من دون أجل');
+      expect(getTransactionTermBadge(mixedCashflows[5], true)).toBe('عوائد بأجل ⏳');
+      expect(getTransactionTermBadge(mixedCashflows[6], true)).toBe('مصاريف بأجل ⏳');
     });
 
     it('Settlement filter visibility invariant: visible for ALL/DEBIT/CREDIT/DATED, hidden only for undated EXPENSE/INCOME', () => {

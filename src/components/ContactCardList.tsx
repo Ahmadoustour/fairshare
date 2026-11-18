@@ -39,6 +39,12 @@ import {
   CONTACTS_VIEW_TAB_STORAGE_KEY,
   deduplicateContactsForCategory,
   filterContactsForTab,
+  hasTransactionDueDate,
+  getTransactionCashflowKind,
+  isDebtTransaction,
+  isUndatedConfirmedCashflow,
+  isTransactionSettled,
+  isTransactionUnsettled,
 } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
@@ -460,11 +466,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 tx &&
                 tx.status !== 'REJECTED' &&
                 (tx.status === 'PENDING_APPROVAL' ||
+                  tx.status === 'PENDING' ||
                   tx.pendingSettlement?.status === 'PENDING' ||
                   tx.pendingAmountModification?.status === 'PENDING' ||
                   tx.pendingExtension?.status === 'PENDING' ||
-                  (Boolean(tx.dueDate) && !tx.settled) ||
-                  (!tx.settled && !tx.isDirectCashflow && tx.signedAmount !== 0))
+                  isTransactionUnsettled(tx))
             );
             const isSettled = net.status === 'SETTLED' && !isHasPendingOrUnsettled && Math.abs(contact.netBalanceUSD || 0) <= 0.01;
 
@@ -560,20 +566,28 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                       let cashflowIn = 0;
                       let cashflowOut = 0;
                       for (const tx of contactTxs) {
-                        if (!tx || tx.status === 'REJECTED') continue;
-
-                        // Strict Invariant: Only genuine expenses and returns belong in "المصاريف والعوائد"!
-                        // Regular debts (قرض / سلفة / دين عادي) strictly belong to the Debts section and NEVER transfer to expenses or returns when settled.
-                        const isIncomeOrExpense = Boolean(tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE' || tx.isDirectCashflow);
-                        if (!isIncomeOrExpense) {
+                        if (
+                          !tx ||
+                          tx.status === 'REJECTED' ||
+                          tx.status === 'PENDING_APPROVAL' ||
+                          tx.status === 'PENDING'
+                        ) {
                           continue;
                         }
 
-                        const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
+                        // Strict Invariant: Only genuine expenses and returns belong in "المصاريف والعوائد"!
+                        // Regular debts (قرض / سلفة / دين عادي) strictly belong to the Debts section and NEVER transfer to expenses or returns when settled.
+                        const cfKind = getTransactionCashflowKind(tx);
+                        if (!cfKind && !tx.isDirectCashflow) {
+                          continue;
+                        }
+
+                        const isDated = hasTransactionDueDate(tx);
                         const curr = tx.originalCurrency || 'USD';
                         const rawAmt = Math.abs(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount || 0));
                         const amtBase = convertToBase(rawAmt, curr);
                         const normSigned = tx.signedAmount || 0;
+                        const isExpKind = cfKind === 'EXPENSE' || (!cfKind && normSigned < 0);
 
                         // 1. Deferred transactions with due dates (مصاريف أو عوائد بأجل):
                         // Invariant: Do NOT count in cashflow (Returns / Expenses) before actual collection or payment!
@@ -584,14 +598,14 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             for (const rep of tx.repaymentHistory) {
                               const repAmt = getRepaymentCreditInDebtCurrency(rep, curr as CurrencyCode);
                               const repBase = convertToBase(repAmt, curr as CurrencyCode);
-                              if (tx.flowType === 'EXPENSE' || normSigned < 0) {
+                              if (isExpKind) {
                                 cashflowOut += repBase;
                               } else {
                                 cashflowIn += repBase;
                               }
                             }
-                          } else if (tx.settled) {
-                            if (tx.flowType === 'EXPENSE' || normSigned < 0) {
+                          } else if (isTransactionSettled(tx)) {
+                            if (isExpKind) {
                               cashflowOut += amtBase;
                             } else {
                               cashflowIn += amtBase;
@@ -601,10 +615,10 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           continue;
                         }
 
-                        // 2. Immediate direct cashflow (مصاريف وعوائد مباشرة بدون أجل):
-                        if (tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && normSigned < 0)) {
+                        // 2. Immediate/confirmed undated cashflows (مصاريف وعوائد من دون أجل - مباشر وطلبات مؤكدة):
+                        if (isExpKind) {
                           cashflowOut += amtBase;
-                        } else if (tx.flowType === 'INCOME' || (tx.isDirectCashflow && normSigned > 0)) {
+                        } else if (cfKind === 'INCOME' || (!cfKind && normSigned > 0)) {
                           cashflowIn += amtBase;
                         }
                       }
@@ -716,18 +730,22 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           <div className="flex items-center gap-1.5">
                             {(() => {
                               const activeContactTxs = contactTxs.filter((t) => {
-                                if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
-                                const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-                                const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
-                                const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+                                if (!t || !isTransactionUnsettled(t)) return false;
+                                const cfKind = getTransactionCashflowKind(t);
+                                const isDated = hasTransactionDueDate(t);
+                                const isDatedExpense = cfKind === 'EXPENSE' && isDated;
+                                const isDatedIncome = cfKind === 'INCOME' && isDated;
+                                const isRegularDebt = isDebtTransaction(t);
                                 return isRegularDebt || isDatedExpense || isDatedIncome;
                               });
 
                               let sumOwedToYouBase = 0;
                               let sumYouOweBase = 0;
                               activeContactTxs.forEach((t) => {
-                                const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-                                const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+                                const cfKind = getTransactionCashflowKind(t);
+                                const isDated = hasTransactionDueDate(t);
+                                const isDatedExpense = cfKind === 'EXPENSE' && isDated;
+                                const isDatedIncome = cfKind === 'INCOME' && isDated;
                                 const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, currentUsername);
                                 const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : (t.originalAmount || Math.abs(t.signedAmount || 0));
                                 const base = convertToBase(rem, t.originalCurrency || 'USD');
@@ -819,10 +837,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 (tx) =>
                                   tx &&
                                   (tx.status === 'PENDING_APPROVAL' ||
+                                    tx.status === 'PENDING' ||
                                     Boolean(tx.pendingSettlement) ||
                                     Boolean(tx.pendingAmountModification) ||
                                     Boolean(tx.pendingExtension) ||
-                                    (Boolean(tx.dueDate) && !tx.settled && tx.status !== 'REJECTED'))
+                                    isTransactionUnsettled(tx))
                               ) && (
                               <button
                                 type="button"
@@ -865,21 +884,15 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         </span>
                         <div className="space-y-1.5">
                           {contactTxs.slice(0, 4).map((tx) => {
-                            const isDirectCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
-                            const isActualExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && (tx.signedAmount ?? 0) < 0);
-                            const isActualIncome = tx.flowType === 'INCOME' || (isDirectCashflow && (tx.signedAmount ?? 0) > 0);
+                            const cfKind = getTransactionCashflowKind(tx);
+                            const isActualExpense = cfKind === 'EXPENSE';
+                            const isActualIncome = cfKind === 'INCOME';
                             const isLentDebt = !isActualExpense && !isActualIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
                             const isGreenItem = isActualIncome || isLentDebt;
                             const isPlusSign = isActualIncome || (!isActualExpense && !isLentDebt);
-                            const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
-                            const isUndatedConfirmedCashflow = Boolean(
-                              !hasTerm &&
-                              tx.status !== 'REJECTED' &&
-                              tx.status !== 'PENDING_APPROVAL' &&
-                              tx.status !== 'PENDING' &&
-                              (isDirectCashflow || isActualExpense || isActualIncome)
-                            );
-                            const isDebtOrDatedSettled = Boolean(tx.settled) && !isUndatedConfirmedCashflow;
+                            const isUndatedConfirmedCf = isUndatedConfirmedCashflow(tx);
+                            const isSettledTx = isTransactionSettled(tx);
+                            const isDebtOrDatedSettled = isSettledTx && !isUndatedConfirmedCf;
                             const translatedCat = translateCategory(tx.category, lang);
 
                             return (
@@ -902,7 +915,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                       {getTransactionTermBadge(tx, isArabic)}
                                     </span>
 
-                                    {(tx.settled || isUndatedConfirmedCashflow) && (
+                                    {isSettledTx && (
                                       <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-emerald-500/10 text-emerald-700 border-emerald-500/30 dark:text-emerald-300">
                                         <CheckCircle className="w-2.5 h-2.5 stroke-[2.5]" />
                                         <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>

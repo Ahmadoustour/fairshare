@@ -1328,6 +1328,52 @@ function findSameServerTxInIndex(index: ServerTxIndex, candidate: any): any | un
   return bestIdx < index.txs.length ? index.txs[bestIdx] : undefined;
 }
 
+function getServerCashflowKind(tx: any): 'INCOME' | 'EXPENSE' | null {
+  if (!tx) return null;
+  if (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME') return 'INCOME';
+  if (tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE') return 'EXPENSE';
+  if (
+    (tx.isDirectCashflow || tx.isRequestCashflow) &&
+    !tx.isDirectDebt &&
+    tx.flowType !== 'YOU_PAID_THEM' &&
+    tx.flowType !== 'THEY_GAVE_YOU'
+  ) {
+    return Number(tx.signedAmount || 0) >= 0 ? 'INCOME' : 'EXPENSE';
+  }
+  return null;
+}
+
+function isServerUndatedConfirmedCashflow(tx: any): boolean {
+  if (!tx) return false;
+  if (
+    tx.status === 'REJECTED' ||
+    tx.status === 'CANCELLED' ||
+    tx.status === 'PENDING_APPROVAL' ||
+    tx.status === 'PENDING'
+  ) {
+    return false;
+  }
+  const hasDue = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
+  if (hasDue) return false;
+  return getServerCashflowKind(tx) !== null || (Boolean(tx.isDirectCashflow) && !tx.isDirectDebt);
+}
+
+function isServerTransactionSettled(tx: any): boolean {
+  if (!tx) return false;
+  if (
+    tx.status === 'REJECTED' ||
+    tx.status === 'CANCELLED' ||
+    tx.status === 'PENDING_APPROVAL' ||
+    tx.status === 'PENDING'
+  ) {
+    return false;
+  }
+  if (isServerUndatedConfirmedCashflow(tx)) return true;
+  if (tx.settled === true) return true;
+  if (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0) return true;
+  return false;
+}
+
 /**
  * Canonical server-side contact debt balance recalculation.
  * Matches client-side `calculateContactDebtMetrics` semantics:
@@ -1368,12 +1414,11 @@ function recalculateServerContactBalance(
     if (t.status && t.status !== 'CONFIRMED') continue;
     if (isServerSettlementTx(t)) continue;
 
-    const isDatedExpense =
-      (t.flowType === 'EXPENSE' || (t.isDirectCashflow && Number(t.signedAmount || 0) < 0)) && Boolean(t.dueDate);
-    const isDatedIncome =
-      (t.flowType === 'INCOME' || (t.isDirectCashflow && Number(t.signedAmount || 0) > 0)) && Boolean(t.dueDate);
-    const isRegularDebt =
-      !t.isDirectCashflow && !t.isRequestCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+    const cfKind = getServerCashflowKind(t);
+    const hasDue = typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
+    const isDatedExpense = cfKind === 'EXPENSE' && hasDue;
+    const isDatedIncome = cfKind === 'INCOME' && hasDue;
+    const isRegularDebt = !t.isDirectCashflow && !t.isRequestCashflow && cfKind === null;
 
     if (!isRegularDebt && !isDatedExpense && !isDatedIncome) continue;
 
@@ -1410,7 +1455,7 @@ function recalculateServerContactBalance(
     seenDebtKeys.add(cKey);
     hasDebtHistory = true;
 
-    if (t.settled) continue;
+    if (isServerTransactionSettled(t)) continue;
 
     const curr = String(t.originalCurrency || 'USD').toUpperCase();
     const hasRemaining = t.remainingAmount !== undefined && t.remainingAmount !== null;
@@ -11722,13 +11767,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           const mergedLastRemAt = clientRemMs >= serverRemMs
             ? (clientTx.lastReminderSentAt || serverMatch.lastReminderSentAt)
             : (serverMatch.lastReminderSentAt || clientTx.lastReminderSentAt);
-          mergedTransactions.push({
+          const mergedServerFinal: any = {
             ...clientTx,
             status: serverMatch.status,
             isImmutable: serverMatch.isImmutable ?? true,
             confirmedBy: serverMatch.confirmedBy,
             rejectedBy: serverMatch.rejectedBy,
-            settled: Boolean(clientTx.settled || serverMatch.settled),
+            settled: Boolean(clientTx.settled || serverMatch.settled || isServerTransactionSettled(serverMatch)),
             repaymentHistory: (clientTx.repaymentHistory?.length || 0) >= (serverMatch.repaymentHistory?.length || 0)
               ? (clientTx.repaymentHistory || serverMatch.repaymentHistory)
               : serverMatch.repaymentHistory,
@@ -11746,7 +11791,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
             ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
-          });
+          };
+          if (isServerUndatedConfirmedCashflow(mergedServerFinal)) {
+            mergedServerFinal.settled = true;
+            delete mergedServerFinal.remainingAmount;
+          }
+          mergedTransactions.push(mergedServerFinal);
           continue;
         }
 
@@ -11759,7 +11809,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           const mergedLastRemAt = clientRemMs >= serverRemMs
             ? (clientTx.lastReminderSentAt || serverMatch.lastReminderSentAt)
             : (serverMatch.lastReminderSentAt || clientTx.lastReminderSentAt);
-          mergedTransactions.push({
+          const mergedClientFinal: any = {
             ...clientTx,
             status: clientTx.status,
             isImmutable: clientTx.status === 'CONFIRMED',
@@ -11773,7 +11823,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
             ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
-          });
+          };
+          if (isServerUndatedConfirmedCashflow(mergedClientFinal)) {
+            mergedClientFinal.settled = true;
+            delete mergedClientFinal.remainingAmount;
+          }
+          mergedTransactions.push(mergedClientFinal);
           continue;
         }
 
@@ -11796,9 +11851,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
         if (serverTime > clientTime && !preferClient) {
           const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
-          mergedTransactions.push({
+          const mergedServerNewer: any = {
             ...serverMatch,
-            settled: Boolean(clientTx.settled || serverMatch.settled),
+            settled: Boolean(clientTx.settled || serverMatch.settled || isServerTransactionSettled(serverMatch)),
             signedAmount: clientSign * serverBase,
             originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
             amountModificationHistory: modRec.amountModificationHistory,
@@ -11811,13 +11866,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
             ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
-          });
+          };
+          if (isServerUndatedConfirmedCashflow(mergedServerNewer)) {
+            mergedServerNewer.settled = true;
+            delete mergedServerNewer.remainingAmount;
+          }
+          mergedTransactions.push(mergedServerNewer);
           continue;
         }
 
         if (serverMatch.settled && !clientTx.settled && !clientMergedFormerFriend) {
           const serverBase = Math.abs(serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (serverMatch.originalAmount || 0));
-          mergedTransactions.push({
+          const mergedServerSettled: any = {
             ...serverMatch,
             settled: true,
             remainingAmount: serverMatch.remainingAmount !== undefined ? serverMatch.remainingAmount : 0,
@@ -11833,7 +11893,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
             ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
-          });
+          };
+          if (isServerUndatedConfirmedCashflow(mergedServerSettled)) {
+            mergedServerSettled.settled = true;
+            delete mergedServerSettled.remainingAmount;
+          }
+          mergedTransactions.push(mergedServerSettled);
           continue;
         }
 
@@ -11841,7 +11906,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const serverReps = Array.isArray(serverMatch.repaymentHistory) ? serverMatch.repaymentHistory : [];
         const serverHasMoreReps = !clientMergedFormerFriend && serverReps.length > clientReps.length;
         const mergedSettled = Boolean(clientTx.settled || (!clientMergedFormerFriend && serverMatch.settled));
-        mergedTransactions.push({
+        const mergedClientDefault: any = {
           ...clientTx,
           ...(serverHasMoreReps
             ? {
@@ -11866,10 +11931,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
           ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
           ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
-        });
+        };
+        if (isServerUndatedConfirmedCashflow(mergedClientDefault)) {
+          mergedClientDefault.settled = true;
+          delete mergedClientDefault.remainingAmount;
+        }
+        mergedTransactions.push(mergedClientDefault);
         continue;
       }
-      mergedTransactions.push(clientTx);
+      if (isServerUndatedConfirmedCashflow(clientTx)) {
+        const sanitizedClient = { ...clientTx, settled: true };
+        delete sanitizedClient.remainingAmount;
+        mergedTransactions.push(sanitizedClient);
+      } else {
+        mergedTransactions.push(clientTx);
+      }
     }
 
     const deletedTxIds: string[] = Array.isArray(req.body?.deletedTransactionIds)
@@ -12553,16 +12629,21 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                   const prevReps = Array.isArray(prev.repaymentHistory) ? prev.repaymentHistory : [];
                   const effReps = Array.isArray(effectiveTx.repaymentHistory) ? effectiveTx.repaymentHistory : [];
                   const bestReps = effReps.length >= prevReps.length ? effReps : prevReps;
-                  const isSettled = Boolean(effectiveTx.settled || prev.settled);
-                  const remAmt = isSettled ? 0 : (effectiveTx.remainingAmount !== undefined ? effectiveTx.remainingAmount : prev.remainingAmount);
+                  const isUndatedCfCand = isServerUndatedConfirmedCashflow(effectiveTx);
+                  const isSettled = isUndatedCfCand || Boolean(effectiveTx.settled || prev.settled);
+                  const remAmt = isUndatedCfCand
+                    ? undefined
+                    : isSettled
+                    ? 0
+                    : (effectiveTx.remainingAmount !== undefined ? effectiveTx.remainingAmount : prev.remainingAmount);
 
-                  mergedTxMap.set(canonicalTxKey, {
+                  const restoredEntry: any = {
                     ...effectiveTx,
                     id: stableId,
                     status: (txFinal || prevFinal) ? (txFinal ? effectiveTx.status : prev.status) : effectiveTx.status,
                     isImmutable: (txFinal || prevFinal) ? true : Boolean(effectiveTx.isImmutable || prev.isImmutable),
                     settled: isSettled ? true : effectiveTx.settled,
-                    remainingAmount: remAmt,
+                    ...(remAmt !== undefined ? { remainingAmount: remAmt } : {}),
                     isArchived: Boolean(
                       (effectiveTx.isArchived !== undefined ? effectiveTx.isArchived : prev.isArchived) || isContactArchived
                     ),
@@ -12577,7 +12658,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                     negotiationCount: modRec.negotiationCount,
                     ...(mergedExtHist && mergedExtHist.length > 0 ? { extensionHistory: mergedExtHist } : {}),
                     ...(bestReps.length > 0 ? { repaymentHistory: bestReps } : {}),
-                  });
+                  };
+                  if (isUndatedCfCand) delete restoredEntry.remainingAmount;
+                  mergedTxMap.set(canonicalTxKey, restoredEntry);
                 }
               }
             }
@@ -12947,17 +13030,20 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
             const tReps = Array.isArray(t.repaymentHistory) ? t.repaymentHistory : [];
             const chosenReps = Array.isArray(chosen.repaymentHistory) ? chosen.repaymentHistory : [];
             const bestReps = [chosenReps, tReps, prevReps].reduce((a, b) => (b.length > a.length ? b : a), []);
-            const isSettled = Boolean(chosen.settled || prev.settled || t.settled);
-            const remainingAmt = isSettled
+            const isUndatedCfChosen = isServerUndatedConfirmedCashflow(chosen);
+            const isSettled = isUndatedCfChosen || Boolean(chosen.settled || prev.settled || t.settled);
+            const remainingAmt = isUndatedCfChosen
+              ? undefined
+              : isSettled
               ? 0
               : (chosen.remainingAmount !== undefined
                   ? chosen.remainingAmount
                   : (prev.remainingAmount !== undefined ? prev.remainingAmount : t.remainingAmount));
 
-            seenConfirmedRestoreMap.set(canonicalKey, {
+            const seenRestoreEntry: any = {
               ...chosen,
               settled: isSettled ? true : chosen.settled,
-              remainingAmount: remainingAmt,
+              ...(remainingAmt !== undefined ? { remainingAmount: remainingAmt } : {}),
               amountModificationHistory: modRec.amountModificationHistory,
               pendingAmountModification: modRec.pendingAmountModification,
               negotiationTimestamps: modRec.negotiationTimestamps,
@@ -12967,7 +13053,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
               negotiationCount: modRec.negotiationCount,
               ...(mergedExtHist && mergedExtHist.length > 0 ? { extensionHistory: mergedExtHist } : {}),
               ...(bestReps.length > 0 ? { repaymentHistory: bestReps } : {}),
-            });
+            };
+            if (isUndatedCfChosen) delete seenRestoreEntry.remainingAmount;
+            seenConfirmedRestoreMap.set(canonicalKey, seenRestoreEntry);
           }
         } else if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
           if (
@@ -12991,7 +13079,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
           otherRestoreTxs.push(t);
         }
       }
-      returnTxs = [...seenConfirmedRestoreMap.values(), ...seenPendingRestoreMap.values(), ...otherRestoreTxs];
+      returnTxs = [...seenConfirmedRestoreMap.values(), ...seenPendingRestoreMap.values(), ...otherRestoreTxs].map((rt: any) => {
+        if (isServerUndatedConfirmedCashflow(rt)) {
+          const normalized = { ...rt, settled: true };
+          delete normalized.remainingAmount;
+          return normalized;
+        }
+        return rt;
+      });
     }
 
     if (!Array.isArray(entry.contacts)) entry.contacts = [];
@@ -13018,7 +13113,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     if (currentMode === 'ONLINE') {
       for (const t of returnTxs) {
         if (t.isDeletedPeerSnapshot || t.isFormerFriendTx) continue;
-        if (t.status === 'CONFIRMED' && !t.settled && !t.isDirectCashflow && !t.isRequestCashflow && !t.isDirectDebt && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE') {
+        if (t.status === 'CONFIRMED' && !isServerTransactionSettled(t) && !t.isDirectCashflow && !t.isRequestCashflow && !t.isDirectDebt && getServerCashflowKind(t) === null) {
           const sClean = (t.senderUsername || '').toLowerCase().replace(/^@+/, '');
           const tgClean = (t.targetUsername || '').toLowerCase().replace(/^@+/, '');
           const peerClean = currentClean && sClean === currentClean ? tgClean : sClean;
@@ -15848,11 +15943,12 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             );
 
             const isConfirmedUndatedCf = Boolean(
-              !tx.dueDate &&
-              (Boolean(tx.isRequestCashflow) || Boolean(tx.isDirectCashflow) || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
+              !(typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0) &&
+              (Boolean(tx.isRequestCashflow) || Boolean(tx.isDirectCashflow) || getServerCashflowKind(tx) !== null)
             );
             if (isConfirmed && isConfirmedUndatedCf) {
               tx.settled = true;
+              delete tx.remainingAmount;
             }
 
             if (isConfirmed && isSettlement) {
@@ -16202,8 +16298,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             ? isSameServerTransactionEntity(tx, foundTargetTx)
             : matchesInitialTx(tx);
           const isTxUndatedCashflow = Boolean(
-            !tx.dueDate &&
-            (Boolean(tx.isRequestCashflow) || Boolean(tx.isDirectCashflow) || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
+            !(typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0) &&
+            (Boolean(tx.isRequestCashflow) || Boolean(tx.isDirectCashflow) || getServerCashflowKind(tx) !== null)
           );
           if (
             isMatch &&
@@ -16217,6 +16313,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             if (reason) tx.rejectionReason = reason;
             if (isConfirmed && isTxUndatedCashflow) {
               tx.settled = true;
+              delete tx.remainingAmount;
             }
 
             const isSettlement = Boolean(
@@ -17967,6 +18064,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
           }
         }
         if (updates.originalCurrency) tx.originalCurrency = String(updates.originalCurrency).toUpperCase();
+        if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate || undefined;
         if (updates.originalAmount !== undefined) {
           const effCurr = String(tx.originalCurrency || prevCurr).toUpperCase();
           const numAmt = roundServerCurrency(Number(updates.originalAmount), effCurr);
@@ -17977,7 +18075,6 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
             tx.settled = tx.remainingAmount <= 0;
           }
         }
-        if (updates.dueDate !== undefined) tx.dueDate = updates.dueDate;
         if (updates.signedAmount !== undefined) {
           tx.signedAmount = Number(updates.signedAmount);
         } else if (updates.originalAmount !== undefined || updates.originalCurrency || updates.flowType) {
@@ -17990,6 +18087,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
             tx.flowType === 'YOU_PAID_THEM' ||
             (tx.flowType !== 'INCOME' && tx.flowType !== 'THEY_GAVE_YOU' && Number(tx.signedAmount || 0) < 0);
           tx.signedAmount = isOutflow ? -Math.abs(absUsd) : Math.abs(absUsd);
+        }
+        if (isServerUndatedConfirmedCashflow(tx)) {
+          tx.settled = true;
+          delete tx.remainingAmount;
         }
         if (updates.note !== undefined) tx.note = updates.note ? sanitizeSafeText(String(updates.note)) : undefined;
         if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
@@ -20496,13 +20597,15 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
               continue;
             }
           }
+          const candidateMerged = { ...existing, ...incTx };
+          const isUndatedCfMerge = isServerUndatedConfirmedCashflow(candidateMerged);
           const incSettled = incTx.settled === true;
           const existSettled = existing.settled === true;
           const incRem = incTx.remainingAmount !== undefined ? incTx.remainingAmount : incTx.originalAmount;
           const existRem = existing.remainingAmount !== undefined ? existing.remainingAmount : existing.originalAmount;
 
-          const mergedRemaining = Math.min(incRem, existRem);
-          const mergedSettled = incSettled || existSettled || mergedRemaining <= 0;
+          const mergedRemaining = isUndatedCfMerge ? undefined : Math.min(incRem, existRem);
+          const mergedSettled = isUndatedCfMerge || incSettled || existSettled || (mergedRemaining !== undefined && mergedRemaining <= 0);
 
           // Merge repayment history deduplicated
           const mergedHistory = [...(existing.repaymentHistory || [])];
@@ -20523,10 +20626,10 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             ? (incTx.lastReminderSentAt || existing.lastReminderSentAt)
             : (existing.lastReminderSentAt || incTx.lastReminderSentAt);
 
-          mergedTransactionsMerge[existingIdx] = {
+          const mergedObj: any = {
             ...existing,
             ...incTx,
-            remainingAmount: mergedRemaining,
+            ...(mergedRemaining !== undefined ? { remainingAmount: mergedRemaining } : {}),
             settled: mergedSettled,
             repaymentHistory: mergedHistory,
             amountModificationHistory: modRec.amountModificationHistory,
@@ -20540,9 +20643,17 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           };
+          if (isUndatedCfMerge) delete mergedObj.remainingAmount;
+          mergedTransactionsMerge[existingIdx] = mergedObj;
           conflictsResolved++;
         } else {
-          mergedTransactionsMerge.push(incTx);
+          if (isServerUndatedConfirmedCashflow(incTx)) {
+            const cleanInc = { ...incTx, settled: true };
+            delete cleanInc.remainingAmount;
+            mergedTransactionsMerge.push(cleanInc);
+          } else {
+            mergedTransactionsMerge.push(incTx);
+          }
           transactionsAdded++;
           if (isDirectTxServer(incTx) && !isServerSettlementTx(incTx)) {
             newlyAddedDirectMerge.push(incTx);

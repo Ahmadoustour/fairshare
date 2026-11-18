@@ -12,6 +12,10 @@ import {
   isSettlementTransaction,
   getSettlementRequestCountInLast24Hours,
   getUnifiedLimitReachedMessage,
+  getTransactionCashflowKind,
+  hasTransactionDueDate,
+  isDebtTransaction,
+  isTransactionUnsettled,
 } from '../utils/debtMatching';
 
 export interface RepaymentPaymentMeta {
@@ -75,20 +79,24 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
   // Check for opposing debts (Stage 1 Mutual Offset)
   const { hasOpposingDebts, totalOwedToYouUSD, totalYouOweUSD } = (isOpen && !isSingleTx && contact) ? (() => {
     const contactActiveDebts = (transactions || []).filter((t) => {
-      if (!t || t.settled || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+      if (!t || !isTransactionUnsettled(t)) return false;
       const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
       if (!isMatch) return false;
-      const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-      const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
-      const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+      const cfKind = getTransactionCashflowKind(t);
+      const isDated = hasTransactionDueDate(t);
+      const isDatedExpense = cfKind === 'EXPENSE' && isDated;
+      const isDatedIncome = cfKind === 'INCOME' && isDated;
+      const isRegularDebt = isDebtTransaction(t);
       return isRegularDebt || isDatedExpense || isDatedIncome;
     });
 
     let sumYouOweBase = 0;
     let sumOwedToYouBase = 0;
     contactActiveDebts.forEach((t) => {
-      const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-      const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+      const cfKind = getTransactionCashflowKind(t);
+      const isDated = hasTransactionDueDate(t);
+      const isDatedExpense = cfKind === 'EXPENSE' && isDated;
+      const isDatedIncome = cfKind === 'INCOME' && isDated;
       const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, myClean);
       const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : (t.originalAmount || Math.abs(t.signedAmount || 0));
       const base = convertToBase(rem, t.originalCurrency || 'USD');

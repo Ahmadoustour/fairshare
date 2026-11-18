@@ -12,6 +12,7 @@
 
 import { NetBalance, SmartInterpretation, Transaction, Contact, CurrencyCode, FlowType } from '../types';
 import { CURRENCY_CONFIG, formatCurrencyValue, formatRawInCurrency } from './currencyRates';
+import { getTransactionCashflowKind, isTransactionSettled, isUndatedConfirmedCashflow } from './debtMatching';
 
 export { CURRENCY_CONFIG, formatCurrencyValue, formatRawInCurrency };
 
@@ -409,8 +410,9 @@ export function generateTransactionWhatsAppMessage(
   const amount = Number(tx.originalAmount ?? Math.abs(tx.signedAmount ?? 0));
   const formattedVal = formatRawInCurrency(amount, cur, isArabic);
 
-  const isExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) < 0);
-  const isIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) > 0);
+  const cfKind = getTransactionCashflowKind(tx);
+  const isExpense = cfKind === 'EXPENSE';
+  const isIncome = cfKind === 'INCOME';
   const isGive = (tx as any).type === 'GIVE' || tx.flowType === 'YOU_PAID_THEM' || ((tx as any).type !== 'TAKE' && (tx.signedAmount ?? 0) < 0);
   const isDirectCash = Boolean(tx.isDirectCashflow);
 
@@ -423,11 +425,16 @@ export function generateTransactionWhatsAppMessage(
   } else if (isIncome && tx.dueDate) {
     emoji = '⏳';
     typePhrase = isArabic ? 'عائد بأجل ⏳' : 'Dated Income ⏳';
-  } else if (isDirectCash) {
+  } else if (isExpense) {
     emoji = '💵';
-    typePhrase = isExpense
+    typePhrase = isDirectCash
       ? (isArabic ? 'مصروف نقدي مباشر' : 'Direct Cash Expense')
-      : (isArabic ? 'عائد نقدي مباشر' : 'Direct Cash Income');
+      : (isArabic ? 'طلب سداد مصروف من دون أجل' : 'Expense Payment Request (Undated)');
+  } else if (isIncome) {
+    emoji = '💵';
+    typePhrase = isDirectCash
+      ? (isArabic ? 'عائد نقدي مباشر' : 'Direct Cash Income')
+      : (isArabic ? 'طلب استلام عائد من دون أجل' : 'Income Receipt Request (Undated)');
   } else if (isGive) {
     emoji = '🟢';
     typePhrase = tx.dueDate
@@ -455,7 +462,7 @@ export function generateTransactionWhatsAppMessage(
   msg += `${emoji} *${isArabic ? 'النوع:' : 'Type:'}* ${typePhrase}\n`;
   msg += `💰 *${isArabic ? 'المبلغ:' : 'Amount:'}* ${formattedVal}\n`;
 
-  if (typeof tx.remainingAmount === 'number' && tx.remainingAmount < amount) {
+  if (!isUndatedConfirmedCashflow(tx) && typeof tx.remainingAmount === 'number' && tx.remainingAmount < amount) {
     const formattedRemaining = formatRawInCurrency(tx.remainingAmount, cur, isArabic);
     msg += `📉 *${isArabic ? 'المتبقي:' : 'Remaining:'}* ${formattedRemaining}\n`;
   }
@@ -473,8 +480,8 @@ export function generateTransactionWhatsAppMessage(
     msg += `📝 *${isArabic ? 'الملاحظة:' : 'Note:'}* ${cleanNote}\n`;
   }
 
-  if (tx.settled) {
-    msg += `✅ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'مصفّاة بالكامل' : 'Settled in full'}\n`;
+  if (isTransactionSettled(tx)) {
+    msg += `✅ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}\n`;
   } else if (tx.status === 'PENDING_APPROVAL') {
     msg += `⏳ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'قيد الموافقة' : 'Pending Approval'}\n`;
   }

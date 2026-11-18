@@ -29,6 +29,10 @@ import {
   isTransactionAssociatedWithContact,
   cleanUsername,
   getTransactionCounterpartyDisplayName,
+  hasTransactionDueDate,
+  getTransactionCashflowKind,
+  isUndatedConfirmedCashflow,
+  isTransactionSettled,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
@@ -289,9 +293,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
       !isDirectDebt &&
       (hasPeerUser || isRequestCashflow || tx.isFormerFriendTx || tx.isDeletedPeerSnapshot || (tx.contactName && tx.contactName.startsWith('@')));
 
-    const isIncome = tx.flowType === 'INCOME' || (isDirectCashflow && tx.signedAmount > 0);
-    const isExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && tx.signedAmount < 0);
-    const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
+    const cfKind = getTransactionCashflowKind(tx);
+    const isIncome = cfKind === 'INCOME';
+    const isExpense = cfKind === 'EXPENSE';
+    const hasTerm = hasTransactionDueDate(tx);
 
     let badgeText = '';
     let badgeColor = '';
@@ -452,7 +457,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 {hasTerm && <Clock className="w-2.5 h-2.5" />}
                 <span>{badgeText}</span>
               </span>
-              {(tx.settled || (!hasTerm && (isExpense || isIncome || isDirectCashflow) && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && tx.status !== 'PENDING')) && (
+              {isTransactionSettled(tx) && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                   <CheckCircle2 className="w-2.5 h-2.5" />
                   <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
@@ -637,9 +642,9 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 ? (tx.canceledBy || (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
                     ? (isArabic ? 'ملغاة' : 'Cancelled')
                     : (isArabic ? 'مرفوضة' : 'Rejected'))
-                : tx.settled
+                : isTransactionSettled(tx)
                 ? (isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓')
-                : tx.status === 'PENDING_APPROVAL'
+                : (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING')
                 ? (isArabic ? 'قيد الانتظار' : 'Pending')
                 : (isArabic ? 'مؤكد' : 'Confirmed');
 
@@ -673,7 +678,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                       <span className="font-mono font-semibold text-slate-800 dark:text-zinc-200 truncate">{receiverLabel}</span>
                     </div>
                   )}
-                  {typeof tx.remainingAmount === 'number' && !tx.settled && (
+                  {typeof tx.remainingAmount === 'number' && !isTransactionSettled(tx) && !isUndatedConfirmedCashflow(tx) && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المتبقي:' : 'Remaining:'}</span>
                       <span className="font-mono font-bold text-amber-600 dark:text-amber-400">

@@ -90,6 +90,10 @@ import {
   generateRandomFriendContactId,
   generateRandomTransactionId,
   isTransactionImmutableHistoryRecord,
+  isDebtTransaction,
+  isUndatedConfirmedCashflow,
+  isTransactionSettled,
+  isTransactionUnsettled,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -735,6 +739,13 @@ export default function App() {
       }
     }
 
+    for (const tx of filteredResult) {
+      if (isUndatedConfirmedCashflow(tx)) {
+        tx.settled = true;
+        delete tx.remainingAmount;
+      }
+    }
+
     return filteredResult;
   };
 
@@ -1019,15 +1030,13 @@ export default function App() {
     if (activeAccount?.mode === 'ONLINE') {
       const unfriendedSet = new Set((unfriendedPeersRef.current || []).map((u) => cleanUsername(u)).filter(Boolean));
       const confirmedDebts = (currentTxs || []).filter((t) =>
-        !t.isDirectCashflow &&
+        isDebtTransaction(t) &&
         !t.isDirectDebt &&
         !t.isDeletedPeerSnapshot &&
         !t.isFormerFriendTx &&
         !t.isImmutable &&
-        t.flowType !== 'INCOME' &&
-        t.flowType !== 'EXPENSE' &&
         t.status === 'CONFIRMED' &&
-        !t.settled &&
+        !isTransactionSettled(t) &&
         !t.debtTransactionId &&
         !t.id?.startsWith('tx-settle-') &&
         !(t.originalTxId && t.originalTxId.startsWith('tx-settle-')) &&
@@ -1674,15 +1683,22 @@ export default function App() {
                       localRemAt >= serverRemAt
                         ? (local.lastReminderSentAt || st.lastReminderSentAt)
                         : (st.lastReminderSentAt || local.lastReminderSentAt);
-                    return {
+                    const mergedRestoreBase = {
                       ...st,
                       ...local,
-                      settled: isLocalSettled || isServerSettled,
+                    };
+                    const isRestoredUndatedCf = isUndatedConfirmedCashflow(mergedRestoreBase) || isUndatedConfirmedCashflow(st);
+                    const mergedRestoredRemaining = isRestoredUndatedCf
+                      ? undefined
+                      : Math.min(
+                          local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
+                          st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
+                        );
+                    return {
+                      ...mergedRestoreBase,
+                      settled: isLocalSettled || isServerSettled || isRestoredUndatedCf,
                       settledAt: local.settledAt || st.settledAt,
-                      remainingAmount: Math.min(
-                        local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
-                        st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
-                      ),
+                      remainingAmount: mergedRestoredRemaining,
                       repaymentHistory: (local.repaymentHistory?.length || 0) >= (st.repaymentHistory?.length || 0)
                         ? local.repaymentHistory
                         : st.repaymentHistory,
@@ -3150,6 +3166,8 @@ export default function App() {
         )
     );
 
+    const hasNewTxDueDate = typeof txData.dueDate === 'string' && txData.dueDate.trim().length > 0;
+    const isDirectUndatedCfCreation = Boolean(isDirectCashflow && !hasNewTxDueDate);
     const newTx: Transaction = {
       ...txData,
       id: generateRandomTransactionId('tx', transactions.map((t) => t.id)),
@@ -3161,8 +3179,13 @@ export default function App() {
       targetUsername: !isDirectDebt ? txData.targetUsername : undefined,
       isImmutable: isDirect ? false : Boolean(txData.isImmutable),
       isRequestCashflow: isRequestCashflow,
+      requestCashflowKind: isRequestCashflow
+        ? (txData.requestCashflowKind || (txData.flowType === 'INCOME' || txData.signedAmount > 0 ? 'INCOME' : 'EXPENSE'))
+        : txData.requestCashflowKind,
       isDirectCashflow: isDirectCashflow,
       isDirectDebt: isDirectDebt,
+      settled: isDirectUndatedCfCreation ? true : Boolean(txData.settled),
+      remainingAmount: isDirectUndatedCfCreation ? undefined : txData.remainingAmount,
       updatedAt: new Date().toISOString(),
     };
 
@@ -5377,14 +5400,12 @@ export default function App() {
       if (tx.status === 'REJECTED') return false;
       const isPendingAction = Boolean(
         tx.status === 'PENDING_APPROVAL' ||
+        tx.status === 'PENDING' ||
         tx.pendingSettlement?.status === 'PENDING' ||
         tx.pendingAmountModification?.status === 'PENDING' ||
         tx.pendingExtension?.status === 'PENDING'
       );
-      if (tx.settled && !isPendingAction) return false;
-      const isUnsettledDated = Boolean(tx.dueDate && !tx.settled);
-      const isUnsettledDebt = !tx.settled && !tx.isDirectCashflow && tx.signedAmount !== 0;
-      if (!isPendingAction && !isUnsettledDated && !isUnsettledDebt) return false;
+      if (!isPendingAction && !isTransactionUnsettled(tx)) return false;
       return (
         tx.contactId === contactId ||
         (!tx.contactId &&

@@ -43,7 +43,25 @@ import {
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory, translateServerMessage } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
-import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency, getTotalRepaidInDebtCurrency, isTransactionImmutableHistoryRecord, getTransactionCounterpartyDisplayName } from '../utils/debtMatching';
+import {
+  getNegotiationCountInLast24Hours,
+  getPendingEditCountInLast24Hours,
+  getUnifiedLimitReachedMessage,
+  getNormalizedSignedAmount,
+  cleanUsername,
+  isTransactionOnline,
+  evaluateEditAmountWalletSufficiency,
+  evaluateIncomingDebtModificationWalletSufficiency,
+  getTotalRepaidInDebtCurrency,
+  isTransactionImmutableHistoryRecord,
+  getTransactionCounterpartyDisplayName,
+  hasTransactionDueDate,
+  getTransactionCashflowKind,
+  isDebtTransaction,
+  isUndatedConfirmedCashflow,
+  isTransactionSettled,
+  isTransactionUnsettled,
+} from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
@@ -306,15 +324,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     setExpandedTxId((prev) => (prev === id ? null : id));
   };
 
-  // Helper: Determine if a transaction has a specific due date/deadline
-  const hasDueDate = (t: Transaction): boolean => {
-    return typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
-  };
-
-  // Helper: Determine if a transaction is a genuine debt (not direct personal cashflow or direct income/expense)
-  const isDebtTx = (t: Transaction): boolean => {
-    return !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
-  };
+  // Canonical helpers imported from debtMatching.ts
+  const hasDueDate = hasTransactionDueDate;
+  const isDebtTx = isDebtTransaction;
 
   // Helper: Determine if a transaction is a direct entry (direct personal cashflow or direct debt)
   const isOnlineDirectTx = (t: Transaction): boolean => {
@@ -330,20 +342,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   // Helper: Determine if a transaction is a dated expense (مصروف بأجل)
   const isDatedExpenseTx = (t: Transaction): boolean => {
-    return t.flowType === 'EXPENSE' && hasDueDate(t);
+    return getTransactionCashflowKind(t) === 'EXPENSE' && hasDueDate(t);
   };
 
   // Helper: Determine if a transaction is a dated income (عائد بأجل)
   const isDatedIncomeTx = (t: Transaction): boolean => {
-    return t.flowType === 'INCOME' && hasDueDate(t);
-  };
-
-  // Helper: Determine if a transaction is a confirmed/direct undated cashflow (مصروف أو عائد من دون أجل ومؤكد/مباشر)
-  const isUndatedConfirmedCashflow = (t: Transaction): boolean => {
-    if (!t || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
-    if (isDebtTx(t)) return false;
-    if (hasDueDate(t)) return false;
-    return t.flowType === 'INCOME' || t.flowType === 'EXPENSE' || Boolean(t.isDirectCashflow);
+    return getTransactionCashflowKind(t) === 'INCOME' && hasDueDate(t);
   };
 
   // Helper: Direct undated cashflows (Contacts) remain editable even though cash settles immediately
@@ -351,31 +355,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     !t.isRequestCashflow &&
     !hasDueDate(t) &&
     !isDebtTx(t) &&
-    (Boolean(t.isDirectCashflow) || t.flowType === 'INCOME' || t.flowType === 'EXPENSE');
-
-  // Helper: Determine if any transaction is settled (مسددة ومكتملة)
-  const isTransactionSettled = (t: Transaction): boolean => {
-    if (!t || t.status === 'REJECTED') return false;
-    if (t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
-    if (t.settled === true) return true;
-    if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return true;
-
-    // For debts: if not marked settled or remaining <= 0, it is unsettled
-    if (isDebtTx(t)) return false;
-
-    // For dated cashflows (expenses or income with due date): if not marked settled, it is unsettled
-    if (hasDueDate(t)) return false;
-
-    // Immediate/confirmed undated cashflows (Expenses & Income, both Friends & Contacts)
-    // settle cash upon completion and must always classify as settled (regardless of legacy settled: false/undefined)
-    return true;
-  };
-
-  // Helper: Determine if any transaction is active and unsettled (غير مسددة بعد)
-  const isTransactionUnsettled = (t: Transaction): boolean => {
-    if (!t || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
-    return !isTransactionSettled(t);
-  };
+    (Boolean(t.isDirectCashflow) || getTransactionCashflowKind(t) !== null);
 
   // Helper: Determine if transaction has passed its due date
   const hasDueDatePassed = (t: Transaction, now = Date.now()): boolean => {
@@ -426,8 +406,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         if (sourceFilter === 'DIRECT' && !isOnlineDirectTx(t)) continue;
         if (sourceFilter === 'REQUEST' && !isOnlineRequestTx(t)) continue;
       }
-      if (filterType === 'EXPENSE' && t.flowType !== 'EXPENSE') continue;
-      if (filterType === 'INCOME' && t.flowType !== 'INCOME') continue;
+      if (filterType === 'EXPENSE' && getTransactionCashflowKind(t) !== 'EXPENSE') continue;
+      if (filterType === 'INCOME' && getTransactionCashflowKind(t) !== 'INCOME') continue;
       if (filterType === 'DEBIT' && (!isDebtTx(t) || t.signedAmount >= 0)) continue;
       if (filterType === 'CREDIT' && (!isDebtTx(t) || t.signedAmount <= 0)) continue;
       if (filterType === 'OVERDUE' && !isOverdueTx(t, now) && !isSettledOverdueTx(t, now)) continue;
@@ -466,11 +446,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   );
   const totalCount = activeTransactions.length;
   const totalExpensesCount = useMemo(
-    () => activeTransactions.filter((t) => t.flowType === 'EXPENSE').length,
+    () => activeTransactions.filter((t) => getTransactionCashflowKind(t) === 'EXPENSE').length,
     [activeTransactions]
   );
   const totalIncomesCount = useMemo(
-    () => activeTransactions.filter((t) => t.flowType === 'INCOME').length,
+    () => activeTransactions.filter((t) => getTransactionCashflowKind(t) === 'INCOME').length,
     [activeTransactions]
   );
   const totalDebitsCount = useMemo(
@@ -486,8 +466,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const categoryTransactions = useMemo(() => {
     const now = Date.now();
     return activeTransactions.filter((tx) => {
-      if (filterType === 'EXPENSE') return tx.flowType === 'EXPENSE';
-      if (filterType === 'INCOME') return tx.flowType === 'INCOME';
+      if (filterType === 'EXPENSE') return getTransactionCashflowKind(tx) === 'EXPENSE';
+      if (filterType === 'INCOME') return getTransactionCashflowKind(tx) === 'INCOME';
       if (filterType === 'DEBIT') return isDebtTx(tx) && tx.signedAmount < 0;
       if (filterType === 'CREDIT') return isDebtTx(tx) && tx.signedAmount > 0;
       if (filterType === 'OVERDUE') return isOverdueTx(tx, now) || isSettledOverdueTx(tx, now);
@@ -657,8 +637,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const now = Date.now();
     return activeTransactions.filter((tx) => {
       // 1. Primary Category Filter
-      if (filterType === 'EXPENSE' && tx.flowType !== 'EXPENSE') return false;
-      if (filterType === 'INCOME' && tx.flowType !== 'INCOME') return false;
+      const cfKindFilter = getTransactionCashflowKind(tx);
+      if (filterType === 'EXPENSE' && cfKindFilter !== 'EXPENSE') return false;
+      if (filterType === 'INCOME' && cfKindFilter !== 'INCOME') return false;
       if (filterType === 'DEBIT' && (!isDebtTx(tx) || tx.signedAmount >= 0)) return false;
       if (filterType === 'CREDIT' && (!isDebtTx(tx) || tx.signedAmount <= 0)) return false;
       if (filterType === 'OVERDUE') {
@@ -667,10 +648,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       }
 
       // Legacy direct filterType compatibility
-      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
-      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'EXPENSE')) return false;
-      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
-      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || tx.flowType !== 'INCOME')) return false;
+      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || cfKindFilter !== 'EXPENSE')) return false;
+      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || cfKindFilter !== 'EXPENSE')) return false;
+      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || cfKindFilter !== 'INCOME')) return false;
+      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || cfKindFilter !== 'INCOME')) return false;
       if (filterType === 'EXPENSE_DATED' && !isDatedExpenseTx(tx)) return false;
       if (filterType === 'INCOME_DATED' && !isDatedIncomeTx(tx)) return false;
       if (filterType === 'DATED_LENT' && (!isDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx))) return false;
@@ -1419,10 +1400,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                 {items.map((tx) => {
                   const isExpanded = expandedTxId === tx.id;
                   const isDirect = !!tx.isDirectCashflow;
-                  const isIncome = tx.flowType === 'INCOME';
-                  const isDirectCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
-                  const isActualExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && (tx.signedAmount ?? 0) < 0);
-                  const isActualIncome = tx.flowType === 'INCOME' || (isDirectCashflow && (tx.signedAmount ?? 0) > 0);
+                  const cfKind = getTransactionCashflowKind(tx);
+                  const isIncome = cfKind === 'INCOME';
+                  const isActualExpense = cfKind === 'EXPENSE';
+                  const isActualIncome = cfKind === 'INCOME';
                   const isLentDebt = !isActualExpense && !isActualIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
                   const isGreenItem = isActualIncome || isLentDebt;
                   const isPlusSign = isActualIncome || (!isActualExpense && !isLentDebt);
@@ -1531,9 +1512,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Right: Amount Badge & Expand Chevron */}
                           <div className="flex items-center gap-2 flex-shrink-0">
                             {(() => {
-                              const isDebtOrDatedSettled = Boolean(tx.settled) && !isUndatedConfirmedCashflow(tx);
-                              const isPartiallyRepaid = !tx.settled &&
+                              const isUndatedCf = isUndatedConfirmedCashflow(tx);
+                              const isSettledTx = isTransactionSettled(tx);
+                              const isDebtOrDatedSettled = isSettledTx && !isUndatedCf;
+                              const isPartiallyRepaid =
+                                !isSettledTx &&
+                                !isUndatedCf &&
                                 tx.status !== 'REJECTED' &&
+                                tx.status !== 'PENDING_APPROVAL' &&
+                                tx.status !== 'PENDING' &&
                                 tx.remainingAmount !== undefined &&
                                 tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount));
                               const isStruckThrough = isDebtOrDatedSettled || isPartiallyRepaid;
@@ -1626,9 +1613,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const hasTargetUser = Boolean(tx.targetUsername && tx.targetUsername.trim().length > 0);
                             const isFriend = !isDirectCashflow && !isDirectDebt && (hasTargetUser || isRequestCashflow || Boolean(tx.isFormerFriendTx) || Boolean(tx.isDeletedPeerSnapshot) || (tx.contactName && tx.contactName.startsWith('@')));
 
-                            const isIncome = tx.flowType === 'INCOME' || (isDirectCashflow && tx.signedAmount > 0);
-                            const isExpense = tx.flowType === 'EXPENSE' || (isDirectCashflow && tx.signedAmount < 0);
-                            const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
+                            const isIncome = isActualIncome;
+                            const isExpense = isActualExpense;
+                            const hasTerm = hasDueDate(tx);
 
                             let badgeText = '';
                             let badgeColor = '';
@@ -1760,7 +1747,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           )}
 
                           {/* Settled Badge */}
-                          {(tx.settled || isUndatedConfirmedCashflow(tx)) && (
+                          {isTransactionSettled(tx) && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                               <CheckCircle2 className="w-2.5 h-2.5" />
                               <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
@@ -1800,7 +1787,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           })()}
 
                           {/* Extension Badge if Present */}
-                          {tx.dueDate && !tx.settled && tx.status !== 'REJECTED' && (() => {
+                          {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && (() => {
                             const hasExtension = tx.extensionHistory && tx.extensionHistory.some((h) => h.status !== 'REJECTED');
                             if (!hasExtension) return null;
                             return (
@@ -1813,7 +1800,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         </div>
 
                         {/* Interactive Countdown & Urgency Strip (Green / Yellow / Pulsing Red) */}
-                        {tx.dueDate && !tx.settled && (() => {
+                        {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && (() => {
                           const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                           const dateFormatted = new Date(tx.dueDate).toLocaleDateString(
                             isArabic ? 'ar-SA' : 'en-US',
@@ -1840,9 +1827,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                       {/* PENDING DEBT EXTENSION ACTION BANNER */}
-                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingExtension?.status === 'PENDING' && !tx.settled && (() => {
+                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingExtension?.status === 'PENDING' && !isTransactionSettled(tx) && (() => {
                         const isCreditor = tx.isRequestCashflow
-                          ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
+                          ? (getTransactionCashflowKind(tx) === 'INCOME' || tx.signedAmount > 0)
                           : tx.signedAmount < 0; // they owe you -> YOU are the creditor
                         const requestedDateFormatted = new Date(tx.pendingExtension.newDueDate).toLocaleDateString(
                           isArabic ? 'ar-SA' : 'en-US',
@@ -1905,7 +1892,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       })()}
 
                       {/* PENDING DEBT AMOUNT MODIFICATION ACTION BANNER */}
-                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingAmountModification?.status === 'PENDING' && !tx.settled && (() => {
+                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingAmountModification?.status === 'PENDING' && !isTransactionSettled(tx) && (() => {
                         const pm = tx.pendingAmountModification!;
                         const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
                         const cleanRequester = (pm.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
@@ -2091,7 +2078,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           )}
 
                           {/* Debt & Dated Transaction Due Date / Deadline Details */}
-                          {(!tx.isDirectCashflow || Boolean(tx.dueDate)) && !tx.settled && tx.signedAmount !== 0 && (
+                          {(isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && (
                             <div className="space-y-2 pt-1 border-t border-slate-200/80 dark:border-zinc-800/60">
                               {tx.dueDate ? (() => {
                                 const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
@@ -2105,9 +2092,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       <span className="text-slate-500 dark:text-zinc-400 font-medium flex items-center gap-1">
                                         <Calendar className="w-3.5 h-3.5 text-amber-500" />
                                         <span>
-                                          {tx.flowType === 'EXPENSE' || (isDirect && tx.signedAmount < 0)
+                                          {isActualExpense
                                             ? (isArabic ? 'أجل استحقاق المصروف:' : 'Expense Due Date:')
-                                            : tx.flowType === 'INCOME' || (isDirect && tx.signedAmount > 0)
+                                            : isActualIncome
                                             ? (isArabic ? 'موعد استلام العائد:' : 'Income Expected Date:')
                                             : (isArabic ? 'أجل استحقاق الدين:' : 'Debt Due Date:')}
                                         </span>
@@ -2131,7 +2118,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
 
                               {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
-                              {!isTransactionImmutableHistoryRecord(tx) && !tx.settled && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                              {!isTransactionImmutableHistoryRecord(tx) && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
                                 const isBilateralDatedRequest = Boolean(
                                   tx.isRequestCashflow &&
                                   tx.dueDate &&
@@ -2549,7 +2536,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                           {/* Settle Debt Button or Pending Settlement Status for this transaction */}
-                          {!isTransactionImmutableHistoryRecord(tx) && (!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
+                          {!isTransactionImmutableHistoryRecord(tx) && (isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
                             <div className="pt-1">
                               {tx.pendingSettlement?.status === 'PENDING' ? (
                                 <div className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs">
@@ -2610,7 +2597,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                           {/* Extend Deadline Button for ALL Transactions (placed between Confirm Settlement and Edit Transaction) */}
-                          {!isTransactionImmutableHistoryRecord(tx) && (!tx.isDirectCashflow || hasDueDate(tx)) && !tx.settled && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                          {!isTransactionImmutableHistoryRecord(tx) && (isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
                             const isBilateralDatedRequest = Boolean(
                               tx.isRequestCashflow &&
                               tx.dueDate &&
@@ -2665,9 +2652,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {(() => {
                             if (isTransactionImmutableHistoryRecord(tx)) return null;
                             const isDirectUndatedCf = isEditableDirectUndatedCashflow(tx);
-                            const isFullySettled = !isDirectUndatedCf && Boolean(
-                              tx.settled === true || (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
-                            );
+                            const isFullySettled = !isDirectUndatedCf && isTransactionSettled(tx);
                             if (isFullySettled) return null;
 
                             const isConfirmedUndatedRequest = Boolean(
@@ -2686,7 +2671,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isDirectTx = Boolean(
                               tx.isDirectDebt ||
                               tx.isDirectCashflow ||
-                              ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
+                              (getTransactionCashflowKind(tx) !== null && !isBilateralDatedRequest) ||
                               (!tx.targetUsername && !tx.senderUsername) ||
                               tx.contactId?.startsWith('c-local-') ||
                               tx.contactId?.startsWith('c-online-local-')
@@ -2705,7 +2690,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                             const canEditDirect = Boolean(
                               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
-                              ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow) ||
+                              (getTransactionCashflowKind(tx) !== null && !tx.isRequestCashflow) ||
                               Boolean(tx.isDirectDebt) ||
                               isSenderOfPending ||
                               (isUnsettledDatedRequest && isDirectTx)

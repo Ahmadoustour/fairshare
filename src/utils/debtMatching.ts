@@ -260,6 +260,88 @@ export function isTransactionOnline(tx: any): boolean {
   return true;
 }
 
+export function hasTransactionDueDate(tx: Partial<Transaction> | null | undefined): boolean {
+  return Boolean(tx && typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0);
+}
+
+/**
+ * Classifies whether a transaction is an Income or Expense cashflow
+ * (covering direct contact cashflows, bilateral friend cashflow requests,
+ * requestCashflowKind fallbacks, and legacy direct cashflow records).
+ */
+export function getTransactionCashflowKind(
+  tx: Partial<Transaction> | null | undefined
+): 'INCOME' | 'EXPENSE' | null {
+  if (!tx || typeof tx !== 'object') return null;
+  if (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME') return 'INCOME';
+  if (tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE') return 'EXPENSE';
+  if (
+    (Boolean(tx.isDirectCashflow) || Boolean(tx.isRequestCashflow)) &&
+    tx.flowType !== 'YOU_PAID_THEM' &&
+    tx.flowType !== 'THEY_GAVE_YOU' &&
+    !tx.isDirectDebt
+  ) {
+    const signed = Number(tx.signedAmount || 0);
+    if (signed > 0) return 'INCOME';
+    if (signed < 0) return 'EXPENSE';
+  }
+  return null;
+}
+
+/**
+ * Returns true if the transaction is a regular debt obligation (not a cashflow expense/income).
+ */
+export function isDebtTransaction(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  return getTransactionCashflowKind(tx) === null && !tx.isDirectCashflow && !tx.isRequestCashflow;
+}
+
+/**
+ * Returns true if the transaction is an immediate/confirmed undated Expense or Income
+ * (both Direct Contacts and Mutual Friend Requests, excluding pending/rejected/cancelled drafts).
+ */
+export function isUndatedConfirmedCashflow(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  const st = String(tx.status || '').toUpperCase();
+  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING') {
+    return false;
+  }
+  if (hasTransactionDueDate(tx)) return false;
+  return getTransactionCashflowKind(tx) !== null || (Boolean(tx.isDirectCashflow) && !tx.isDirectDebt);
+}
+
+/**
+ * Canonical settlement classifier across filters, cards, contacts, archive, receipts, and server sync:
+ * - Rejected, cancelled, and pending requests are NEVER settled.
+ * - All confirmed/direct undated Expenses & Income (both Friends & Contacts) ALWAYS classify as SETTLED.
+ * - Debts and dated expenses/income classify as settled only when `settled === true` or `remainingAmount <= 0`.
+ */
+export function isTransactionSettled(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  const st = String(tx.status || '').toUpperCase();
+  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING') {
+    return false;
+  }
+  if (isUndatedConfirmedCashflow(tx)) return true;
+  if (tx.settled === true) return true;
+  if (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0) return true;
+  return false;
+}
+
+/**
+ * Canonical unsettled classifier:
+ * - Excludes pending, rejected, and cancelled transactions.
+ * - Returns true strictly for confirmed/active debts or dated cashflows that are not yet settled.
+ */
+export function isTransactionUnsettled(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  const st = String(tx.status || '').toUpperCase();
+  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING') {
+    return false;
+  }
+  return !isTransactionSettled(tx);
+}
+
 /**
  * Checks whether a given transaction belongs to / is associated with a specific contact,
  * accounting for contact ID, contact names, usernames, and bilateral sender/target roles.
@@ -277,8 +359,8 @@ export function isTransactionForContact(
   // Former-friend archived transactions remain isolated in Archive until explicitly restored by exact peer userId
   if (tx.isFormerFriendTx) return false;
 
-  const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
-  if (!isDated && (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')) return false;
+  const isDated = hasTransactionDueDate(tx);
+  if (!isDated && (getTransactionCashflowKind(tx) !== null || Boolean(tx.isDirectCashflow))) return false;
 
   const cName = cleanUsername(contact.name);
   const cUsername = cleanUsername(contact.username);
@@ -611,12 +693,14 @@ export function calculateContactDebtMetrics(
   let paid = 0;
 
   for (const t of transactions) {
-    if (!t || t.settled) continue;
+    if (!t || isTransactionSettled(t)) continue;
     if (t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') continue;
 
-    const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-    const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
-    const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+    const cfKind = getTransactionCashflowKind(t);
+    const isDated = hasTransactionDueDate(t);
+    const isDatedExpense = cfKind === 'EXPENSE' && isDated;
+    const isDatedIncome = cfKind === 'INCOME' && isDated;
+    const isRegularDebt = isDebtTransaction(t);
 
     if (!isRegularDebt && !isDatedExpense && !isDatedIncome) continue;
 
@@ -2218,11 +2302,9 @@ export function deduplicateContactsForCategory(
       tx.isFormerFriendTx ||
       tx.isArchived ||
       !isTransactionOnline(tx) ||
-      tx.settled ||
-      tx.isDirectCashflow ||
+      isTransactionSettled(tx) ||
+      !isDebtTransaction(tx) ||
       tx.isDirectDebt ||
-      tx.flowType === 'INCOME' ||
-      tx.flowType === 'EXPENSE' ||
       tx.status !== 'CONFIRMED'
     ) {
       continue;
@@ -2334,7 +2416,8 @@ export function isTransactionDeleteDisabled(
 ): boolean {
   if (!tx) return false;
   if (isTransactionImmutableHistoryRecord(tx)) return true;
-  const isCashflow = Boolean(tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
+  const cfKind = getTransactionCashflowKind(tx);
+  const isCashflow = Boolean(tx.isDirectCashflow || cfKind !== null);
   const isReqCashflow = Boolean(tx.isRequestCashflow);
   const isDirectDebt = Boolean(tx.isDirectDebt);
   const isBilateralOnlineDebt =
@@ -2343,7 +2426,7 @@ export function isTransactionDeleteDisabled(
     !isCashflow &&
     !isReqCashflow &&
     !isDirectDebt &&
-    !tx.settled &&
+    !isTransactionSettled(tx) &&
     tx.status !== 'REJECTED' &&
     !tx.canceledBy;
   return isDebtUnsettled || isBilateralOnlineDebt;
@@ -2353,9 +2436,10 @@ export function canEditTransactionDirectly(tx: Transaction): boolean {
   if (!tx) return false;
   if (isTransactionImmutableHistoryRecord(tx)) return false;
   const isReqCashflow = Boolean(tx.isRequestCashflow);
+  const cfKind = getTransactionCashflowKind(tx);
   return Boolean(
     (tx.isDirectCashflow && !isReqCashflow) ||
-      ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isReqCashflow) ||
+      (cfKind !== null && !isReqCashflow) ||
       Boolean(tx.isDirectDebt)
   );
 }

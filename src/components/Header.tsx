@@ -29,7 +29,17 @@ import {
   isRateStale,
   getStaleRatesWarning,
 } from '../utils/currencyRates';
-import { getNormalizedSignedAmount, cleanUsername, isContactOnline, isTransactionOnline, getRepaymentCreditInDebtCurrency } from '../utils/debtMatching';
+import {
+  getNormalizedSignedAmount,
+  cleanUsername,
+  isContactOnline,
+  isTransactionOnline,
+  getRepaymentCreditInDebtCurrency,
+  hasTransactionDueDate,
+  getTransactionCashflowKind,
+  isDebtTransaction,
+  isTransactionSettled,
+} from '../utils/debtMatching';
 
 interface HeaderProps {
   currentCurrency: CurrencyCode;
@@ -106,10 +116,12 @@ export const Header: React.FC<HeaderProps> = ({
   const seenDirectConfirmed = new Set<string>();
 
   effectiveTransactions.forEach((tx) => {
-    if (tx.status !== 'CONFIRMED' || tx.settled) return;
-    const isDatedExpense = (tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0)) && Boolean(tx.dueDate);
-    const isDatedIncome = (tx.flowType === 'INCOME' || (tx.isDirectCashflow && tx.signedAmount > 0)) && Boolean(tx.dueDate);
-    const isRegularDebt = !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE';
+    if (tx.status !== 'CONFIRMED' || isTransactionSettled(tx)) return;
+    const cfKind = getTransactionCashflowKind(tx);
+    const isDated = hasTransactionDueDate(tx);
+    const isDatedExpense = cfKind === 'EXPENSE' && isDated;
+    const isDatedIncome = cfKind === 'INCOME' && isDated;
+    const isRegularDebt = isDebtTransaction(tx);
 
     if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return;
 
@@ -195,7 +207,7 @@ export const Header: React.FC<HeaderProps> = ({
   });
 
   effectiveTransactions.forEach((tx) => {
-    if (tx.status === 'PENDING_APPROVAL' && !tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') {
+    if (tx.status === 'PENDING_APPROVAL' && isDebtTransaction(tx)) {
       const canonicalKey = tx.originalTxId || tx.id;
       if (!canonicalKey || seenPendingTxKeys.has(canonicalKey)) return;
 
@@ -294,16 +306,18 @@ export const Header: React.FC<HeaderProps> = ({
   let totalCashInflowUSD = 0;
   let totalCashOutflowUSD = 0;
   effectiveTransactions.forEach((tx) => {
-    if (tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL') return;
-    if (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
+    if (tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') return;
+    const cfKind = getTransactionCashflowKind(tx);
+    if (tx.isDirectCashflow || cfKind !== null) {
       const curr = (tx.originalCurrency || 'USD') as CurrencyCode;
-      const isDated = Boolean(tx.dueDate && String(tx.dueDate).trim().length > 0);
+      const isDated = hasTransactionDueDate(tx);
+      const isExpKind = cfKind === 'EXPENSE' || (!cfKind && tx.signedAmount < 0);
       if (isDated) {
         if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
           for (const rep of tx.repaymentHistory) {
             const repAmt = getRepaymentCreditInDebtCurrency(rep, curr);
             const repBase = convertToBase(repAmt, curr);
-            if (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) {
+            if (isExpKind) {
               totalCashOutflowUSD += repBase;
             } else {
               totalCashInflowUSD += repBase;
@@ -311,10 +325,10 @@ export const Header: React.FC<HeaderProps> = ({
           }
           return;
         }
-        if (!tx.settled) return;
+        if (!isTransactionSettled(tx)) return;
       }
       const amtBase = tx.originalAmount !== undefined ? convertToBase(Math.abs(tx.originalAmount), curr) : Math.abs(tx.signedAmount || 0);
-      if (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) {
+      if (isExpKind) {
         totalCashOutflowUSD += amtBase;
       } else {
         totalCashInflowUSD += amtBase;

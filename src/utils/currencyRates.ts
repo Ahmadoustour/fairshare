@@ -403,6 +403,7 @@ export function getPaymentMethodPhrase(
 export function getTransactionTermBadge(
   tx: {
     flowType?: string;
+    requestCashflowKind?: string;
     isDirectCashflow?: boolean;
     isDirectDebt?: boolean;
     isRequestCashflow?: boolean;
@@ -420,10 +421,20 @@ export function getTransactionTermBadge(
   const hasTargetUser = Boolean(tx.targetUsername && tx.targetUsername.trim().length > 0);
   const isFriend = !isDirectCashflow && !isDirectDebt && (hasTargetUser || isRequestCashflow || (tx.contactName && tx.contactName.startsWith('@')));
 
-  const isExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) < 0);
-  const isIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && (tx.signedAmount ?? 0) > 0);
+  const isNonDebtSignedCf =
+    (isDirectCashflow || isRequestCashflow) &&
+    tx.flowType !== 'YOU_PAID_THEM' &&
+    tx.flowType !== 'THEY_GAVE_YOU';
+  const isExpense =
+    tx.flowType === 'EXPENSE' ||
+    tx.requestCashflowKind === 'EXPENSE' ||
+    (isNonDebtSignedCf && (tx.signedAmount ?? 0) < 0);
+  const isIncome =
+    tx.flowType === 'INCOME' ||
+    tx.requestCashflowKind === 'INCOME' ||
+    (isNonDebtSignedCf && (tx.signedAmount ?? 0) > 0);
   const isLent = !isExpense && !isIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
-  const hasTerm = Boolean(tx.dueDate);
+  const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
 
   if (isExpense) {
     if (isArabic) {
