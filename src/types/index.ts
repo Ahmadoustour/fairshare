@@ -78,6 +78,7 @@ export interface Transaction {
   reasons?: string[]; // Multiple categories / reasons for this transaction
   isArchived?: boolean; // Archived transaction
   archivedAt?: string;
+  unarchivedAt?: string;
   extensionHistory?: Array<{
     extendedBy: string;
     previousDueDate?: string;
@@ -270,6 +271,8 @@ export interface Contact {
   createdAt: string;
   isArchived?: boolean;
   archivedAt?: string;
+  unarchivedAt?: string;
+  updatedAt?: string;
   netBalanceUSD: number;   // Independent persistent balance
   totalGivenUSD: number;   // Total cash received from this person
   totalPaidUSD: number;    // Total cash paid to this person

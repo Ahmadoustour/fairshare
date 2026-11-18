@@ -1,1 +1,86 @@
-{}
+{
+  "e2e_arch_a_597202@gmail.com": {
+    "userId": "usr-b782db4a-3709-49d5-9803-d149c5459a92",
+    "username": "e2e_arch_a_597202",
+    "email": "e2e_arch_a_597202@gmail.com",
+    "otp": "662098",
+    "expiresAt": 1795033497266
+  },
+  "usr-b782db4a-3709-49d5-9803-d149c5459a92": {
+    "userId": "usr-b782db4a-3709-49d5-9803-d149c5459a92",
+    "username": "e2e_arch_a_597202",
+    "email": "e2e_arch_a_597202@gmail.com",
+    "otp": "662098",
+    "expiresAt": 1795033497266
+  },
+  "e2e_arch_b_597202@gmail.com": {
+    "userId": "usr-6f14eb2e-34e3-41ce-a7b2-093d3f25e887",
+    "username": "e2e_arch_b_597202",
+    "email": "e2e_arch_b_597202@gmail.com",
+    "otp": "316266",
+    "expiresAt": 1795033497296
+  },
+  "usr-6f14eb2e-34e3-41ce-a7b2-093d3f25e887": {
+    "userId": "usr-6f14eb2e-34e3-41ce-a7b2-093d3f25e887",
+    "username": "e2e_arch_b_597202",
+    "email": "e2e_arch_b_597202@gmail.com",
+    "otp": "316266",
+    "expiresAt": 1795033497296
+  },
+  "e2e_dbg_a_639295@gmail.com": {
+    "userId": "usr-a13ea9d6-fd93-4ea2-82a0-ac4b8f8f9795",
+    "username": "e2e_dbg_a_639295",
+    "email": "e2e_dbg_a_639295@gmail.com",
+    "otp": "217985",
+    "expiresAt": 1795033539342
+  },
+  "usr-a13ea9d6-fd93-4ea2-82a0-ac4b8f8f9795": {
+    "userId": "usr-a13ea9d6-fd93-4ea2-82a0-ac4b8f8f9795",
+    "username": "e2e_dbg_a_639295",
+    "email": "e2e_dbg_a_639295@gmail.com",
+    "otp": "217985",
+    "expiresAt": 1795033539342
+  },
+  "e2e_dbg_b_639295@gmail.com": {
+    "userId": "usr-875a925c-e4dd-4aae-ba69-3f6de21102fd",
+    "username": "e2e_dbg_b_639295",
+    "email": "e2e_dbg_b_639295@gmail.com",
+    "otp": "749449",
+    "expiresAt": 1795033539369
+  },
+  "usr-875a925c-e4dd-4aae-ba69-3f6de21102fd": {
+    "userId": "usr-875a925c-e4dd-4aae-ba69-3f6de21102fd",
+    "username": "e2e_dbg_b_639295",
+    "email": "e2e_dbg_b_639295@gmail.com",
+    "otp": "749449",
+    "expiresAt": 1795033539369
+  },
+  "diag_a_778267@gmail.com": {
+    "userId": "usr-110df89c-d323-4599-8d57-f4b32ad9f4fe",
+    "username": "diag_a_778267",
+    "email": "diag_a_778267@gmail.com",
+    "otp": "970340",
+    "expiresAt": 1795033678976
+  },
+  "usr-110df89c-d323-4599-8d57-f4b32ad9f4fe": {
+    "userId": "usr-110df89c-d323-4599-8d57-f4b32ad9f4fe",
+    "username": "diag_a_778267",
+    "email": "diag_a_778267@gmail.com",
+    "otp": "970340",
+    "expiresAt": 1795033678976
+  },
+  "diag_b_778267@gmail.com": {
+    "userId": "usr-c7a8e580-c26c-48ed-a11c-5964f5189be5",
+    "username": "diag_b_778267",
+    "email": "diag_b_778267@gmail.com",
+    "otp": "245042",
+    "expiresAt": 1795033679679
+  },
+  "usr-c7a8e580-c26c-48ed-a11c-5964f5189be5": {
+    "userId": "usr-c7a8e580-c26c-48ed-a11c-5964f5189be5",
+    "username": "diag_b_778267",
+    "email": "diag_b_778267@gmail.com",
+    "otp": "245042",
+    "expiresAt": 1795033679679
+  }
+}

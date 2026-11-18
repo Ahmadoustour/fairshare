@@ -751,7 +751,9 @@ export const storageService = {
                   ? archivedKeys.has(`friend-uid:${cUid}`)
                   : (Boolean(cUser) && (archivedKeys.has(`friend-user:${cUser}`) || archivedKeys.has(`friend:${cUser}`))) || (Boolean(cName) && archivedKeys.has(`friend:${cName}`)))
               : Boolean(cName) && archivedKeys.has(`local:${cName}`));
-        if (c.isArchived === false && !isArchivedInOther && !isArchivedByKey) {
+        const unarchivedMs = c.unarchivedAt ? new Date(c.unarchivedAt).getTime() : 0;
+        const archivedMs = c.archivedAt ? new Date(c.archivedAt).getTime() : 0;
+        if (c.isArchived === false && ((unarchivedMs > 0 && unarchivedMs >= archivedMs) || (!isArchivedInOther && !isArchivedByKey))) {
           return c;
         }
         if (isArchivedByKey || isArchivedInOther || c.isArchived) {
@@ -810,13 +812,20 @@ export const storageService = {
     }
 
     for (const c of filtered) {
-      const cKind = isFriendContact(c) ? 'friend' : 'local';
+      const cIsFriend = isFriendContact(c);
+      const cKind = cIsFriend ? 'friend' : 'local';
+      const cUid = String(c.userId || '').trim().toLowerCase();
+      const cUser = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const cName = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
       if (c.isArchived) {
         if (c.id) this.trackArchivedContactKey(c.id, accountId);
         else if (c.name) this.trackArchivedContactKey(`${cKind}:${c.name}`, accountId);
       } else if (c.isArchived === false) {
         if (c.id) this.untrackArchivedContactKey(c.id, accountId);
-        else if (c.name) this.untrackArchivedContactKey(`${cKind}:${c.name}`, accountId);
+        if (cIsFriend && cUid) this.untrackArchivedContactKey(`friend-uid:${cUid}`, accountId);
+        if (cIsFriend && cUser) this.untrackArchivedContactKey(`friend-user:${cUser}`, accountId);
+        if (cIsFriend && cUser) this.untrackArchivedContactKey(`friend:${cUser}`, accountId);
+        if (cName) this.untrackArchivedContactKey(`${cKind}:${cName}`, accountId);
       }
     }
 

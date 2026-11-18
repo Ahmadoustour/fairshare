@@ -126,6 +126,8 @@
     "scripts/verify-privacy-unfriend-deletion-live.mjs": "سكريبت تشغيلي لأتمتة مهام التطوير والفحص والبناء (verify-privacy-unfriend-deletion-live.mjs).",
     "server-data/revoked_deletions.json": "ملف قاعدة بيانات ومستودع JSON لتخزين بيانات (revoked_deletions) على الخادم.",
     "src/utils/imageUtils.ts": "دوال وأدوات مساعدة حسابية ومنطقية (imageUtils).",
-    "src/utils/safeExport.ts": "دوال وأدوات مساعدة حسابية ومنطقية (safeExport)."
+    "src/utils/safeExport.ts": "دوال وأدوات مساعدة حسابية ومنطقية (safeExport).",
+    "src/utils/ledgerMerge.ts": "دوال وأدوات مساعدة حسابية ومنطقية (ledgerMerge).",
+    "tests/archive-restore-and-reload-sync.test.ts": "حزمة اختبارات وتحقق مؤتمتة (archive-restore-and-reload-sync.test.ts) لضمان استقرار العمليات البرمجية والأمنية."
   }
 }

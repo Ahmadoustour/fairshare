@@ -15,7 +15,70 @@ import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
 
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
 let handshakeFetchPromise: Promise<string | null> | null = null;
-const backupSyncQueues = new Map<string, Promise<any>>();
+
+interface BackupLedgerParams {
+  userId: string;
+  accountId: string;
+  mode: AppSyncMode;
+  contacts: Contact[];
+  transactions: Transaction[];
+  walletCash: number;
+  deletedTransactionIds?: string[];
+  deletedContactIds?: string[];
+  currency?: CurrencyCode;
+  walletCurrency?: CurrencyCode;
+  secondaryCurrency?: CurrencyCode;
+}
+
+interface PendingBackupSlot {
+  params: BackupLedgerParams;
+  resolvers: Array<(res: SyncResponse) => void>;
+}
+
+const activeBackupLoops = new Set<string>();
+const pendingBackups = new Map<string, PendingBackupSlot>();
+
+function utf8ByteLength(str: string): number {
+  try {
+    if (typeof Blob !== 'undefined') return new Blob([str]).size;
+  } catch {}
+  return str.length;
+}
+
+function getAuthHeadersSnapshot(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('fairshare_auth_session_v1') : null;
+    const token = raw ? JSON.parse(raw)?.token : undefined;
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch {}
+  return headers;
+}
+
+export function flushPendingBackupsOnUnload(): void {
+  if (pendingBackups.size === 0) return;
+  const headers = getAuthHeadersSnapshot();
+  for (const [queueKey, slot] of Array.from(pendingBackups.entries())) {
+    pendingBackups.delete(queueKey);
+    try {
+      const bodyStr = JSON.stringify(slot.params);
+      const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
+      fetch('/api/sync/backup', {
+        method: 'POST',
+        headers,
+        body: bodyStr,
+        ...(canKeepAlive ? { keepalive: true } : {}),
+      }).catch(() => {});
+    } catch {}
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  try {
+    window.addEventListener('pagehide', flushPendingBackupsOnUnload);
+    window.addEventListener('beforeunload', flushPendingBackupsOnUnload);
+  } catch {}
+}
 
 export function getOrCreateDeviceId(): string {
   try {
@@ -556,6 +619,8 @@ export interface SyncResponse {
   sessionRevoked?: boolean;
   forceLogout?: boolean;
   unfriendedPeers?: string[];
+  deletedContactIds?: string[];
+  deletedTransactionIds?: string[];
 }
 
 const AUTH_STORAGE_KEY = 'fairshare_auth_session_v1';
@@ -1648,31 +1713,21 @@ export const apiService = {
    * Syncs contacts and transactions to the server and Cloudflare Edge KV cloud database.
    * STRICT: PIN code and pattern are excluded!
    */
-  async backupLedger(params: {
-    userId: string;
-    accountId: string;
-    mode: AppSyncMode;
-    contacts: Contact[];
-    transactions: Transaction[];
-    walletCash: number;
-    deletedTransactionIds?: string[];
-    deletedContactIds?: string[];
-    currency?: CurrencyCode;
-    walletCurrency?: CurrencyCode;
-    secondaryCurrency?: CurrencyCode;
-  }): Promise<SyncResponse> {
+  async backupLedger(params: BackupLedgerParams): Promise<SyncResponse> {
     const queueKey = `${params.userId || 'anon'}_${params.accountId || 'acc'}`;
-    const prior = backupSyncQueues.get(queueKey) || Promise.resolve();
-    const runTask = async (): Promise<SyncResponse> => {
-      try {
+
+    const sendBackupRequest = async (payloadParams: BackupLedgerParams): Promise<SyncResponse> => {
+      const bodyStr = JSON.stringify(payloadParams);
+      const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
+      const attemptFetch = async (withKeepAlive: boolean): Promise<SyncResponse> => {
         const token = this.getCurrentSession()?.token;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch('/api/sync/backup', {
           method: 'POST',
           headers,
-          body: JSON.stringify(params),
-          keepalive: true,
+          body: bodyStr,
+          ...(withKeepAlive ? { keepalive: true } : {}),
         });
         const data = await res.json();
         if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
@@ -1685,19 +1740,84 @@ export const apiService = {
           };
         }
         return data;
-      } catch (err: any) {
+      };
+      try {
+        return await attemptFetch(canKeepAlive);
+      } catch {
+        if (canKeepAlive) {
+          try {
+            return await attemptFetch(false);
+          } catch {}
+        }
         return { success: false, error: 'تعذر مزامنة السجلات مع السيرفر' };
       }
     };
-    const queuedPromise = prior.then(runTask, runTask);
-    backupSyncQueues.set(queueKey, queuedPromise);
-    try {
-      return await queuedPromise;
-    } finally {
-      if (backupSyncQueues.get(queueKey) === queuedPromise) {
-        backupSyncQueues.delete(queueKey);
+
+    const mergePendingSlot = (prev: PendingBackupSlot | undefined, nextParams: BackupLedgerParams, resolve: (r: SyncResponse) => void): PendingBackupSlot => {
+      if (!prev) {
+        return { params: nextParams, resolvers: [resolve] };
       }
-    }
+      const activeIds = new Set(
+        (nextParams.contacts || []).map((c) => String(c?.id || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const activeNames = new Set(
+        (nextParams.contacts || []).map((c) => String(c?.name || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)
+      );
+      const mergedDelTxs = Array.from(new Set([
+        ...(prev.params.deletedTransactionIds || []),
+        ...(nextParams.deletedTransactionIds || []),
+      ]));
+      const mergedDelContacts = Array.from(new Set([
+        ...(prev.params.deletedContactIds || []).filter((k) => {
+          const cleanK = String(k || '').trim().toLowerCase().replace(/^@+/, '');
+          return cleanK && !activeIds.has(cleanK) && !activeNames.has(cleanK);
+        }),
+        ...(nextParams.deletedContactIds || []),
+      ]));
+      return {
+        params: {
+          ...nextParams,
+          deletedTransactionIds: mergedDelTxs,
+          deletedContactIds: mergedDelContacts,
+        },
+        resolvers: [...prev.resolvers, resolve],
+      };
+    };
+
+    return new Promise<SyncResponse>((resolve) => {
+      pendingBackups.set(queueKey, mergePendingSlot(pendingBackups.get(queueKey), params, resolve));
+      if (activeBackupLoops.has(queueKey)) {
+        return;
+      }
+      activeBackupLoops.add(queueKey);
+      (async () => {
+        try {
+          while (pendingBackups.has(queueKey)) {
+            const slot = pendingBackups.get(queueKey)!;
+            pendingBackups.delete(queueKey);
+            const result = await sendBackupRequest(slot.params);
+            for (const resFn of slot.resolvers) {
+              try {
+                resFn(result);
+              } catch {}
+            }
+          }
+        } finally {
+          activeBackupLoops.delete(queueKey);
+          // Safety net if a new call queued between loop check and finally
+          if (pendingBackups.has(queueKey)) {
+            const remaining = pendingBackups.get(queueKey)!;
+            pendingBackups.delete(queueKey);
+            const res = await sendBackupRequest(remaining.params);
+            for (const resFn of remaining.resolvers) {
+              try {
+                resFn(res);
+              } catch {}
+            }
+          }
+        }
+      })();
+    });
   },
 
   /**
@@ -1838,12 +1958,14 @@ export const apiService = {
     const maxAttempts = 3;
     let delayMs = 300;
 
+    const canKeepAliveCreate = sizeCheck.size <= 60 * 1024;
     while (attempt < maxAttempts) {
       try {
         const res = await fetch('/api/transactions/create-online', {
           method: 'POST',
           headers,
           body: payload,
+          ...(canKeepAliveCreate ? { keepalive: true } : {}),
         });
         return await res.json();
       } catch (err: any) {
@@ -1874,10 +1996,12 @@ export const apiService = {
     skipSenderRefund?: boolean;
   }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/respond-online', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json();
       if (res.status === 409 || data?.conflict) {
@@ -2589,10 +2713,12 @@ export const apiService = {
       const token = this.getCurrentSession()?.token;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/friends/remove', {
         method: 'POST',
         headers,
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json();
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
