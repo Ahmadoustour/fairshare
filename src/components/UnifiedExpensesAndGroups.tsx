@@ -338,9 +338,25 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return t.flowType === 'INCOME' && hasDueDate(t);
   };
 
+  // Helper: Determine if a transaction is a confirmed/direct undated cashflow (مصروف أو عائد من دون أجل ومؤكد/مباشر)
+  const isUndatedConfirmedCashflow = (t: Transaction): boolean => {
+    if (!t || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
+    if (isDebtTx(t)) return false;
+    if (hasDueDate(t)) return false;
+    return t.flowType === 'INCOME' || t.flowType === 'EXPENSE' || Boolean(t.isDirectCashflow);
+  };
+
+  // Helper: Direct undated cashflows (Contacts) remain editable even though cash settles immediately
+  const isEditableDirectUndatedCashflow = (t: Transaction): boolean =>
+    !t.isRequestCashflow &&
+    !hasDueDate(t) &&
+    !isDebtTx(t) &&
+    (Boolean(t.isDirectCashflow) || t.flowType === 'INCOME' || t.flowType === 'EXPENSE');
+
   // Helper: Determine if any transaction is settled (مسددة ومكتملة)
   const isTransactionSettled = (t: Transaction): boolean => {
     if (!t || t.status === 'REJECTED') return false;
+    if (t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
     if (t.settled === true) return true;
     if (typeof t.remainingAmount === 'number' && t.remainingAmount <= 0) return true;
 
@@ -350,16 +366,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     // For dated cashflows (expenses or income with due date): if not marked settled, it is unsettled
     if (hasDueDate(t)) return false;
 
-    // If explicitly marked settled === false
-    if (t.settled === false) return false;
-
-    // Direct immediate cashflows without due date (paid or received on the spot upon creation)
+    // Immediate/confirmed undated cashflows (Expenses & Income, both Friends & Contacts)
+    // settle cash upon completion and must always classify as settled (regardless of legacy settled: false/undefined)
     return true;
   };
 
   // Helper: Determine if any transaction is active and unsettled (غير مسددة بعد)
   const isTransactionUnsettled = (t: Transaction): boolean => {
-    if (!t || t.status === 'REJECTED') return false;
+    if (!t || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') return false;
     return !isTransactionSettled(t);
   };
 
@@ -720,7 +734,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   }, [filteredTransactions]);
 
   const handleStartEditPending = (tx: Transaction) => {
-    if (tx.settled) return;
+    if (tx.settled && !isEditableDirectUndatedCashflow(tx)) return;
     setEditingPendingTx(tx);
     setEditFlowType(
       tx.flowType === 'INCOME'
@@ -1517,11 +1531,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Right: Amount Badge & Expand Chevron */}
                           <div className="flex items-center gap-2 flex-shrink-0">
                             {(() => {
+                              const isDebtOrDatedSettled = Boolean(tx.settled) && !isUndatedConfirmedCashflow(tx);
                               const isPartiallyRepaid = !tx.settled &&
                                 tx.status !== 'REJECTED' &&
                                 tx.remainingAmount !== undefined &&
                                 tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount));
-                              const isStruckThrough = tx.settled || isPartiallyRepaid;
+                              const isStruckThrough = isDebtOrDatedSettled || isPartiallyRepaid;
 
                               return (
                                 <div className="flex flex-col items-center flex-shrink-0 text-center">
@@ -1529,14 +1544,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     className={`px-2.5 py-1 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
                                       tx.status === 'REJECTED'
                                         ? 'bg-slate-100 text-slate-400 border-slate-200 line-through decoration-[1px] decoration-current/35 dark:bg-slate-800 dark:text-slate-500'
-                                        : tx.settled
+                                        : isDebtOrDatedSettled
                                         ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400 dark:border-emerald-500/30'
                                         : isGreenItem
                                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
                                         : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-400 dark:border-rose-500/20'
                                     }`}
                                   >
-                                    {tx.settled ? (
+                                    {isDebtOrDatedSettled ? (
                                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
                                     ) : isPlusSign ? (
                                       <ArrowDownLeft
@@ -1745,7 +1760,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           )}
 
                           {/* Settled Badge */}
-                          {tx.settled && (
+                          {(tx.settled || isUndatedConfirmedCashflow(tx)) && (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                               <CheckCircle2 className="w-2.5 h-2.5" />
                               <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
@@ -2649,7 +2664,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Edit / Request Edit Button for ALL Transactions (Hidden permanently after full settlement, or if confirmed undated request or immutable history) */}
                           {(() => {
                             if (isTransactionImmutableHistoryRecord(tx)) return null;
-                            const isFullySettled = Boolean(
+                            const isDirectUndatedCf = isEditableDirectUndatedCashflow(tx);
+                            const isFullySettled = !isDirectUndatedCf && Boolean(
                               tx.settled === true || (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
                             );
                             if (isFullySettled) return null;

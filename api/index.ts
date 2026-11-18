@@ -15277,7 +15277,11 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         requestCashflowKind: transaction.isRequestCashflow
           ? (transaction.flowType === 'INCOME' || transaction.requestCashflowKind === 'INCOME' ? 'EXPENSE' : 'INCOME')
           : undefined,
-        settled: Boolean(transaction.settled),
+        settled:
+          Boolean(transaction.settled) ||
+          (transaction.status === 'CONFIRMED' &&
+            !transaction.dueDate &&
+            (Boolean(transaction.isDirectCashflow) || transaction.flowType === 'INCOME' || transaction.flowType === 'EXPENSE')),
         status: transaction.status || 'PENDING_APPROVAL',
         isImmutable: transaction.isImmutable !== undefined ? Boolean(transaction.isImmutable) : false,
         note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
@@ -15843,6 +15847,14 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               (foundTargetTx?.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(foundTargetTx.note))
             );
 
+            const isConfirmedUndatedCf = Boolean(
+              !tx.dueDate &&
+              (Boolean(tx.isRequestCashflow) || Boolean(tx.isDirectCashflow) || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
+            );
+            if (isConfirmed && isConfirmedUndatedCf) {
+              tx.settled = true;
+            }
+
             if (isConfirmed && isSettlement) {
               tx.settled = true;
               tx.remainingAmount = 0;
@@ -16189,12 +16201,23 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           const isMatch = foundTargetTx
             ? isSameServerTransactionEntity(tx, foundTargetTx)
             : matchesInitialTx(tx);
-          if (isMatch && (tx.status !== finalStatus || (isConfirmed && String(tx.id || '').startsWith('tx-settle-') && !tx.settled))) {
+          const isTxUndatedCashflow = Boolean(
+            !tx.dueDate &&
+            (Boolean(tx.isRequestCashflow) || Boolean(tx.isDirectCashflow) || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
+          );
+          if (
+            isMatch &&
+            (tx.status !== finalStatus ||
+              (isConfirmed && (String(tx.id || '').startsWith('tx-settle-') || isTxUndatedCashflow) && !tx.settled))
+          ) {
             tx.status = finalStatus;
             tx.confirmedBy = cleanResponder;
             tx.isImmutable = isConfirmed;
             tx.updatedAt = new Date().toISOString();
             if (reason) tx.rejectionReason = reason;
+            if (isConfirmed && isTxUndatedCashflow) {
+              tx.settled = true;
+            }
 
             const isSettlement = Boolean(
               tx.debtTransactionId ||
@@ -16754,6 +16777,13 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       });
     }
 
+    if (matchedTargetTx.isDirectCashflow || matchedTargetTx.signedAmount === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن تمديد مهلة مصروف شخصي أو دخل نقدي مباشر',
+      });
+    }
+
     if (matchedTargetTx.settled || anySettled) {
       return res.status(400).json({
         success: false,
@@ -16765,13 +16795,6 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       return res.status(400).json({
         success: false,
         error: 'لا يمكن تمديد مهلة معاملة مالية مرفوضة بالسجل المالي',
-      });
-    }
-
-    if (matchedTargetTx.isDirectCashflow || matchedTargetTx.signedAmount === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'لا يمكن تمديد مهلة مصروف شخصي أو دخل نقدي مباشر',
       });
     }
 

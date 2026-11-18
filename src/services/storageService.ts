@@ -979,10 +979,17 @@ export const storageService = {
                 ))
           );
           const shouldBeArchived = Boolean(tx.isArchived) || isArchivedByKey;
+          const hasTxDueDate = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
+          const isConfirmedUndatedCashflow =
+            !hasTxDueDate &&
+            (Boolean(tx.isDirectCashflow) || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
+            tx.status !== 'REJECTED' &&
+            tx.status !== 'PENDING_APPROVAL' &&
+            tx.status !== 'PENDING';
           return {
             ...tx,
             mode: 'ONLINE' as AppSyncMode,
-            settled: Boolean(tx.settled),
+            settled: Boolean(tx.settled) || isConfirmedUndatedCashflow,
             isArchived: shouldBeArchived ? true : tx.isArchived,
             originalAmount: tx.originalAmount ?? Math.abs(tx.signedAmount),
             originalCurrency: tx.originalCurrency ?? 'USD',

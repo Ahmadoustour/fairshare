@@ -5902,12 +5902,12 @@ export default function App() {
           const prevNote = t.note;
           const prevDueDate = t.dueDate;
           const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
-          const nextRemaining = tx.dueDate
+          const nextRemaining = nextDueDate
             ? Math.max(0, roundCurrencyAmount(newAmt - actualRepaid, targetCurrency))
             : t.remainingAmount;
-          const nextSettled = tx.dueDate
+          const nextSettled = nextDueDate
             ? (nextRemaining !== undefined && nextRemaining <= 0)
-            : Boolean(t.settled);
+            : (Boolean(t.settled) || !isRequestCashflow);
 
           const hasAnyChange =
             Math.abs(newAmt - prevAmt) > 0.0001 ||
@@ -7394,11 +7394,14 @@ export default function App() {
     const updated = transactions.map((tx) => {
       if (tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId)) {
         if (actionType === 'CONFIRM') {
+          const isConfirmedUndatedCf =
+            !tx.dueDate &&
+            (Boolean(tx.isRequestCashflow) || Boolean(tx.isDirectCashflow) || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE');
           return {
             ...tx,
             status: 'CONFIRMED' as const,
             confirmedBy: activeAccount.name,
-            settled: isSettlementTx ? true : Boolean(tx.settled),
+            settled: (isSettlementTx || isConfirmedUndatedCf) ? true : Boolean(tx.settled),
             remainingAmount: isSettlementTx ? 0 : tx.remainingAmount,
             isImmutable: true,
             updatedAt: verifyNowIso,

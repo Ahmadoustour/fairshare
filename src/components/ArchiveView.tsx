@@ -452,7 +452,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 {hasTerm && <Clock className="w-2.5 h-2.5" />}
                 <span>{badgeText}</span>
               </span>
-              {tx.settled && (
+              {(tx.settled || (!hasTerm && (isExpense || isIncome || isDirectCashflow) && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && tx.status !== 'PENDING')) && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                   <CheckCircle2 className="w-2.5 h-2.5" />
                   <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>

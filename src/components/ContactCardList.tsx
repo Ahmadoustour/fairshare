@@ -871,6 +871,15 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                             const isLentDebt = !isActualExpense && !isActualIncome && (tx.flowType === 'YOU_PAID_THEM' || tx.type === 'GIVE' || (tx.signedAmount ?? 0) < 0);
                             const isGreenItem = isActualIncome || isLentDebt;
                             const isPlusSign = isActualIncome || (!isActualExpense && !isLentDebt);
+                            const hasTerm = typeof tx.dueDate === 'string' && tx.dueDate.trim().length > 0;
+                            const isUndatedConfirmedCashflow = Boolean(
+                              !hasTerm &&
+                              tx.status !== 'REJECTED' &&
+                              tx.status !== 'PENDING_APPROVAL' &&
+                              tx.status !== 'PENDING' &&
+                              (isDirectCashflow || isActualExpense || isActualIncome)
+                            );
+                            const isDebtOrDatedSettled = Boolean(tx.settled) && !isUndatedConfirmedCashflow;
                             const translatedCat = translateCategory(tx.category, lang);
 
                             return (
@@ -893,7 +902,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                       {getTransactionTermBadge(tx, isArabic)}
                                     </span>
 
-                                    {tx.settled && (
+                                    {(tx.settled || isUndatedConfirmedCashflow) && (
                                       <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-emerald-500/10 text-emerald-700 border-emerald-500/30 dark:text-emerald-300">
                                         <CheckCircle className="w-2.5 h-2.5 stroke-[2.5]" />
                                         <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
@@ -953,7 +962,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                         </a>
                                         <span
                                           className={`font-mono font-bold text-xs tabular-nums ${
-                                            tx.settled
+                                            isDebtOrDatedSettled
                                               ? 'text-slate-400 dark:text-zinc-500 line-through decoration-[1px] decoration-current/35'
                                               : isPartiallyRepaid
                                               ? `line-through decoration-[1px] decoration-current/35 ${isGreenItem ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`
