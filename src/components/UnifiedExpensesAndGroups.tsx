@@ -1810,15 +1810,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div className={`mt-1.5 px-3 py-1.5 rounded-xl border flex items-center justify-between text-xs font-semibold ${
                               dueInfo.isOverdue
                                 ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-400 animate-pulse ring-1 ring-rose-500/20'
-                                : dueInfo.diffMs < 24 * 3600 * 1000
-                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400'
-                                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                                : 'bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-300'
                             }`}>
                               <span className="flex items-center gap-1.5">
                                 <Clock className="w-3.5 h-3.5 flex-shrink-0" />
                                 <span>{dueInfo.text}</span>
                               </span>
-                              <span className="text-[10px] font-mono opacity-85">{dateFormatted}</span>
+                              <span className="text-[10px] font-mono">{dateFormatted}</span>
                             </div>
                           );
                         })()}
@@ -2087,10 +2085,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
                                 );
                                 return (
-                                  <div className="p-2.5 rounded-xl bg-white dark:bg-[#13161F]/70 border border-slate-200 dark:border-zinc-800/70 space-y-1.5 shadow-xs">
+                                  <div className={`p-2.5 rounded-xl border space-y-1.5 shadow-xs ${
+                                    dueInfo.isOverdue
+                                      ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                                      : 'bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                                  }`}>
                                     <div className="flex items-center justify-between text-xs">
-                                      <span className="text-slate-500 dark:text-zinc-400 font-medium flex items-center gap-1">
-                                        <Calendar className="w-3.5 h-3.5 text-amber-500" />
+                                      <span className={`font-medium flex items-center gap-1 ${
+                                        dueInfo.isOverdue
+                                          ? 'text-rose-700 dark:text-rose-300'
+                                          : 'text-amber-700 dark:text-amber-300'
+                                      }`}>
+                                        <Calendar className={`w-3.5 h-3.5 ${
+                                          dueInfo.isOverdue
+                                            ? 'text-rose-600 dark:text-rose-400'
+                                            : 'text-amber-700 dark:text-amber-300'
+                                        }`} />
                                         <span>
                                           {isActualExpense
                                             ? (isArabic ? 'أجل استحقاق المصروف:' : 'Expense Due Date:')
@@ -2103,7 +2113,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         {dueInfo.text}
                                       </span>
                                     </div>
-                                    <div className="text-[11px] font-mono text-slate-700 dark:text-zinc-300">
+                                    <div className={`text-[11px] font-mono ${
+                                      dueInfo.isOverdue
+                                        ? 'text-rose-700 dark:text-rose-300'
+                                        : 'text-amber-700 dark:text-amber-300'
+                                    }`}>
                                       {dateFormatted}
                                     </div>
                                   </div>
@@ -2349,10 +2363,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         : (isArabic ? 'مقبولة' : 'Accepted');
                                       const extRowClasses = isRej
                                         ? 'p-2 rounded-lg bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-800/40 text-[10px] flex items-start justify-between gap-2'
-                                        : 'p-2 rounded-lg bg-blue-50/80 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-800/40 text-[10px] flex items-start justify-between gap-2';
+                                        : 'p-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] flex items-start justify-between gap-2';
                                       const extBadgeClasses = isRej
                                         ? 'px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold'
-                                        : 'px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold';
+                                        : 'px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-bold';
+                                      const extTextClasses = isRej
+                                        ? 'text-slate-800 dark:text-zinc-200'
+                                        : 'text-amber-700 dark:text-amber-300';
+                                      const extSubTextClasses = isRej
+                                        ? 'text-slate-600 dark:text-zinc-400'
+                                        : 'text-amber-700 dark:text-amber-300';
+                                      const extTimeClasses = isRej
+                                        ? 'text-slate-500 dark:text-zinc-400'
+                                        : 'text-amber-700 dark:text-amber-300';
+                                      const extClockClasses = isRej
+                                        ? 'w-3 h-3 text-slate-400'
+                                        : 'w-3 h-3 text-amber-700 dark:text-amber-300';
 
                                       const newDueFormatted = h.newDueDate
                                         ? formatLocalDateTime(h.newDueDate, isArabic)
@@ -2362,7 +2388,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         <div key={`ext-${h.extendedAt || uIdx}`} className={extRowClasses}>
                                           <div className="flex flex-col gap-0.5 min-w-0">
                                             <div className="flex items-center gap-1.5 flex-wrap">
-                                              <span className="font-bold text-slate-800 dark:text-zinc-200">
+                                              <span className={`font-bold ${extTextClasses}`}>
                                                 {isArabic
                                                   ? `📅 ${isRej ? 'طلب تمديد المهلة' : 'تم تمديد المهلة'}${newDueFormatted ? ` إلى ${newDueFormatted}` : ''}`
                                                   : `📅 ${isRej ? 'Extension request' : 'Deadline extended'}${newDueFormatted ? ` to ${newDueFormatted}` : ''}`}
@@ -2375,20 +2401,20 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                               )}
                                             </div>
                                             {cleanExtActor && !isDirectTxForLog && (
-                                              <span className="font-semibold text-slate-600 dark:text-zinc-400">
+                                              <span className={`font-semibold ${extSubTextClasses}`}>
                                                 {(cleanExtActor === 'حساب محذوف' || cleanExtActor.toLowerCase() === 'deleted account')
                                                   ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
                                                   : `@${cleanExtActor}`}
                                               </span>
                                             )}
                                             {h.reason && !h.reason.includes('مرفوض') && (
-                                              <span className="text-slate-600 dark:text-zinc-400 break-words">
+                                              <span className={`${extSubTextClasses} break-words`}>
                                                 {isArabic ? `السبب: "${translateServerMessage(h.reason, lang)}"` : `Reason: "${translateServerMessage(h.reason, lang)}"`}
                                               </span>
                                             )}
                                           </div>
-                                          <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex items-center gap-1 flex-shrink-0" title={isArabic ? 'تاريخ ووقت تمديد المهلة بالتحديد' : 'Exact extension date & time'}>
-                                            <Clock className="w-3 h-3 text-slate-400" />
+                                          <span className={`font-mono text-[9px] ${extTimeClasses} flex items-center gap-1 flex-shrink-0`} title={isArabic ? 'تاريخ ووقت تمديد المهلة بالتحديد' : 'Exact extension date & time'}>
+                                            <Clock className={extClockClasses} />
                                             <span>{h.extendedAt ? formatLocalDateTime(h.extendedAt, isArabic) : ''}</span>
                                           </span>
                                         </div>

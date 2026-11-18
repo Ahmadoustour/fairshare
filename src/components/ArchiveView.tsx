@@ -805,12 +805,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           className={`p-2 rounded-lg border text-[10px] flex items-start justify-between gap-2 ${
                             isRej
                               ? 'bg-rose-50/90 dark:bg-rose-950/30 border-rose-200/80 dark:border-rose-800/40'
-                              : 'bg-blue-50/80 dark:bg-blue-950/20 border-blue-200/70 dark:border-blue-800/40'
+                              : 'bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-300'
                           }`}
                         >
                           <div className="flex flex-col gap-0.5 min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-slate-800 dark:text-zinc-200">
+                              <span className={`font-bold ${isRej ? 'text-slate-800 dark:text-zinc-200' : 'text-amber-700 dark:text-amber-300'}`}>
                                 {isArabic
                                   ? `📅 ${isRej ? 'طلب تمديد المهلة' : 'تم تمديد المهلة'}${newDueFormatted ? ` إلى ${newDueFormatted}` : ''}`
                                   : `📅 ${isRej ? 'Extension request' : 'Deadline extended'}${newDueFormatted ? ` to ${newDueFormatted}` : ''}`}
@@ -820,7 +820,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                                   className={`px-1.5 py-0.5 rounded font-bold ${
                                     isRej
                                       ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                                      : 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                      : 'bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300'
                                   }`}
                                 >
                                   {isRej ? '✕ ' : '✓ '}
@@ -829,17 +829,17 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                               )}
                             </div>
                             {h.extendedBy && !isDirectTxForLog && (
-                              <span className="font-semibold text-slate-600 dark:text-zinc-400">
+                              <span className={`font-semibold ${isRej ? 'text-slate-600 dark:text-zinc-400' : 'text-amber-700 dark:text-amber-300'}`}>
                                 {formatActorLabel(h.extendedBy)}
                               </span>
                             )}
                             {h.reason && (
-                              <span className="text-slate-600 dark:text-zinc-400 break-words">
+                              <span className={`${isRej ? 'text-slate-600 dark:text-zinc-400' : 'text-amber-700 dark:text-amber-300'} break-words`}>
                                 {isArabic ? `السبب: "${translateServerMessage(h.reason, lang)}"` : `Reason: "${translateServerMessage(h.reason, lang)}"`}
                               </span>
                             )}
                           </div>
-                          <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex-shrink-0">
+                          <span className={`font-mono text-[9px] flex-shrink-0 ${isRej ? 'text-slate-500 dark:text-zinc-400' : 'text-amber-700 dark:text-amber-300'}`}>
                             {h.extendedAt ? formatLocalDateTime(h.extendedAt, isArabic) : ''}
                           </span>
                         </div>

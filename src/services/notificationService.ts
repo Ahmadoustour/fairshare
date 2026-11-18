@@ -71,10 +71,7 @@ export function getRemainingTimeText(
     timeStr = isArabic ? `${Math.max(1, totalMinutes)} دقيقة` : `${Math.max(1, totalMinutes)}m`;
   }
 
-  const isDueToday = totalHours < 24;
-  const badgeColor = isDueToday
-    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
-    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+  const badgeColor = 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
 
   return {
     text: isArabic ? `متبقي: ${timeStr}` : `${timeStr} remaining`,
