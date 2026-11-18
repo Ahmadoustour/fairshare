@@ -1064,7 +1064,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
         message: isArabic
           ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-          : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
+          : 'Your account password has been changed successfully. A 24-hour sensitive actions freeze is active to protect your account.',
       }, targetUserId);
       if (activeAccount?.id && activeAccount.id !== targetUserId) {
         notificationService.addNotification({
@@ -1072,7 +1072,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
             ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
+            : 'Your account password has been changed successfully. A 24-hour sensitive actions freeze is active to protect your account.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);
@@ -1191,7 +1191,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
             ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
+            : 'Your account password has been changed successfully. A 24-hour sensitive actions freeze is active to protect your account.',
         }, resolvedResetAccountId);
       }
       if (activeAccount?.id && activeAccount.id !== resolvedResetAccountId) {
@@ -1200,7 +1200,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
             ? 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.'
-            : 'Your account password was updated successfully. A 24-hour sensitive actions freeze is active to protect your account.',
+            : 'Your account password has been changed successfully. A 24-hour sensitive actions freeze is active to protect your account.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);
@@ -2086,7 +2086,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       <form onSubmit={handleChangePasswordDirect} className="space-y-2.5">
                         <div className="space-y-1">
                           <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                            {isArabic ? 'كلمة المرور القديمة الحالية' : 'Current Old Password'}
+                            {isArabic ? 'كلمة المرور القديمة الحالية' : 'Current Password'}
                           </label>
                           <div className="relative">
                             <input
@@ -2498,7 +2498,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-1.5 text-start">
                     <div className="font-bold flex items-center gap-1.5">
                       <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                      <span>{isArabic ? 'يتعذر حذف الحساب حالياً لوجود التزامات مفتوحة:' : 'Cannot delete account yet due to open items:'}</span>
+                      <span>{isArabic ? 'يتعذر حذف الحساب حالياً لوجود التزامات مفتوحة:' : 'Cannot delete account right now due to open obligations:'}</span>
                     </div>
                     {delPreflight.error && <p>{translateServerMessage(delPreflight.error, lang)}</p>}
                     {delPreflight.blockers && (
@@ -2516,7 +2516,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <li>
                             {isArabic
                               ? `فواتير/تدفقات مؤجلة غير مسواة: ${delPreflight.blockers.unsettledCashflows}`
-                              : `Unsettled dated cashflows: ${delPreflight.blockers.unsettledCashflows}`}
+                              : `Unsettled scheduled/dated cashflows: ${delPreflight.blockers.unsettledCashflows}`}
                           </li>
                         )}
                         {Boolean(delPreflight.blockers.pendingTransactions) && (
@@ -2770,7 +2770,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       }`}
                     >
                       <Grid className="w-5 h-5" />
-                      <span>{isArabic ? 'نمط النقاط (Pattern)' : 'Dot Pattern (Pattern)'}</span>
+                      <span>{isArabic ? 'نمط النقاط (Pattern)' : 'Dot Pattern'}</span>
                     </button>
                   </div>
                 </>

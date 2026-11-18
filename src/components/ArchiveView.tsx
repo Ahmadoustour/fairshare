@@ -20,7 +20,7 @@ import {
 import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatCurrencyValue, formatRawInCurrency, convertToBase } from '../utils/currencyRates';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
-import { Language, translateCategory } from '../utils/translations';
+import { Language, translateCategory, translateServerMessage } from '../utils/translations';
 import { matchesContact, matchesTransaction } from '../utils/searchUtils';
 import {
   isTransactionOnline,
@@ -445,7 +445,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   ({isArabic ? 'صديق سابق' : 'Former Friend'})
                 </span>
               )}
-              {tx.note && <span className="text-slate-400 font-normal"> - {tx.note}</span>}
+              {tx.note && <span className="text-slate-400 font-normal"> - {translateServerMessage(tx.note, lang)}</span>}
             </div>
             <div className="my-1 flex items-center gap-1.5 flex-wrap">
               <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${badgeColor}`}>
@@ -573,7 +573,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   </div>
                   {tx.rejectionReason && (
                     <p className="text-[11px]">
-                      {isArabic ? 'السبب:' : 'Reason:'} "{tx.rejectionReason}"
+                      {isArabic ? 'السبب:' : 'Reason:'} "{translateServerMessage(tx.rejectionReason, lang)}"
                     </p>
                   )}
                   {(tx.canceledBy || tx.rejectedBy || tx.confirmedBy) && (
@@ -718,7 +718,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   <span className="text-slate-500 dark:text-zinc-400 block font-semibold text-[10px]">
                     {isArabic ? 'الملاحظة المسجلة:' : 'Recorded Note:'}
                   </span>
-                  <p className="break-words mt-0.5">{tx.note}</p>
+                  <p className="break-words mt-0.5">{translateServerMessage(tx.note, lang)}</p>
                 </div>
               </div>
             )}
@@ -780,7 +780,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                                 </span>
                               )}
                             </span>
-                            {rep.note && <span className="text-slate-600 dark:text-zinc-400 break-words">{rep.note}</span>}
+                            {rep.note && <span className="text-slate-600 dark:text-zinc-400 break-words">{translateServerMessage(rep.note, lang)}</span>}
                           </div>
                           <span className="font-mono text-[9px] text-slate-500 dark:text-zinc-400 flex-shrink-0">
                             {rep.date ? formatLocalDateTime(rep.date, isArabic) : ''}
@@ -830,7 +830,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             )}
                             {h.reason && (
                               <span className="text-slate-600 dark:text-zinc-400 break-words">
-                                {isArabic ? `السبب: "${h.reason}"` : `Reason: "${h.reason}"`}
+                                {isArabic ? `السبب: "${translateServerMessage(h.reason, lang)}"` : `Reason: "${translateServerMessage(h.reason, lang)}"`}
                               </span>
                             )}
                           </div>
@@ -941,7 +941,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                           )}
                           {m.reason && (
                             <span className="text-slate-600 dark:text-zinc-400 break-words">
-                              {isArabic ? `السبب: "${m.reason}"` : `Reason: "${m.reason}"`}
+                              {isArabic ? `السبب: "${translateServerMessage(m.reason, lang)}"` : `Reason: "${translateServerMessage(m.reason, lang)}"`}
                             </span>
                           )}
                         </div>

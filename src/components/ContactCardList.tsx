@@ -880,7 +880,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                               >
                                 <div className="min-w-0 flex-1">
                                   <span className="font-medium text-slate-800 dark:text-zinc-200 block truncate">
-                                    {tx.note || translatedCat}
+                                    {tx.note ? translateServerMessage(tx.note, lang) : translatedCat}
                                   </span>
                                   <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                                     <span

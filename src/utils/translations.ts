@@ -135,7 +135,7 @@ export const TRANSLATIONS = {
     txCurrencyLabel: 'Transaction Currency:',
 
     overallNetTitle: 'Net Pending Debts with People',
-    youOweInTotal: 'Total debts you owe to pay',
+    youOweInTotal: 'Total debts you need to pay',
     youAreOwedInTotal: 'Total money owed to you by people',
     allSettled: 'Your financial standing is fully settled (0.00)',
 
@@ -151,7 +151,7 @@ export const TRANSLATIONS = {
     incomePlus: 'Income',
     expenseMinus: 'Expenses',
     category: 'Category',
-    customCategoryLabel: 'Write custom category name:',
+    customCategoryLabel: 'Enter custom category name:',
     customCategoryPlaceholder: 'e.g. Car repair, Gift, Gym subscription...',
     note: 'Note / Description (Optional)',
     notePlaceholder: 'e.g. Dinner bill, Airport taxi, Cash payment...',
@@ -175,7 +175,7 @@ export const TRANSLATIONS = {
     searchContactsPlaceholder: 'Search any person by name or note...',
     all: 'All',
     dueDateExpenseOptional: 'Expense Term / Deadline',
-    dueDateIncomeOptional: 'Income Term / Receipt Date',
+    dueDateIncomeOptional: 'Income Term / Collection Date',
     dueDateDebtOptional: 'Debt Term / Repayment Deadline',
     today: 'Today',
     yesterday: 'Yesterday',
@@ -226,6 +226,7 @@ export function translateCategory(cat: string | undefined, lang: Language): stri
     'Groceries & Supermarket': 'بقالة وسوبرماركت',
     'Transport & Uber': 'مواصلات وتوصيل',
     'Transport & Delivery': 'مواصلات وتوصيل',
+    'Transport & Transit': 'مواصلات ونقل',
     'Entertainment': 'ترفيه وطلعات',
     'Entertainment & Outings': 'ترفيه وطلعات',
     'Shopping': 'تسوق ومشتريات',
@@ -243,12 +244,12 @@ export function translateCategory(cat: string | undefined, lang: Language): stri
     'إيجار وفواتير': 'Rent & Utilities',
     'بقالة وسوبرماركت': 'Groceries & Supermarket',
     'مواصلات وتوصيل': 'Transport & Delivery',
-    'مواصلات ونقل': 'Transport & Delivery',
+    'مواصلات ونقل': 'Transport & Transit',
     'ترفيه وطلعات': 'Entertainment & Outings',
-    'ترفيه': 'Entertainment & Outings',
+    'ترفيه': 'Entertainment',
     'تسوق ومشتريات': 'Shopping & Purchases',
     'سفر ورحلات': 'Travel & Trips',
-    'سفر': 'Travel & Trips',
+    'سفر': 'Travel',
     'تسليف وتسديد': 'Loan & Repayment',
     'قرض وسداد': 'Loan & Repayment',
     'أخرى': 'Other',
@@ -673,6 +674,104 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر إلغاء الصداقة': 'Could not unfriend.',
     'تعذر فحص متطلبات حذف الحساب': 'Could not check account deletion requirements.',
     'تعذر إرسال رمز التحقق لحذف الحساب': 'Could not send account deletion verification code.',
+    'جميع الحقول الأساسية مطلوبة (اسم المستخدم، البريد، كلمة المرور، والاسم)': 'All required fields must be provided (username, email, password, and name).',
+    'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)': 'Request blocked: Hidden bot trap triggered (Honeypot Trap Triggered).',
+    'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي. يرجى استخدام بريد إلكتروني دائم (مثل Gmail أو Outlook أو بريد مؤسسي).': 'Sorry, temporary or disposable email services are not allowed. Please use a permanent email (such as Gmail, Outlook, or a corporate email).',
+    'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي في الحسابات الفرعية. يرجى استخدام بريد إلكتروني دائم.': 'Sorry, temporary or disposable email services are not allowed for sub-accounts. Please use a permanent email.',
+    'عذراً، لا يُسمح باستخدام بريد إلكتروني مؤقت أو وهمي. يرجى استخدام بريد حقيقي.': 'Sorry, temporary or disposable email addresses are not allowed. Please use a real email.',
+    'اسم المستخدم موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.': 'Username already exists. Please sign in instead.',
+    'البريد الإلكتروني موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.': 'Email already exists. Please sign in instead.',
+    'تم إيقاف مسار التسجيل القديم لأسباب أمنية. يرجى استخدام /api/auth/register-init': 'The legacy registration route is disabled for security reasons. Please use /api/auth/register-init.',
+    'عنوان البريد الإلكتروني غير صالح': 'Invalid email address.',
+    'البريد الإلكتروني موثق ومؤكد بالفعل ✓': 'Email is already verified and confirmed ✓',
+    'البريد أو اسم المستخدم مسجل بالفعل لحساب آخر': 'Email or username is already registered to another account.',
+    'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة بعد قليل.': 'Could not send verification code via email right now, please try again shortly.',
+    'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)': 'Verification code (6 digits) sent to your email successfully (please check your Inbox and Spam folder).',
+    'تم رفض تسجيل الدخول: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Login rejected: Unauthorized automated activity detected (Bot Detected).',
+    'تم رفض تغيير كلمة المرور: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Password change rejected: Unauthorized automated activity detected (Bot Detected).',
+    'تم رفض الطلب: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Request rejected: Unauthorized automated activity detected (Bot Detected).',
+    'تم رفض تعيين كلمة المرور: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Set password rejected: Unauthorized automated activity detected (Bot Detected).',
+    'تم رفض تغيير البريد: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Email change rejected: Unauthorized automated activity detected (Bot Detected).',
+    'تم رفض الحفظ: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Save rejected: Unauthorized automated activity detected (Bot Detected).',
+    'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق وحظر المحاولة.': 'Unauthorized automated activity detected (Bot Detected). Verification rejected and attempt blocked.',
+    'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة': 'Incorrect username, email, or password.',
+    'يرجى إدخال رمز التحقق الثنائي (TOTP Code)': 'Please enter your two-factor authentication code (TOTP Code).',
+    'رمز التحقق الثنائي غير صحيح': 'Incorrect two-factor authentication code.',
+    'المستخدم غير موجود بالسيرفر': 'User not found on the server.',
+    'لا يمكن إعادة استخدام آخر 3 كلمات مرور استعملها هذا الحساب لدواعي الأمان': 'Cannot reuse any of the last 3 passwords used by this account for security reasons.',
+    'كلمة المرور القديمة غير صحيحة، يرجى التأكد وإدخال أحدث كلمة مرور تم تعيينها للحساب': 'Old password is incorrect; please verify and enter the latest password set for this account.',
+    'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة. يرجى تسجيل الدخول بحساب آخر.': 'This account was deleted or your session was invalidated across all devices. Please sign in with another account.',
+    'تعذر إتمام عملية التسجيل، يرجى المحاولة لاحقاً': 'Could not complete registration, please try again later.',
+    'حجم البيانات يتجاوز الحد الأقصى المسموح به للإرسال (الحد الأقصى 5 ميجابايت)': 'Data size exceeds the maximum allowed upload limit (Max 5MB).',
+    'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)': 'Password recovery requires entering your registered email only (username, ID, or name is not accepted).',
+    'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)': 'Password recovery requires entering a valid registered email (between 6 and 128 characters).',
+    'لا يمكن استعادة كلمة المرور عبر البريد الإلكتروني لأن هذا الحساب غير موثق بعد. يرجى توثيق البريد أولاً.': 'Cannot recover password via email because this account is not verified yet. Please verify your email first.',
+    'المستخدم غير مسجل بالسيرفر. لا يمكن إعادة تعيين كلمة المرور لحساب غير موجود.': 'User is not registered on the server. Cannot reset password for a non-existent account.',
+    'البريد الإلكتروني الجديد مطلوب': 'New email address is required.',
+    'عذراً، لا يُسمح بتغيير البريد إلى خدمة بريد مؤقت أو وهمي. يرجى استخدام بريد إلكتروني دائم.': 'Sorry, changing your email to a temporary or disposable email service is not allowed. Please use a permanent email.',
+    'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!': 'The new email address is identical to your current email!',
+    'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.': 'Sorry, this email is already registered to another account on the server. Please use a different email.',
+    'رمز التحقق البشري غير صالح أو منتهي الصلاحية': 'Human verification token is invalid or expired.',
+    'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز التغيير لأسباب أمنية، يرجى طلب رمز جديد.': 'Maximum failed attempts (5) exceeded. Change code invalidated for security reasons; please request a new code.',
+    'معرف المستخدم أو البريد أو اسم المستخدم مطلوب': 'User ID, email, or username is required.',
+    'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر': 'This username is already registered on the server; please choose another username.',
+    'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر (سواء كان موثقاً أم لا)': 'Sorry, this email is already registered to another account on the server (whether verified or not).',
+    'خطأ في تحديث البريد الإلكتروني': 'Error updating email address.',
+    'الاسم مطلوب': 'Name is required.',
+    'الاسم طويل جداً (الحد الأقصى 50 حرفاً)': 'Name is too long (maximum 50 characters).',
+    'يجب أن يكون العمر عدداً صحيحاً': 'Age must be a whole number.',
+    'يجب أن يكون العمر 8 سنوات فما فوق': 'Age must be 8 years or older.',
+    'يجب ألا يتجاوز العمر 100 سنة': 'Age must not exceed 100 years.',
+    'رقم الهاتف طويل جداً (الحد الأقصى 20 خانة)': 'Phone number is too long (maximum 20 characters).',
+    'صيغة رقم الهاتف غير صالحة': 'Invalid phone number format.',
+    'رقم الهاتف يجب أن يحتوي على 7 أرقام على الأقل': 'Phone number must contain at least 7 digits.',
+    'رقم الهاتف يجب ألا يتجاوز 15 رقماً وفق المعايير الدولية': 'Phone number must not exceed 15 digits per international standards.',
+    'المعرف أو البريد مطلوب': 'ID or email is required.',
+    'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة (بما فيها الحسابات الفرعية) بجميع العملات.': 'Cannot delete account before settling all debts and pending requests (including sub-accounts) in all currencies.',
+    'الحساب غير موجود': 'Account not found.',
+    'لا يمكن إرسال رمز الحذف لوجود ديون أو طلبات معلقة لم تُصفَّ بعد.': 'Cannot send deletion code while unsettled debts or pending requests remain.',
+    'لا يوجد بريد إلكتروني مرتبط بهذا الحساب لإرسال رمز التأكيد': 'No email address is linked to this account to send the confirmation code.',
+    'تعذر إرسال رمز التأكيد عبر البريد حالياً': 'Could not send confirmation code via email right now.',
+    'تم إرسال رمز تأكيد حذف الحساب (6 أرقام) إلى بريدك الإلكتروني بنجاح': 'Account deletion confirmation code (6 digits) sent to your email successfully.',
+    'عملية حذف الحساب قيد التنفيذ حالياً، يرجى الانتظار.': 'Account deletion is already in progress, please wait.',
+    'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة (بما فيها الحسابات الفرعية).': 'Cannot delete account while unsettled balances, transactions, or pending requests remain (including sub-accounts).',
+    'كلمة المرور غير صحيحة لتأكيد حذف الحساب': 'Incorrect password for confirming account deletion.',
+    'يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني': 'Please enter the verification code sent to your email.',
+    'تم تجاوز الحد الأقصى لمحاولات التحقق. يرجى طلب رمز حذف جديد.': 'Maximum verification attempts exceeded. Please request a new deletion code.',
+    'رمز التحقق من البريد الإلكتروني غير صحيح': 'Incorrect email verification code.',
+    'تم حذف الحساب بالكامل وتسجيل الخروج من جميع الأجهزة مع حفظ السجلات المجمدة لدى الأطراف الأخرى ✓': 'Account deleted completely and signed out from all devices, with frozen records preserved for counterparties ✓',
+    'تم حذف كافة الحسابات والبيانات من السيرفر بالكامل ✓': 'All accounts and data deleted from the server completely ✓',
+    'حجم حزمة النسخ الاحتياطي يتجاوز 4 ميغابايت المسموح بها (Payload Too Large - Max 4MB)': 'Backup package size exceeds the allowed 4MB limit (Payload Too Large - Max 4MB).',
+    'عدد جهات الاتصال يتجاوز الحد الأقصى المسموح به في النسخة الاحتياطية (الحد الأقصى 5,000 جهة)': 'Number of contacts exceeds the maximum allowed in backup (Max 5,000 contacts).',
+    'عدد المعاملات يتجاوز الحد الأقصى المسموح به في النسخة الاحتياطية (الحد الأقصى 10,000 معاملة)': 'Number of transactions exceeds the maximum allowed in backup (Max 10,000 transactions).',
+    'حجم البيانات أو الملاحظة يتجاوز الحد الأقصى المسموح به (Payload Too Large - الحد الأقصى 20,000 حرف)': 'Data or note size exceeds the maximum allowed limit (Payload Too Large - Max 20,000 characters).',
+    'حجم البيانات يتجاوز الحد المسموح به (Payload Too Large)': 'Data size exceeds the allowed limit (Payload Too Large).',
+    'صديق أونلاين موثق بالسيرفر': 'Server-verified online friend',
+    'لا يمكنك إرسال طلب صداقة إلا بعد توثيق حسابك بالبريد الإلكتروني': 'You can only send a friend request after verifying your account email.',
+    'لا يمكن إرسال طلب صداقة لهذا المستخدم لأن حسابه غير موثق بعد': 'Cannot send a friend request to this user because their account is not verified yet.',
+    'يجب توثيق حسابك بالبريد الإلكتروني لاستقبال وإدارة طلبات الصداقة': 'You must verify your account email to receive and manage friend requests.',
+    'لا يمكنك قبول طلبات الصداقة إلا بعد توثيق حسابك بالبريد الإلكتروني': 'You can only accept friend requests after verifying your account email.',
+    'معرف المستخدم والصديق مطلوبان لإللغاء الصداقة': 'User and friend identifiers are required to unfriend.',
+    'جاري تنفيذ إلغاء الصداقة، يرجى الانتظار.': 'Unfriending is in progress, please wait.',
+    'لا يمكن حذف الصديق قبل تصفية كافة الأرصدة (0.00) وإنهاء الديون والطلبات المعلقة بينكما.': 'Cannot remove friend before settling all balances (0.00) and closing all pending debts and requests between you.',
+    'لا يمكن إرسال معاملات أو طلبات جديدة إلى حساب محذوف أو صديق سابق قبل إعادة الصداقة.': 'Cannot send new transactions or requests to a deleted account or former friend before re-adding as a friend.',
+    'ملغاة بواسطة صاحب المعاملة': 'Cancelled by transaction owner',
+    'مرفوضة من الطرف الآخر': 'Rejected by counterparty',
+    'تم سحب وإلغاء طلب التعديل من المرسل': 'Modification request withdrawn and cancelled by sender.',
+    'تم رفض طلب تعديل مبلغ الدين، وبقي المبلغ الأصلي كما هو': 'Debt amount modification request rejected; original amount remains unchanged.',
+    'الرصيد مسوّى بالكامل (0.00). يمكن حذف جهة الاتصال بأمان.': 'Balance is fully settled (0.00). Contact can be safely deleted.',
+    'تم إنشاء مفتاح التحقق الثنائي الفريد بنجاح': 'Unique two-factor authentication key generated successfully.',
+    'المفتاح السري ورمز التحقق مطلوبان': 'Secret key and verification code are required.',
+    'رمز التحقق الثنائي غير صحيح أو منتهي الصلاحية': 'Two-factor authentication code is invalid or expired.',
+    'تم تفعيل المصادقة الثنائية (2FA) بنجاح ✓': 'Two-factor authentication (2FA) enabled successfully ✓',
+    'كلمة المرور أو رمز التحقق غير صحيح': 'Incorrect password or verification code.',
+    'تم تعطيل المصادقة الثنائية بنجاح': 'Two-factor authentication disabled successfully.',
+    'مقاصة تبادلية وتسوية كامل المعاملة مقابل معاملات متضادة': 'Mutual offset & full settlement against opposing transactions',
+    'سداد متعدد (FIFO): تصفية كاملة': 'Multiple payment (FIFO): Full settlement',
+    'لا يوجد رمز جلسة نشط': 'No active session token',
+    'خطأ في التحقق من التحدي': 'Error verifying challenge',
+    'تعارض في الطلب': 'Conflict',
+    'التحدي غير صالح أو منتهي الصلاحية': 'Invalid or expired challenge',
   };
 
   const toArMap: Record<string, string> = {};
@@ -765,11 +864,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     }
     const datedModSentMatch = trimmed.match(/^⏳ تم إرسال طلب تعديل المعاملة بأجل \((.+?)\) إلى الطرف الآخر وبانتظار موافقته$/);
     if (datedModSentMatch) {
-      return `⏳ Dated transaction modification request (${datedModSentMatch[1]}) sent to counterparty and awaiting approval.`;
+      return `⏳ Dated transaction modification request (${datedModSentMatch[1].replace(/←/g, '→')}) sent to counterparty and awaiting approval.`;
     }
     const debtModSentMatch = trimmed.match(/^⏳ تم إرسال طلب تعديل مبلغ الدين \((.+?)\) إلى الطرف الآخر وبانتظار موافقته$/);
     if (debtModSentMatch) {
-      return `⏳ Debt amount modification request (${debtModSentMatch[1]}) sent to counterparty and awaiting approval.`;
+      return `⏳ Debt amount modification request (${debtModSentMatch[1].replace(/←/g, '→')}) sent to counterparty and awaiting approval.`;
     }
     const mutualAcceptMatch = trimmed.match(/^تم قبول طلب الصداقة المتبادل مع @(\S+) بنجاح!?$/);
     if (mutualAcceptMatch) {
@@ -783,9 +882,17 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (notFriendsMatch) {
       return `You must send a friend request and have it accepted by @${notFriendsMatch[1]} before recording shared debts.`;
     }
+    const mustBeCurrentFriendsMatch = trimmed.match(/^يجب أن تكونا أصدقاء حاليين مع @(\S+) قبل إرسال معاملات جديدة\.?$/);
+    if (mustBeCurrentFriendsMatch) {
+      return `You must be current friends with @${mustBeCurrentFriendsMatch[1]} before sending new transactions.`;
+    }
+    const unfriendedPeerDoneMatch = trimmed.match(/^تم حذف @(\S+) من قائمة الأصدقاء لدى الطرفين مع حفظ سجل المعاملات الموثق بشكل دائم$/);
+    if (unfriendedPeerDoneMatch) {
+      return `@${unfriendedPeerDoneMatch[1]} removed from both friends lists while permanently preserving the verified transaction log.`;
+    }
     const reminderSentMatch = trimmed.match(/تم إرسال التنبيه المهني بنجاح إلى @?(\S+)/);
     if (reminderSentMatch) {
-      return `Payment reminder sent successfully to @${reminderSentMatch[1].replace(/^@+/, '')}`;
+      return `Professional payment reminder sent successfully to @${reminderSentMatch[1].replace(/^@+/, '')}`;
     }
     const secFreezeMatch = trimmed.match(/تم حجب المحاولة مؤقتاً.*?بعد\s+(\d+)\s+ثانية/);
     if (secFreezeMatch) {
@@ -874,6 +981,98 @@ export function translateServerMessage(msg: any, lang: Language): string {
     const remainingLessMinMatch = trimmed.match(/^المبلغ المتبقي بعد احتساب الدفعات السابقة سيكون \(([^)]+)\) وهو أقل من الحد الأدنى 0\.05\. يرجى ضبط المبلغ ليساوي المسدد \(([^)]+)\)/);
     if (remainingLessMinMatch) {
       return `Remaining amount after previous payments will be (${remainingLessMinMatch[1]}), which is below the 0.05 minimum. Please set the amount to equal the paid amount (${remainingLessMinMatch[2]}) to close the debt or raise it so at least 0.05 remains.`;
+    }
+    const passNewIpCooldownMatch = trimmed.match(/^تم رصد الدخول من متصفح أو عنوان IP جديد، لذلك يُسمح بتغيير كلمة المرور مرة واحدة فقط خلال 48 ساعة\. يمكنك المحاولة مرة أخرى بعد (.+?) ساعة\.?$/);
+    if (passNewIpCooldownMatch) {
+      return `Login from a new browser or IP address detected, so password changes are allowed only once per 48 hours. Please try again after ${passNewIpCooldownMatch[1]} hour(s).`;
+    }
+    const passDailyLimitMatch = trimmed.match(/^تم بلوغ الحد الأقصى لتغيير كلمة المرور \((\d+) مرات خلال 24 ساعة\)\. يرجى المحاولة بعد (.+?) ساعة\.?$/);
+    if (passDailyLimitMatch) {
+      return `Maximum password change limit reached (${passDailyLimitMatch[1]} times within 24 hours). Please try again after ${passDailyLimitMatch[2]} hour(s).`;
+    }
+    const otpDailyLimitMatch = trimmed.match(/^تم بلوغ الحد اليومي لإرسال رموز التحقق \((\d+) رموز خلال 24 ساعة\)\. يرجى المحاولة بعد (.+?) ساعة\.?$/);
+    if (otpDailyLimitMatch) {
+      return `Daily verification code sending limit reached (${otpDailyLimitMatch[1]} codes within 24 hours). Please try again after ${otpDailyLimitMatch[2]} hour(s).`;
+    }
+    const otpHourlyLimitMatch = trimmed.match(/^تم بلوغ الحد الأقصى لطلب الرموز خلال الساعة \((\d+) رموز\)\. يرجى الانتظار (.+?) دقيقة\.?$/);
+    if (otpHourlyLimitMatch) {
+      return `Hourly code request limit reached (${otpHourlyLimitMatch[1]} codes). Please wait ${otpHourlyLimitMatch[2]} minute(s).`;
+    }
+    const wrongPassIpBlockMatch = trimmed.match(/^تم حظر محاولات الدخول من جهازك\/شبكتك مؤقتاً لتكرار كلمات المرور الخاطئة\. يرجى الانتظار (\d+) ثانية وحل اختبار التحقق البشري\.?$/);
+    if (wrongPassIpBlockMatch) {
+      return `Login attempts from your device/network are temporarily blocked due to repeated incorrect passwords. Please wait ${wrongPassIpBlockMatch[1]} seconds and complete human verification.`;
+    }
+    const autoGuessWaitMatch = trimmed.match(/^يرجى الانتظار (\d+) ثانية لحماية الحساب من محاولات التخمين الآلي\.?$/);
+    if (autoGuessWaitMatch) {
+      return `Please wait ${autoGuessWaitMatch[1]} seconds to protect the account from automated guessing attempts.`;
+    }
+    const sensitiveFreezeMatch = trimmed.match(/^العمليات المالية الحساسة مجمدة مؤقتاً لمدة 24 ساعة \(يوم كامل\) لأسباب أمنية إثر تغيير كلمة المرور حديثاً\. الوقت المتبقي:\s*(.+?)\.?$/);
+    if (sensitiveFreezeMatch) {
+      const timeEn = sensitiveFreezeMatch[1].replace(/ساعة/g, 'h').replace(/دقيقة/g, 'm').replace(/\s+و\s+/g, ' ');
+      return `Sensitive financial operations are temporarily frozen for 24 hours (1 full day) for security after a recent password change. Remaining time: ${timeEn}.`;
+    }
+    const resendFailMatch = trimmed.match(/^تعذر إعادة إرسال رمز التحقق إلى بريدك الإلكتروني\.\s*(.+)$/);
+    if (resendFailMatch) {
+      return `Could not resend verification code to your email. ${resendFailMatch[1] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : resendFailMatch[1]}`;
+    }
+    const resetFailMatch = trimmed.match(/^تعذر إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني\.\s*(.+)$/);
+    if (resetFailMatch) {
+      return `Could not send password reset code to your email. ${resetFailMatch[1] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : resetFailMatch[1]}`;
+    }
+    const secCodeOldEmailFailMatch = trimmed.match(/^تعذر إرسال رمز الأمان إلى بريدك الحالي \(([^)]+)\)\.\s*(.+)$/);
+    if (secCodeOldEmailFailMatch) {
+      return `Could not send security code to your current email (${secCodeOldEmailFailMatch[1]}). ${secCodeOldEmailFailMatch[2] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : secCodeOldEmailFailMatch[2]}`;
+    }
+    const verCodeNewEmailFailMatch = trimmed.match(/^تعذر إرسال رمز التحقق إلى بريدك الإلكتروني الجديد \(([^)]+)\)\.\s*(.+)$/);
+    if (verCodeNewEmailFailMatch) {
+      return `Could not send verification code to your new email (${verCodeNewEmailFailMatch[1]}). ${verCodeNewEmailFailMatch[2] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : verCodeNewEmailFailMatch[2]}`;
+    }
+    const secCodeOldEmailSentMatch = trimmed.match(/^تم إرسال رمز الأمان إلى بريدك الحالي الموثق \(([^)]+)\) للموافقة على التغيير.*$/);
+    if (secCodeOldEmailSentMatch) {
+      return `Security code sent to your current verified email (${secCodeOldEmailSentMatch[1]}) to approve the change (check Inbox & Spam).`;
+    }
+    const verCodeNewEmailSentMatch = trimmed.match(/^تم إرسال رمز التحقق إلى بريدك الجديد \(([^)]+)\) بنجاح.*$/);
+    if (verCodeNewEmailSentMatch) {
+      return `Verification code sent to your new email (${verCodeNewEmailSentMatch[1]}) successfully (check Inbox & Spam).`;
+    }
+    const emailChangedSuccessUnverifiedMatch = trimmed.match(/^تم تغيير البريد الإلكتروني بنجاح إلى \(([^)]+)\)\.\s*الحساب الآن غير موثق.*$/);
+    if (emailChangedSuccessUnverifiedMatch) {
+      return `Email changed successfully to (${emailChangedSuccessUnverifiedMatch[1]}). Your account is now unverified with the new email; you can verify it by requesting a verification code.`;
+    }
+    const fifoPartialNoteMatch = trimmed.match(/^سداد متعدد \(FIFO\): دفعة جزئية بقيمة (.+)$/);
+    if (fifoPartialNoteMatch) {
+      return `Multiple payment (FIFO): Partial payment of ${fifoPartialNoteMatch[1]}`;
+    }
+    const partialPayNoteWithAmtMatch = trimmed.match(/^سداد دفعة جزئية بقيمة (.+)$/);
+    if (partialPayNoteWithAmtMatch) {
+      return `Partial payment of ${partialPayNoteWithAmtMatch[1]}`;
+    }
+    const mutualOffsetPartialNoteMatch = trimmed.match(/^مقاصة تبادلية وخصم جزئي مقابل معاملات متضادة بقيمة (.+)$/);
+    if (mutualOffsetPartialNoteMatch) {
+      return `Mutual offset & partial deduction against opposing transactions of ${mutualOffsetPartialNoteMatch[1]}`;
+    }
+    const fullWaiverBracketMatch = trimmed.match(/^\[إبراء ذمة وتنازل كامل من الدائن(?::\s*(.+))?\]$/);
+    if (fullWaiverBracketMatch) {
+      return fullWaiverBracketMatch[1]
+        ? `[Full Waiver by Creditor: ${fullWaiverBracketMatch[1]}]`
+        : '[Full Waiver by Creditor]';
+    }
+    const reductionBracketMatch = trimmed.match(/^\[تخفيض بقيمة (.+?) من الدائن(?::\s*(.+))?\]$/);
+    if (reductionBracketMatch) {
+      return reductionBracketMatch[2]
+        ? `[Reduction of ${reductionBracketMatch[1]} by Creditor: ${reductionBracketMatch[2]}]`
+        : `[Reduction of ${reductionBracketMatch[1]} by Creditor]`;
+    }
+    const rejectedPrefixMatch = trimmed.match(/^\[مرفوض\]\s*(.+)$/);
+    if (rejectedPrefixMatch) {
+      const innerRej = rejectedPrefixMatch[1] === 'تم رفض طلب تمديد المهلة'
+        ? 'Deadline extension request rejected'
+        : rejectedPrefixMatch[1];
+      return `[Rejected] ${innerRej}`;
+    }
+    const deletedAccountHandleMatch = trimmed.match(/^@(\S+) \(الحساب محذوف\)$/);
+    if (deletedAccountHandleMatch) {
+      return `@${deletedAccountHandleMatch[1]} (Deleted Account)`;
     }
     if (trimmed.includes('طلب الصداقة غير موجود') || (trimmed.includes('طلب الصداقة') && trimmed.includes('صلاحيته'))) {
       return 'Friend request not found or expired.';

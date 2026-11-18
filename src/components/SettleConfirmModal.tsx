@@ -392,7 +392,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 <div className="p-3 rounded-xl bg-rose-500/10 border-2 border-rose-500/40 text-rose-800 dark:text-rose-300 text-xs font-semibold space-y-2 text-right isolate overflow-hidden transform-gpu">
                   <div className="flex items-center gap-2 text-rose-700 dark:text-rose-400 font-bold text-xs">
                     <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                    <span>{isArabic ? 'تنبيه ورفض: المبلغ المدخل أكبر من قيمة الدين المتبقي!' : 'Warning & Rejected: Entered amount exceeds remaining debt!'}</span>
+                    <span>{isArabic ? 'تنبيه ورفض: المبلغ المدخل أكبر من قيمة الدين المتبقي!' : 'Warning & Rejection: Entered amount exceeds remaining debt!'}</span>
                   </div>
                   <div className="space-y-1 bg-rose-500/5 dark:bg-rose-950/20 p-2 rounded-lg border border-rose-500/20 text-[11px] leading-relaxed">
                     <div className="flex justify-between items-center">
@@ -424,7 +424,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
 
               {isPartial && !isRemainingBelowMin && (
                 <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-medium text-center isolate overflow-hidden transform-gpu">
-                  <span>{isArabic ? `⚡سيتبقى ${formattedRemaining}` : `⚡Remaining ${formattedRemaining}`}</span>
+                  <span>{isArabic ? `⚡ سيتبقى ${formattedRemaining}` : `⚡ Remaining ${formattedRemaining}`}</span>
                 </div>
               )}
 

@@ -41,7 +41,7 @@ import {
   roundCurrencyAmount,
   CURRENCY_CONFIG,
 } from '../utils/currencyRates';
-import { Language, TRANSLATIONS, translateCategory } from '../utils/translations';
+import { Language, TRANSLATIONS, translateCategory, translateServerMessage } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, getNormalizedSignedAmount, cleanUsername, isTransactionOnline, evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency, getTotalRepaidInDebtCurrency, isTransactionImmutableHistoryRecord, getTransactionCounterpartyDisplayName } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
@@ -903,8 +903,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const dateFormatted = formatLocalDate(tx.date, isArabic);
     const paymentPhrase = getPaymentMethodPhrase(tx.flowType || (tx.signedAmount >= 0), tx.originalCurrency || 'USD', isArabic);
     const text = isArabic
-      ? `*إيصال FairShare*\n👤 الاسم / الجهة: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${translateCategory(tx.category, 'ar')}\n${tx.note ? `💬 ملاحظة: ${tx.note}\n` : ''}عبر تطبيق FairShare`
-      : `*FairShare Receipt*\n👤 Name / Source: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Movement: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${tx.note ? `💬 Note: ${tx.note}\n` : ''}via FairShare App`;
+      ? `*إيصال FairShare*\n👤 الاسم / الجهة: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${translateCategory(tx.category, 'ar')}\n${tx.note ? `💬 ملاحظة: ${translateServerMessage(tx.note, 'ar')}\n` : ''}عبر تطبيق FairShare`
+      : `*FairShare Receipt*\n👤 Name / Source: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Movement: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${tx.note ? `💬 Note: ${translateServerMessage(tx.note, 'en')}\n` : ''}via FairShare App`;
 
     if (navigator.clipboard) {
       navigator.clipboard.writeText(text);
@@ -1508,7 +1508,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                               {tx.note && !isExpanded && (
                                 <p className="text-[11px] text-slate-500 dark:text-zinc-400 italic line-clamp-1 mt-0.5">
-                                  <bdi>"{tx.note}"</bdi>
+                                  <bdi>"{translateServerMessage(tx.note, lang)}"</bdi>
                                 </p>
                               )}
                             </div>
@@ -2020,11 +2020,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1 shadow-xs">
                               <div className="flex items-center gap-1.5 font-bold text-xs">
                                 <XCircle className="w-4 h-4 text-rose-500 flex-shrink-0" />
-                                <span>{isArabic ? 'المعاملة مرفوضة رسمياً من الطرفين' : 'Transaction Officially Rejected by Counterparties'}</span>
+                                <span>{isArabic ? 'المعاملة مرفوضة رسمياً من الطرفين' : 'Transaction Officially Rejected by Both Parties'}</span>
                               </div>
                               {tx.rejectionReason && (
                                 <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                                  {isArabic ? 'سبب الرفض:' : 'Rejection Reason:'} "{tx.rejectionReason}"
+                                  {isArabic ? 'سبب الرفض:' : 'Rejection Reason:'} "{translateServerMessage(tx.rejectionReason, lang)}"
                                 </p>
                               )}
                               {tx.confirmedBy && (
@@ -2053,7 +2053,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   {isArabic ? 'الملاحظة المسجلة:' : 'Recorded Note:'}
                                 </span>
                                 <p className="text-slate-800 dark:text-zinc-200 break-words mt-0.5 leading-relaxed">
-                                  {tx.note}
+                                  {translateServerMessage(tx.note, lang)}
                                 </p>
                               </div>
                             </div>
@@ -2296,7 +2296,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                             ? `سداد دفعة جزئية بقيمة ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, isArabic)} (يعادل ${formatRawInCurrency(rep.amount, debtCurr, isArabic)})`
                                             : `Partial payment of ${formatRawInCurrency(displayPaidAmount, displayPaidCurrency, false)} (equiv. ${formatRawInCurrency(rep.amount, debtCurr, false)})`;
                                         }
-                                        return rep.note
+                                        const translatedNote = translateServerMessage(rep.note, lang) || rep.note;
+                                        if (!isArabic) {
+                                          return translatedNote
+                                            .replace('Mutual offset & full settlement against opposing transactions', 'Mutual offset')
+                                            .replace('Mutual offset & partial deduction against opposing transactions of', 'Partial mutual offset of');
+                                        }
+                                        return translatedNote
                                           .replace('مقاصة تبادلية وتسوية كامل المعاملة مقابل معاملات متضادة', 'مقاصة متضادة')
                                           .replace('مقاصة تبادلية وخصم جزئي مقابل معاملات متضادة بقيمة', 'خصم بمقاصة متضادة');
                                       })();
@@ -2375,7 +2381,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                             )}
                                             {h.reason && !h.reason.includes('مرفوض') && (
                                               <span className="text-slate-600 dark:text-zinc-400 break-words">
-                                                {isArabic ? `السبب: "${h.reason}"` : `Reason: "${h.reason}"`}
+                                                {isArabic ? `السبب: "${translateServerMessage(h.reason, lang)}"` : `Reason: "${translateServerMessage(h.reason, lang)}"`}
                                               </span>
                                             )}
                                           </div>
@@ -2510,7 +2516,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           )}
                                           {m.reason && (
                                             <span className="text-slate-600 dark:text-zinc-400 break-words">
-                                              {isArabic ? `السبب: "${m.reason}"` : `Reason: "${m.reason}"`}
+                                              {isArabic ? `السبب: "${translateServerMessage(m.reason, lang)}"` : `Reason: "${translateServerMessage(m.reason, lang)}"`}
                                             </span>
                                           )}
                                         </div>
@@ -2633,7 +2639,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <span>
                                     {isDirectTx || isCreditorSide
                                       ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
-                                      : (isArabic ? 'طلب تمديد المهلة' : 'Request Extension')}
+                                      : (isArabic ? 'طلب تمديد المهلة' : 'Request Deadline Extension')}
                                   </span>
                                 </button>
                               </div>

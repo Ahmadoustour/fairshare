@@ -441,18 +441,15 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
       case 'DEBT_EXPIRED':
       case 'DEBT_DUE_SOON': {
         const stage = (item.meta?.deadlineStage as DeadlineStage) || (item.type === 'DEBT_EXPIRED' ? 'EXPIRED' : 'DAY');
-        if (arabicMode && item.title && item.message) {
-          return { title: item.title, message: item.message };
-        }
         const deadlineContactName = (item.meta?.isDeletedPeerSnapshot || isDeletedAccountActorLabel(item.meta?.contactName))
           ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
           : item.meta?.contactName;
         if (item.meta?.amount !== undefined) {
-          const isCred = item.meta?.role === 'CREDITOR' || item.message?.includes('استحقاق الدين');
-          const isExp = item.message?.includes('سداد المصروف');
-          const isInc = item.message?.includes('استلام العائد');
+          const isCred = item.meta?.role === 'CREDITOR' || Boolean(item.message?.includes('استحقاق الدين')) || Boolean(item.message?.includes('debt due'));
+          const isExp = Boolean(item.message?.includes('سداد المصروف')) || Boolean(item.message?.includes('expense payment'));
+          const isInc = Boolean(item.message?.includes('استلام العائد')) || Boolean(item.message?.includes('income'));
           const txKindLabelAr = isExp ? 'سداد المصروف' : isInc ? 'استلام العائد' : isCred ? 'استحقاق الدين' : 'سداد الدين';
-          const txKindLabelEn = isExp ? 'expense payment' : isInc ? 'income receipt' : isCred ? 'debt due' : 'debt payment';
+          const txKindLabelEn = isExp ? 'expense payment due date' : isInc ? 'income collection due date' : isCred ? 'debt due date' : 'debt repayment due date';
           return buildUnifiedDeadlineNotification({
             stage,
             txKindLabelAr,

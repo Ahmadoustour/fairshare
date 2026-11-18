@@ -266,7 +266,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               {requiresApproval ? (
                 <>
                   <Send className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'طلب تمديد المهلة' : 'Request Extension'}</span>
+                  <span>{isArabic ? 'طلب تمديد المهلة' : 'Request Deadline Extension'}</span>
                 </>
               ) : (
                 <>

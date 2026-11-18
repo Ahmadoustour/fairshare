@@ -1049,7 +1049,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {isArabic ? 'استعادة كلمة المرور' : 'Reset Password'}
+                  {isArabic ? 'استعادة كلمة المرور' : 'Password Recovery'}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {forgotStep === 'ENTER_EMAIL'
@@ -1607,7 +1607,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     }}
                     className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
                   >
-                    {isArabic ? '(تصحيح الإيميل؟)' : '(Correct email?)'}
+                    {isArabic ? '(تصحيح الإيميل؟)' : '(Fix email?)'}
                   </button>
                 </div>
               </div>

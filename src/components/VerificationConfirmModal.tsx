@@ -13,7 +13,7 @@ import {
 import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency, convertBetweenCurrencies, formatRawInCurrency } from '../utils/currencyRates';
 import { isConfirmOutflowTransaction } from '../utils/debtMatching';
-import { Language } from '../utils/translations';
+import { Language, translateServerMessage } from '../utils/translations';
 
 interface VerificationConfirmModalProps {
   isOpen: boolean;
@@ -142,7 +142,7 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             {transaction.note && (
               <p className="text-xs text-slate-600 dark:text-slate-300 flex items-start gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800">
                 <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
-                <span>{transaction.note}</span>
+                <span>{translateServerMessage(transaction.note, lang)}</span>
               </p>
             )}
 

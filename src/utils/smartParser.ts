@@ -474,7 +474,7 @@ export function generateTransactionWhatsAppMessage(
   }
 
   if (tx.settled) {
-    msg += `✅ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'مصفّاة بالكامل' : 'Settled'}\n`;
+    msg += `✅ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'مصفّاة بالكامل' : 'Settled in full'}\n`;
   } else if (tx.status === 'PENDING_APPROVAL') {
     msg += `⏳ *${isArabic ? 'الحالة:' : 'Status:'}* ${isArabic ? 'قيد الموافقة' : 'Pending Approval'}\n`;
   }

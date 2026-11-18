@@ -237,7 +237,7 @@ export function buildUnifiedDeadlineNotification(params: {
       title: isArabic ? '⏳ متبقي أسبوع على موعد الاستحقاق' : '⏳ 1 Week Left Until Due Date',
       message: isArabic
         ? `تذكير: يتبقى أسبوع على موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}).`
-        : `Reminder: 1 week left until ${params.txKindLabelEn}${partyEn} for amount (${amtStr}).`,
+        : `Reminder: 1 week left until ${params.txKindLabelEn}${partyEn} for (${amtStr}).`,
     };
   }
   if (params.stage === 'DAY') {
@@ -245,7 +245,7 @@ export function buildUnifiedDeadlineNotification(params: {
       title: isArabic ? '⏳ متبقي يوم واحد على موعد الاستحقاق' : '⏳ 1 Day Left Until Due Date',
       message: isArabic
         ? `تذكير: يتبقى يوم واحد على موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}).`
-        : `Reminder: 1 day left until ${params.txKindLabelEn}${partyEn} for amount (${amtStr}).`,
+        : `Reminder: 1 day left until ${params.txKindLabelEn}${partyEn} for (${amtStr}).`,
     };
   }
   if (params.stage === 'HOUR') {
@@ -253,14 +253,14 @@ export function buildUnifiedDeadlineNotification(params: {
       title: isArabic ? '⏰ متبقي ساعة واحدة على موعد الاستحقاق' : '⏰ 1 Hour Left Until Due Date',
       message: isArabic
         ? `تذكير: يتبقى ساعة واحدة على موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}).`
-        : `Reminder: 1 hour left until ${params.txKindLabelEn}${partyEn} for amount (${amtStr}).`,
+        : `Reminder: 1 hour left until ${params.txKindLabelEn}${partyEn} for (${amtStr}).`,
     };
   }
   return {
     title: isArabic ? '🚨 انتهى موعد الاستحقاق' : '🚨 Due Date Expired',
     message: isArabic
       ? `انتهى موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}) دون سداد حتى الآن.`
-      : `Due date expired for ${params.txKindLabelEn}${partyEn} for amount (${amtStr}) without settlement yet.`,
+      : `Due date expired for ${params.txKindLabelEn}${partyEn} (${amtStr}) without settlement yet.`,
   };
 }
 
@@ -1017,12 +1017,12 @@ class NotificationService {
         ? 'استحقاق الدين'
         : 'سداد الدين';
       const txKindLabelEn = isDatedExpense
-        ? 'expense payment'
+        ? 'expense payment due date'
         : isDatedIncome
-        ? 'income receipt'
+        ? 'income collection due date'
         : isCreditor
-        ? 'debt due'
-        : 'debt payment';
+        ? 'debt due date'
+        : 'debt repayment due date';
 
       const isDirectTx = isDirectOnlyTransaction(tx);
       const rawContact = String(tx.contactName || '').trim();

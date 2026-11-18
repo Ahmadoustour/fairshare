@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency, formatRawInCurrency } from '../utils/currencyRates';
-import { Language, translateCategory } from '../utils/translations';
+import { Language, translateCategory, translateServerMessage } from '../utils/translations';
 import { AuthUser } from '../services/apiService';
 import { storageService } from '../services/storageService';
 import { getNegotiationCountInLast24Hours, getPendingEditCountInLast24Hours, getUnifiedLimitReachedMessage, evaluateIncomingDebtModificationWalletSufficiency, isTransactionImmutableHistoryRecord, isSettlementTransaction } from '../utils/debtMatching';
@@ -362,14 +362,14 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       <bdi className="font-mono dir-ltr font-bold text-blue-600 dark:text-blue-400 break-all">@{requester}</bdi>
                     </div>
                     <div className="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 flex items-center gap-1">
-                      <span>{pm.previousAmount} {pm.currency} ← {pm.newAmount} {pm.currency}</span>
+                      <span>{pm.previousAmount} {pm.currency} {isArabic ? '←' : '→'} {pm.newAmount} {pm.currency}</span>
                       <span className="text-[11px] opacity-80">({isIncrease ? `+${pm.deltaAmount}` : `${pm.deltaAmount}`} {pm.currency})</span>
                     </div>
                   </div>
 
                   {pm.reason && (
                     <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
-                      {pm.reason}
+                      {translateServerMessage(pm.reason, lang)}
                     </div>
                   )}
                 </div>
@@ -643,7 +643,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
 
                   {tx.note && (
                     <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
-                      {tx.note} • {translateCategory(tx.category, lang)}
+                      {translateServerMessage(tx.note, lang)} • {translateCategory(tx.category, lang)}
                     </div>
                   )}
                 </div>
@@ -810,7 +810,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
 
                   {tx.note && (
                     <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
-                      {tx.note} • {translateCategory(tx.category, lang)}
+                      {translateServerMessage(tx.note, lang)} • {translateCategory(tx.category, lang)}
                     </div>
                   )}
                 </div>
@@ -905,14 +905,14 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       <bdi className="font-mono dir-ltr font-bold text-blue-600 dark:text-blue-400 break-all">@{counterName}</bdi>
                     </div>
                     <div className="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 flex items-center gap-1">
-                      <span>{pm.previousAmount} {pm.currency} ← {pm.newAmount} {pm.currency}</span>
+                      <span>{pm.previousAmount} {pm.currency} {isArabic ? '←' : '→'} {pm.newAmount} {pm.currency}</span>
                       <span className="text-[11px] opacity-80">({isIncrease ? `+${pm.deltaAmount}` : `${pm.deltaAmount}`} {pm.currency})</span>
                     </div>
                   </div>
 
                   {pm.reason && (
                     <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
-                      {pm.reason}
+                      {translateServerMessage(pm.reason, lang)}
                     </div>
                   )}
                 </div>
