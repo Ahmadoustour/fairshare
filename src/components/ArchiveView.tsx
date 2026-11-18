@@ -530,7 +530,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               {tx.status === 'CONFIRMED' && !tx.isDirectDebt && !tx.isDirectCashflow && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                   <ShieldCheck className="w-2.5 h-2.5" />
-                  <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
+                  <span>{isArabic ? 'موثق أونلاين' : 'Verified Online'}</span>
                 </span>
               )}
               {tx.isDeletedPeerSnapshot && (
@@ -978,7 +978,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-              {isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Settled persons & transaction records'}
+              {isArabic ? 'سجلات الأشخاص والمعاملات المسوّاة' : 'Settled persons and transaction records'}
             </p>
           </div>
         </div>
@@ -1111,10 +1111,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                 : viewCategory === 'FRIENDS'
                 ? isArabic
                   ? 'لا يوجد أصدقاء مؤرشفون حالياً'
-                  : 'No archived friends found'
+                  : 'No archived friends right now'
                 : isArabic
                 ? 'لا توجد جهات اتصال مؤرشفة حالياً'
-                : 'No archived contacts found'}
+                : 'No archived contacts right now'}
             </h4>
             <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
               {searchQuery.trim()
@@ -1173,7 +1173,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   {isGroupExpanded && (
                     <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
                       <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
-                        <span>{isArabic ? 'سجلات مؤرشفة لحساب محذوف:' : 'Archived deleted-account records:'}</span>
+                        <span>{isArabic ? 'سجلات مؤرشفة لحساب محذوف:' : 'Archived records for a deleted account:'}</span>
                         <span className="font-mono">{group.txs.length}</span>
                       </div>
                       <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
@@ -1246,7 +1246,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   {isGroupExpanded && (
                     <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
                       <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
-                        <span>{isArabic ? 'سجلات مؤرشفة لصديق سابق:' : 'Archived former-friend records:'}</span>
+                        <span>{isArabic ? 'سجلات مؤرشفة لصديق سابق:' : 'Archived records for a former friend:'}</span>
                         <span className="font-mono">{group.txs.length}</span>
                       </div>
                       <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
@@ -1401,7 +1401,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   {isExpanded && (
                     <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-zinc-950/40 space-y-2">
                       <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 pt-2 flex items-center justify-between">
-                        <span>{isArabic ? 'المعاملات المؤرشفة لهذا الشخص:' : 'Archived transactions:'}</span>
+                        <span>{isArabic ? 'المعاملات المؤرشفة لهذا الشخص:' : 'Archived transactions for this person:'}</span>
                         <span className="font-mono">{contactTxs.length}</span>
                       </div>
 

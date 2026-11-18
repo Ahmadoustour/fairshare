@@ -83,7 +83,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
 
     if (pattern.length < 4) {
       setIsError(true);
-      setErrorMessage(isArabic ? 'النمط يجب أن يحتوي على 4 نقاط على الأقل' : 'Connect at least 4 dots');
+      setErrorMessage(isArabic ? 'النمط يجب أن يحتوي على 4 نقاط على الأقل' : 'Pattern must contain at least 4 dots');
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         navigator.vibrate([40, 60, 40]);
       }

@@ -53,10 +53,10 @@ const STANDARD_CATEGORIES: { key: string; nameAr: string; nameEn: string; icon: 
   { key: 'Food & Dining', nameAr: 'طعام ومطاعم', nameEn: 'Food & Dining', icon: '🍕' },
   { key: 'Rent & Utilities', nameAr: 'إيجار وفواتير', nameEn: 'Rent & Utilities', icon: '🏠' },
   { key: 'Groceries', nameAr: 'بقالة وسوبرماركت', nameEn: 'Groceries & Supermarket', icon: '🛒' },
-  { key: 'Transport & Uber', nameAr: 'مواصلات ونقل', nameEn: 'Transport & Delivery', icon: '🚗' },
-  { key: 'Entertainment', nameAr: 'ترفيه', nameEn: 'Entertainment & Outings', icon: '🎬' },
+  { key: 'Transport & Uber', nameAr: 'مواصلات ونقل', nameEn: 'Transport & Transit', icon: '🚗' },
+  { key: 'Entertainment', nameAr: 'ترفيه', nameEn: 'Entertainment', icon: '🎬' },
   { key: 'Shopping', nameAr: 'تسوق ومشتريات', nameEn: 'Shopping & Purchases', icon: '🛍️' },
-  { key: 'Travel', nameAr: 'سفر', nameEn: 'Travel & Trips', icon: '✈️' },
+  { key: 'Travel', nameAr: 'سفر', nameEn: 'Travel', icon: '✈️' },
   { key: 'Loan & Repayment', nameAr: 'قرض وسداد', nameEn: 'Loan & Repayment', icon: '🤝' },
   { key: 'Other', nameAr: 'أخرى', nameEn: 'Other', icon: '🏷️' },
 ];
@@ -904,7 +904,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const paymentPhrase = getPaymentMethodPhrase(tx.flowType || (tx.signedAmount >= 0), tx.originalCurrency || 'USD', isArabic);
     const text = isArabic
       ? `*إيصال FairShare*\n👤 الاسم / الجهة: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${translateCategory(tx.category, 'ar')}\n${tx.note ? `💬 ملاحظة: ${tx.note}\n` : ''}عبر تطبيق FairShare`
-      : `*FairShare Receipt*\n👤 Name / Source: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Status: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${tx.note ? `💬 Note: ${tx.note}\n` : ''}via FairShare Tracker`;
+      : `*FairShare Receipt*\n👤 Name / Source: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Movement: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${tx.note ? `💬 Note: ${tx.note}\n` : ''}via FairShare App`;
 
     if (navigator.clipboard) {
       navigator.clipboard.writeText(text);
@@ -1199,7 +1199,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         {/* 4. Timing Filter (من دون أجل vs بأجل) */}
         <div className="w-full flex items-center gap-1 bg-slate-100/90 dark:bg-[#161B26] p-1 rounded-xl border border-slate-200/90 dark:border-zinc-800 overflow-x-auto no-scrollbar">
           <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-400 px-1.5 flex-shrink-0 min-w-[44px]">
-            {isArabic ? 'الأجل:' : 'Term / Due Date:'}
+            {isArabic ? 'الأجل:' : 'Term:'}
           </span>
           <button
             type="button"
@@ -1714,31 +1714,31 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               {tx.status === 'PENDING_APPROVAL' && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
                                   <Clock className="w-2.5 h-2.5 animate-pulse" />
-                                  <span>{isArabic ? 'بانتظار التأكيد' : 'Pending'}</span>
+                                  <span>{isArabic ? 'بانتظار التأكيد' : 'Awaiting Confirmation'}</span>
                                 </span>
                               )}
                               {tx.status === 'CONFIRMED' && !tx.isDirectDebt && !tx.isDirectCashflow && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
-                                  <span>{isArabic ? 'موثق أونلاين' : 'Verified'}</span>
+                                  <span>{isArabic ? 'موثق أونلاين' : 'Verified Online'}</span>
                                 </span>
                               )}
                               {tx.isRequestCashflow && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/15 border border-blue-500/30 px-2 py-0.5 rounded-md">
                                   <span>📩</span>
-                                  <span>{isArabic ? 'طلب متبادل (غير دين)' : 'Peer Request'}</span>
+                                  <span>{isArabic ? 'طلب متبادل (غير دين)' : 'Peer Request (Non-debt)'}</span>
                                 </span>
                               )}
                               {tx.isDeletedPeerSnapshot && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
-                                  <span>{isArabic ? '«حساب محذوف» • موثق مقفل' : '«Deleted Account» • Locked'}</span>
+                                  <span>{isArabic ? '«حساب محذوف» • موثق مقفل' : '«Deleted Account» • Verified & Locked'}</span>
                                 </span>
                               )}
                               {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
-                                  <span>{isArabic ? 'صديق سابق • سجل مقفل' : 'Former Friend • Locked'}</span>
+                                  <span>{isArabic ? 'صديق سابق • سجل مقفل' : 'Former Friend • Locked Record'}</span>
                                 </span>
                               )}
                             </>
@@ -1859,7 +1859,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer active:scale-95"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'قبول التمديد' : 'Accept'}</span>
+                                  <span>{isArabic ? 'قبول التمديد' : 'Accept Extension'}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -1883,7 +1883,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <span className="text-xs text-amber-800 dark:text-amber-200 font-medium">
                               {isArabic
                                 ? `تم إرسال طلب تمديد الأجل حتى ${requestedDateFormatted} وبانتظار موافقة الدائن`
-                                : `Extension requested until ${requestedDateFormatted} - awaiting creditor approval`}
+                                : `Deadline extension request sent until ${requestedDateFormatted} and awaiting creditor approval`}
                             </span>
                           </div>
                         );
@@ -1953,7 +1953,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       ? tx.isRequestCashflow
                                         ? `طلب ${isIncrease ? 'زيادة' : 'تخفيض'} مبلغ المعاملة بأجل من @${cleanRequester}: (${pm.previousAmount} ← ${pm.newAmount} ${pm.currency})`
                                         : `طلب ${isIncrease ? 'زيادة' : 'تخفيض'} مبلغ الدين من @${cleanRequester}: (${pm.previousAmount} ← ${pm.newAmount} ${pm.currency})`
-                                      : `@${cleanRequester} requested ${tx.isRequestCashflow ? 'dated transaction' : 'debt'} ${isIncrease ? 'increase' : 'decrease'}: (${pm.previousAmount} -> ${pm.newAmount} ${pm.currency})`}
+                                      : `${tx.isRequestCashflow ? 'Dated transaction' : 'Debt'} amount ${isIncrease ? 'increase' : 'decrease'} request from @${cleanRequester}: (${pm.previousAmount} -> ${pm.newAmount} ${pm.currency})`}
                                   </p>
                                   {pm.reason && (
                                     <p className="text-[11px] font-normal text-slate-600 dark:text-zinc-400">
@@ -1999,10 +1999,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   {acceptWalletCheck.isCreditorIncrease
                                     ? isArabic
                                       ? `لا يوجد رصيد كافي في المحفظة لقبول هذه الزيادة أكبر مبلغ مسموح به: ${maxAllowedFormatted}`
-                                      : `Insufficient wallet balance to approve this increase. Maximum allowed amount: ${maxAllowedFormatted}`
+                                      : `Insufficient wallet balance to accept this increase. Maximum allowed amount: ${maxAllowedFormatted}`
                                     : isArabic
                                     ? `لا يوجد رصيد كافي في المحفظة لقبول هذا التخفيض (المطلوب: ${requiredFormatted} | المتاح: ${availableFormatted})`
-                                    : `Insufficient wallet balance to approve this reduction (Required: ${requiredFormatted} | Available: ${availableFormatted})`}
+                                    : `Insufficient wallet balance to accept this reduction (Required: ${requiredFormatted} | Available: ${availableFormatted})`}
                                 </span>
                               </div>
                             )}
@@ -2020,7 +2020,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1 shadow-xs">
                               <div className="flex items-center gap-1.5 font-bold text-xs">
                                 <XCircle className="w-4 h-4 text-rose-500 flex-shrink-0" />
-                                <span>{isArabic ? 'المعاملة مرفوضة رسمياً من الطرفين' : 'Transaction Permanently Rejected'}</span>
+                                <span>{isArabic ? 'المعاملة مرفوضة رسمياً من الطرفين' : 'Transaction Officially Rejected by Counterparties'}</span>
                               </div>
                               {tx.rejectionReason && (
                                 <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
@@ -2170,7 +2170,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                           title={
                                             isReminderBlocked
                                               ? getUnifiedLimitReachedMessage(isArabic)
-                                              : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send payment reminder with one click')
+                                              : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send repayment reminder directly to debtor with one click')
                                           }
                                           className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
                                             isReminderBlocked
@@ -2613,7 +2613,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <div className="pt-1">
                                   <div className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-xs flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
                                     <Clock className="w-3.5 h-3.5" />
-                                    <span>{isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Pending ⏳'}</span>
+                                    <span>{isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Request Pending ⏳'}</span>
                                   </div>
                                 </div>
                               );
@@ -2800,13 +2800,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
 
                             const deleteTooltip = tx.isDeletedPeerSnapshot
-                              ? (isArabic ? 'سجل موثق لحساب محذوف ومقفل نهائياً عن الحذف والتعديل' : 'Locked historical snapshot for a deleted account')
+                              ? (isArabic ? 'سجل موثق لحساب محذوف ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a deleted account permanently locked against deletion and editing')
                               : tx.isFormerFriendTx
-                              ? (isArabic ? 'سجل موثق لصديق سابق ومقفل نهائياً عن الحذف والتعديل' : 'Locked historical record for a former friend')
+                              ? (isArabic ? 'سجل موثق لصديق سابق ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a former friend permanently locked against deletion and editing')
                               : isConfirmedRequest
-                              ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Confirmed request transactions cannot be deleted')
+                              ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Cannot delete request transactions (income or expenses) after acceptance and approval by the counterparty')
                               : isConfirmedBilateralOnlineDebt
-                              ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Bilateral online debts cannot be deleted')
+                              ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Cannot delete bilateral debts in Online mode to protect financial integrity and rights')
                               : isDebtUnsettled
                               ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')
                               : isIncomingPending
@@ -2816,8 +2816,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               : isPending
                               ? (isArabic ? 'إلغاء وسحب طلب المعاملة المعلق' : 'Cancel and withdraw pending request')
                               : (!tx.settled && isDirectDebtOnly)
-                              ? (isArabic ? 'إلغاء وحذف الدين وتعديل الكاش والرصيد' : 'Cancel & Delete Debt (Adjusts wallet & balance)')
-                              : (isArabic ? 'حذف المعاملة' : 'Delete Entry');
+                              ? (isArabic ? 'إلغاء وحذف الدين وتعديل الكاش والرصيد' : 'Cancel & delete debt and adjust cash and balance')
+                              : (isArabic ? 'حذف المعاملة' : 'Delete Transaction');
 
                             return (
                               <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800/60">
@@ -2876,7 +2876,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   title={deleteTooltip}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? (isPending || (!tx.settled && isDirectDebtOnly) ? 'إلغاء وحذف' : 'حذف المعاملة') : (isPending || (!tx.settled && isDirectDebtOnly) ? 'Cancel & Delete' : 'Delete')}</span>
+                                  <span>{isArabic ? (isPending || (!tx.settled && isDirectDebtOnly) ? 'إلغاء وحذف' : 'حذف المعاملة') : (isPending || (!tx.settled && isDirectDebtOnly) ? 'Cancel & Delete' : 'Delete Transaction')}</span>
                                 </button>
                               </div>
                             );
@@ -2969,7 +2969,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         }
         confirmBtnText={
           txToDelete?.status === 'PENDING_APPROVAL'
-            ? (isArabic ? 'نعم، إلغاء وسحب الطلب' : 'Yes, Cancel Request')
+            ? (isArabic ? 'نعم، إلغاء وسحب الطلب' : 'Yes, Cancel & Withdraw Request')
             : (isArabic ? 'نعم، احذفها نهائيا' : 'Yes, Delete Permanently')
         }
         isBlocked={isDeleteBlocked}
@@ -3101,7 +3101,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
                       {isArabic
                         ? '💡 سيتم إرسال طلب التعديل (زيادة أو تخفيض) إلى الطرف الآخر ولن يتغير المبلغ إلا بعد موافقته واعتماده.'
-                        : '💡 Any modification (increase or decrease) will be sent to the counterparty for approval.'}
+                        : '💡 The modification request (increase or decrease) will be sent to the counterparty, and the amount will not change until they approve and confirm it.'}
                     </p>
                   </div>
                 )}
@@ -3262,7 +3262,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     }`}
                   >
                     {requiresPeerApprovalPreview
-                      ? (isArabic ? 'إرسال طلب التعديل' : 'Send Approval Request')
+                      ? (isArabic ? 'إرسال طلب التعديل' : 'Send Modification Request')
                       : (isArabic ? 'حفظ التعديلات' : 'Save Changes')}
                   </button>
                 </div>

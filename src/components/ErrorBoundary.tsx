@@ -44,7 +44,7 @@ export class ErrorBoundary extends Component<Props, State> {
             <div className="space-y-1">
               <h2 className="text-lg font-bold text-slate-100">حدث خطأ غير متوقع في واجهة التطبيق</h2>
               <p className="text-xs text-slate-400">
-                Unexpected interface error. Your data is safe.
+                An unexpected error occurred in the app interface.
               </p>
             </div>
 
@@ -60,7 +60,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 onClick={this.handleReset}
                 className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-all cursor-pointer"
               >
-                محاولة المتابعة / Continue
+                محاولة المتابعة / Try to continue
               </button>
               <button
                 type="button"

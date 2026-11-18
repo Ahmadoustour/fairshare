@@ -564,13 +564,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         setDuplicateWarning(
           isArabic
             ? 'يرجى اختيار صديق مقبول (@username) لإرسال الطلب إليه.'
-            : 'Please select an accepted friend username (@username).'
+            : 'Please select an accepted friend (@username) to send the request to.'
         );
       } else {
         setDuplicateWarning(
           isArabic
             ? 'يرجى اختيار أو كتابة اسم جهة الاتصال.'
-            : 'Please enter or select a contact name.'
+            : 'Please select or enter a contact name.'
         );
       }
       return;
@@ -602,7 +602,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       setDuplicateWarning(
         isArabic
           ? '⚠️ المعاملات المباشرة مخصصة لجهات الاتصال فقط. المعاملات مع الأصدقاء (@username) تتم حصراً عبر خيار «طلب دين من صديق» لاعتمادها.'
-          : '⚠️ Direct transactions are for contacts only. Peer transactions with friends (@username) must use "Debt Request to Friend" for approval.'
+          : '⚠️ Direct transactions are for contacts only. Transactions with friends (@username) are handled exclusively through the "Debt Request to Friend" option for approval.'
       );
       setIsSubmitting(false);
       return;
@@ -621,7 +621,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         setDuplicateWarning(
           isArabic
             ? `⚠️ رصيد المحفظة غير كافٍ لإتمام هذه المعاملة. رصيدك الحالي: ${formatRawInCurrency(availableCash, effWalletCurr, true)} والمطلوب: ${formatRawInCurrency(requiredCash, effWalletCurr, true)}. لا يمكنك تسجيل مصاريف أو دين لك إلا بوجود رصيد كافٍ في المحفظة.`
-            : `⚠️ Insufficient wallet balance to complete this transaction. Current balance: ${formatRawInCurrency(availableCash, effWalletCurr, false)}, Required: ${formatRawInCurrency(requiredCash, effWalletCurr, false)}. You cannot record an expense or loan without sufficient wallet balance.`
+            : `⚠️ Insufficient wallet balance to complete this transaction. Your current balance: ${formatRawInCurrency(availableCash, effWalletCurr, false)}, and required: ${formatRawInCurrency(requiredCash, effWalletCurr, false)}. You can only record expenses or a debt owed to you with sufficient wallet balance.`
         );
         return;
       }
@@ -674,7 +674,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       setDuplicateWarning(
         isArabic
           ? 'لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من 0.05 بأي عملة.'
-          : 'Transactions or debts cannot be less than 0.05 in any currency.'
+          : 'Cannot record any transaction or debt with an amount less than 0.05 in any currency.'
       );
       setIsSubmitting(false);
       return;
@@ -724,7 +724,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         setDuplicateWarning(
           isArabic
             ? `اسم المستخدم @${finalCleanTarget} ليس ضمن قائمة أصدقائك المقبولين. لا يمكن إرسال الطلبات إلا مع الأشخاص الذين وافقوا على طلب الصداقة.`
-            : `@${finalCleanTarget} is not an accepted friend. Requests can only be sent to accepted friends.`
+            : `Username @${finalCleanTarget} is not in your accepted friends list. Requests can only be sent with people who approved your friend request.`
         );
         setIsSubmitting(false);
         return;
@@ -1169,13 +1169,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
                     {isArabic
                       ? '💡 دين شخصي مباشر: يُسجل فوراً لجهة الاتصال بدون انتظار موافقة طرف آخر.'
-                      : '💡 Direct Personal Debt: Recorded immediately for contact without waiting for counterparty approval.'}
+                      : '💡 Direct Personal Debt: Recorded immediately for the contact without waiting for counterparty approval.'}
                   </p>
                 ) : (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
                     {isArabic
                       ? '💡 طلب دين من صديق: يُرسل كطلب للأصدقاء المقبولين فقط (@username) ولا يمكن إضافة أسماء أو جهات اتصال من عندك.'
-                      : '💡 Debt Request to Friend: Sent to accepted friends only (@username). Adding custom names or contacts is not allowed.'}
+                      : '💡 Debt Request to Friend: Sent as a request to accepted friends only (@username) and adding custom names or contacts is not allowed.'}
                   </p>
                 )}
               </div>
@@ -1270,7 +1270,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               <p>
                                 {isArabic
                                   ? 'لا يوجد أصدقاء مقبولون بعد. أرسل طلب صداقة وانتظر الموافقة أولاً لإرسال طلب دين.'
-                                  : 'No accepted friends yet. Send a friend request and await acceptance first.'}
+                                  : 'No accepted friends yet. Send a friend request and wait for approval first to send a debt request.'}
                               </p>
                               {onOpenFriendRequests && (
                                 <button
@@ -1293,7 +1293,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
                                 {isArabic
                                   ? 'في طلب الدين، لا يُسمح بإضافة أسماء من عندك. اختر صديقاً من القائمة.'
-                                  : 'In debt requests, adding custom names is not permitted. Choose from the list.'}
+                                  : 'In a debt request, adding custom names is not permitted. Choose a friend from the list.'}
                               </p>
                             </div>
                           )}
@@ -1717,8 +1717,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span className="flex items-center gap-1">🔒 {isArabic ? 'تثبيت المقابل بسعر اليوم' : "Fix Equivalent at Today's Rate"}</span>
                   <span className="text-[10px] font-normal opacity-85 leading-tight">
                     {entryMode === 'DEBT'
-                      ? (isArabic ? 'يُسدد الدين مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Settled at exact equivalent locked today')
-                      : (isArabic ? 'يُسوّى المصروف/العائد مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Settled at exact equivalent locked today')}
+                      ? (isArabic ? 'يُسدد الدين مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Debt is settled in the future at the same value fixed today without being affected by fluctuations')
+                      : (isArabic ? 'يُسوّى المصروف/العائد مستقبلاً بنفس القيمة المحددة اليوم دون تأثر بالتقلبات' : 'Expense/income is settled in the future at the same value fixed today without being affected by fluctuations')}
                   </span>
                 </button>
                 <button
@@ -1735,8 +1735,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   <span className="flex items-center gap-1">📈 {isArabic ? 'سعر الصرف وقت السداد الفعلي' : 'Exchange Rate on Actual Payment Day'}</span>
                   <span className="text-[10px] font-normal opacity-85 leading-tight">
                     {entryMode === 'DEBT'
-                      ? (isArabic ? 'يُسدد بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at live market rate on payment day')
-                      : (isArabic ? 'يُسوّى بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at live market rate on payment day')}
+                      ? (isArabic ? 'يُسدد بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Debt is settled at the equivalent value according to the live market rate on the actual payment day')
+                      : (isArabic ? 'يُسوّى بالقيمة المقابلة حسب سعر السوق الحي يوم السداد الفعلي' : 'Settled at the equivalent value according to the live market rate on the actual payment day')}
                   </span>
                 </button>
               </div>
@@ -1762,7 +1762,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => setDebtDueDate('')}
                   className="text-[11px] text-rose-500 hover:underline font-medium cursor-pointer"
                 >
-                  {isArabic ? 'إلغاء الموعد' : 'Clear Date'}
+                  {isArabic ? 'إلغاء الموعد' : 'Cancel Date'}
                 </button>
               )}
             </div>
@@ -1877,7 +1877,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <Check className="w-4 h-4 stroke-[3]" />
               <span>
                 {isSubmitting
-                  ? (isArabic ? 'جاري التحقق وتسجيل المعاملة...' : 'Verifying and recording...')
+                  ? (isArabic ? 'جاري التحقق وتسجيل المعاملة...' : 'Verifying and recording transaction...')
                   : `${t.recordEntry} (${amountSign}${rawAmountValue || '0'} ${currentSymbol})`}
               </span>
             </button>

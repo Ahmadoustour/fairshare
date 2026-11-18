@@ -92,7 +92,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     if (e && e.isTrusted === false) {
       setIsBotDetected(true);
       setIsVerified(false);
-      setErrorMsg(isAr ? 'تم رصد محاولة نقر آلي غير بشري (Bot Detected)' : 'Automated synthetic click detected');
+      setErrorMsg(isAr ? 'تم رصد محاولة نقر آلي غير بشري (Bot Detected)' : 'Non-human automated click attempt detected (Bot Detected)');
       onVerified(false, undefined);
       return;
     }
@@ -118,7 +118,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setErrorMsg(
         isAr
           ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق ومنع تفعيل علامة الصح.'
-          : 'Automated bot activity detected. Verification blocked and checkmark disabled.'
+          : 'Unauthorized bot activity detected (Bot Detected). Verification rejected and checkmark activation prevented.'
       );
       onVerified(false, undefined);
       setLoading(false);
@@ -127,7 +127,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
 
     const ansNum = Number(userAnswer.trim());
     if (isNaN(ansNum) || userAnswer.trim() === '') {
-      setErrorMsg(isAr ? 'يرجى إدخال رقم صحيح للإجابة' : 'Please enter a valid number');
+      setErrorMsg(isAr ? 'يرجى إدخال رقم صحيح للإجابة' : 'Please enter a valid number for the answer');
       return;
     }
 
@@ -153,7 +153,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setErrorMsg(
         isAr
           ? 'يرجى تحديث السؤال للاتصال بالسيرفر أولاً'
-          : 'Please refresh the challenge to connect to the server first.'
+          : 'Please refresh the question to connect to the server first.'
       );
       setLoading(false);
       return;
@@ -251,7 +251,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
               onClick={fetchNewChallenge}
               disabled={loading}
               className="p-1 text-slate-400 hover:text-emerald-500 transition-colors rounded-md"
-              title={isAr ? 'تغيير السؤال' : 'Refresh question'}
+              title={isAr ? 'تغيير السؤال' : 'Change question'}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -269,7 +269,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
                   handleVerify(e);
                 }
               }}
-              placeholder={isAr ? 'اكتب الناتج هنا...' : 'Enter answer...'}
+              placeholder={isAr ? 'اكتب الناتج هنا...' : 'Type the result here...'}
               autoFocus
               className="flex-1 px-3 py-1.5 text-sm rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 text-center font-mono"
             />
@@ -283,7 +283,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
               disabled={loading || !userAnswer.trim()}
               className="px-4 py-1.5 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors shadow-sm"
             >
-              {isAr ? 'تأكيد' : 'Verify'}
+              {isAr ? 'تأكيد' : 'Confirm'}
             </button>
           </div>
 

@@ -760,14 +760,14 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   <div
                                     className="py-1 px-2.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1 select-none"
                                     title={isInitiatedByMe
-                                      ? (isArabic ? 'طلب السداد قيد الانتظار' : 'Settlement request pending creditor approval')
-                                      : (isArabic ? 'لديك طلب سداد وارد من هذا الصديق وبانتظار موافقتك' : 'Incoming settlement request awaiting your review')}
+                                      ? (isArabic ? 'طلب السداد قيد الانتظار' : 'Settlement request pending')
+                                      : (isArabic ? 'لديك طلب سداد وارد من هذا الصديق وبانتظار موافقتك' : 'Incoming settlement request from this friend awaiting your approval')}
                                   >
                                     <Clock className="w-3 h-3 text-amber-500 animate-pulse" />
                                     <span>
                                       {isInitiatedByMe
-                                        ? (isArabic ? 'طلب السداد قيد الانتظار ⏳' : 'Settlement Pending ⏳')
-                                        : (isArabic ? 'طلب سداد وارد بانتظارك ⏳' : 'Incoming Settlement ⏳')}
+                                        ? (isArabic ? 'طلب السداد قيد الانتظار ⏳' : 'Settlement Request Pending ⏳')
+                                        : (isArabic ? 'طلب سداد وارد بانتظارك ⏳' : 'Incoming Settlement Request Awaiting You ⏳')}
                                     </span>
                                   </div>
                                 );
@@ -804,7 +804,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   onArchiveContact(contact.id);
                                 }}
                                 className="py-1 px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-bold text-xs flex items-center gap-1 transition-all shadow-xs cursor-pointer active:scale-95"
-                                title={isArabic ? 'نقل الحساب المسوى إلى غرفة الأرشيف' : 'Move settled contact to Archive Room'}
+                                title={isArabic ? 'نقل الحساب المسوى إلى غرفة الأرشيف' : 'Move settled account to Archive Room'}
                               >
                                 <Archive className="w-3 h-3 stroke-[2.2]" />
                                 <span>{isArabic ? 'أرشفة' : 'Archive'}</span>
@@ -1051,7 +1051,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         customMessage={
           isArabic
             ? `هل أنت متأكد من رغبتك في حذف جهة الاتصال "${contactToDelete?.name}" نهائياً من سجلاتك؟ سيتم إزالة كافة معاملاتها نهائياً.`
-            : `Are you sure you want to permanently delete "${contactToDelete?.name}"? All associated transactions will be removed.`
+            : `Are you sure you want to permanently delete contact "${contactToDelete?.name}" from your records? All its transactions will be permanently removed.`
         }
         confirmBtnText={isArabic ? 'نعم، احذف نهائياً' : 'Yes, Delete Permanently'}
       />
@@ -1082,12 +1082,12 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 {isArabic
                   ? `هل تريد إلغاء الصداقة مع ${friendToUnfriend.name}؟ ستختفي بطاقة الصديق من الطرفين وتبقى كافة المعاملات الموثقة والمسددة محفوظة ومقفلة في السجل بوسم (صديق سابق) دون مساس برصيد المحفظة.`
-                  : `Unfriend ${friendToUnfriend.name}? Both friend cards will be removed while all settled verified transactions remain permanently locked in History tagged (Former Friend) without affecting wallet cash.`}
+                  : `Unfriend ${friendToUnfriend.name}? Both friend cards will be removed while all verified and settled transactions remain permanently preserved and locked in History tagged (Former Friend) without affecting wallet cash.`}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isArabic
                   ? 'ملاحظة: يُشترط صافي رصيد 0.00 بكل العملات وعدم وجود طلبات أو ديون معلقة، وتستمر قيود الـ 24 ساعة في حال إعادة الصداقة لاحقاً.'
-                  : 'Requires 0.00 net balance across all currencies and zero pending requests. 24h limits remain active if re-friended later.'}
+                  : 'Note: Requires 0.00 net balance across all currencies and zero pending requests or debts. 24-hour limits remain active if re-friended later.'}
               </p>
             </div>
             {unfriendError && (

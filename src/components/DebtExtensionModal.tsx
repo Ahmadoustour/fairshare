@@ -235,8 +235,8 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               onChange={(e) => setReason(e.target.value)}
               placeholder={
                 isCreditor
-                  ? (isArabic ? 'مثال: تم التوافق على إمهال الطرف الآخر أسبوعاً إضافياً' : 'e.g. Agreed to give another week')
-                  : (isArabic ? 'مثال: أرجو المعذرة وتمديد الأجل حتى نزول الراتب القادم' : 'e.g. Kindly request extension until payday')
+                  ? (isArabic ? 'مثال: تم التوافق على إمهال الطرف الآخر أسبوعاً إضافياً' : 'e.g. Agreed to grant the counterparty an additional week')
+                  : (isArabic ? 'مثال: أرجو المعذرة وتمديد الأجل حتى نزول الراتب القادم' : 'e.g. Please excuse me and extend the deadline until next payday')
               }
               rows={2}
               className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-amber-500 transition-colors resize-none"

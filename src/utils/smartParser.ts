@@ -336,7 +336,7 @@ export function generateWhatsAppSummary(
   text += `${statusEmoji} *${isArabic ? 'الصافي النهائي:' : 'Final Net:'}* ${statusStatement}\n`;
   text += `• ${isArabic ? 'إجمالي ما استلمته منك:' : 'Total received from you:'} ${formatCurrencyValue(netBalance.totalGivenToYou, currencyCode, isArabic)}\n`;
   text += `• ${isArabic ? 'إجمالي ما دفعته لك:' : 'Total paid to you:'} ${formatCurrencyValue(netBalance.totalPaidByYou, currencyCode, isArabic)}\n`;
-  text += `• ${isArabic ? 'عدد العمليات:' : 'Transactions:'} ${netBalance.transactionCount}\n\n`;
+  text += `• ${isArabic ? 'عدد العمليات:' : 'Transaction Count:'} ${netBalance.transactionCount}\n\n`;
 
   // Active dated obligations for this contact (dated expenses, dated revenues, and dated debts)
   const datedItems = transactions.filter(
@@ -349,7 +349,7 @@ export function generateWhatsAppSummary(
 
   if (datedItems.length > 0) {
     text += `━━━━━━━━━━━━━━━━━━━━━\n`;
-    text += `⏳ *${isArabic ? 'المعاملات والالتزامات بأجل:' : 'Dated Obligations & Deadlines:'}*\n`;
+    text += `⏳ *${isArabic ? 'المعاملات والالتزامات بأجل:' : 'Dated Transactions & Obligations:'}*\n`;
     datedItems.forEach((t) => {
       const isExp = t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0);
       const isInc = t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0);
@@ -480,7 +480,7 @@ export function generateTransactionWhatsAppMessage(
   }
 
   msg += `━━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `_${isArabic ? 'تطبيق FairShare الذكي لإدارة المصاريف والديون' : 'FairShare Expense & Debt Tracker'}_`;
+  msg += `_${isArabic ? 'تطبيق FairShare الذكي لإدارة المصاريف والديون' : 'FairShare Smart Expense & Debt Tracker App'}_`;
 
   return msg;
 }

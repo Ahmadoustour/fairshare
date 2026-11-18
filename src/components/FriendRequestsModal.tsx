@@ -224,7 +224,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
               ? translateServerMessage(res.message, lang)
               : isArabic
               ? 'تم قبول طلب الصداقة بنجاح'
-              : 'Friend request accepted'
+              : 'Friend request accepted successfully'
           );
           if (res.friendContact) {
             onFriendAccepted?.(res.friendContact);
@@ -310,7 +310,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           ? translateServerMessage(res.message, lang)
           : isArabic
           ? '✓ تم إرسال طلب الصداقة بنجاح'
-          : 'Friend request sent successfully';
+          : '✓ Friend request sent successfully';
         setSendResult({
           success: true,
           message: localizedMsg,
@@ -325,7 +325,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             name: fc?.name || `@${cleanTarget}`,
             avatarColor: fc?.avatarColor || DEFAULT_AVATAR_COLOR,
             avatarImage: fc?.avatarImage,
-            notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+            notes: isArabic ? 'صديق أونلاين موثق بالسيرفر' : 'Server-verified online friend',
             isOnline: true,
             isOnlineVerified: true,
             isFriend: true,
@@ -369,7 +369,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                 {isArabic ? 'طلبات الصداقة والربط' : 'Friend & Connection Requests'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                {isArabic ? 'إدارة الأصدقاء الموثقين بالسيرفر مع مهلة 48 ساعة' : 'Manage server-verified friends with a 48h window'}
+                {isArabic ? 'إدارة الأصدقاء الموثقين بالسيرفر مع مهلة 48 ساعة' : 'Manage server-verified friends with a 48-hour deadline'}
               </p>
             </div>
           </div>
@@ -430,7 +430,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                   <p className="text-xs text-slate-500 dark:text-zinc-500 max-w-xs mx-auto">
                     {isArabic
                       ? 'عندما يرسل لك شخص طلب صداقة عبر اسم المستخدم الخاص بك، سيظهر هنا للموافقة عليه خلال 48 ساعة.'
-                      : 'When someone sends you a friend request via your @username, it will appear here for 48 hours.'}
+                      : 'When someone sends you a friend request via your username, it will appear here for approval within 48 hours.'}
                   </p>
                 </div>
               ) : (

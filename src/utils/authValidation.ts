@@ -39,13 +39,13 @@ export function validateUsernameFormat(
   if (clean.length < 3) {
     return {
       valid: false,
-      message: isArabic ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل' : 'Must be at least 3 characters',
+      message: isArabic ? 'يجب أن يتكون اسم المستخدم من 3 أحرف على الأقل' : 'Username must be at least 3 characters',
     };
   }
   if (clean.length > 25) {
     return {
       valid: false,
-      message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Maximum 25 characters',
+      message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Username maximum is 25 characters',
     };
   }
   if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
@@ -53,25 +53,25 @@ export function validateUsernameFormat(
       valid: false,
       message: isArabic
         ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
-        : 'English letters, numbers, dot, underscore only without spaces',
+        : 'English letters, numbers, dots, or underscores only without spaces',
     };
   }
   if (!/^[a-zA-Z0-9]/.test(clean)) {
     return {
       valid: false,
-      message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Must start with a letter or number',
+      message: isArabic ? 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' : 'Username must start with an English letter or number',
     };
   }
   if (/[._]$/.test(clean)) {
     return {
       valid: false,
-      message: isArabic ? 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' : 'Cannot end with dot or underscore',
+      message: isArabic ? 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' : 'Username cannot end with a dot or underscore',
     };
   }
   if (/\.\./.test(clean) || /__/.test(clean)) {
     return {
       valid: false,
-      message: isArabic ? 'لا يمكن تكرار النقاط أو الشرطات المتتالية' : 'Consecutive dots/underscores not allowed',
+      message: isArabic ? 'لا يمكن تكرار النقاط أو الشرطات المتتالية' : 'Consecutive dots or underscores are not allowed',
     };
   }
   return { valid: true, message: null };
@@ -137,7 +137,7 @@ export function validatePasswordClient(
       valid: false,
       message: isArabic
         ? 'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب'
-        : 'Password must be at least 8 characters',
+        : 'Password must be at least 8 characters to ensure account security',
     };
   }
   if (!hasMaxLength) {
@@ -146,7 +146,7 @@ export function validatePasswordClient(
       valid: false,
       message: isArabic
         ? 'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)'
-        : 'Password cannot exceed 64 characters',
+        : 'Password is too long (maximum 64 characters)',
     };
   }
   if (!/[a-zA-Z]/.test(clean)) {
@@ -155,7 +155,7 @@ export function validatePasswordClient(
       valid: false,
       message: isArabic
         ? 'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل'
-        : 'Password must contain at least one letter',
+        : 'Password must contain at least one English letter',
     };
   }
   if (!hasNumber) {

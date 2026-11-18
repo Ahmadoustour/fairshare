@@ -165,7 +165,7 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
 
   return (
     <nav
-      aria-label={isArabic ? 'التنقل الرئيسي للتابلت' : 'Tablet navigation'}
+      aria-label={isArabic ? 'التنقل الرئيسي للتابلت' : 'Main tablet navigation'}
       className="hidden md:flex lg:hidden items-center justify-between gap-1.5 bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-1.5 shadow-xs overflow-x-auto no-scrollbar"
     >
       {/* Tab 1: Contacts & Balances */}

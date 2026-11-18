@@ -26,7 +26,7 @@ export const UNIFIED_AVATAR_COLORS: AvatarColorOption[] = [
     id: 'emerald',
     name: 'Emerald',
     labelAr: 'أخضر زمردي',
-    labelEn: 'Emerald',
+    labelEn: 'Emerald Green',
     bg: 'from-emerald-500 to-teal-600',
     aliases: ['bg-emerald-600', 'bg-emerald-500', 'from-emerald-600 to-teal-700'],
   },

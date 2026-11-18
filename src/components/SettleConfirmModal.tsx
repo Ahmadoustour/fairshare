@@ -343,7 +343,7 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                 <span>{isArabic ? 'مبلغ وعملة السداد:' : 'Payment Amount & Currency:'}</span>
                 {paymentCurrency !== debtCurrency && (
                   <span className={`font-mono text-[10px] ${accentText}`}>
-                    {isArabic ? `عملة أصل الدين: ${debtCurrency}` : `Base debt: ${debtCurrency}`}
+                    {isArabic ? `عملة أصل الدين: ${debtCurrency}` : `Original debt currency: ${debtCurrency}`}
                   </span>
                 )}
               </div>
@@ -551,9 +551,9 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
                   ? 'طلب تأكيد السداد'
                   : 'تأكيد السداد'
                 : isInsufficientWallet
-                ? 'Insufficient Wallet Funds'
+                ? 'Insufficient wallet balance to settle'
                 : isOver
-                ? 'Exceeds Debt (Blocked)'
+                ? 'Amount exceeds remaining amount (Rejected)'
                 : isBelowMin
                 ? `Min amount is 0.05 ${paymentCurrency}`
                 : isRemainingBelowMin

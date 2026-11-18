@@ -62,7 +62,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang }) => {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                  {isArabic ? 'تثبيت FairShare كبرنامج' : 'Install FairShare App'}
+                  {isArabic ? 'تثبيت FairShare كبرنامج' : 'Install FairShare as an App'}
                 </h4>
                 <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                   {isArabic ? 'مجاناً' : 'Free'}
@@ -122,7 +122,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ lang }) => {
               </p>
               <p className="flex items-start gap-2.5">
                 <span className="w-5 h-5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold flex items-center justify-center flex-shrink-0 text-[11px]">3</span>
-                <span>{isArabic ? 'سينزل التطبيق فوراً بأيقونته الرسمية على شاشة هاتفك كتطبيق مستقل بالكامل!' : 'It will appear as a full standalone app on your home screen!'}</span>
+                <span>{isArabic ? 'سينزل التطبيق فوراً بأيقونته الرسمية على شاشة هاتفك كتطبيق مستقل بالكامل!' : 'The app will appear immediately with its official icon on your phone screen as a completely standalone app!'}</span>
               </p>
             </div>
 

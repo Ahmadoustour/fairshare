@@ -4869,7 +4869,7 @@ function checkPasswordChangeRateLimit(
           newDeviceLimitExceeded: true,
           error: isAr
             ? `تم رصد الدخول من متصفح أو عنوان IP جديد، لذلك يُسمح بتغيير كلمة المرور مرة واحدة فقط خلال 48 ساعة. يمكنك المحاولة مرة أخرى بعد ${remainingHours} ساعة.`
-            : `Signed in from a new browser or IP: password can only be changed once within 48 hours. Please try again in ${remainingHours} hour(s).`,
+            : `Sign-in from a new browser or IP address was detected, so changing the password is allowed only once within 48 hours. You can try again after ${remainingHours} hour(s).`,
         };
       }
     }
@@ -4885,7 +4885,7 @@ function checkPasswordChangeRateLimit(
         remainingSec,
         error: isAr
           ? `تم بلوغ الحد الأقصى لتغيير كلمة المرور (${PASSWORD_CHANGE_DAILY_MAX} مرات خلال 24 ساعة). يرجى المحاولة بعد ${remainingHours} ساعة.`
-          : `Maximum password changes reached (${PASSWORD_CHANGE_DAILY_MAX} times per 24h). Please try again in ${remainingHours} hour(s).`,
+          : `Maximum password change limit reached (${PASSWORD_CHANGE_DAILY_MAX} times within 24 hours). Please try again after ${remainingHours} hour(s).`,
       };
     }
   }
@@ -5281,7 +5281,7 @@ app.use((req, res, next) => {
       sessionRevoked: true,
       error: isAr
         ? 'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة. يرجى تسجيل الدخول بحساب آخر.'
-        : 'This account has been deleted or your session was revoked across all devices.',
+        : 'This account was deleted or your session was revoked on all devices. Please sign in with another account.',
     });
   }
 
@@ -7703,7 +7703,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
         success: false,
         error: isAr
           ? 'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي. يرجى استخدام بريد إلكتروني دائم (مثل Gmail أو Outlook أو بريد مؤسسي).'
-          : 'Disposable or temporary email services are not permitted. Please use a permanent email address.',
+          : 'Sorry, disposable or temporary email services are not allowed. Please use a permanent email address (such as Gmail, Outlook, or an organizational email).',
       });
     }
 
@@ -7854,7 +7854,7 @@ app.post(['/api/auth/register', '/auth/register', '/api/register', '/register'],
     success: false,
     error: isAr
       ? 'تم إيقاف مسار التسجيل القديم لأسباب أمنية. يرجى استخدام /api/auth/register-init'
-      : 'Legacy registration endpoint is deprecated and disabled for security. Please use /api/auth/register-init.',
+      : 'Legacy registration endpoint is deprecated and disabled for security. Please use /api/auth/register-init',
   });
 });
 
@@ -7901,7 +7901,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
         success: false,
         error: isAr
           ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر، لا يمكن توثيقه لهذا الحساب.'
-          : 'This email is already registered to another account on the server',
+          : 'Sorry, this email is already registered to another account on the server and cannot be verified for this account.',
       });
     }
 
@@ -7913,9 +7913,9 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
         if (effectiveUserId) pendingEmailVerifications.set(effectiveUserId, vData);
         saveOtpToFirestoreCloud(targetEmail, { otp, type: 'email_verification', email: targetEmail, userId: effectiveUserId });
         if (effectiveUserId) saveOtpToFirestoreCloud(effectiveUserId, { otp, type: 'email_verification', email: targetEmail, userId: effectiveUserId });
-        return res.json({ success: true, code: otp, alreadyVerified: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified ✓' });
+        return res.json({ success: true, code: otp, alreadyVerified: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified and confirmed ✓' });
       }
-      return res.json({ success: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified ✓' });
+      return res.json({ success: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified and confirmed ✓' });
     }
 
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
@@ -7942,7 +7942,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       if (eCheck.taken || uCheck.taken) {
         return res.status(409).json({
           success: false,
-          error: isAr ? 'البريد أو اسم المستخدم مسجل بالفعل لحساب آخر' : 'Email or username already taken',
+          error: isAr ? 'البريد أو اسم المستخدم مسجل بالفعل لحساب آخر' : 'Email or username is already registered to another account',
         });
       }
       user = {
@@ -8007,7 +8007,9 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
         success: false,
         timeout: Boolean(mailRes.timeout),
         smtpError: true,
-        error: mailRes.error ? `تعذر إرسال رمز التحقق: ${mailRes.error}` : (isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة بعد قليل.' : 'Could not send verification code via email, please try again.'),
+        error: mailRes.error
+          ? (isAr ? `تعذر إرسال رمز التحقق: ${mailRes.error}` : `Could not send verification code: ${mailRes.error}`)
+          : (isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة بعد قليل.' : 'Could not send verification code via email right now, please try again shortly.'),
       });
     }
 
@@ -8016,7 +8018,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       code: process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
         ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)'
-        : '6-digit verification code sent to your email successfully (check Inbox and Spam)',
+        : 'Verification code (6 digits) sent to your email successfully (please check your Inbox and Spam folder)',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة طلب التأكيد' });
@@ -8542,7 +8544,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           remainingSeconds: waitSec,
           error: isAr
             ? `تم حظر محاولات الدخول من جهازك/شبكتك مؤقتاً لتكرار كلمات المرور الخاطئة. يرجى الانتظار ${waitSec} ثانية وحل اختبار التحقق البشري.`
-            : `Too many failed login attempts from this device/network. Please wait ${waitSec}s and solve captcha.`,
+            : `Login attempts from your device/network have been temporarily blocked due to repeated incorrect passwords. Please wait ${waitSec} seconds and solve the human verification test.`,
         });
       }
 
@@ -8556,7 +8558,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           remainingSeconds: waitSec,
           error: isAr
             ? `يرجى الانتظار ${waitSec} ثانية لحماية الحساب من محاولات التخمين الآلي.`
-            : `Please wait ${waitSec}s to protect account from automated attempts.`,
+            : `Please wait ${waitSec} seconds to protect the account from automated guessing attempts.`,
         });
       }
     }
@@ -8620,7 +8622,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             accountDeleted: true,
             error: isAr
               ? 'انتهت مهلة تفعيل الحساب (7 أيام) وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
-              : 'Account activation grace period (7 days) has expired and the account was deleted. Please register again.',
+              : 'Account activation period (7 days) has expired and it was automatically deleted. Please create a new account.',
           });
         }
       }
@@ -8631,7 +8633,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           accountDeleted: true,
           error: isAr
             ? 'انتهت مهلة تفعيل الحساب (7 أيام) وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
-            : 'Account activation grace period (7 days) has expired and the account was deleted. Please register again.',
+            : 'Account activation period (7 days) has expired and it was automatically deleted. Please create a new account.',
         });
       }
 
@@ -8988,7 +8990,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           success: false,
           error: isAr
             ? 'لا يمكن إعادة استخدام آخر 3 كلمات مرور استعملها هذا الحساب لدواعي الأمان'
-            : 'Cannot reuse any of the last 3 passwords used by this account',
+            : 'Cannot reuse any of the last 3 passwords used by this account for security reasons',
         });
       }
     }
@@ -9155,7 +9157,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         success: false,
         error: isAr
           ? 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)'
-          : 'Password reset requires entering your registered email address only (username or name is not accepted)',
+          : 'Password recovery requires entering your registered email address only (username, ID, or name is not accepted)',
       });
     }
 
@@ -9165,7 +9167,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         success: false,
         error: isAr
           ? 'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)'
-          : 'Password reset requires entering a valid registered email address (between 6 and 128 characters)',
+          : 'Password recovery requires entering a valid registered email address (between 6 and 128 characters)',
       });
     }
 
@@ -9221,7 +9223,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         success: false,
         error: isAr
           ? 'البريد الإلكتروني غير مسجل بالسيرفر ولم يتم العثور عليه. يرجى التأكد من البريد أو إنشاء حساب جديد.'
-          : 'Email address not found / not registered on server. Please verify your email or create an account.',
+          : 'This email address is not registered on the server and was not found. Please check your email or create a new account.',
       });
     }
 
@@ -9236,7 +9238,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         success: false,
         error: isAr
           ? 'لا يمكن استعادة كلمة المرور عبر البريد الإلكتروني لأن هذا الحساب غير موثق بعد. يرجى توثيق البريد أولاً.'
-          : 'Cannot reset password via email because this account is not verified yet.',
+          : 'Cannot reset password via email because this account is not verified yet. Please verify your email first.',
       });
     }
 
@@ -9509,7 +9511,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
             success: false,
             error: isAr
               ? 'لا يمكن إعادة استخدام آخر 3 كلمات مرور استعملها هذا الحساب لدواعي الأمان'
-              : 'Cannot reuse any of the last 3 passwords used by this account',
+              : 'Cannot reuse any of the last 3 passwords used by this account for security reasons',
           });
         }
       }
@@ -9745,7 +9747,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
         success: false,
         error: isAr
           ? 'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
-          : 'This email is already registered to another account on the server, please use a different email.',
+          : 'Sorry, this email address is already registered to another account on the server. Please use a different email address.',
       });
     }
 
@@ -9762,7 +9764,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
           success: false,
           error: isAr
             ? 'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.'
-            : 'This email is already registered to another account on the server, please use a different email.',
+            : 'Sorry, this email address is already registered to another account on the server. Please use a different email address.',
         });
       } else {
         return res.status(400).json({
@@ -9925,8 +9927,8 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
             ? `تم إرسال رمز الأمان إلى بريدك الحالي الموثق (${effectiveOldEmail}) للموافقة على التغيير (تفقد الوارد ومجلد Spam)`
             : `تم إرسال رمز التحقق إلى بريدك الجديد (${cleanNewEmail}) بنجاح (تفقد الوارد ومجلد Spam)`)
         : (isVerifiedAccount
-            ? `Security code sent to your current verified email (${effectiveOldEmail}) to authorize change (check Inbox & Spam)`
-            : `Verification code sent to your new email (${cleanNewEmail}) successfully (check Inbox & Spam)`),
+            ? `Security code sent to your current verified email (${effectiveOldEmail}) to approve the change (check Inbox and Spam folder)`
+            : `Verification code sent to your new email (${cleanNewEmail}) successfully (check Inbox and Spam folder)`),
       currentEmail: effectiveOldEmail,
       recipientEmail,
       isOldEmail: isVerifiedAccount,
@@ -10122,8 +10124,8 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
             ? `تم تغيير البريد الإلكتروني بنجاح إلى (${pending.newEmail}). الحساب الآن غير موثق بالبريد الجديد، يمكنك توثيق بريدك الجديد من خلال طلب رمز التحقق.`
             : `تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بالبريد الجديد ✓`)
         : (!pending.isUnverifiedAccount
-            ? `Email updated to (${pending.newEmail}). The account is now unverified with the new email; you can verify it anytime.`
-            : `Email verified and updated successfully! Your account is permanently verified ✓`),
+            ? `Email updated successfully to (${pending.newEmail}). The account is now unverified with the new email; you can verify your new email by requesting a verification code.`
+            : `Email verified and updated successfully! Your account is now verified with the new email ✓`),
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في السيرفر' });
@@ -10208,7 +10210,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
             success: false,
             error: isAr
               ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر'
-              : 'This email is already registered to another account on the server',
+              : 'Sorry, this email address is already registered to another account on the server',
           });
         }
       }
@@ -10262,7 +10264,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
           success: false,
           error: isAr
             ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر (سواء كان موثقاً أم لا)'
-            : 'This email is already registered to another account on the server',
+            : 'Sorry, this email address is already registered to another account on the server (whether verified or not)',
         });
       }
       const upd = updateUserEmailServerWide(users[userIdx].id || userId, cleanEmail, {
@@ -10394,7 +10396,7 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
       error: !check.canDelete
         ? (isAr
             ? 'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة (بما فيها الحسابات الفرعية) بجميع العملات.'
-            : 'Cannot delete account until all debts and pending requests across all currencies and sub-accounts are settled.')
+            : 'Cannot delete account before settling all debts and pending requests (including sub-accounts) in all currencies.')
         : undefined,
     });
   } catch (err: any) {
@@ -10448,7 +10450,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
         blockerSummary: clearance.blockerSummary,
         error: isAr
           ? 'لا يمكن إرسال رمز الحذف لوجود ديون أو طلبات معلقة لم تُصفَّ بعد.'
-          : 'Cannot request account deletion OTP while unsettled debts or pending requests remain.',
+          : 'Cannot send deletion code while unsettled debts or pending requests remain.',
       });
     }
 
@@ -10456,7 +10458,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
     if (!targetEmail || !targetEmail.includes('@')) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'لا يوجد بريد إلكتروني مرتبط بهذا الحساب لإرسال رمز التأكيد' : 'No email address associated with this account',
+        error: isAr ? 'لا يوجد بريد إلكتروني مرتبط بهذا الحساب لإرسال رمز التأكيد' : 'No email address associated with this account to send the confirmation code',
       });
     }
 
@@ -10505,7 +10507,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
         success: false,
         timeout: Boolean(mailRes.timeout),
         smtpError: true,
-        error: isAr ? 'تعذر إرسال رمز التأكيد عبر البريد حالياً' : 'Failed to dispatch deletion confirmation OTP email',
+        error: isAr ? 'تعذر إرسال رمز التأكيد عبر البريد حالياً' : 'Could not send confirmation code via email right now',
       });
     }
 
@@ -10514,7 +10516,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       code: isAuthorizedTest ? otp : undefined,
       message: isAr
         ? 'تم إرسال رمز تأكيد حذف الحساب (6 أرقام) إلى بريدك الإلكتروني بنجاح'
-        : 'Account deletion 6-digit OTP sent to your email',
+        : 'Account deletion confirmation code (6 digits) sent to your email successfully',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
@@ -10583,7 +10585,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           blockerSummary: clearance.blockerSummary,
           error: isAr
             ? 'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة (بما فيها الحسابات الفرعية).'
-            : 'Cannot delete account while unsettled balances or pending requests remain across your accounts.',
+            : 'Cannot delete account because unsettled balances, transactions, or pending requests remain (including sub-accounts).',
         });
       }
 
@@ -10608,14 +10610,14 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           return res.status(400).json({
             success: false,
             otpRequired: true,
-            error: isAr ? 'يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني' : 'Email OTP verification code is required',
+            error: isAr ? 'يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني' : 'Please enter the verification code sent to your email',
           });
         }
         if (Date.now() > delPending.expiresAt) {
           return res.status(400).json({
             success: false,
             otpExpired: true,
-            error: isAr ? 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد' : 'Verification OTP expired',
+            error: isAr ? 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد' : 'Verification code expired, please request a new code',
           });
         }
         if (delPending.otp !== cleanOtp) {
@@ -10631,13 +10633,13 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
               otpLocked: true,
               error: isAr
                 ? 'تم تجاوز الحد الأقصى لمحاولات التحقق. يرجى طلب رمز حذف جديد.'
-                : 'Maximum verification attempts exceeded. Please request a new deletion OTP.',
+                : 'Maximum verification attempts exceeded. Please request a new deletion code.',
             });
           }
           return res.status(401).json({
             success: false,
             invalidOtp: true,
-            error: isAr ? 'رمز التحقق من البريد الإلكتروني غير صحيح' : 'Incorrect OTP code',
+            error: isAr ? 'رمز التحقق من البريد الإلكتروني غير صحيح' : 'Incorrect email verification code',
           });
         }
       }
@@ -11218,7 +11220,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       success: true,
       forceLogout: true,
       accountDeleted: true,
-      message: isAr ? 'تم حذف الحساب بالكامل وتسجيل الخروج من جميع الأجهزة مع حفظ السجلات المجمدة لدى الأطراف الأخرى ✓' : 'Account deleted across all devices with counterparty records frozen ✓',
+      message: isAr ? 'تم حذف الحساب بالكامل وتسجيل الخروج من جميع الأجهزة مع حفظ السجلات المجمدة لدى الأطراف الأخرى ✓' : 'Account completely deleted and signed out from all devices with frozen records preserved for counterparties ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
@@ -11482,7 +11484,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             success: false,
             error: isAr
               ? 'عذراً، لا يُسمح باستخدام بريد إلكتروني مؤقت أو وهمي. يرجى استخدام بريد حقيقي.'
-              : 'Disposable or temporary email services are not permitted.',
+              : 'Sorry, disposable or temporary email addresses are not allowed. Please use a real email.',
           });
         }
       }
@@ -13155,7 +13157,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
           success: false,
           error: isAr
             ? 'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي في الحسابات الفرعية. يرجى استخدام بريد إلكتروني دائم.'
-            : 'Disposable or temporary email services are not permitted. Please use a permanent email address.',
+            : 'Sorry, disposable or temporary email services are not permitted in sub-accounts. Please use a permanent email address.',
         });
       }
     }
@@ -13622,7 +13624,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
         unverified: true,
         error: isAr
           ? 'لا يمكنك إرسال طلب صداقة إلا بعد توثيق حسابك بالبريد الإلكتروني'
-          : 'You cannot send a friend request until your account is verified with your email address',
+          : 'You can only send a friend request after verifying your account via email',
       });
     }
 
@@ -13813,7 +13815,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
                 phone: friendPhone,
                 avatarColor: friendColor,
                 avatarImage: friendAvatarImage,
-                notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+                notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Server-verified online friend',
                 createdAt: nowIso,
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
@@ -14106,7 +14108,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
           unverified: true,
           error: isAr
             ? 'لا يمكنك قبول طلبات الصداقة إلا بعد توثيق حسابك بالبريد الإلكتروني'
-            : 'You cannot accept friend requests until your account is verified with your email address',
+            : 'You can only accept friend requests after verifying your account via email',
         });
       }
 
@@ -14208,7 +14210,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
                 phone: friendPhone,
                 avatarColor: friendColor,
                 avatarImage: friendAvatarImage,
-                notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+                notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Server-verified online friend',
                 createdAt: nowIso,
                 netBalanceUSD: 0,
                 totalGivenUSD: 0,
@@ -14260,7 +14262,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             phone: senderUser?.phone || '',
             avatarColor: reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500',
             avatarImage: senderUser?.avatarImage,
-            notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+            notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Server-verified online friend',
             isOnline: true,
             isOnlineVerified: true,
             isFriend: true,
@@ -14281,7 +14283,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             phone: senderUser?.phone || '',
             avatarColor: reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500',
             avatarImage: senderUser?.avatarImage,
-            notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Verified Online Friend',
+            notes: isAr ? 'صديق أونلاين موثق بالسيرفر' : 'Server-verified online friend',
             isOnline: true,
             isOnlineVerified: true,
             isFriend: true,
@@ -14323,7 +14325,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     if ((!cleanActorId && !cleanActorUser) || (!cleanPeerUser && !cleanPeerId)) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'معرف المستخدم والصديق مطلوبان لإللغاء الصداقة' : 'User and friend identifiers are required',
+        error: isAr ? 'معرف المستخدم والصديق مطلوبان لإللغاء الصداقة' : 'User and friend identifiers are required to unfriend',
       });
     }
 
@@ -14365,7 +14367,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
         blockers: clearance.blockers,
         error: isAr
           ? 'لا يمكن حذف الصديق قبل تصفية كافة الأرصدة (0.00) بجميع العملات وإنهاء الديون والطلبات المعلقة بينكما.'
-          : 'Cannot remove friend until all balances are 0.00 across all currencies and zero pending requests remain.',
+          : 'Cannot remove friend before settling all balances (0.00) in all currencies and closing all debts and pending requests between you.',
       });
     }
 
@@ -14484,7 +14486,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
       unfriendedUsername: effPeerUser,
       message: isAr
         ? `تم حذف @${effPeerUser} من قائمة الأصدقاء لدى الطرفين مع حفظ سجل المعاملات الموثق بشكل دائم`
-        : `Mutually removed @${effPeerUser} while locking all historical transactions`,
+        : `Removed @${effPeerUser} from friends list for both parties while permanently preserving the verified transaction record`,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في حذف الصديق' });
@@ -14822,7 +14824,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         payloadTooLarge: true,
         error: isAr
           ? 'حجم البيانات أو الملاحظة يتجاوز الحد الأقصى المسموح به (Payload Too Large - الحد الأقصى 20,000 حرف)'
-          : 'Transaction payload or note exceeds maximum allowed size (Payload Too Large - max 20,000 chars)',
+          : 'Data or note size exceeds the maximum allowed limit (Payload Too Large - max 20,000 characters)',
       });
     }
 
@@ -14966,7 +14968,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           freezeDurationHours: SENSITIVE_ACTION_FREEZE_HOURS,
           error: isAr
             ? `العمليات المالية الحساسة مجمدة مؤقتاً لمدة 24 ساعة (يوم كامل) لأسباب أمنية إثر تغيير كلمة المرور حديثاً. الوقت المتبقي: ${timeDisplayAr}.`
-            : `Sensitive financial operations are temporarily frozen for 24 hours (1 full day) for security following a recent password change. Remaining: ${timeDisplayEn}.`,
+            : `Sensitive financial operations are temporarily frozen for 24 hours (1 full day) for security reasons following a recent password change. Time remaining: ${timeDisplayEn}.`,
         });
       }
     }
@@ -21172,7 +21174,7 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
     return res.json({
       success: true,
       twoFactorEnabled: true,
-      message: isAr ? 'تم تفعيل المصادقة الثنائية (2FA) بنجاح ✓' : '2FA enabled successfully ✓',
+      message: isAr ? 'تم تفعيل المصادقة الثنائية (2FA) بنجاح ✓' : 'Two-factor authentication (2FA) enabled successfully ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Server error' });
@@ -21220,7 +21222,7 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], (req, res) => {
     return res.json({
       success: true,
       twoFactorEnabled: false,
-      message: isAr ? 'تم تعطيل المصادقة الثنائية بنجاح' : '2FA disabled successfully',
+      message: isAr ? 'تم تعطيل المصادقة الثنائية بنجاح' : 'Two-factor authentication disabled successfully',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Server error' });
@@ -21413,7 +21415,7 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
         isBot: true,
         error: isAr
           ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق وحظر المحاولة.'
-          : 'Automated bot activity detected. Verification blocked.',
+          : 'Unauthorized automated activity detected (Bot Detected). Verification rejected and attempt blocked.',
       });
     }
 
@@ -21462,10 +21464,10 @@ app.use((err: any, _req: any, res: any, next: any) => {
       payloadTooLarge: true,
       error: isAr
         ? 'حجم البيانات يتجاوز الحد المسموح به (Payload Too Large)'
-        : 'Request entity too large (Payload Too Large)',
+        : 'Data size exceeds the allowed limit (Payload Too Large)',
       message: isAr
         ? 'حجم البيانات يتجاوز الحد المسموح به (Payload Too Large)'
-        : 'Request payload exceeded server limits (413 Payload Too Large)',
+        : 'Data size exceeds the allowed limit (Payload Too Large)',
     });
   }
   return res.status(500).json({

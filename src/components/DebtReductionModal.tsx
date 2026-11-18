@@ -119,7 +119,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
               <p className="text-[11px] text-slate-500 dark:text-zinc-400">
                 {isArabic
                   ? 'إجراء أحادي مباشر لصالح المدين - لا يتطلب موافقته'
-                  : 'Unilateral action in debtor favor - requires no approval'}
+                  : 'Direct unilateral action in the debtor\'s favor - requires no approval'}
               </p>
             </div>
           </div>
@@ -163,10 +163,10 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
-                <span>{isArabic ? 'تنازل كامل (إبراء ذمة)' : 'Full Waiver (100%)'}</span>
+                <span>{isArabic ? 'تنازل كامل (إبراء ذمة)' : 'Full Waiver (Debt Forgiveness)'}</span>
               </span>
               <span className="text-[10px] font-normal opacity-85 leading-tight">
-                {isArabic ? 'مسامحة وتصفية كامل الدين وإغلاقه فوراً' : 'Forgive and clear entire remaining debt'}
+                {isArabic ? 'مسامحة وتصفية كامل الدين وإغلاقه فوراً' : 'Forgive and settle the entire debt and close it immediately'}
               </span>
             </button>
 
@@ -244,7 +244,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
               type="text"
               value={memo}
               onChange={(e) => setMemo(e.target.value)}
-              placeholder={isArabic ? 'مثال: مراعاة لظروفه / إبراء ذمة لوجه الله / خصم ودي' : 'e.g. Friendly discount / goodwill waiver'}
+              placeholder={isArabic ? 'مثال: مراعاة لظروفه / إبراء ذمة لوجه الله / خصم ودي' : 'e.g. Considering their circumstances / goodwill waiver / friendly discount'}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-300 dark:border-zinc-800 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
             />
           </div>

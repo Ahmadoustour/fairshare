@@ -198,7 +198,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
           {/* Current Amount Display */}
           <div className="p-3.5 rounded-2xl bg-slate-100/70 dark:bg-[#161C28] border border-slate-200 dark:border-zinc-800 flex items-center justify-between">
             <span className="text-xs text-slate-600 dark:text-zinc-400 font-medium">
-              {isArabic ? 'المبلغ الحالي المسجل:' : 'Current Listed Amount:'}
+              {isArabic ? 'المبلغ الحالي المسجل:' : 'Current Recorded Amount:'}
             </span>
             <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
               {formatRawInCurrency(currentAmt, currentCurr, isArabic)}

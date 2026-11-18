@@ -588,7 +588,7 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
             <div className="flex items-center gap-1 text-slate-700 dark:text-zinc-300 truncate">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses (Outflow):'}</span>
+              <span className="text-slate-500 dark:text-zinc-400">{isArabic ? 'المصاريف (خرج منها):' : 'Expenses (Outflow from it):'}</span>
               <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
                 {hideBalances ? '••••' : `-${formatCurrencyValue(totalCashOutflowUSD, currentCurrency, isArabic)}`}
               </span>

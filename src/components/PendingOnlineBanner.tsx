@@ -258,7 +258,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
 
   return (
     <section
-      aria-label={isArabic ? 'طلبات المعاملات المعلقة' : 'Pending Requests'}
+      aria-label={isArabic ? 'طلبات المعاملات المعلقة' : 'Pending Transaction Requests'}
       className="flex flex-col gap-3.5 animate-in fade-in slide-in-from-top-1 duration-200"
     >
       {/* Clean section header showing count & ordering note */}
@@ -273,7 +273,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           </span>
         </div>
         <span className="text-[10px] text-slate-400 dark:text-slate-500">
-          {isArabic ? 'مرتبة من الأحدث إلى الأقدم ↓' : 'Ordered newest first ↓'}
+          {isArabic ? 'مرتبة من الأحدث إلى الأقدم ↓' : 'Ordered from newest to oldest ↓'}
         </span>
       </div>
 
@@ -481,7 +481,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     </span>
                     <span className="text-xs font-bold text-violet-700 dark:text-violet-300 flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
-                      {isArabic ? '📅 طلب تمديد مهلة سداد الدين' : '📅 Debt Extension Request'}
+                      {isArabic ? '📅 طلب تمديد مهلة سداد الدين' : '📅 Debt Repayment Deadline Extension Request'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -531,7 +531,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
                   >
                     <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>{isArabic ? 'رفض التمديد' : 'Reject'}</span>
+                    <span>{isArabic ? 'رفض التمديد' : 'Reject Extension'}</span>
                   </button>
                 </div>
               </div>
@@ -577,7 +577,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                           {isArabic
                             ? '🤝 طلب تأكيد استلام سداد دين (أونلاين)'
-                            : '🤝 Debt Repayment Confirmation Request'}
+                            : '🤝 Debt Repayment Receipt Confirmation Request (Online)'}
                         </>
                       ) : tx.isRequestCashflow ? (
                         <>
@@ -657,7 +657,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
                     >
                       <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                      <span>{isSettlementClaim ? (isArabic ? 'تأكيد استلام المبلغ وتصفية الدين ✓' : 'Confirm Receipt & Settle Debt ✓') : (isArabic ? 'قبول واعتماد المعاملة ✓' : 'Accept & Confirm ✓')}</span>
+                      <span>{isSettlementClaim ? (isArabic ? 'تأكيد استلام المبلغ وتصفية الدين ✓' : 'Confirm Receipt & Settle Debt ✓') : (isArabic ? 'قبول واعتماد المعاملة ✓' : 'Accept & Confirm Transaction ✓')}</span>
                     </button>
                     <button
                       type="button"
@@ -665,7 +665,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       className="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
                     >
                       <XCircle className="w-4 h-4 flex-shrink-0" />
-                      <span>{isSettlementClaim ? (isArabic ? 'رفض طلب السداد ✗' : 'Reject Settlement Claim ✗') : (isArabic ? 'رفض الطلب ✗' : 'Reject Request ✗')}</span>
+                      <span>{isSettlementClaim ? (isArabic ? 'رفض طلب السداد ✗' : 'Reject Settlement Request ✗') : (isArabic ? 'رفض الطلب ✗' : 'Reject Request ✗')}</span>
                     </button>
                   </div>
                 ) : (
@@ -749,11 +749,11 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       {isSettlementClaim
                         ? (isArabic
                             ? '🤝 طلب سداد دين أرسلته للدائن (بانتظار تأكيد استلامه للمبلغ)'
-                            : '🤝 Debt Repayment Claim Sent (Awaiting Creditor Approval)')
+                            : '🤝 Debt Repayment Request Sent to Creditor (Awaiting Confirmation of Receipt)')
                         : tx.isRequestCashflow
                         ? (isArabic
                             ? `⏳ طلب ${tx.flowType === 'EXPENSE' ? 'مصروف' : 'عوائد'} أرسلته (بانتظار موافقة الطرف الآخر)`
-                            : `⏳ Sent ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request (Awaiting Counterparty Approval)`)
+                            : `⏳ ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request Sent (Awaiting Counterparty Approval)`)
                         : (isArabic
                             ? '⏳ معاملة دين أرسلتها (بانتظار موافقة الطرف الآخر)'
                             : '⏳ Debt Transaction Sent (Awaiting Counterparty Approval)')}
@@ -776,8 +776,8 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       {renderPeerAvatar(tx, counterName)}
                       <span className="text-slate-500 dark:text-slate-400">
                         {isSettlementClaim
-                          ? (isArabic ? 'أرسلت طلب السداد إلى الدائن:' : 'Sent repayment claim to creditor:')
-                          : (isArabic ? 'أرسلت المعاملة إلى:' : 'Sent to:')}
+                          ? (isArabic ? 'أرسلت طلب السداد إلى الدائن:' : 'Sent settlement request to creditor:')
+                          : (isArabic ? 'أرسلت المعاملة إلى:' : 'Sent transaction to:')}
                       </span>
                       <bdi className="font-mono dir-ltr font-bold text-amber-700 dark:text-amber-300 break-all">@{counterName}</bdi>
                     </div>
@@ -844,7 +844,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                           className={`${isSettlementClaim ? 'w-full' : 'py-2 px-3'} py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap`}
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          <span>{isSettlementClaim ? (isArabic ? 'إلغاء وسحب طلب السداد' : 'Cancel Settlement Request') : (isArabic ? 'إلغاء وسحب الطلب' : 'Cancel Request')}</span>
+                          <span>{isSettlementClaim ? (isArabic ? 'إلغاء وسحب طلب السداد' : 'Cancel & Withdraw Settlement Request') : (isArabic ? 'إلغاء وسحب الطلب' : 'Cancel & Withdraw Request')}</span>
                         </button>
                       </div>
                       {isPendingEditLimitReached && (
@@ -883,7 +883,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     <span className="text-xs font-bold text-blue-800 dark:text-blue-200">
                       {isArabic
                         ? (isIncrease ? '📈 طلب زيادة مبلغ الدين (أرسلته وبانتظار موافقته)' : '📉 طلب تخفيض مبلغ الدين (أرسلته وبانتظار موافقته)')
-                        : (isIncrease ? '📈 Debt Increase Request (Sent, Awaiting Approval)' : '📉 Debt Reduction Request (Sent, Awaiting Approval)')}
+                        : (isIncrease ? '📈 Debt Increase Request (Sent, Awaiting Their Approval)' : '📉 Debt Reduction Request (Sent, Awaiting Their Approval)')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">

@@ -99,7 +99,7 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
                   : 'Reject & Cancel Transaction'}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isArabic ? 'تأكيد إضافي قبل اعتماد القيد المالي' : 'Additional confirmation before approving the entry'}
+                {isArabic ? 'تأكيد إضافي قبل اعتماد القيد المالي' : 'Additional confirmation before approving the financial entry'}
               </p>
             </div>
           </div>
@@ -177,7 +177,7 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
               {isConfirm
                 ? isArabic
                   ? 'بمجرد التأكيد، سيتم اعتماد هذا السجل رسميًا بين الطرفين ولن يتمكن أي طرف من حذف السجل نهائيًا لمنع التلاعب.'
-                  : 'Once confirmed, this record will be officially verified between both parties and neither party will ever be able to delete it, preventing tampering.'
+                  : 'Once confirmed, this record will be officially verified between both parties and neither party will be able to permanently delete the record to prevent tampering.'
                 : isArabic
                 ? 'عند الرفض، سيتم إلغاء تأثير هذه الحركة ولن يتم احتسابها في الرصيد الصافي بين الطرفين.'
                 : 'Upon rejection, the impact of this transaction will be cancelled and it will not be counted in the net balance between both parties.'}
@@ -205,12 +205,12 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             <div className="p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-800 dark:text-rose-300 text-xs space-y-1">
               <div className="flex items-center gap-1.5 font-bold">
                 <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-                <span>{isArabic ? '⛔ رصيد المحفظة غير كافٍ للموافقة:' : '⛔ Insufficient Wallet Balance:'}</span>
+                <span>{isArabic ? '⛔ رصيد المحفظة غير كافٍ للموافقة:' : '⛔ Insufficient Wallet Balance to Approve:'}</span>
               </div>
               <p className="text-[11px] leading-relaxed">
                 {isArabic
                   ? `رصيد محفظتك الحالي هو (${formatRawInCurrency(currentWalletCash ?? 0, effWalletCurr, true)}) بينما المبلغ المطلوب دفعه/إقراضه هو (${formatRawInCurrency(outflowInWallet, effWalletCurr, true)}). لا يمكنك اعتماد دفع أو إقراض أموال لا تملكها في محفظتك.`
-                  : `Your current wallet balance is (${formatRawInCurrency(currentWalletCash ?? 0, effWalletCurr, false)}), but the required outflow is (${formatRawInCurrency(outflowInWallet, effWalletCurr, false)}). You cannot confirm lending or paying money you do not have in your wallet.`}
+                  : `Your current wallet balance is (${formatRawInCurrency(currentWalletCash ?? 0, effWalletCurr, false)}), whereas the required amount to pay/lend is (${formatRawInCurrency(outflowInWallet, effWalletCurr, false)}). You cannot approve paying or lending money you do not have in your wallet.`}
               </p>
             </div>
           )}

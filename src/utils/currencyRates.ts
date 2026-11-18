@@ -373,7 +373,7 @@ export function getPaymentMethodPhrase(
       return isArabic ? `عوائد نقدية ${currencyStr}` : `Cash Income ${currencyStr}`;
     }
     if (flowOrIsCredit === 'EXPENSE') {
-      return isArabic ? `مصاريف ونفقات ${currencyStr}` : `Expenses ${currencyStr}`;
+      return isArabic ? `مصاريف ونفقات ${currencyStr}` : `Expenses & Spending ${currencyStr}`;
     }
     const isCred = flowOrIsCredit === 'THEY_GAVE_YOU';
     if (isArabic) {
@@ -445,8 +445,8 @@ export function getTransactionTermBadge(
       return hasTerm ? 'عوائد بأجل ⏳' : 'عوائد من دون أجل';
     }
     return hasTerm
-      ? (isFriend ? 'Income Request (Dated) ⏳' : 'Income (Dated) ⏳')
-      : (isFriend ? 'Income Request (Undated)' : 'Income (Undated)');
+      ? (isFriend ? 'Income Receipt Request (Dated) ⏳' : 'Income (Dated) ⏳')
+      : (isFriend ? 'Income Receipt Request (Undated)' : 'Income (Undated)');
   }
 
   if (isLent) {

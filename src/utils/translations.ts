@@ -180,7 +180,7 @@ export const TRANSLATIONS = {
     today: 'Today',
     yesterday: 'Yesterday',
     noTransactions: 'No transactions recorded yet',
-    noTransactionsSub: 'Tap Add Transaction (+) to record your first cash or debt transaction.',
+    noTransactionsSub: 'Tap Add Transaction (+) to add your first cash or debt transaction.',
 
     // Delete Confirm Dialog
     deleteConfirmTitle: 'Confirm Transaction Deletion',
@@ -370,7 +370,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓': 'Profile saved successfully ✓',
     'تم تحديث البيانات بنجاح ✓': 'Profile updated successfully ✓',
     'قام أحد بطلب صداقتك': 'Someone sent you a friend request',
-    'إذا لم يقبل الطرف الآخر الطلب خلال 48 ساعة، سيتم حذفه تلقائياً.': 'If not accepted within 48h, the request is purged automatically.',
+    'إذا لم يقبل الطرف الآخر الطلب خلال 48 ساعة، سيتم حذفه تلقائياً.': 'If the counterparty does not accept the request within 48 hours, it will be deleted automatically.',
     'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.': 'You cannot send or record a financial transaction to yourself.',
     'لا يمكنك إرسال طلب صداقة لنفسك': 'You cannot send a friend request to yourself',
     'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.': 'Maximum limit reached. Please try again after 24 hours.',
@@ -402,7 +402,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.': 'Account verification period expired and account was deleted. Please register again.',
     'تم إلغاء جميع الجلسات النشطة على الأجهزة الأخرى فور تغيير كلمة المرور عدا الجهاز الحالي.': 'All active sessions on other devices were revoked after changing password.',
     'لا يمكن حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى': 'Cannot delete a contact with an active unsettled balance.',
-    'يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى. يرجى تصفية الحساب أولاً لحماية السجلات المالية.': 'Cannot delete a contact with an unsettled balance. Please settle the account first.',
+    'يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى. يرجى تصفية الحساب أولاً لحماية السجلات المالية.': 'The system strictly prohibits deleting a contact linked to an active unsettled balance. Please settle the account first to protect financial records.',
     'يمنع النظام حذف الصديق قبل تصفية جميع الأرصدة (0.00) وإغلاق كافة الطلبات والديون المعلقة.': 'Cannot unfriend until all balances are 0.00 and all pending requests and debts are closed.',
     'لا يمكنك إلغاء الصداقة طالما أن هناك معاملات أو ديوناً قائمة غير مسوّاة بينكما': 'Cannot unfriend while there are unsettled transactions or debts between you.',
     'تعذر حذف الحساب من الخادم، يرجى المحاولة لاحقاً': 'Failed to delete account from server, please try again later.',
@@ -414,7 +414,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'لا يمكن تعديل مبلغ دين تمت تصفيته وسداده بالكامل': 'Cannot modify a debt that has been settled in full.',
     'لا يمكن تعديل معاملة دين مرفوضة': 'Cannot modify a rejected debt transaction.',
     'لا يمكن أن يكون المبلغ الجديد للدين أقل من 0.05 بأي عملة': 'New debt amount cannot be less than 0.05 in any currency.',
-    'لا يمكن للمدين تعديل ملاحظات المعاملة الموثقة منفرداً دون تعديل مبلغ يخضع لموافقة الدائن': 'Debtor cannot unilaterally edit confirmed transaction notes without creditor approval.',
+    'لا يمكن للمدين تعديل ملاحظات المعاملة الموثقة منفرداً دون تعديل مبلغ يخضع لموافقة الدائن': 'Debtor cannot unilaterally edit confirmed transaction notes without an amount modification subject to creditor approval.',
     'لا يمكن لمنشئ طلب تعديل المبلغ الموافقة على طلبه بنفسه؛ يجب موافقة الطرف الآخر': 'Creator of a modification request cannot approve their own request; counterparty approval required.',
     'لا يمكن تصفية معاملة ما زالت قيد الانتظار ولم يتم قبولها واعتمادها بعد من الطرف الآخر': 'Cannot settle a pending transaction that has not yet been accepted by the counterparty.',
     'لا يمكن تصفية معاملة مرفوضة أو ملغاة': 'Cannot settle a rejected or cancelled transaction.',
@@ -460,7 +460,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)': 'All fields are required (current password, new password, and confirmation).',
     'هذا الحساب لا يملك كلمة مرور سابقة مسجلة، يرجى استخدام استعادة كلمة المرور عبر البريد الإلكتروني لتعيين كلمة مرور جديدة لأول مرة': 'This account has no previous password set. Please use forgot password via email to set a new password.',
     'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam)': 'Password reset code sent to your email successfully (check Inbox & Spam).',
-    'يُمنع منعاً باتاً حذف معاملات الديون النشطة لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية': 'Deleting active debt transactions is strictly prohibited for both parties to protect financial integrity.',
+    'يُمنع منعاً باتاً حذف معاملات الديون النشطة لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية': 'Deleting active debt transactions is strictly prohibited for both parties (creditor and debtor) to protect rights and financial integrity.',
     'لا تملك صلاحية حذف معاملة تخص حساباً آخر': 'You do not have permission to delete another account’s transaction.',
     'تم حذف معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓': 'Income/expense transaction deleted and wallet balance updated successfully ✓',
     'لا تملك صلاحية تعديل معاملة تخص حساباً آخر': 'You do not have permission to edit another account’s transaction.',
@@ -479,8 +479,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'لا يمكن إجراء مقاصة ذاتية على نفس الحساب': 'Cannot perform mutual debt offset on the same account.',
     'المقاصة الآلية تتطلب وجود ديون متبادلة قائمة في ذمة الطرفين في آن واحد لتصفية الفارق': 'Automatic offsetting requires active mutual debts between both parties simultaneously.',
     'رمز التفويض الأمني stepUpToken مطلوب': 'Security verification token (stepUpToken) is required.',
-    'تم استهلاك وتأكيد رمز التفويض بنجاح وإتلافه لمنع إعادة الاستخدام ✓': 'Verification token consumed and confirmed successfully ✓',
-    'تم استقبال جميع الكتل المجزأة ومزامنتها بنجاح دون فقدان أي معاملة ✓': 'All chunked batches received and synced successfully ✓',
+    'تم استهلاك وتأكيد رمز التفويض بنجاح وإتلافه لمنع إعادة الاستخدام ✓': 'Authorization token consumed, confirmed, and destroyed to prevent reuse ✓',
+    'تم استقبال جميع الكتل المجزأة ومزامنتها بنجاح دون فقدان أي معاملة ✓': 'All chunked batches received and synced successfully without losing any transaction ✓',
     'تم تصدير البيانات بنجاح ✓': 'Data exported successfully ✓',
     'ملف النسخة الاحتياطية سليم ومطابق 100% ✓': 'Backup file is intact and 100% valid ✓',
     'معرف التحدي والإجابة مطلوبان': 'Challenge ID and answer are required.',
@@ -488,6 +488,59 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'انتهت صلاحية التحدي، يرجى طلب تحدٍّ جديد': 'Challenge expired, please request a new challenge.',
     'إجابة التحقق غير صحيحة، يرجى المحاولة مرة ثانية': 'Incorrect verification answer, please try again.',
     'تم التحقق بنجاح بأنك إنسان ولست روبوتاً ✓': 'Human verification passed successfully ✓',
+    'معرف المستخدم أو البريد الإلكتروني مطلوب': 'User ID or email is required.',
+    'معرف المستخدم ورمز التحقق مطلوبان': 'User ID and verification code are required.',
+    'البريد الإلكتروني ورمز التحقق مطلوبان': 'Email and verification code are required.',
+    'رمز التحقق غير صحيح، يرجى التأكد من الرمز المكون من 6 أرقام وإعادة المحاولة': 'Invalid verification code, please check the 6-digit code and try again.',
+    'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة': 'Invalid verification code, please check and try again.',
+    'طلب التحقق غير موجود أو انتهت صلاحيته، يرجى إعادة المحاولة من جديد': 'Verification request not found or expired, please try again.',
+    'عذراً، تعذر توثيق البريد الإلكتروني': 'Sorry, could not verify email.',
+    'جميع الحقول مطلوبة (الرمز، كلمة المرور الجديدة، وتأكيدها)': 'All fields are required (code, new password, and confirmation).',
+    'طلب استعادة كلمة المرور غير موجود أو انتهت صلاحيته': 'Password reset request not found or expired.',
+    'انتهت صلاحية رمز الاستعادة (15 دقيقة)، يرجى طلب رمز جديد': 'Reset code expired (15 minutes), please request a new code.',
+    'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز الاستعادة لأسباب أمنية، يرجى طلب رمز جديد.': 'Maximum failed attempts (5) exceeded. Reset code invalidated for security reasons, please request a new code.',
+    'تم تغيير كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓': 'Password changed successfully, and all sessions on other devices except this device were revoked ✓',
+    'تم إعادة تعيين كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓': 'Password reset successfully, and all sessions on other devices except this device were revoked ✓',
+    'معرف المستخدم والرصيد مطلوبان': 'User ID and balance are required.',
+    'معرف المستخدم وقائمة الحسابات مطلوبة': 'User ID and accounts list are required.',
+    'تم حفظ ومزامنة الحسابات مع السيرفر بنجاح ✓': 'Accounts saved and synced with the server successfully ✓',
+    'لم يتم العثور على حساب بهذا المعرف': 'No account found with this identifier.',
+    'بيانات المعاملة واسم المستخدم للمرسل والمستلم مطلوبة': 'Transaction details and sender/recipient usernames are required.',
+    'بيانات الرد غير مكتملة': 'Response details are incomplete.',
+    'معرف المعاملة مطلوب': 'Transaction ID is required.',
+    'لا يمكن سداد أو اعتماد مبلغ أقل من 0.05 بأي عملة': 'Cannot pay or approve an amount less than 0.05 in any currency.',
+    'المعاملة غير موجودة بالسجل المالي': 'Transaction not found in financial ledger.',
+    'هذه المعاملة جزء من سجل مالي تاريخي مغلق ولا يمكن تعديلها أو التلاعب بها.': 'This transaction is part of a locked historical financial record and cannot be modified or tampered with.',
+    'لا يمكن تمديد مهلة مصروف شخصي أو دخل نقدي مباشر': 'Cannot extend the deadline of a personal expense or direct cash income.',
+    'معرف المعاملة ونوع الإجراء مطلوبان': 'Transaction ID and action type are required.',
+    'يوجد طلب تمديد قيد الانتظار بالفعل لهذه المعاملة، يرجى انتظار رد الطرف الآخر': 'An extension request is already pending for this transaction, please wait for the counterparty response.',
+    'لا يمكن إجراء تمديد مباشر بينما يوجد طلب تمديد معلق، يرجى البت في الطلب أولاً': 'Cannot perform a direct extension while a pending extension request exists; please resolve the request first.',
+    'لا يوجد طلب تمديد معلق لهذه المعاملة لاتخاذ قرار بشأنه': 'No pending extension request exists for this transaction to act upon.',
+    'موعد الاستحقاق الجديد مطلوب': 'New due date is required.',
+    'يجب أن يكون موعد الاستحقاق الجديد تاريخاً صالحاً في المستقبل': 'New due date must be a valid future date.',
+    'اسم المرسل والمستلم مطلوبان': 'Sender and recipient names are required.',
+    'لا يمكن إرسال تذكير سداد لنفس الحساب': 'Cannot send a payment reminder to the same account.',
+    'لا يمكن تعديل المعاملة إلا عندما تكون حالتها معلقة (PENDING_APPROVAL) فقط قبل قبولها أو رفضها': 'Transaction can only be edited while its status is pending (PENDING_APPROVAL) before approval or rejection.',
+    'يحق لمنشئ المعاملة فقط تعديل بياناتها قبل اعتمادها': 'Only the transaction creator can edit its details before approval.',
+    'المبلغ الجديد لا يمكن أن يكون أقل من 0.05 بأي عملة': 'New amount cannot be less than 0.05 in any currency.',
+    'المبلغ المعدل لا يمكن أن يكون أقل من 0.05 بأي عملة': 'Modified amount cannot be less than 0.05 in any currency.',
+    'معرف المعاملة مطلوب للحذف': 'Transaction ID is required for deletion.',
+    'لا يمكن حذف هذه العوائد لأن رصيد المحفظة سيصبح سالباً بعجز نقدي': 'Cannot delete this income because wallet balance would become negative with a cash deficit.',
+    'لا يمكن حذف هذه المعاملة لأنها موثقة في السجل التاريخي المغلق لحماية الحقوق المالية والمصداقية.': 'Cannot delete this transaction because it is verified in the locked historical record to protect financial rights and integrity.',
+    'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر لحماية الحقوق والنزاهة المالية': 'Cannot delete request transactions (income or expenses) after approval by the counterparty to protect rights and financial integrity.',
+    'معرف المعاملة وبيانات التعديل مطلوبة': 'Transaction ID and edit details are required.',
+    'لا يُسمح بتعديل معاملات الديون عبر مسار المصاريف والعوائد المباشرة لحماية حقوق الطرفين': 'Editing debt transactions via the direct expenses/income path is not allowed to protect both parties’ rights.',
+    'هذا المسار مخصص لتعديل معاملات الديون والطلبات بأجل فقط وليس للعوائد/المصاريف المباشرة': 'This path is exclusively for modifying debt transactions and dated requests, not direct income/expenses.',
+    'نوع الإجراء غير مدعوم': 'Action type is not supported.',
+    'معرف الدين ومبلغ السداد مطلوبان': 'Debt ID and payment amount are required.',
+    'مبلغ السداد يجب أن يكون رقماً موجباً': 'Payment amount must be a positive number.',
+    'معرف المعاملة مطلوب للتصفية': 'Transaction ID is required for settlement.',
+    'معرفا الطرفين مطلوبان لإجراء المقاصة': 'Both party identifiers are required to perform offsetting.',
+    'تمت التصفية ثلاثية العملات بنجاح دون أي انحراف في أسعار الصرف ✓': 'Tri-currency settlement succeeded without any exchange rate deviation ✓',
+    'تجاوز الحد الأقصى لجهات الاتصال المسموح بدمجها': 'Exceeded maximum allowed contacts for merge.',
+    'تجاوز الحد الأقصى للمعاملات المسموح بدمجها': 'Exceeded maximum allowed transactions for merge.',
+    'رمز التفويض الأمني غير صالح أو تم استهلاكه بالفعل (Single-Use Token Expired or Consumed)': 'Security authorization token is invalid or already consumed (Single-Use Token Expired or Consumed).',
+    'انتهت صلاحية رمز التفويض الأمني (تجاوز 5 دقائق)': 'Security authorization token expired (exceeded 5 minutes).',
     'استجابة غير صالحة من السيرفر': 'Invalid response from server.',
     'يتطلب إنشاء حساب جديد اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لحجز المعرفات والمزامنة بالسيرفر': 'Creating a new account requires an active internet connection (4G or Wi-Fi) to reserve IDs and sync with the server.',
     'تعذر إتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.': 'Could not complete registration. Please check your internet connection and try again.',
@@ -511,7 +564,115 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر معالجة سداد الدين': 'Could not process debt settlement.',
     'تعذر إرسال التنبيه عبر السيرفر': 'Could not send reminder via server.',
     'رمز التفويض الأمني مطلوب': 'Security authorization token is required.',
-    'Token already consumed - تم استهلاك رمز التفويض مسبقاً ومنع تكرار الإرسال': 'Security verification token already consumed; duplicate submission prevented.',
+    'Token already consumed - تم استهلاك رمز التفويض مسبقاً ومنع تكرار الإرسال': 'Security authorization token already consumed; duplicate submission prevented.',
+    'Token already consumed - تم استهلاك رمز التفويض مسبقاً (Microsecond Replay Race Blocked)': 'Security authorization token already consumed (Microsecond Replay Race Blocked).',
+    'تعذر الاتصال بالسيرفر للمصادقة، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى': 'Could not connect to server to authenticate, please check your internet connection and try again.',
+    'تعذر الاتصال بالسيرفر لإرسال رمز التحقق': 'Could not connect to server to send verification code.',
+    'تعذر الاتصال بالسيرفر للتحقق من الرمز': 'Could not connect to server to verify code.',
+    'معرف المستخدم مطلوب': 'User ID is required.',
+    'معرف المستخدم أو الحساب مطلوب لدمج النسخة': 'User ID or account is required to merge backup.',
+    'معرف المعاملة، اسم المستخدم، ونوع الإجراء مطلوبون': 'Transaction ID, username, and action type are required.',
+    'معرف المعاملة واسم المنشئ مطلوبان': 'Transaction ID and creator name are required.',
+    'تم حذف حساب الطرف الآخر': 'Counterparty account was deleted.',
+    'يرجى إدخال اسم المستخدم أو البريد الإلكتروني للتحقق من توفره بالسيرفر': 'Please enter username or email to check availability on server.',
+    'البريد الإلكتروني الجديد غير صالح': 'New email is invalid.',
+    'اسم المستخدم مسجل لحساب آخر': 'Username is registered to another account.',
+    'اسم المستخدم مسجل في أحد الحسابات': 'Username is registered in one of the accounts.',
+    'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب': 'Password must be at least 8 characters to ensure account security.',
+    'كلمة المرور شائعة جداً وسهلة التخمين. يرجى اختيار كلمة مرور قوية وفريدة': 'Password is too common and easily guessed. Please choose a strong and unique password.',
+    'لا يجوز تضمين اسم المستخدم كجزء من كلمة المرور': 'Password cannot include your username.',
+    'لا يجوز تضمين البريد الإلكتروني كجزء من كلمة المرور': 'Password cannot include your email address.',
+    'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة': 'Password must contain at least 3 different types of: uppercase letters, lowercase letters, numbers, or special symbols.',
+    'مستوى أمان كلمة المرور منخفض (Entropy منخفض). يرجى زيادة الطول أو التنوع': 'Password security level is low (Low Entropy). Please increase length or variety.',
+    'صيغة البريد الإلكتروني غير صحيحة، يرجى كتابة بريد صالح (مثال: name@domain.com)': 'Invalid email format, please write a valid email (e.g. name@domain.com).',
+    'صيغة البريد الإلكتروني غير صحيحة': 'Invalid email format.',
+    'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل': 'Password must contain at least one English letter.',
+    'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل': 'Password must contain at least one number.',
+    'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة (مهلة 8 ثوانٍ)': 'Mail server took longer than usual to respond (8-second timeout).',
+    'تعذر الاتصال بخادم البريد: فشل التحقق من خادم SMTP': 'Could not connect to mail server: SMTP server verification failed.',
+    '✓ تم قبول طلب الصداقة': '✓ Friend request accepted',
+    'تم تمديد مهلة المعاملة': 'Transaction due date extended',
+    'تم تخفيض مبلغ المعاملة': 'Transaction amount reduced',
+    '🔔 تذكير بموعد سداد الدين': '🔔 Debt due date reminder',
+    'تصفية ذرية نهائية مكتملة': 'Final atomic settlement completed',
+    'تم تأكيد استلام سداد وتصفية كامل الدين بنجاح': 'Confirmed receipt of full debt payment and settlement successfully.',
+    'تم سداد وتصفية كامل الدين بنجاح ✓': 'Full debt paid and settled successfully ✓',
+    'يجب أن يكون مبلغ المعاملة رقماً صالحاً ومحدداً': 'Transaction amount must be a valid defined number.',
+    'يجب أن يكون مبلغ المعاملة رقماً صالحاً ولا يمكن إدخال نصوص أو قيم غير رقمية': 'Transaction amount must be a valid number and cannot contain text or non-numeric values.',
+    'لا يمكن إرسال مبالغ أصلية سالبة للمعاملة (Signed Amount Inversion Attack Rejected)': 'Cannot send negative original transaction amounts (Signed Amount Inversion Attack Rejected).',
+    'يجب أن يكون مبلغ المعاملة رقماً أكبر تماماً من الصفر (Zero Amount Rejected)': 'Transaction amount must be strictly greater than zero (Zero Amount Rejected).',
+    'لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من 0.05 بأي عملة (Minimum 0.05 Required)': 'Cannot record any transaction or debt with an amount less than 0.05 in any currency (Minimum 0.05 Required).',
+    'محاولة تلاعب: لا يمكن تسجيل معاملة إعطاء (GIVE) بقيمة سالبة لعكس الدين (Signed Amount Inversion Attack Rejected)': 'Tampering attempt: cannot record a GIVE transaction with a negative value to invert debt (Signed Amount Inversion Attack Rejected).',
+    'محاولة تلاعب: لا يمكن تسجيل معاملة دفع بقيمة موجبة لعكس الدين (Signed Amount Inversion Attack Rejected)': 'Tampering attempt: cannot record a payment transaction with a positive value to invert debt (Signed Amount Inversion Attack Rejected).',
+    'طلب متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Resolution Detected)': 'A concurrent request is already in progress for this transaction (409 Conflict: Concurrent Transaction Resolution Detected).',
+    'لا يمكن تعديل أو إلغاء معاملة موثقة بالفعل بالسجل المالي (Immutable Transaction)': 'Cannot modify or cancel an already verified transaction in the financial ledger (Immutable Transaction).',
+    'تم البت في هذه المعاملة مسبقاً بالسجل المالي ولا يمكن إعادة الاستجابة لها (409 Conflict: Concurrent Transaction Resolution Detected)': 'This transaction has already been decided in the financial ledger and cannot be responded to again (409 Conflict: Concurrent Transaction Resolution Detected).',
+    'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن اعتمادها (409 Conflict: Transaction Already Rejected or Cancelled)': 'This transaction was already cancelled or rejected and cannot be approved (409 Conflict: Transaction Already Rejected or Cancelled).',
+    'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)': 'Concurrent conflict: transaction is being decided or settled by counterparty right now (409 Conflict: Simultaneous Edit vs Settle Race Detected).',
+    'لا يمكن تمديد مهلة معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).': 'Cannot extend deadline of a transaction belonging to a former friend or deleted account (locked historical record).',
+    'لا يمكن تمديد مهلة معاملة دين تمت تصفيتها وسدادها بالفعل': 'Cannot extend deadline of a debt transaction that has already been settled and paid.',
+    'لا يمكن تمديد مهلة معاملة مالية مرفوضة بالسجل المالي': 'Cannot extend deadline of a rejected financial transaction in the financial ledger.',
+    'لا يمكن إرسال تذكير سداد لمعاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).': 'Cannot send a payment reminder for a transaction belonging to a former friend or deleted account (locked historical record).',
+    'لا يمكن إرسال تذكير سداد لمعاملة دين تمت تصفيتها وسدادها بالفعل': 'Cannot send a payment reminder for a debt transaction that has already been settled and paid.',
+    'لا يمكن إرسال تذكير سداد لمعاملة مالية مرفوضة بالسجل المالي': 'Cannot send a payment reminder for a rejected financial transaction in the financial ledger.',
+    'لا يمكن تعديل معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).': 'Cannot modify a transaction belonging to a former friend or deleted account (locked historical record).',
+    'الملف تالف أو غير متوافق (تم اكتشاف تلاعب أو تلف في البيانات)': 'File is corrupted or incompatible (data tampering or corruption detected).',
+    '✕ تم إلغاء المعاملة المعلقة': '✕ Pending transaction cancelled',
+    'تم سحب وإلغاء طلب تعديل مبلغ الدين بنجاح وبقي المبلغ الأصلي دون تغيير': 'Debt amount modification request withdrawn and cancelled successfully; original amount remains unchanged.',
+    'تم رفض طلب تعديل مبلغ الدين وبقي المبلغ الأصلي الموثق دون تغيير': 'Debt amount modification request rejected; verified original amount remains unchanged.',
+    'البريد مسجل لحساب آخر على السيرفر (سواء كان موثقاً أم لا)': 'Email is registered to another account on the server (whether verified or not).',
+    'مسجل في قائمة حسابات لحساب آخر بالسيرفر': 'Registered in another account’s accounts list on the server.',
+    'طلب تغيير قيد الانتظار لحساب آخر': 'Pending change request for another account.',
+    'طلب توثيق قيد الانتظار لحساب آخر': 'Pending verification request for another account.',
+    'حدث خطأ غير متوقع أثناء معالجة طلب التسجيل': 'An unexpected error occurred while processing the registration request.',
+    'خطأ في معالجة طلب التأكيد': 'Error processing confirmation request.',
+    'خطأ في تأكيد الرمز': 'Error verifying code.',
+    'حدث خطأ في التحقق من الرمز، يرجى المحاولة ثانية': 'An error occurred verifying the code, please try again.',
+    'حدث خطأ في إعادة إرسال رمز التحقق': 'An error occurred resending the verification code.',
+    'خطأ في السيرفر': 'Server error.',
+    'خطأ في معالجة طلب الاستعادة': 'Error processing recovery request.',
+    'خطأ في معالجة طلب تغيير البريد': 'Error processing email change request.',
+    'خطأ في المزامنة': 'Sync error.',
+    'خطأ في تحديث الرصيد': 'Error updating balance.',
+    'خطأ في استرجاع البيانات': 'Error restoring data.',
+    'خطأ في حفظ الحسابات': 'Error saving accounts.',
+    'خطأ في معالجة الطلب': 'Error processing request.',
+    'خطأ في جلب الحسابات': 'Error fetching accounts.',
+    'خطأ في البحث': 'Search error.',
+    'خطأ في حذف الصديق': 'Error removing friend.',
+    'خطأ في معالجة المعاملة أونلاين': 'Error processing online transaction.',
+    'خطأ في معالجة الرد': 'Error processing response.',
+    'خطأ في تمديد المهلة': 'Error extending deadline.',
+    'خطأ في إرسال التنبيه': 'Error sending reminder.',
+    'خطأ في تعديل المعاملة': 'Error editing transaction.',
+    'خطأ في حذف المعاملة': 'Error deleting transaction.',
+    'خطأ في تعديل مبلغ الدين': 'Error editing debt amount.',
+    'خطأ في معالجة السداد': 'Error processing payment.',
+    'خطأ في معالجة التصفية': 'Error processing settlement.',
+    'خطأ في معالجة السداد المتعدد': 'Error processing multiple payments.',
+    'خطأ في معالجة المقاصة': 'Error processing offset.',
+    'خطأ في معالجة التصفية الثلاثية': 'Error processing tri-currency settlement.',
+    'خطأ في دمج النسخة الاحتياطية': 'Error merging backup.',
+    'خطأ في التحقق من هوية العملية': 'Error verifying action identity.',
+    'خطأ في استهلاك رمز الأمان': 'Error consuming security token.',
+    'خطأ في معالجة الكتلة': 'Error processing chunk.',
+    'خطأ في تصدير البيانات': 'Error exporting data.',
+    'حدث خطأ في معالجة الطلب في السيرفر': 'An error occurred processing the request on the server.',
+    'المعاملة غير موجودة': 'Transaction not found.',
+    'تم تقديم اقتراح مفاوضة مضاد': 'Counter-negotiation proposal submitted.',
+    'تنازل وإبراء ذمة كامل من الدائن': 'Full waiver and release by creditor',
+    'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية': 'Old password is incorrect, please check and try again.',
+    'تعذر حفظ وتحديث بيانات الملف الشخصي في السيرفر': 'Could not save and update profile details on the server.',
+    'تعذر حفظ صورة البروفايل في السيرفر': 'Could not save profile photo on the server.',
+    'تعذر تمديد الأجل': 'Could not extend deadline.',
+    'تعذر معالجة السداد المتعدد': 'Could not process multiple payments.',
+    'تعذر إجراء المقاصة التلقائية': 'Could not perform automatic offset.',
+    'تعذر استهلاك رمز الأمان': 'Could not consume security token.',
+    'تعذر إرسال طلب الصداقة': 'Could not send friend request.',
+    'تعذر الرد على طلب الصداقة': 'Could not respond to friend request.',
+    'تعذر إلغاء الصداقة': 'Could not unfriend.',
+    'تعذر فحص متطلبات حذف الحساب': 'Could not check account deletion requirements.',
+    'تعذر إرسال رمز التحقق لحذف الحساب': 'Could not send account deletion verification code.',
   };
 
   const toArMap: Record<string, string> = {};
@@ -521,10 +682,94 @@ export function translateServerMessage(msg: any, lang: Language): string {
 
   if (!isAr) {
     if (toEnMap[trimmed]) return toEnMap[trimmed];
+    const mailErrMatch = trimmed.match(/^تعذر إرسال رمز التحقق:\s*(.+)$/);
+    if (mailErrMatch) {
+      return `Could not send verification code: ${mailErrMatch[1]}`;
+    }
+    const serverStatusErrMatch = trimmed.match(/^خطأ في استجابة الخادم \((\d+)\)$/);
+    if (serverStatusErrMatch) {
+      return `Server response error (${serverStatusErrMatch[1]})`;
+    }
+    const fromSenderNoteMatch = trimmed.match(/^\[من @(\S+)\]\s*(.+)$/);
+    if (fromSenderNoteMatch) {
+      return `[From @${fromSenderNoteMatch[1]}] ${fromSenderNoteMatch[2]}`;
+    }
+    const txFromSenderMatch = trimmed.match(/^\[معاملة من @(\S+)\]$/);
+    if (txFromSenderMatch) {
+      return `[Transaction from @${txFromSenderMatch[1]}]`;
+    }
+    const fullSettleConfNoteMatch = trimmed.match(/^تم تأكيد استلام سداد وتصفية كامل الدين بموجب تصفية الحساب المعتمدة \(([^)]+)\) بواسطة @(\S+) ✓$/);
+    if (fullSettleConfNoteMatch) {
+      return `Confirmed receipt of payment and full debt settlement under approved account settlement (${fullSettleConfNoteMatch[1]}) by @${fullSettleConfNoteMatch[2]} ✓`;
+    }
+    const paidByRespNoteMatch = trimmed.match(/^تم تأكيد استلام سداد بقيمة (.+?) بواسطة @(\S+) ✓$/);
+    if (paidByRespNoteMatch) {
+      return `Confirmed receipt of payment of ${paidByRespNoteMatch[1]} by @${paidByRespNoteMatch[2]} ✓`;
+    }
+    const autoOffsetNoteMatch = trimmed.match(/^مقاصة آلية: تم خصم (.+?) من أصل الدين$/);
+    if (autoOffsetNoteMatch) {
+      return `Automatic offset: ${autoOffsetNoteMatch[1]} deducted from debt principal`;
+    }
+    const bilatOffsetNoteMatch = trimmed.match(/^مقاصة ثنائية معتمدة: تمت تصفية (.+?)، والصافي المتبقي (.+?) بذمة @(\S+)$/);
+    if (bilatOffsetNoteMatch) {
+      return `Approved bilateral offset: settled ${bilatOffsetNoteMatch[1]}, remaining net ${bilatOffsetNoteMatch[2]} owed by @${bilatOffsetNoteMatch[3]}`;
+    }
+    const triMismatchMatch = trimmed.match(/^تضارب في أسعار الصرف المثلثية \(Triangulation mismatch exceeds 5%\):\s*(.+)$/);
+    if (triMismatchMatch) {
+      return `Triangular exchange rate mismatch (exceeds 5%): ${triMismatchMatch[1]}`;
+    }
+    const triSettledNoteMatch = trimmed.match(/^تصفية ثلاثية العملات: سُدد (.+?) وأسقط (.+?) وقُيد (.+)$/);
+    if (triSettledNoteMatch) {
+      return `Tri-currency settlement: paid ${triSettledNoteMatch[1]}, offset ${triSettledNoteMatch[2]}, and credited ${triSettledNoteMatch[3]}`;
+    }
+    const unsupportedSecActionMatch = trimmed.match(/^العملية المحددة غير مدعومة لتأكيد الأمان\. العمليات المدعومة:\s*(.+)$/);
+    if (unsupportedSecActionMatch) {
+      return `Selected action is not supported for security verification. Supported actions: ${unsupportedSecActionMatch[1]}`;
+    }
+    const waiverRedNoteMatch = trimmed.match(/^تخفيض من الدائن بقيمة (.+)$/);
+    if (waiverRedNoteMatch) {
+      return `Creditor reduction of ${waiverRedNoteMatch[1]}`;
+    }
+    const fullRepayNoteMatch = trimmed.match(/^سداد وتصفية كامل الدين بقيمة (.+)$/);
+    if (fullRepayNoteMatch) {
+      return `Full debt payment and settlement of ${fullRepayNoteMatch[1]}`;
+    }
+    const partialRepayNoteMatch = trimmed.match(/^سداد جزئي بقيمة (.+)$/);
+    if (partialRepayNoteMatch) {
+      return `Partial payment of ${partialRepayNoteMatch[1]}`;
+    }
     // Dynamic matching for friend & transaction messages first (before generic email/OTP patterns)
     const sentTxMatch = trimmed.match(/^تم إرسال إشعار المعاملة إلى حساب @(\S+) وبانتظار موافقته!?$/);
     if (sentTxMatch) {
       return `Transaction notification sent to @${sentTxMatch[1]} and awaiting approval!`;
+    }
+    const unregTxMatch = trimmed.match(/^تم تسجيل المعاملة بنجاح \(المعرف @(\S+) غير مسجل حالياً بالسيرفر\)$/);
+    if (unregTxMatch) {
+      return `Transaction recorded successfully (handle @${unregTxMatch[1]} is not currently registered on the server).`;
+    }
+    const cancelByMatch = trimmed.match(/^قام @(\S+) بإلغاء المعاملة \(([^)]+)\)\.?$/);
+    if (cancelByMatch) {
+      return `@${cancelByMatch[1]} cancelled the transaction (${cancelByMatch[2]}).`;
+    }
+    const officialDocMatch = trimmed.match(/^تم توثيق المعاملة وتحديث السجلات رسمياً للمستخدمين @(\S+) و @(\S+)$/);
+    if (officialDocMatch) {
+      return `Transaction verified and ledgers updated officially for @${officialDocMatch[1]} and @${officialDocMatch[2]}.`;
+    }
+    const unregRemMatch = trimmed.match(/^المعرف @(\S+) غير مسجل بالسيرفر لإرسال إشعار مباشر، يمكنك نسخ التنبيه وإرساله عبر واتساب$/);
+    if (unregRemMatch) {
+      return `Handle @${unregRemMatch[1]} is not registered on the server for a direct notification; you can copy the reminder and send it via WhatsApp.`;
+    }
+    const instantReduceMatch = trimmed.match(/^✓ تم تخفيض مبلغ الدين فوراً من (.+?) إلى (.+?) دون الحاجة لطلب موافقة المدين$/);
+    if (instantReduceMatch) {
+      return `✓ Debt amount reduced immediately from ${instantReduceMatch[1]} to ${instantReduceMatch[2]} without requiring debtor approval.`;
+    }
+    const datedModSentMatch = trimmed.match(/^⏳ تم إرسال طلب تعديل المعاملة بأجل \((.+?)\) إلى الطرف الآخر وبانتظار موافقته$/);
+    if (datedModSentMatch) {
+      return `⏳ Dated transaction modification request (${datedModSentMatch[1]}) sent to counterparty and awaiting approval.`;
+    }
+    const debtModSentMatch = trimmed.match(/^⏳ تم إرسال طلب تعديل مبلغ الدين \((.+?)\) إلى الطرف الآخر وبانتظار موافقته$/);
+    if (debtModSentMatch) {
+      return `⏳ Debt amount modification request (${debtModSentMatch[1]}) sent to counterparty and awaiting approval.`;
     }
     const mutualAcceptMatch = trimmed.match(/^تم قبول طلب الصداقة المتبادل مع @(\S+) بنجاح!?$/);
     if (mutualAcceptMatch) {
@@ -569,6 +814,66 @@ export function translateServerMessage(msg: any, lang: Language): string {
     const offsetMatch = trimmed.match(/تم إجراء المقاصة الآلية بنجاح: تم إسقاط\s+(.+?)\s+متقابلة، والصافي المتبقي\s+(.+?)\s+بذمة\s+@(\S+)/);
     if (offsetMatch) {
       return `Automatic offset succeeded: ${offsetMatch[1]} offset mutually, remaining net ${offsetMatch[2]} owed by @${offsetMatch[3]} ✓`;
+    }
+    const friendAccMatch = trimmed.match(/^وافق @(\S+) على طلب صداقتك$/);
+    if (friendAccMatch) {
+      return `@${friendAccMatch[1]} accepted your friend request`;
+    }
+    const friendReqByMatch = trimmed.match(/^قام @(\S+) بطلب صداقتك$/);
+    if (friendReqByMatch) {
+      return `@${friendReqByMatch[1]} sent you a friend request`;
+    }
+    const extNotifMatch = trimmed.match(/^قام\s+(.+?)\s+بتمديد مهلة المعاملة من\s+(.+?)\s+الى\s+(.+?)\s+بمبلغ(.*)$/);
+    if (extNotifMatch) {
+      return `${extNotifMatch[1]} extended the transaction due date from ${extNotifMatch[2]} to ${extNotifMatch[3]} for amount${extNotifMatch[4]}`;
+    }
+    const redNotifMatch = trimmed.match(/^قام @(\S+) بتخفيض مبلغ المعاملة من\s+(.+?)\s+الى\s+(.+)$/);
+    if (redNotifMatch) {
+      return `@${redNotifMatch[1]} reduced the transaction amount from ${redNotifMatch[2]} to ${redNotifMatch[3]}`;
+    }
+    const remMsgMatch = trimmed.match(/^أذكركم لسداد المبلغ بقيمة\s+(.+?)\s+ل@(\S+)\s+في أسرع وقت ،وشكرا$/);
+    if (remMsgMatch) {
+      return `Reminder to pay the amount of ${remMsgMatch[1]} to @${remMsgMatch[2]} as soon as possible, thank you`;
+    }
+    const walletLowRespMatch = trimmed.match(/رصيد المحفظة غير كافٍ للموافقة على هذه المعاملة \(([^)]+)\)\.\s*المبلغ المطلوب:\s*(.+)$/);
+    if (walletLowRespMatch) {
+      return `⚠️ Insufficient wallet balance to approve this transaction (${walletLowRespMatch[1]}). Required amount: ${walletLowRespMatch[2]}`;
+    }
+    const chunkDoneMatch = trimmed.match(/^تم استقبال الكتلة (\d+) من أصل (\d+) بنجاح$/);
+    if (chunkDoneMatch) {
+      return `Received chunk ${chunkDoneMatch[1]} of ${chunkDoneMatch[2]} successfully`;
+    }
+    const exportCooldownMatch = trimmed.match(/يرجى الانتظار (\d+) ثانية قبل إعادة تصدير البيانات/);
+    if (exportCooldownMatch) {
+      return `Please wait ${exportCooldownMatch[1]} seconds before exporting data again to protect the server from exhaustion and excessive repetition.`;
+    }
+    const botWaitMatch = trimmed.match(/يرجى المحاولة بعد (\d+) ثانية\.?$/);
+    if (botWaitMatch && trimmed.includes('درع الأمان')) {
+      return `Attempt temporarily blocked by security shield to prevent automation. Please try again after ${botWaitMatch[1]} seconds.`;
+    }
+    const partialPayDoneMatch = trimmed.match(/^تم سداد دفعة جزئية بقيمة\s+(.+?)\s+بنجاح، والمتبقي\s+(.+)$/);
+    if (partialPayDoneMatch) {
+      return `Partial payment of ${partialPayDoneMatch[1]} paid successfully, remaining ${partialPayDoneMatch[2]}`;
+    }
+    const stepUpAuthorizedMatch = trimmed.match(/^تم التحقق بنجاح وتفويض تنفيذ عملية \(([^)]+)\) بأمان ✓$/);
+    if (stepUpAuthorizedMatch) {
+      return `Verified successfully and authorized (${stepUpAuthorizedMatch[1]}) securely ✓`;
+    }
+    const stepUpActionMismatch = trimmed.match(/^الرمز مخصص لعملية \(([^)]+)\) ولا يمكن استخدامه لـ \(([^)]+)\)$/);
+    if (stepUpActionMismatch) {
+      return `Token is assigned to action (${stepUpActionMismatch[1]}) and cannot be used for (${stepUpActionMismatch[2]}).`;
+    }
+    const mergeSuccessMatch = trimmed.match(/^تم دمج النسخ الاحتياطية بذكاء: إضافة (\d+) معاملة جديدة وتصفية (\d+) تعارض/);
+    if (mergeSuccessMatch) {
+      return `Backups merged smartly: added ${mergeSuccessMatch[1]} new transactions and resolved ${mergeSuccessMatch[2]} conflicts without erasing any data ✓`;
+    }
+    const notFoundRouteMatch = trimmed.match(/^المسار المطلوب (.+?) غير موجود في السيرفر$/);
+    if (notFoundRouteMatch) {
+      return `Requested path ${notFoundRouteMatch[1]} was not found on the server.`;
+    }
+    const remainingLessMinMatch = trimmed.match(/^المبلغ المتبقي بعد احتساب الدفعات السابقة سيكون \(([^)]+)\) وهو أقل من الحد الأدنى 0\.05\. يرجى ضبط المبلغ ليساوي المسدد \(([^)]+)\)/);
+    if (remainingLessMinMatch) {
+      return `Remaining amount after previous payments will be (${remainingLessMinMatch[1]}), which is below the 0.05 minimum. Please set the amount to equal the paid amount (${remainingLessMinMatch[2]}) to close the debt or raise it so at least 0.05 remains.`;
     }
     if (trimmed.includes('طلب الصداقة غير موجود') || (trimmed.includes('طلب الصداقة') && trimmed.includes('صلاحيته'))) {
       return 'Friend request not found or expired.';

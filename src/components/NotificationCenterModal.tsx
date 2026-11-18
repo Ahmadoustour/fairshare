@@ -200,8 +200,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 ? `تم تسجيل الدخول بنجاح إلى حساب "${name}" في تطبيق FairShare.`
                 : 'تم تسجيل الدخول بنجاح إلى حسابك في تطبيق FairShare.')
             : (name
-                ? `Signed in to account "${name}" successfully in FairShare.`
-                : 'Signed in to your account successfully in FairShare.'),
+                ? `Signed in to account "${name}" successfully in FairShare app.`
+                : 'Signed in to your account successfully in FairShare app.'),
         };
       }
       case 'ACCOUNT_CREATED': {
@@ -232,7 +232,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 : 'تم تحديث عنوان البريد الإلكتروني لحسابك بنجاح.')
             : (email
                 ? `Your account email address was successfully updated to (${email}).`
-                : 'Your account email was successfully updated.'),
+                : 'Your account email address was successfully updated.'),
         };
       }
       case 'TRANSACTION_CONFIRMED': {
@@ -452,7 +452,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           const isExp = item.message?.includes('سداد المصروف');
           const isInc = item.message?.includes('استلام العائد');
           const txKindLabelAr = isExp ? 'سداد المصروف' : isInc ? 'استلام العائد' : isCred ? 'استحقاق الدين' : 'سداد الدين';
-          const txKindLabelEn = isExp ? 'expense payment' : isInc ? 'expected income' : isCred ? 'debt due' : 'debt payment';
+          const txKindLabelEn = isExp ? 'expense payment' : isInc ? 'income receipt' : isCred ? 'debt due' : 'debt payment';
           return buildUnifiedDeadlineNotification({
             stage,
             txKindLabelAr,
@@ -583,7 +583,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isArabic
                   ? 'متابعة مواعيد الديون، التمديد، وأمان الحساب وتسجيل الدخول'
-                  : 'Track debt deadlines, extensions, security & logins'}
+                  : 'Track debt deadlines, extensions, and account & sign-in security'}
               </p>
             </div>
           </div>
@@ -651,10 +651,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 type="button"
                 onClick={handleMarkAllRead}
                 className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1 cursor-pointer"
-                title={isArabic ? 'تحديد الكل كمقروء' : 'Mark all read'}
+                title={isArabic ? 'تحديد الكل كمقروء' : 'Mark all as read'}
               >
                 <CheckCheck className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{isArabic ? 'تحديد كمقروء' : 'Mark read'}</span>
+                <span className="hidden sm:inline">{isArabic ? 'تحديد كمقروء' : 'Mark as read'}</span>
               </button>
             )}
             {notifications.length > 0 && (
@@ -662,7 +662,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                 type="button"
                 onClick={() => setShowConfirmClear(true)}
                 className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                title={isArabic ? 'مسح كل الإشعارات' : 'Clear all'}
+                title={isArabic ? 'مسح كل الإشعارات' : 'Clear all notifications'}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -726,7 +726,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
                 {isArabic
                   ? 'ستظهر هنا تنبيهات مواعيد الديون، طلبات التمديد، وتأكيدات الأمان عند حدوث أي نشاط.'
-                  : 'Alerts for debt due dates, extension requests, and security updates will appear here.'}
+                  : 'Alerts for debt due dates, extension requests, and security confirmations will appear here upon any activity.'}
               </p>
             </div>
           ) : (
@@ -769,7 +769,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                     type="button"
                     onClick={(e) => handleDeleteItem(e, item.id)}
                     className="p-1 text-slate-400 hover:text-rose-500 opacity-60 hover:opacity-100 transition-opacity"
-                    title={isArabic ? 'حذف هذا الإشعار' : 'Delete notification'}
+                    title={isArabic ? 'حذف هذا الإشعار' : 'Delete this notification'}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

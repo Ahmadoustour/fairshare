@@ -1778,7 +1778,7 @@ export const apiService = {
           size,
           error: isArabic
             ? 'حجم البيانات يتجاوز الحد الأقصى المسموح به للإرسال (الحد الأقصى 5 ميجابايت)'
-            : 'Payload exceeds the maximum allowed transmission size (limit: 5MB)',
+            : 'Data size exceeds the maximum allowed limit for sending (maximum 5MB)',
         };
       }
       return { valid: true, size };
