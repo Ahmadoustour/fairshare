@@ -57,7 +57,11 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
       setNotes(contact.notes || '');
       setSelectedColor(contact.avatarColor || DEFAULT_AVATAR_COLOR);
       const prof = contact.username || contact.name ? storageService.getUserProfile(contact.username || contact.name) : null;
-      setAvatarImage(contact.avatarImage || prof?.avatarImage);
+      setAvatarImage(
+        contact.avatarImage !== undefined
+          ? contact.avatarImage
+          : (isFriendContact(contact) ? prof?.avatarImage : '')
+      );
       setError(null);
     }
   }, [isOpen, contact?.id]);
@@ -104,10 +108,10 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
     const updated: Contact = {
       ...contact,
       name: isOnlineContact ? contact.name : cleanName,
-      phone: phone.trim() || undefined,
-      notes: notes.trim() || undefined,
+      phone: phone.trim(),
+      notes: notes.trim(),
       avatarColor: selectedColor,
-      avatarImage: avatarImage,
+      avatarImage: avatarImage || '',
       customColorSet: true,
     };
 
@@ -136,7 +140,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
               {avatarImage && !isOnlineContact && (
                 <button
                   type="button"
-                  onClick={() => setAvatarImage(undefined)}
+                  onClick={() => setAvatarImage('')}
                   className="text-[10px] text-rose-500 hover:text-rose-600 font-semibold cursor-pointer"
                 >
                   {isArabic ? 'إزالة الصورة واستخدام اللون' : 'Remove Photo & Use Color'}
@@ -243,7 +247,7 @@ export const EditContactModal: React.FC<EditContactModalProps> = ({
                     aria-label={isArabic ? col.labelAr : col.labelEn}
                     onClick={() => {
                       setSelectedColor(col.bg);
-                      setAvatarImage(undefined);
+                      setAvatarImage('');
                     }}
                     className={`w-7 h-7 rounded-xl bg-gradient-to-br ${col.bg} transition-all flex items-center justify-center flex-shrink-0 cursor-pointer ${
                       isSelected

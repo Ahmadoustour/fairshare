@@ -771,7 +771,7 @@ export const storageService = {
       if (prof) {
         return {
           ...c,
-          avatarImage: c.avatarImage || prof.avatarImage,
+          avatarImage: c.avatarImage === '' ? '' : (c.avatarImage || prof.avatarImage),
           avatarColor: (c.customColorSet ? c.avatarColor : undefined) || prof.avatarColor || c.avatarColor,
         };
       }

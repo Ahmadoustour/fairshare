@@ -125,9 +125,21 @@ export function mergeServerAndLocalContacts(params: MergeContactsParams): MergeC
         matchedLocalRefs.add(localMatch);
       }
 
-      const effectiveAvatarImage = c.avatarImage || localMatch?.avatarImage;
+      const serverUpdatedMs = parseIsoTimeMs(c.updatedAt);
+      const localUpdatedMs = parseIsoTimeMs(localMatch?.updatedAt);
+      const preferLocalNewerFields = Boolean(localMatch && localUpdatedMs > serverUpdatedMs);
+      if (preferLocalNewerFields) {
+        needsLedgerSync = true;
+      }
+      const effectiveAvatarImage = preferLocalNewerFields
+        ? (localMatch?.avatarImage !== undefined ? localMatch.avatarImage : c.avatarImage)
+        : (c.avatarImage !== undefined ? c.avatarImage : localMatch?.avatarImage);
       const effectiveAvatarColor =
-        (c.customColorSet ? c.avatarColor : undefined) || localMatch?.avatarColor || c.avatarColor;
+        (preferLocalNewerFields
+          ? (localMatch?.customColorSet ? localMatch.avatarColor : undefined)
+          : (c.customColorSet ? c.avatarColor : undefined)) ||
+        localMatch?.avatarColor ||
+        c.avatarColor;
       const effectiveCustomColorSet = Boolean(c.customColorSet || localMatch?.customColorSet);
 
       const serverArchived = Boolean(c.isArchived);
@@ -204,13 +216,22 @@ export function mergeServerAndLocalContacts(params: MergeContactsParams): MergeC
         ...c,
         ...(cIsFriend
           ? { isOnline: true, isFriend: true, isOnlineLocal: false, mode: 'ONLINE' as AppSyncMode }
-          : {}),
+          : { ...(preferLocalNewerFields && localMatch?.name ? { name: localMatch.name } : {}) }),
         avatarImage: effectiveAvatarImage,
         avatarColor: effectiveAvatarColor,
         customColorSet: effectiveCustomColorSet,
-        phone: c.phone || localMatch?.phone,
-        notes: c.notes || localMatch?.notes,
-        note: c.note || localMatch?.note,
+        phone: preferLocalNewerFields
+          ? (localMatch?.phone !== undefined ? localMatch.phone : c.phone)
+          : (c.phone !== undefined ? c.phone : localMatch?.phone),
+        notes: preferLocalNewerFields
+          ? (localMatch?.notes !== undefined ? localMatch.notes : c.notes)
+          : (c.notes !== undefined ? c.notes : localMatch?.notes),
+        note: preferLocalNewerFields
+          ? (localMatch?.note !== undefined ? localMatch.note : c.note)
+          : (c.note !== undefined ? c.note : localMatch?.note),
+        customCategory: preferLocalNewerFields
+          ? (localMatch?.customCategory !== undefined ? localMatch.customCategory : c.customCategory)
+          : (c.customCategory !== undefined ? c.customCategory : localMatch?.customCategory),
         isArchived: finalIsArchived,
         archivedAt: finalIsArchived ? finalArchivedAt : undefined,
         ...(finalUnarchivedAt ? { unarchivedAt: finalUnarchivedAt } : {}),

@@ -1,0 +1,24 @@
+{
+  "items": [
+    {
+      "id": "txpend_tx-04efe4aa-c636-40ab-9e37-beebccce63c5",
+      "type": "TRANSACTION_PENDING",
+      "title": "📩 لديك معاملة مالية جديدة",
+      "message": "أرسل لك @e2e_alice_173135 معاملة مالية جديدة بمبلغ (25 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T15:12:57.712Z",
+      "read": false,
+      "transactionId": "tx-04efe4aa-c636-40ab-9e37-beebccce63c5",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "@e2e_alice_173135",
+        "counterUsername": "e2e_alice_173135",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    }
+  ],
+  "deletedIds": {
+    "freq_freq_1795101173256_5rm99i": 1795101175373
+  },
+  "__splitEntityKey": "e2e_bob_173135"
+}

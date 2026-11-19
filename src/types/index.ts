@@ -285,6 +285,7 @@ export interface Contact {
   userId?: string;
   unfriendedAt?: string;
   customColorSet?: boolean;
+  customCategory?: string;
 }
 
 export interface NetBalance {

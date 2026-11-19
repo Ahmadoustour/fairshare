@@ -13415,11 +13415,19 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
               mergedArchAt = sc.archivedAt;
               mergedUnarchAt = undefined;
             }
+            const curUpMs = parseIsoMsServer(cur?.updatedAt);
+            const scUpMs = parseIsoMsServer(sc?.updatedAt);
+            const preferScFields = scUpMs >= curUpMs;
+            const pickAggField = (curVal: any, scVal: any) =>
+              preferScFields ? (scVal !== undefined ? scVal : curVal) : (curVal !== undefined ? curVal : scVal);
             serverExistingContacts[existingIdx] = {
               ...cur,
               id: nextId,
               userId: cur.userId || sc.userId,
-              avatarImage: cur.avatarImage || sc.avatarImage,
+              avatarImage: pickAggField(cur.avatarImage, sc.avatarImage),
+              phone: pickAggField(cur.phone, sc.phone),
+              notes: pickAggField(cur.notes, sc.notes),
+              customCategory: pickAggField(cur.customCategory, sc.customCategory),
               isArchived: mergedArch,
               ...(mergedArch && mergedArchAt ? { archivedAt: mergedArchAt } : {}),
               ...(!mergedArch && mergedUnarchAt ? { unarchivedAt: mergedUnarchAt } : {}),
@@ -14000,18 +14008,31 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           if (!clientMatch.userId && sc.userId) {
             clientMatch.userId = sc.userId;
           }
-          if (!clientMatch.avatarImage && sc.avatarImage) {
-            clientMatch.avatarImage = sc.avatarImage;
-          } else if (preserveExistingAvatars && !clientMatch.avatarImage && !scIsLocal) {
-            const friendOwner = getUsers().find((u) => {
-              const uName = sanitizeUsername(u.username);
-              const uId = String(u.id || '').trim().toLowerCase();
-              const cmUid = String(clientMatch.userId || '').trim().toLowerCase();
-              return (cmUid && uId === cmUid) || (scUser && uName === scUser);
-            });
-            if (friendOwner?.avatarImage) {
-              clientMatch.avatarImage = friendOwner.avatarImage;
+          if (clientMatch.avatarImage === '' || clientMatch.avatarImage === null) {
+            clientMatch.avatarImage = '';
+          } else if (preserveExistingAvatars === true && !clientMatch.avatarImage) {
+            if (sc.avatarImage !== undefined) {
+              clientMatch.avatarImage = sc.avatarImage;
+            } else if (!scIsLocal) {
+              const friendOwner = getUsers().find((u) => {
+                const uName = sanitizeUsername(u.username);
+                const uId = String(u.id || '').trim().toLowerCase();
+                const cmUid = String(clientMatch.userId || '').trim().toLowerCase();
+                return (cmUid && uId === cmUid) || (scUser && uName === scUser);
+              });
+              if (friendOwner?.avatarImage) {
+                clientMatch.avatarImage = friendOwner.avatarImage;
+              }
             }
+          }
+          if (clientMatch.phone === undefined && sc.phone !== undefined) {
+            clientMatch.phone = sc.phone;
+          }
+          if (clientMatch.notes === undefined && sc.notes !== undefined) {
+            clientMatch.notes = sc.notes;
+          }
+          if (clientMatch.customCategory === undefined && sc.customCategory !== undefined) {
+            clientMatch.customCategory = sc.customCategory;
           }
           if (sc.customColorSet && !clientMatch.customColorSet && sc.avatarColor) {
             clientMatch.avatarColor = sc.avatarColor;
@@ -14516,17 +14537,27 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                   }
                 }
                 const finalArchived = Boolean(chosenArchContact?.isArchived);
+                const currFieldMs = parseRestoreMs(contactObj.updatedAt);
+                const prevFieldMs = parseRestoreMs(prev.updatedAt);
+                const useContactObjFields =
+                  currFieldMs > 0 || prevFieldMs > 0
+                    ? currFieldMs >= prevFieldMs
+                    : candUpdatedMs >= prevLedgerMs;
+                const newerContactFields = useContactObjFields ? contactObj : prev;
+                const olderContactFields = useContactObjFields ? prev : contactObj;
+                const pickRestoreField = (key: 'avatarImage' | 'phone' | 'notes' | 'customCategory') =>
+                  newerContactFields[key] !== undefined ? newerContactFields[key] : olderContactFields[key];
                 const mergedContactObj: any = {
                   ...prev,
                   ...contactObj,
                   id: preferredFriendId,
                   userId: contactObj.userId || prev.userId,
-                  avatarImage: contactObj.avatarImage || prev.avatarImage,
+                  avatarImage: pickRestoreField('avatarImage'),
                   avatarColor: (contactObj.customColorSet ? contactObj.avatarColor : undefined) || contactObj.avatarColor || prev.avatarColor,
                   customColorSet: Boolean(contactObj.customColorSet || prev.customColorSet),
-                  phone: contactObj.phone || prev.phone,
-                  notes: contactObj.notes || prev.notes,
-                  customCategory: contactObj.customCategory || prev.customCategory,
+                  phone: pickRestoreField('phone'),
+                  notes: pickRestoreField('notes'),
+                  customCategory: pickRestoreField('customCategory'),
                   isArchived: finalArchived,
                   archivedAt: finalArchived ? (chosenArchContact?.archivedAt || contactObj.archivedAt || prev.archivedAt || new Date().toISOString()) : undefined,
                   ...(!finalArchived && (chosenArchContact?.unarchivedAt || contactObj.unarchivedAt || prev.unarchivedAt)

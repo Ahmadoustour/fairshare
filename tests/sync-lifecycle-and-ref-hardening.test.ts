@@ -1,0 +1,636 @@
+/**
+ * FairShare - Sync Lifecycle, Keepalive, Flush Queue, Ref Hardening & Explicit Field-Clear Tests
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import request from 'supertest';
+import { app } from '../api/index';
+import {
+  apiService,
+  cancelPendingBackupsForAccount,
+  clearPendingUnloadBackup,
+  flushPendingBackupsNow,
+  getPendingUnloadBackup,
+  PENDING_UNLOAD_BACKUP_KEY,
+  savePendingUnloadBackup,
+} from '../src/services/apiService';
+import { storageService } from '../src/services/storageService';
+import { mergeServerAndLocalContacts } from '../src/utils/ledgerMerge';
+import { Contact } from '../src/types';
+
+if (typeof (global as any).localStorage === 'undefined') {
+  const store: Record<string, string> = {};
+  (global as any).localStorage = {
+    getItem: (key: string) => (key in store ? store[key] : null),
+    setItem: (key: string, value: string) => {
+      store[key] = String(value);
+    },
+    removeItem: (key: string) => {
+      delete store[key];
+    },
+    clear: () => {
+      Object.keys(store).forEach((k) => delete store[k]);
+    },
+    key: (i: number) => Object.keys(store)[i] ?? null,
+    get length() {
+      return Object.keys(store).length;
+    },
+  };
+}
+
+describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isolation', () => {
+  beforeEach(() => {
+    (global as any).localStorage.clear();
+  });
+
+  afterEach(() => {
+    (global as any).localStorage.clear();
+  });
+
+  it('1. All 9 newly hardened write API methods attach keepalive: true when <= 60KB and omit keepalive when > 60KB', async () => {
+    const uid = `u_keepalive9_${Date.now()}`;
+    const originalFetch = (global as any).fetch;
+    const capturedCalls: Array<{ url: string; init: any }> = [];
+
+    (global as any).fetch = async (url: string, init: any) => {
+      capturedCalls.push({ url, init });
+      return { ok: true, status: 200, json: async () => ({ success: true, user: { id: uid, name: 'Test' } }) };
+    };
+
+    try {
+      await apiService.performBilateralNetting({ userA: 'alice', userB: 'bob', currency: 'USD', mode: 'ONLINE' });
+      await apiService.settleMultiDebtOnline({
+        payerUsername: 'alice',
+        recipientUsername: 'bob',
+        paymentAmount: 50,
+        currency: 'USD',
+      });
+      await apiService.sendFriendRequest({
+        senderUserId: uid,
+        senderUsername: 'alice',
+        senderName: 'Alice',
+        targetUsername: 'bob',
+      });
+      await apiService.respondFriendRequest({
+        requestId: 'req-1',
+        action: 'ACCEPT',
+        username: 'bob',
+        userId: uid,
+      });
+      await apiService.markServerNotificationRead({ username: 'alice', userId: uid, notificationId: 'n1' });
+      await apiService.deleteServerNotification({ username: 'alice', userId: uid, notificationId: 'n1' });
+      await apiService.sendDebtReminderOnline({
+        transactionId: 'tx1',
+        senderUsername: 'alice',
+        targetUsername: 'bob',
+        amount: 25,
+        currency: 'USD',
+      });
+      await apiService.updateProfile({
+        userId: uid,
+        name: 'Alice Updated',
+        phone: '+96170000001',
+      });
+      await apiService.saveUserAccounts(uid, [
+        {
+          id: uid,
+          name: 'Alice',
+          username: 'alice',
+          email: 'alice@example.com',
+          avatarColor: 'from-emerald-500 to-teal-600',
+          mode: 'ONLINE',
+          createdAt: new Date().toISOString(),
+          isCurrent: true,
+        },
+      ]);
+
+      expect(capturedCalls).toHaveLength(9);
+      for (const call of capturedCalls) {
+        expect(call.init.keepalive).toBe(true);
+      }
+
+      // Now test > 60KB payload omits keepalive
+      capturedCalls.length = 0;
+      const hugeAvatar = `data:image/png;base64,${'A'.repeat(70 * 1024)}`;
+      await apiService.updateProfile({
+        userId: uid,
+        name: 'Alice Huge Avatar',
+        avatarImage: hugeAvatar,
+      });
+      await apiService.sendFriendRequest({
+        senderUserId: uid,
+        senderUsername: 'alice',
+        senderAvatar: hugeAvatar,
+        targetUsername: 'bob',
+      });
+      expect(capturedCalls).toHaveLength(2);
+      for (const call of capturedCalls) {
+        expect(call.init.keepalive).toBeUndefined();
+      }
+    } finally {
+      (global as any).fetch = originalFetch;
+    }
+  });
+
+  it('2. flushPendingBackupsNow() sends compact fallback (>60KB) with preserveExistingAvatars: true, retains full pending backup on failure, and clears on confirmed <=60KB success', async () => {
+    const uid = `u_flush_now_${Date.now()}`;
+    const originalFetch = (global as any).fetch;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const fetchCalls: Array<{ body: any; keepalive?: boolean }> = [];
+    let callIndex = 0;
+    let failSecondRequest = false;
+
+    (global as any).fetch = (_url: string, init: any) => {
+      callIndex += 1;
+      const currentCall = callIndex;
+      const parsedBody = init?.body ? JSON.parse(init.body) : {};
+      fetchCalls.push({ body: parsedBody, keepalive: init?.keepalive });
+      if (currentCall === 1) {
+        return (async () => {
+          await firstGate;
+          return { ok: true, status: 200, json: async () => ({ success: true }) };
+        })();
+      }
+      if (failSecondRequest) {
+        return Promise.reject(new Error('Network offline during flush'));
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) });
+    };
+
+    try {
+      const makeLargeAvatar = (tag: string) => `data:image/png;base64,${tag}${'Z'.repeat(70 * 1024)}`;
+      const c1: Contact = {
+        id: `c-online-local-1-${Date.now()}`,
+        name: 'Big Avatar Peer',
+        avatarImage: makeLargeAvatar('BIG1_'),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+        isOnline: true,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+      };
+
+      // Enqueue 1st (blocks on firstGate) and 2nd (>60KB queued in pendingBackups)
+      const p1 = apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [{ ...c1, avatarImage: undefined }],
+        transactions: [],
+        walletCash: 10,
+      });
+      const p2 = apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [c1],
+        transactions: [],
+        walletCash: 55,
+      });
+
+      flushPendingBackupsNow();
+      releaseFirst();
+
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.success).toBe(true);
+      expect(r2.success).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+
+      const flushCall = fetchCalls[fetchCalls.length - 1];
+      expect(flushCall.keepalive).toBe(true);
+      expect(flushCall.body.preserveExistingAvatars).toBe(true);
+      expect(flushCall.body.contacts[0].avatarImage).toBeUndefined();
+
+      // Full avatar snapshot remains saved in PENDING_UNLOAD_BACKUP_KEY because compact fallback ran
+      const savedFull = getPendingUnloadBackup(uid, uid);
+      expect(savedFull).not.toBeNull();
+      expect(savedFull?.contacts?.[0]?.avatarImage).toBe(c1.avatarImage);
+      clearPendingUnloadBackup(uid, uid);
+
+      // Now test small payload (<=60KB): fails -> retained in storage; succeeds -> cleared from storage
+      const smallContact: Contact = { ...c1, avatarImage: undefined };
+      callIndex = 0;
+      fetchCalls.length = 0;
+      const smallGate2 = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      (global as any).fetch = (_url: string, init: any) => {
+        callIndex += 1;
+        const idx = callIndex;
+        fetchCalls.push({ body: JSON.parse(init.body), keepalive: init?.keepalive });
+        if (idx === 1) {
+          return (async () => {
+            await smallGate2;
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          })();
+        }
+        if (failSecondRequest) {
+          return Promise.reject(new Error('Network interrupted'));
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) });
+      };
+
+      failSecondRequest = true;
+      const pSmall1 = apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [smallContact],
+        transactions: [],
+        walletCash: 10,
+      });
+      const pSmall2 = apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [smallContact],
+        transactions: [],
+        walletCash: 77,
+      });
+
+      flushPendingBackupsNow();
+      releaseFirst();
+      await Promise.all([pSmall1, pSmall2]);
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(getPendingUnloadBackup(uid, uid)?.walletCash).toBe(77);
+
+      // Now flush succeeds -> cleared after confirmed server success
+      callIndex = 0;
+      failSecondRequest = false;
+      const smallGate3 = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      (global as any).fetch = (_url: string, init: any) => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          return (async () => {
+            await smallGate3;
+            return { ok: true, status: 200, json: async () => ({ success: true }) };
+          })();
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) });
+      };
+
+      const pOk1 = apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [smallContact],
+        transactions: [],
+        walletCash: 77,
+      });
+      const pOk2 = apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [smallContact],
+        transactions: [],
+        walletCash: 88,
+      });
+      flushPendingBackupsNow();
+      releaseFirst();
+      await Promise.all([pOk1, pOk2]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(getPendingUnloadBackup(uid, uid)).toBeNull();
+    } finally {
+      (global as any).fetch = originalFetch;
+    }
+  });
+
+  it('3. cancelPendingBackupsForAccount() cancels in-flight pendingBackups slots and clears PENDING_UNLOAD_BACKUP_KEY for target account', async () => {
+    const uidA = `u_cancel_a_${Date.now()}`;
+    const uidB = `u_cancel_b_${Date.now()}`;
+    const originalFetch = (global as any).fetch;
+    let releaseFirstA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseFirstA = resolve;
+    });
+
+    const sentUserIds: string[] = [];
+    (global as any).fetch = (_url: string, init: any) => {
+      const body = JSON.parse(init.body);
+      sentUserIds.push(body.userId);
+      if (sentUserIds.length === 1 && body.userId === uidA) {
+        return (async () => {
+          await gateA;
+          return { ok: true, status: 200, json: async () => ({ success: true }) };
+        })();
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) });
+    };
+
+    try {
+      savePendingUnloadBackup(`${uidA}_${uidA}`, {
+        userId: uidA,
+        accountId: uidA,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [],
+        walletCash: 42,
+      });
+      savePendingUnloadBackup(`${uidB}_${uidB}`, {
+        userId: uidB,
+        accountId: uidB,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [],
+        walletCash: 99,
+      });
+
+      // Queue two backups for A (second sits in pendingBackups while first awaits gateA)
+      const pA1 = apiService.backupLedger({
+        userId: uidA,
+        accountId: uidA,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [],
+        walletCash: 10,
+      });
+      const pA2 = apiService.backupLedger({
+        userId: uidA,
+        accountId: uidA,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [],
+        walletCash: 20,
+      });
+
+      // Cancel A (simulating logout/account deletion)
+      cancelPendingBackupsForAccount(uidA, uidA);
+      releaseFirstA();
+
+      const [resA1, resA2] = await Promise.all([pA1, pA2]);
+      expect(resA1.success).toBe(true);
+      expect(resA2.success).toBe(false);
+      expect(resA2.error).toBe('Backup cancelled');
+      // Only the first request ran before cancellation; pA2 never hit fetch
+      expect(sentUserIds.filter((id) => id === uidA)).toHaveLength(1);
+      // Account A pending unload backup was cleared while Account B remains intact
+      expect(getPendingUnloadBackup(uidA, uidA)).toBeNull();
+      expect(getPendingUnloadBackup(uidB, uidB)?.walletCash).toBe(99);
+    } finally {
+      (global as any).fetch = originalFetch;
+    }
+  });
+
+  it('4. Explicit empty string ("") clears for phone, notes, and avatarImage are preserved across mergeServerAndLocalContacts, storageService, and /api/sync/backup -> /api/sync/restore', async () => {
+    const uid = `u_clear_fields_${Date.now()}`;
+    const tOld = new Date(Date.now() - 20000).toISOString();
+    const tNew = new Date().toISOString();
+    const cid = `c-online-local-clr-${Date.now()}`;
+
+    const initialAvatar = `data:image/png;base64,${'X'.repeat(512)}`;
+    const serverInitial: Contact = {
+      id: cid,
+      name: 'Cleared Fields Contact',
+      phone: '+96171234567',
+      notes: 'Old contact note',
+      avatarImage: initialAvatar,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      createdAt: tOld,
+      updatedAt: tOld,
+      isOnline: true,
+      isOnlineLocal: true,
+      mode: 'ONLINE',
+    };
+
+    // 4a. Seed server with non-empty phone, notes, avatarImage
+    const seedRes = await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      contacts: [serverInitial],
+      transactions: [],
+      walletCash: 0,
+    });
+    expect(seedRes.status).toBe(200);
+
+    // 4b. Client clears all three explicitly with "" and newer updatedAt
+    const localCleared: Contact = {
+      ...serverInitial,
+      phone: '',
+      notes: '',
+      avatarImage: '',
+      updatedAt: tNew,
+    };
+
+    // mergeServerAndLocalContacts respects newer local "" without falling back to stale server strings
+    const mergeRes = mergeServerAndLocalContacts({
+      serverContacts: [serverInitial],
+      localContacts: [localCleared],
+      deletedKeys: [],
+      unfriendedPeers: [],
+      archivedKeys: [],
+      hasServerData: true,
+    });
+    expect(mergeRes.needsLedgerSync).toBe(true);
+    expect(mergeRes.contacts[0].phone).toBe('');
+    expect(mergeRes.contacts[0].notes).toBe('');
+    expect(mergeRes.contacts[0].avatarImage).toBe('');
+
+    // Backup explicit clears to server (without preserveExistingAvatars)
+    const clearBackupRes = await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      contacts: [localCleared],
+      transactions: [],
+      walletCash: 0,
+    });
+    expect(clearBackupRes.status).toBe(200);
+
+    const restoreAfterClear = await request(app).post('/api/sync/restore').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+    });
+    expect(restoreAfterClear.status).toBe(200);
+    const restoredContact = (restoreAfterClear.body.contacts || []).find((c: any) => c.id === cid);
+    expect(restoredContact).toBeDefined();
+    expect(restoredContact.phone).toBe('');
+    expect(restoredContact.notes).toBe('');
+    expect(restoredContact.avatarImage).toBe('');
+
+    // 4c. storageService.getContacts preserves explicit '' on avatarImage instead of overwriting from profile cache
+    const friendCid = `c-online-friend-clr-${Date.now()}`;
+    storageService.saveContacts(
+      [
+        {
+          id: friendCid,
+          name: '@peer_clr',
+          username: 'peer_clr',
+          avatarImage: '',
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          createdAt: tOld,
+          isOnline: true,
+          isFriend: true,
+          mode: 'ONLINE',
+        },
+      ],
+      uid,
+      'ONLINE'
+    );
+    storageService.saveUserProfiles([
+      {
+        username: 'peer_clr',
+        avatarImage: initialAvatar,
+      },
+    ]);
+    const storedContacts = storageService.getContacts(uid, 'ONLINE');
+    const storedPeer = storedContacts.find((c) => c.id === friendCid);
+    expect(storedPeer?.avatarImage).toBe('');
+  });
+
+  it('5. deletedTransactionIds backed up from Device A propagate cleanly via /api/sync/restore to Device B', async () => {
+    const uid = `u_del_tx_sync_${Date.now()}`;
+    const txKeepId = `tx_keep_${Date.now()}`;
+    const txDelId = `tx_del_${Date.now()}`;
+    const cid = `c-online-local-deltx-${Date.now()}`;
+
+    await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      contacts: [
+        {
+          id: cid,
+          name: 'Peer',
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          createdAt: new Date().toISOString(),
+          isOnline: true,
+          isOnlineLocal: true,
+          mode: 'ONLINE',
+        },
+      ],
+      transactions: [
+        {
+          id: txKeepId,
+          contactId: cid,
+          contactName: 'Peer',
+          signedAmount: -20,
+          originalAmount: 20,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          category: 'General',
+          date: new Date().toISOString(),
+          settled: true,
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+        },
+        {
+          id: txDelId,
+          contactId: cid,
+          contactName: 'Peer',
+          signedAmount: -35,
+          originalAmount: 35,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          category: 'General',
+          date: new Date().toISOString(),
+          settled: true,
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+        },
+      ],
+      walletCash: 45,
+    });
+
+    // Device A deletes txDelId
+    await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      contacts: [
+        {
+          id: cid,
+          name: 'Peer',
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          createdAt: new Date().toISOString(),
+          isOnline: true,
+          isOnlineLocal: true,
+          mode: 'ONLINE',
+        },
+      ],
+      transactions: [
+        {
+          id: txKeepId,
+          contactId: cid,
+          contactName: 'Peer',
+          signedAmount: -20,
+          originalAmount: 20,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          category: 'General',
+          date: new Date().toISOString(),
+          settled: true,
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+        },
+      ],
+      walletCash: 80,
+      deletedTransactionIds: [txDelId],
+    });
+
+    // Device B polls via /api/sync/restore
+    const deviceBRestore = await request(app).post('/api/sync/restore').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+    });
+    expect(deviceBRestore.status).toBe(200);
+    expect(deviceBRestore.body.deletedTransactionIds || []).toContain(txDelId);
+    expect((deviceBRestore.body.transactions || []).some((t: any) => t.id === txDelId)).toBe(false);
+    expect((deviceBRestore.body.transactions || []).some((t: any) => t.id === txKeepId)).toBe(true);
+    expect(deviceBRestore.body.walletCash).toBe(80);
+  });
+
+  it('6. Account-scoped storageService.getSettings / saveSettings / getFriends remain isolated per accountId and App/EditContactModal structural guards are present', () => {
+    const acc1 = 'usr-acc-1';
+    const acc2 = 'usr-acc-2';
+
+    const base1 = storageService.getSettings(acc1, 'ONLINE');
+    storageService.saveSettings({ ...base1, theme: 'light', language: 'en', currency: 'EUR' }, acc1, 'ONLINE');
+
+    const base2 = storageService.getSettings(acc2, 'ONLINE');
+    storageService.saveSettings({ ...base2, theme: 'dark', language: 'ar', currency: 'USD' }, acc2, 'ONLINE');
+
+    expect(storageService.getSettings(acc1, 'ONLINE').theme).toBe('light');
+    expect(storageService.getSettings(acc1, 'ONLINE').language).toBe('en');
+    expect(storageService.getSettings(acc1, 'ONLINE').currency).toBe('EUR');
+
+    expect(storageService.getSettings(acc2, 'ONLINE').theme).toBe('dark');
+    expect(storageService.getSettings(acc2, 'ONLINE').language).toBe('ar');
+    expect(storageService.getSettings(acc2, 'ONLINE').currency).toBe('USD');
+
+    // Structural verification of App.tsx & EditContactModal.tsx hardening contracts
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('initialRestoreCompletedRef.current');
+    expect(appSrc).toContain('deletedAccountIdsRef.current');
+    expect(appSrc).toContain('cancelPendingBackupsForAccount');
+    expect(appSrc).toContain('flushPendingBackupsNow');
+    expect(appSrc).toContain('syncCurrentLedgerRef.current');
+    expect(appSrc).toContain('res.deletedTransactionIds');
+    expect(appSrc).toContain('storageService.getFriends(curAcc.id)');
+
+    const editModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/EditContactModal.tsx'), 'utf8');
+    expect(editModalSrc).toContain("avatarImage: avatarImage || ''");
+  });
+});

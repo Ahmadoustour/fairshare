@@ -41,6 +41,54 @@ interface PendingBackupSlot {
 
 const activeBackupLoops = new Set<string>();
 const pendingBackups = new Map<string, PendingBackupSlot>();
+const cancelledBackupTimestamps = new Map<string, number>();
+
+function isBackupScopeCancelled(userId?: string, accountId?: string, startedAt: number = 0): boolean {
+  const globalTs = cancelledBackupTimestamps.get('__all__') || 0;
+  if (globalTs >= startedAt && globalTs > 0) return true;
+  if (userId) {
+    const uTs = cancelledBackupTimestamps.get(`u:${String(userId).trim()}`) || 0;
+    if (uTs >= startedAt && uTs > 0) return true;
+  }
+  if (accountId) {
+    const aTs = cancelledBackupTimestamps.get(`a:${String(accountId).trim()}`) || 0;
+    if (aTs >= startedAt && aTs > 0) return true;
+  }
+  return false;
+}
+
+export function cancelPendingBackupsForAccount(userId?: string, accountId?: string): void {
+  const now = Date.now();
+  const targets = new Set(
+    [userId, accountId].map((v) => String(v || '').trim()).filter(Boolean)
+  );
+  if (targets.size === 0) {
+    cancelledBackupTimestamps.set('__all__', now);
+  } else {
+    if (userId) cancelledBackupTimestamps.set(`u:${String(userId).trim()}`, now);
+    if (accountId) cancelledBackupTimestamps.set(`a:${String(accountId).trim()}`, now);
+  }
+  for (const [queueKey, slot] of Array.from(pendingBackups.entries())) {
+    const p = slot.params;
+    const matches =
+      targets.size === 0 ||
+      (p.userId && targets.has(String(p.userId).trim())) ||
+      (p.accountId && targets.has(String(p.accountId).trim())) ||
+      Array.from(targets).some((t) => queueKey.startsWith(`${t}_`) || queueKey.endsWith(`_${t}`));
+    if (matches) {
+      pendingBackups.delete(queueKey);
+      for (const resolveFn of slot.resolvers) {
+        try {
+          resolveFn({ success: false, error: 'Backup cancelled' });
+        } catch {}
+      }
+    }
+  }
+  clearPendingUnloadBackup(userId, accountId);
+  if (userId && (!accountId || accountId !== 'acc_current')) {
+    clearPendingUnloadBackup(userId, 'acc_current');
+  }
+}
 
 function utf8ByteLength(str: string): number {
   try {
@@ -59,18 +107,21 @@ function getAuthHeadersSnapshot(): Record<string, string> {
   return headers;
 }
 
+let unloadBackupSeq = 0;
+const UNLOAD_BACKUP_TAB_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
 export function savePendingUnloadBackup(queueKey: string, params: BackupLedgerParams): void {
   try {
     if (typeof localStorage === 'undefined') return;
     const raw = localStorage.getItem(PENDING_UNLOAD_BACKUP_KEY);
-    let map: Record<string, { params: BackupLedgerParams; savedAt: number }> = {};
+    let map: Record<string, { params: BackupLedgerParams; savedAt: number; savedSeq?: number; tabId?: string }> = {};
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         map = parsed;
       }
     }
-    map[queueKey] = { params, savedAt: Date.now() };
+    map[queueKey] = { params, savedAt: Date.now(), savedSeq: ++unloadBackupSeq, tabId: UNLOAD_BACKUP_TAB_ID };
     localStorage.setItem(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(map));
   } catch {}
 }
@@ -102,7 +153,12 @@ export function getPendingUnloadBackup(userId?: string, accountId?: string): Bac
   }
 }
 
-export function clearPendingUnloadBackup(userId?: string, accountId?: string, onlyIfSavedAtOrBefore?: number): void {
+export function clearPendingUnloadBackup(
+  userId?: string,
+  accountId?: string,
+  onlyIfSavedAtOrBefore?: number,
+  onlyIfSeqOrBefore?: number
+): void {
   try {
     if (typeof localStorage === 'undefined') return;
     if (!userId && !accountId && onlyIfSavedAtOrBefore === undefined) {
@@ -124,6 +180,13 @@ export function clearPendingUnloadBackup(userId?: string, accountId?: string, on
     }
     const shouldClearEntry = (entry: any) => {
       if (!entry) return true;
+      if (
+        onlyIfSeqOrBefore !== undefined &&
+        entry.tabId === UNLOAD_BACKUP_TAB_ID &&
+        typeof entry.savedSeq === 'number'
+      ) {
+        return entry.savedSeq <= onlyIfSeqOrBefore;
+      }
       if (onlyIfSavedAtOrBefore !== undefined && typeof entry.savedAt === 'number') {
         return entry.savedAt <= onlyIfSavedAtOrBefore;
       }
@@ -170,6 +233,7 @@ function buildCompactUnloadFallback(params: BackupLedgerParams): BackupLedgerPar
 export function flushPendingBackupsOnUnload(): void {
   if (pendingBackups.size === 0) return;
   const headers = getAuthHeadersSnapshot();
+  const hadAuthAtFlush = Boolean(headers.Authorization);
   for (const [queueKey, slot] of Array.from(pendingBackups.entries())) {
     pendingBackups.delete(queueKey);
     const resolvers = [...slot.resolvers];
@@ -181,14 +245,21 @@ export function flushPendingBackupsOnUnload(): void {
         } catch {}
       }
     };
+    const startedAt = Date.now();
+    if (isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
+      settleAll({ success: false, error: 'Backup cancelled' });
+      continue;
+    }
     try {
       const fullBodyStr = JSON.stringify(slot.params);
       const isUnderLimit = utf8ByteLength(fullBodyStr) <= 60 * 1024;
       let bodyToSend = fullBodyStr;
       let canKeepAlive = isUnderLimit;
+      let flushedSeq = unloadBackupSeq;
 
       if (!isUnderLimit) {
         savePendingUnloadBackup(queueKey, slot.params);
+        flushedSeq = unloadBackupSeq;
         const compactParams = buildCompactUnloadFallback(slot.params);
         const compactBodyStr = JSON.stringify(compactParams);
         bodyToSend = compactBodyStr;
@@ -208,22 +279,34 @@ export function flushPendingBackupsOnUnload(): void {
 
       Promise.resolve(reqPromise)
         .then(async (res: any) => {
+          const loggedOutSinceFlush = hadAuthAtFlush && !getAuthHeadersSnapshot().Authorization;
+          if (loggedOutSinceFlush || isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
+            return;
+          }
           if (res && typeof res.json === 'function') {
             const data = await res.json().catch(() => null);
-            if (data?.success && isUnderLimit) {
+            if (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout) {
               clearPendingUnloadBackup(slot.params.userId, slot.params.accountId);
+              return;
+            }
+            if (data?.success && isUnderLimit) {
+              clearPendingUnloadBackup(slot.params.userId, slot.params.accountId, startedAt, flushedSeq);
             } else if (!data?.success && isUnderLimit) {
               savePendingUnloadBackup(queueKey, slot.params);
             }
           }
         })
         .catch(() => {
-          if (isUnderLimit) {
+          const loggedOutSinceFlush = hadAuthAtFlush && !getAuthHeadersSnapshot().Authorization;
+          if (isUnderLimit && !loggedOutSinceFlush && !isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
             savePendingUnloadBackup(queueKey, slot.params);
           }
         });
     } catch {
-      savePendingUnloadBackup(queueKey, slot.params);
+      const loggedOutSinceFlush = hadAuthAtFlush && !getAuthHeadersSnapshot().Authorization;
+      if (!loggedOutSinceFlush && !isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
+        savePendingUnloadBackup(queueKey, slot.params);
+      }
       settleAll({ success: false, error: 'Unload flush failed' });
     }
   }
@@ -232,6 +315,7 @@ export function flushPendingBackupsOnUnload(): void {
 export function flushPendingBackupsNow(): void {
   if (pendingBackups.size === 0) return;
   const headers = getAuthHeadersSnapshot();
+  const hadAuthAtFlush = Boolean(headers.Authorization);
   for (const [queueKey, slot] of Array.from(pendingBackups.entries())) {
     pendingBackups.delete(queueKey);
     const resolvers = [...slot.resolvers];
@@ -243,23 +327,70 @@ export function flushPendingBackupsNow(): void {
         } catch {}
       }
     };
+    const startedAt = Date.now();
+    if (isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
+      settleAll({ success: false, error: 'Backup cancelled' });
+      continue;
+    }
     try {
-      const bodyStr = JSON.stringify(slot.params);
-      const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
+      const fullBodyStr = JSON.stringify(slot.params);
+      const isUnderLimit = utf8ByteLength(fullBodyStr) <= 60 * 1024;
+      let bodyToSend = fullBodyStr;
+      let canKeepAlive = isUnderLimit;
+
+      // Persist snapshot immediately and only clear after confirmed non-compact server success
+      savePendingUnloadBackup(queueKey, slot.params);
+      const flushedSeq = unloadBackupSeq;
+
+      if (!isUnderLimit) {
+        const compactParams = buildCompactUnloadFallback(slot.params);
+        const compactBodyStr = JSON.stringify(compactParams);
+        bodyToSend = compactBodyStr;
+        canKeepAlive = utf8ByteLength(compactBodyStr) <= 60 * 1024;
+      }
+
       fetch('/api/sync/backup', {
         method: 'POST',
         headers,
-        body: bodyStr,
+        body: bodyToSend,
         ...(canKeepAlive ? { keepalive: true } : {}),
       })
         .then(async (res) => {
+          const loggedOutSinceFlush = hadAuthAtFlush && !getAuthHeadersSnapshot().Authorization;
+          if (loggedOutSinceFlush || isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
+            clearPendingUnloadBackup(slot.params.userId, slot.params.accountId);
+            settleAll({ success: false, error: 'Backup cancelled' });
+            return;
+          }
           const data = await res.json().catch(() => ({ success: false }));
+          if (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout) {
+            clearPendingUnloadBackup(slot.params.userId, slot.params.accountId);
+            settleAll({ ...data, success: false });
+            return;
+          }
+          if ((res?.ok !== false) && data?.success) {
+            if (isUnderLimit) {
+              clearPendingUnloadBackup(slot.params.userId, slot.params.accountId, startedAt, flushedSeq);
+            }
+          } else {
+            savePendingUnloadBackup(queueKey, slot.params);
+          }
           settleAll(data);
         })
         .catch(() => {
+          const loggedOutSinceFlush = hadAuthAtFlush && !getAuthHeadersSnapshot().Authorization;
+          if (!loggedOutSinceFlush && !isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
+            savePendingUnloadBackup(queueKey, slot.params);
+          } else if (loggedOutSinceFlush) {
+            clearPendingUnloadBackup(slot.params.userId, slot.params.accountId);
+          }
           settleAll({ success: false, error: 'Flush failed' });
         });
     } catch {
+      const loggedOutSinceFlush = hadAuthAtFlush && !getAuthHeadersSnapshot().Authorization;
+      if (!loggedOutSinceFlush && !isBackupScopeCancelled(slot.params.userId, slot.params.accountId, startedAt)) {
+        savePendingUnloadBackup(queueKey, slot.params);
+      }
       settleAll({ success: false, error: 'Flush failed' });
     }
   }
@@ -1851,10 +1982,12 @@ export const apiService = {
 
     // Save to Server database
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/auth/update-profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data && data.success && data.user) {
@@ -1911,6 +2044,7 @@ export const apiService = {
 
     const sendBackupRequest = async (payloadParams: BackupLedgerParams): Promise<SyncResponse> => {
       const requestStartedAt = Date.now();
+      const requestStartedSeq = unloadBackupSeq;
       const bodyStr = JSON.stringify(payloadParams);
       const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
       const attemptFetch = async (withKeepAlive: boolean): Promise<SyncResponse> => {
@@ -1934,7 +2068,7 @@ export const apiService = {
           };
         }
         if (data?.success && !payloadParams.preserveExistingAvatars) {
-          clearPendingUnloadBackup(payloadParams.userId, payloadParams.accountId, requestStartedAt);
+          clearPendingUnloadBackup(payloadParams.userId, payloadParams.accountId, requestStartedAt, requestStartedSeq);
         }
         return data;
       };
@@ -2409,10 +2543,12 @@ export const apiService = {
     if (!userId || !Array.isArray(accounts)) return false;
 
     try {
+      const bodyStr = JSON.stringify({ userId, accounts });
       const res = await fetch('/api/sync/accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, accounts }),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json();
       return Boolean(data?.success);
@@ -2554,10 +2690,12 @@ export const apiService = {
     customMessage?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; emailSent?: boolean }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/send-debt-reminder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch {
@@ -2576,10 +2714,12 @@ export const apiService = {
     debtTransactionIds?: string[];
   }): Promise<{ success: boolean; settledTxIds?: string[]; partiallySettledTxIds?: string[]; totalApplied?: number; message?: string; error?: string }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/settle-multi-debt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch (err: any) {
@@ -2610,10 +2750,12 @@ export const apiService = {
     error?: string;
   }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/debts/netting', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch (err: any) {
@@ -2689,10 +2831,12 @@ export const apiService = {
     request?: any;
   }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/friends/send-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json();
       return data;
@@ -2766,10 +2910,12 @@ export const apiService = {
     error?: string;
   }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/friends/respond', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json();
       return data;
@@ -2861,10 +3007,12 @@ export const apiService = {
     markAll?: boolean;
   }): Promise<{ success: boolean }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/notifications/read', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json();
       return { success: Boolean(data?.success) };
@@ -2883,10 +3031,12 @@ export const apiService = {
     clearAll?: boolean;
   }): Promise<{ success: boolean }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/notifications/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       const data = await res.json();
       return { success: Boolean(data?.success) };
