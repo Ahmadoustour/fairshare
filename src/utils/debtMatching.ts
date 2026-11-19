@@ -1032,14 +1032,17 @@ export function reconcilePendingAmountModification(
   const aActive = isCandidateActive(candA);
   const bActive = isCandidateActive(candB);
 
+  const allowA = aActive && !(txB?.settled && !txA?.settled);
+  const allowB = bActive && !(txA?.settled && !txB?.settled);
+
   let finalPendingMod: any = undefined;
-  if (aActive && bActive) {
+  if (allowA && allowB) {
     const timeA = candA.requestedAt ? new Date(candA.requestedAt).getTime() : 0;
     const timeB = candB.requestedAt ? new Date(candB.requestedAt).getTime() : 0;
     finalPendingMod = timeA >= timeB ? { ...candA } : { ...candB };
-  } else if (aActive) {
+  } else if (allowA) {
     finalPendingMod = { ...candA };
-  } else if (bActive) {
+  } else if (allowB) {
     finalPendingMod = { ...candB };
   } else {
     finalPendingMod = undefined;

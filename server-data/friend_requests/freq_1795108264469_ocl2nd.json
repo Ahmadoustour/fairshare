@@ -1,0 +1,13 @@
+{
+  "id": "freq_1795108264469_ocl2nd",
+  "senderId": "r12_alice_264355",
+  "senderUsername": "r12_alice_264355",
+  "senderName": "Alice R12",
+  "senderAvatar": "bg-emerald-500",
+  "targetUsername": "r12_charlie_264355",
+  "targetUserId": "usr-b4430ecb-6a40-4b23-aae4-ab09cca5bbcd",
+  "createdAt": "2026-11-19T17:11:04.469Z",
+  "expiresAt": "2026-11-21T17:11:04.469Z",
+  "status": "ACCEPTED",
+  "__splitEntityKey": "freq_1795108264469_ocl2nd"
+}

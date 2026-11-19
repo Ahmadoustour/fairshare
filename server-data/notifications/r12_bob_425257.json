@@ -1,0 +1,41 @@
+{
+  "items": [
+    {
+      "id": "mod_req_tx-712d5d50-466b-419f-b4f1-63a063a1b9db",
+      "type": "DEBT_MODIFICATION_REQUESTED",
+      "title": "📩 لديك طلب تعديل جديد",
+      "message": "أرسل لك @r12_alice_425257 طلب تعديل بمبلغ (80 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T17:13:59.768Z",
+      "read": false,
+      "transactionId": "tx-712d5d50-466b-419f-b4f1-63a063a1b9db",
+      "meta": {
+        "amount": 80,
+        "currency": "USD",
+        "contactName": "@r12_alice_425257",
+        "counterUsername": "r12_alice_425257",
+        "requestKind": "MODIFICATION"
+      }
+    },
+    {
+      "id": "txresp_tx-cd75cd2c-6d46-495f-bb21-c4e3cc1e6ba4_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_alice_425257 بإلغاء المعاملة (25 USD).",
+      "createdAt": "2026-11-19T17:13:53.040Z",
+      "read": false,
+      "transactionId": "tx-cd75cd2c-6d46-495f-bb21-c4e3cc1e6ba4",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "@r12_alice_425257",
+        "counterUsername": "r12_alice_425257",
+        "requestKind": "NEW_TRANSACTION",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    }
+  ],
+  "deletedIds": {
+    "freq_freq_1795108425348_ipzitw": 1795108429231
+  },
+  "__splitEntityKey": "r12_bob_425257"
+}

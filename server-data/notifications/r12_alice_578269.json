@@ -1,0 +1,63 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-9305b6ca-40a7-454a-ac98-ee94dd93fb45_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_bob_578269 بإلغاء المعاملة (100 USD).",
+      "createdAt": "2026-11-19T17:16:29.396Z",
+      "read": false,
+      "transactionId": "tx-9305b6ca-40a7-454a-ac98-ee94dd93fb45",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_578269",
+        "counterUsername": "r12_bob_578269",
+        "requestKind": "FULL_SETTLEMENT",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    },
+    {
+      "id": "txresp_tx-9305b6ca-40a7-454a-ac98-ee94dd93fb45_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_578269 على معاملة مالية جديدة بمبلغ (100 USD).",
+      "createdAt": "2026-11-19T17:16:27.897Z",
+      "read": false,
+      "transactionId": "tx-9305b6ca-40a7-454a-ac98-ee94dd93fb45",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_578269",
+        "counterUsername": "r12_bob_578269",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795108578353_izdav3",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_charlie_578269 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:16:18.359Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_charlie_578269",
+        "contactName": "@r12_charlie_578269"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795108578340_1yij5a",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_bob_578269 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:16:18.348Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_bob_578269",
+        "contactName": "@r12_bob_578269"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "r12_alice_578269"
+}

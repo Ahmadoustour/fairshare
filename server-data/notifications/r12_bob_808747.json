@@ -1,0 +1,57 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-7774100d-7421-4b17-aed5-c6f0473f9219_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_alice_808747 على معاملة مالية جديدة بمبلغ (30 USD).",
+      "createdAt": "2026-11-19T17:20:29.801Z",
+      "read": false,
+      "transactionId": "tx-7774100d-7421-4b17-aed5-c6f0473f9219",
+      "meta": {
+        "amount": 30,
+        "currency": "USD",
+        "contactName": "@r12_alice_808747",
+        "counterUsername": "r12_alice_808747",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "mod_req_tx-e2d8714e-c5ae-45e7-8027-234cf0513ec7",
+      "type": "DEBT_MODIFICATION_REQUESTED",
+      "title": "📩 لديك طلب تعديل جديد",
+      "message": "أرسل لك @r12_alice_808747 طلب تعديل بمبلغ (80 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T17:20:22.242Z",
+      "read": false,
+      "transactionId": "tx-e2d8714e-c5ae-45e7-8027-234cf0513ec7",
+      "meta": {
+        "amount": 80,
+        "currency": "USD",
+        "contactName": "@r12_alice_808747",
+        "counterUsername": "r12_alice_808747",
+        "requestKind": "MODIFICATION"
+      }
+    },
+    {
+      "id": "txresp_tx-19641ced-895d-4c71-b9ed-578b502d44ac_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_alice_808747 بإلغاء المعاملة (25 USD).",
+      "createdAt": "2026-11-19T17:20:14.785Z",
+      "read": false,
+      "transactionId": "tx-19641ced-895d-4c71-b9ed-578b502d44ac",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "@r12_alice_808747",
+        "counterUsername": "r12_alice_808747",
+        "requestKind": "NEW_TRANSACTION",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    }
+  ],
+  "deletedIds": {
+    "freq_freq_1795108808836_93k0dz": 1795108811157
+  },
+  "__splitEntityKey": "r12_bob_808747"
+}

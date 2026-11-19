@@ -684,6 +684,132 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
     expect(appSrc).toContain('else if (serverDeletedChangedLocal)');
     expect(appSrc).toContain('clearBackupCancellationForAccount');
+    expect(appSrc).toContain('currentWalletCashUSD: 0, hasManualBaseCash: false');
     expect(appSrc).not.toContain('setSettings((prev) => {\n          const next = {\n            ...prev,\n            ...freshSettings');
+  });
+
+  it('8. Transitioning a debt to settled clears stale pendingAmountModification on backup/merge, and /api/sync/backup-merge preserves explicit "" field clears', async () => {
+    const uid = `u_settled_mod_merge_${Date.now()}`;
+    const cid = `c-online-local-m-${Date.now()}`;
+    const txId = `tx-mod-settled-${Date.now()}`;
+
+    // 8a. Seed unsettled debt with pendingAmountModification, then settle via /api/sync/backup omitting pendingAmountModification
+    await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      walletCash: 100,
+      contacts: [
+        {
+          id: cid,
+          name: 'MergePeer',
+          phone: '+96170111222',
+          notes: 'Initial note',
+          netBalanceUSD: -50,
+          totalGivenUSD: 50,
+          totalPaidUSD: 0,
+          createdAt: new Date().toISOString(),
+          isOnline: true,
+          isOnlineLocal: true,
+          mode: 'ONLINE',
+        },
+      ],
+      transactions: [
+        {
+          id: txId,
+          contactId: cid,
+          contactName: 'MergePeer',
+          originalAmount: 50,
+          signedAmount: -50,
+          remainingAmount: 50,
+          originalCurrency: 'USD',
+          settled: false,
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+          pendingAmountModification: { status: 'PENDING', newAmount: 65 },
+        },
+      ],
+    });
+
+    await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      walletCash: 150,
+      contacts: [
+        {
+          id: cid,
+          name: 'MergePeer',
+          phone: '+96170111222',
+          notes: 'Initial note',
+          netBalanceUSD: 0,
+          totalGivenUSD: 50,
+          totalPaidUSD: 50,
+          createdAt: new Date().toISOString(),
+          isOnline: true,
+          isOnlineLocal: true,
+          mode: 'ONLINE',
+        },
+      ],
+      transactions: [
+        {
+          id: txId,
+          contactId: cid,
+          contactName: 'MergePeer',
+          originalAmount: 50,
+          signedAmount: -50,
+          remainingAmount: 0,
+          originalCurrency: 'USD',
+          settled: true,
+          status: 'CONFIRMED',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+        },
+      ],
+    });
+
+    const afterSettle = await request(app).post('/api/sync/restore').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+    });
+    const settledTx = (afterSettle.body.transactions || []).find((t: any) => t.id === txId);
+    expect(settledTx).toBeDefined();
+    expect(settledTx.settled).toBe(true);
+    expect(settledTx.pendingAmountModification).toBeUndefined();
+
+    // 8b. /api/sync/backup-merge preserves explicit "" clears for phone & notes
+    const mergeRes = await request(app).post('/api/sync/backup-merge').send({
+      userId: uid,
+      accountId: uid,
+      contacts: [
+        {
+          id: cid,
+          name: 'MergePeer',
+          phone: '',
+          notes: '',
+          netBalanceUSD: 0,
+          totalGivenUSD: 50,
+          totalPaidUSD: 50,
+          createdAt: new Date().toISOString(),
+          isOnline: true,
+          isOnlineLocal: true,
+          mode: 'ONLINE',
+        },
+      ],
+      transactions: [],
+    });
+    expect(mergeRes.status).toBe(200);
+
+    const afterMergeClear = await request(app).post('/api/sync/restore').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+    });
+    const clearedC = (afterMergeClear.body.contacts || []).find((c: any) => c.id === cid);
+    expect(clearedC).toBeDefined();
+    expect(clearedC.phone).toBe('');
+    expect(clearedC.notes).toBe('');
   });
 });

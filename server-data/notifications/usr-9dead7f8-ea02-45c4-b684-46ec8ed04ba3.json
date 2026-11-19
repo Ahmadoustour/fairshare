@@ -1,0 +1,81 @@
+{
+  "items": [
+    {
+      "id": "ext_tx_mirror_b781134b-4a83-4b99-b4a2-fd6339a6eb37_REQUEST_1795108441768",
+      "type": "DEBT_EXTENSION_REQUESTED",
+      "title": "📩 لديك طلب تمديد مهلة جديد",
+      "message": "أرسل لك @r12_bob_425257 طلب تمديد مهلة بمبلغ (100 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T17:14:01.768Z",
+      "read": false,
+      "transactionId": "tx_mirror_b781134b-4a83-4b99-b4a2-fd6339a6eb37",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_425257",
+        "counterUsername": "r12_bob_425257",
+        "requestKind": "EXTENSION",
+        "previousDueDate": "2026-11-26T17:13:00.000Z",
+        "dueDate": "2026-12-03T17:13:00.000Z"
+      }
+    },
+    {
+      "id": "txresp_tx-712d5d50-466b-419f-b4f1-63a063a1b9db_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_bob_425257 بإلغاء المعاملة (100 USD).",
+      "createdAt": "2026-11-19T17:13:57.684Z",
+      "read": false,
+      "transactionId": "tx-712d5d50-466b-419f-b4f1-63a063a1b9db",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_425257",
+        "counterUsername": "r12_bob_425257",
+        "requestKind": "FULL_SETTLEMENT",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    },
+    {
+      "id": "txresp_tx-712d5d50-466b-419f-b4f1-63a063a1b9db_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_425257 على معاملة مالية جديدة بمبلغ (100 USD).",
+      "createdAt": "2026-11-19T17:13:56.212Z",
+      "read": false,
+      "transactionId": "tx-712d5d50-466b-419f-b4f1-63a063a1b9db",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_425257",
+        "counterUsername": "r12_bob_425257",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795108425360_qv8ysq",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_charlie_425257 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:13:45.368Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_charlie_425257",
+        "contactName": "@r12_charlie_425257"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795108425348_ipzitw",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_bob_425257 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:13:45.356Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_bob_425257",
+        "contactName": "@r12_bob_425257"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "usr-9dead7f8-ea02-45c4-b684-46ec8ed04ba3"
+}

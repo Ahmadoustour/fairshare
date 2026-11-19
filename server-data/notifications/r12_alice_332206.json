@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "id": "freq_acc_freq_1795108332310_is71wn",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_charlie_332206 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:12:12.320Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_charlie_332206",
+        "contactName": "@r12_charlie_332206"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795108332300_swr45n",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_bob_332206 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:12:12.305Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_bob_332206",
+        "contactName": "@r12_bob_332206"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "r12_alice_332206"
+}

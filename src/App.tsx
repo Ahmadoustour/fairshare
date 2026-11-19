@@ -8843,10 +8843,10 @@ export default function App() {
     });
 
     setTransactions(updatedTxs);
+    transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updatedTxs);
 
-    if (activeAccount.mode === 'ONLINE' && authUser) {
+    if (activeAccount.mode === 'ONLINE' && authUser && isNetworkOnline && !isDirectOnlyTransaction(targetTx)) {
       const myU = authUser.username.toLowerCase().replace(/^@+/, '');
       const sU = (targetTx?.senderUsername || '').toLowerCase().replace(/^@+/, '');
       const tU = (targetTx?.targetUsername || '').toLowerCase().replace(/^@+/, '');
@@ -8860,7 +8860,11 @@ export default function App() {
           reason,
           counterpartyUsername: counterparty,
         })
-      ).catch(() => {});
+      ).catch(() => {}).finally(() => {
+        syncCurrentLedger(contactsRef.current, updatedTxs);
+      });
+    } else {
+      syncCurrentLedger(contacts, updatedTxs);
     }
 
     // Request-only notification for counterparty (never self-notify and never notify on Direct transactions)
@@ -8931,10 +8935,10 @@ export default function App() {
     });
 
     setTransactions(updatedTxs);
+    transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updatedTxs);
 
-    if (activeAccount.mode === 'ONLINE' && authUser) {
+    if (activeAccount.mode === 'ONLINE' && authUser && isNetworkOnline && !isDirectOnlyTransaction(targetTx)) {
       const myU = authUser.username.toLowerCase().replace(/^@+/, '');
       const sU = (targetTx?.senderUsername || '').toLowerCase().replace(/^@+/, '');
       const tU = (targetTx?.targetUsername || '').toLowerCase().replace(/^@+/, '');
@@ -8948,7 +8952,11 @@ export default function App() {
           reason,
           counterpartyUsername: counterparty,
         })
-      ).catch(() => {});
+      ).catch(() => {}).finally(() => {
+        syncCurrentLedger(contactsRef.current, updatedTxs);
+      });
+    } else {
+      syncCurrentLedger(contacts, updatedTxs);
     }
 
     // Notify ONLY receiver (creditor) if in local account list; never self-notify requester
@@ -9023,10 +9031,10 @@ export default function App() {
     });
 
     setTransactions(updatedTxs);
+    transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updatedTxs);
 
-    if (activeAccount.mode === 'ONLINE' && authUser) {
+    if (activeAccount.mode === 'ONLINE' && authUser && isNetworkOnline && !isDirectOnlyTransaction(targetTx)) {
       const counterparty = targetTx?.pendingExtension?.requestedBy || targetTx?.contactName?.replace(/^@/, '');
       runTrackedMutation(
         apiService.extendDebtOnline({
@@ -9036,7 +9044,11 @@ export default function App() {
           actionType: 'ACCEPT',
           counterpartyUsername: counterparty,
         })
-      ).catch(() => {});
+      ).catch(() => {}).finally(() => {
+        syncCurrentLedger(contactsRef.current, updatedTxs);
+      });
+    } else {
+      syncCurrentLedger(contacts, updatedTxs);
     }
 
     // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
@@ -9110,10 +9122,10 @@ export default function App() {
     });
 
     setTransactions(updatedTxs);
+    transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, updatedTxs);
 
-    if (activeAccount.mode === 'ONLINE' && authUser) {
+    if (activeAccount.mode === 'ONLINE' && authUser && isNetworkOnline && !isDirectOnlyTransaction(targetTx)) {
       const myU = authUser.username.toLowerCase().replace(/^@+/, '');
       const reqU = (targetTx?.pendingExtension?.requestedBy || '').toLowerCase().replace(/^@+/, '');
       const sU = (targetTx?.senderUsername || '').toLowerCase().replace(/^@+/, '');
@@ -9127,7 +9139,11 @@ export default function App() {
           actionType: 'REJECT',
           counterpartyUsername: counterparty,
         })
-      ).catch(() => {});
+      ).catch(() => {}).finally(() => {
+        syncCurrentLedger(contactsRef.current, updatedTxs);
+      });
+    } else {
+      syncCurrentLedger(contacts, updatedTxs);
     }
 
     // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
@@ -10420,7 +10436,7 @@ export default function App() {
     setNotifications([]);
     currentWalletCashRef.current = 0;
     lastLocalWalletCashMutationRef.current = Date.now();
-    const nextLogoutSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+    const nextLogoutSettings = { ...settingsRef.current, currentWalletCashUSD: 0, hasManualBaseCash: false };
     settingsRef.current = nextLogoutSettings;
     setSettings(nextLogoutSettings);
 

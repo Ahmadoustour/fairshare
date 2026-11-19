@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "id": "freq_acc_freq_1795108072556_vlcqnp",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_charlie_026268 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:07:52.564Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_charlie_026268",
+        "contactName": "@e2e_charlie_026268"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "usr-042b4b97-a4e8-4f12-a7a2-c8a67e86c1c2"
+}
