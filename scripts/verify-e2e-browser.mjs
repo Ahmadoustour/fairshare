@@ -1182,7 +1182,7 @@ async function main() {
       `Spec 4 (Archive Friends Tab): All fields verified (missing: ${failedFriendDetailKeys.join(', ') || 'none'})`
     );
 
-    // Switch to Contacts tab in Archive Room & verify full tx details + BOTH 'مسدد بالكامل ✓' and 'مؤكد'
+    // Switch to Contacts tab in Archive Room & verify full tx details + BOTH 'مسدد بالكامل ✓' and 'مصروف مباشر من دون أجل'
     await alicePage.locator('button', { hasText: 'جهات الاتصال' }).filter({ hasText: /\d+/ }).first().click();
     await alicePage.getByText(bob.user.username, { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 });
     const archLocalCard = alicePage.locator('div.rounded-3xl', { hasText: bob.user.username }).first();
@@ -1194,7 +1194,8 @@ async function main() {
     const confirmedDetailsText = await archLocalCard.textContent();
     assert(
       Boolean(settledDetailsText?.includes('مسدد بالكامل ✓')) &&
-      Boolean(confirmedDetailsText?.includes('مؤكد')) &&
+      Boolean(confirmedDetailsText?.includes('مسدد بالكامل ✓')) &&
+      Boolean(confirmedDetailsText?.includes('مصروف مباشر من دون أجل')) &&
       !settledDetailsText?.includes('المبلغ والعملة:') &&
       !settledDetailsText?.includes('المُرسل:') &&
       !settledDetailsText?.includes('المُستقبل:') &&
@@ -1203,7 +1204,7 @@ async function main() {
       Boolean(settledDetailsText?.includes('Local contact settled detail')) &&
       Boolean(confirmedDetailsText?.includes('Local contact confirmed cashflow')) &&
       (await archLocalCard.getByRole('button', { name: /حذف|تعديل|تمديد|تذكير/ }).count()) === 0,
-      'Spec 4 (Archive Contacts Tab): Verified both "مسدد بالكامل ✓" & "مؤكد", memos & read-only details'
+      'Spec 4 (Archive Contacts Tab): Verified both "مسدد بالكامل ✓" & direct undated cashflow badges, memos & read-only details'
     );
 
     // Spec 2 on Bob's LIVE open browser BEFORE RELOAD: poll auto-removes Alice!

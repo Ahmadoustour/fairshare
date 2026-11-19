@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "id": "freq_freq_1795104091779_j457rj",
+      "type": "FRIEND_REQUEST_RECEIVED",
+      "title": "قام أحد بطلب صداقتك",
+      "message": "قام @e2e_alice_091563 بطلب صداقتك",
+      "createdAt": "2026-11-19T16:01:31.779Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_alice_091563",
+        "contactName": "@e2e_alice_091563"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "e2e_dave_091563"
+}

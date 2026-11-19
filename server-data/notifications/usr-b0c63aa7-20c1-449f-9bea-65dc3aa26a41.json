@@ -1,0 +1,41 @@
+{
+  "items": [
+    {
+      "id": "red_tx-d3fd61e8-8a5f-45ce-8acb-70eca0c036c7_1795104052521",
+      "type": "DEBT_REDUCED",
+      "title": "تم تخفيض مبلغ المعاملة",
+      "message": "قام @e2e_alice_035437 بتخفيض مبلغ المعاملة من 20 USD الى 0 USD",
+      "createdAt": "2026-11-19T16:00:52.521Z",
+      "read": false,
+      "transactionId": "tx-d3fd61e8-8a5f-45ce-8acb-70eca0c036c7",
+      "meta": {
+        "previousAmount": 20,
+        "amount": 0,
+        "currency": "USD",
+        "contactName": "@e2e_alice_035437",
+        "counterUsername": "e2e_alice_035437",
+        "isWaiverReduction": true
+      }
+    },
+    {
+      "id": "txresp_tx-settle-bcd90520-e779-49ad-b425-0ebbc29bfc96_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول طلب سداد كلي",
+      "message": "وافق @e2e_alice_035437 على طلب سداد كلي بمبلغ (25 USD).",
+      "createdAt": "2026-11-19T16:00:50.079Z",
+      "read": false,
+      "transactionId": "tx-settle-bcd90520-e779-49ad-b425-0ebbc29bfc96",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "@e2e_alice_035437",
+        "counterUsername": "e2e_alice_035437",
+        "requestKind": "FULL_SETTLEMENT"
+      }
+    }
+  ],
+  "deletedIds": {
+    "freq_freq_1795104035617_5hrtit": 1795104038843
+  },
+  "__splitEntityKey": "usr-b0c63aa7-20c1-449f-9bea-65dc3aa26a41"
+}

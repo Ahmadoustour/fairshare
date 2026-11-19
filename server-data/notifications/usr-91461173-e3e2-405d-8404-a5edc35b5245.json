@@ -1,0 +1,58 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-19903dfa-dce1-4762-95a4-3d28fffac8c7_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @e2e_dave_561366 على معاملة مالية جديدة بمبلغ (12 USD).",
+      "createdAt": "2026-11-19T15:52:41.707Z",
+      "read": false,
+      "transactionId": "tx-19903dfa-dce1-4762-95a4-3d28fffac8c7",
+      "meta": {
+        "amount": 12,
+        "currency": "USD",
+        "contactName": "@e2e_dave_561366",
+        "counterUsername": "e2e_dave_561366",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795103561572_rgh59z",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_dave_561366 على طلب صداقتك",
+      "createdAt": "2026-11-19T15:52:41.582Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_dave_561366",
+        "contactName": "@e2e_dave_561366"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795103561554_3zfrb2",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_charlie_561366 على طلب صداقتك",
+      "createdAt": "2026-11-19T15:52:41.565Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_charlie_561366",
+        "contactName": "@e2e_charlie_561366"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795103561535_sgtpt6",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_bob_561366 على طلب صداقتك",
+      "createdAt": "2026-11-19T15:52:41.547Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_bob_561366",
+        "contactName": "@e2e_bob_561366"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "usr-91461173-e3e2-405d-8404-a5edc35b5245"
+}

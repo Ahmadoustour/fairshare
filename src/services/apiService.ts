@@ -37,6 +37,7 @@ interface BackupLedgerParams {
 interface PendingBackupSlot {
   params: BackupLedgerParams;
   resolvers: Array<(res: SyncResponse) => void>;
+  queuedAt: number;
 }
 
 const activeBackupLoops = new Set<string>();
@@ -55,6 +56,12 @@ function isBackupScopeCancelled(userId?: string, accountId?: string, startedAt: 
     if (aTs >= startedAt && aTs > 0) return true;
   }
   return false;
+}
+
+export function clearBackupCancellationForAccount(userId?: string, accountId?: string): void {
+  cancelledBackupTimestamps.delete('__all__');
+  if (userId) cancelledBackupTimestamps.delete(`u:${String(userId).trim()}`);
+  if (accountId) cancelledBackupTimestamps.delete(`a:${String(accountId).trim()}`);
 }
 
 export function cancelPendingBackupsForAccount(userId?: string, accountId?: string): void {
@@ -964,6 +971,9 @@ export const apiService = {
   },
 
   saveSession(user: AuthUser, token: string) {
+    if (user?.id) {
+      clearBackupCancellationForAccount(user.id, user.id);
+    }
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user, token }));
   },
 
@@ -2042,9 +2052,12 @@ export const apiService = {
   async backupLedger(params: BackupLedgerParams): Promise<SyncResponse> {
     const queueKey = `${params.userId || 'anon'}_${params.accountId || 'acc'}`;
 
-    const sendBackupRequest = async (payloadParams: BackupLedgerParams): Promise<SyncResponse> => {
-      const requestStartedAt = Date.now();
+    const sendBackupRequest = async (payloadParams: BackupLedgerParams, queuedAt: number = Date.now()): Promise<SyncResponse> => {
+      const requestStartedAt = Math.max(Date.now(), queuedAt);
       const requestStartedSeq = unloadBackupSeq;
+      if (isBackupScopeCancelled(payloadParams.userId, payloadParams.accountId, queuedAt)) {
+        return { success: false, error: 'Backup cancelled' };
+      }
       const bodyStr = JSON.stringify(payloadParams);
       const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
       const attemptFetch = async (withKeepAlive: boolean): Promise<SyncResponse> => {
@@ -2075,6 +2088,9 @@ export const apiService = {
       try {
         return await attemptFetch(canKeepAlive);
       } catch {
+        if (isBackupScopeCancelled(payloadParams.userId, payloadParams.accountId, queuedAt)) {
+          return { success: false, error: 'Backup cancelled' };
+        }
         if (canKeepAlive) {
           try {
             return await attemptFetch(false);
@@ -2085,8 +2101,9 @@ export const apiService = {
     };
 
     const mergePendingSlot = (prev: PendingBackupSlot | undefined, nextParams: BackupLedgerParams, resolve: (r: SyncResponse) => void): PendingBackupSlot => {
+      const nowMs = Date.now();
       if (!prev) {
-        return { params: nextParams, resolvers: [resolve] };
+        return { params: nextParams, resolvers: [resolve], queuedAt: nowMs };
       }
       const activeIds = new Set(
         (nextParams.contacts || []).map((c) => String(c?.id || '').trim().toLowerCase()).filter(Boolean)
@@ -2112,6 +2129,7 @@ export const apiService = {
           deletedContactIds: mergedDelContacts,
         },
         resolvers: [...prev.resolvers, resolve],
+        queuedAt: nowMs,
       };
     };
 
@@ -2126,7 +2144,9 @@ export const apiService = {
           while (pendingBackups.has(queueKey)) {
             const slot = pendingBackups.get(queueKey)!;
             pendingBackups.delete(queueKey);
-            const result = await sendBackupRequest(slot.params);
+            const result = isBackupScopeCancelled(slot.params.userId, slot.params.accountId, slot.queuedAt)
+              ? { success: false, error: 'Backup cancelled' }
+              : await sendBackupRequest(slot.params, slot.queuedAt);
             for (const resFn of slot.resolvers) {
               try {
                 resFn(result);
@@ -2139,7 +2159,9 @@ export const apiService = {
           if (pendingBackups.has(queueKey)) {
             const remaining = pendingBackups.get(queueKey)!;
             pendingBackups.delete(queueKey);
-            const res = await sendBackupRequest(remaining.params);
+            const res = isBackupScopeCancelled(remaining.params.userId, remaining.params.accountId, remaining.queuedAt)
+              ? { success: false, error: 'Backup cancelled' }
+              : await sendBackupRequest(remaining.params, remaining.queuedAt);
             for (const resFn of remaining.resolvers) {
               try {
                 resFn(res);

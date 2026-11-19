@@ -633,4 +633,57 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     const editModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/EditContactModal.tsx'), 'utf8');
     expect(editModalSrc).toContain("avatarImage: avatarImage || ''");
   });
+
+  it('7. resolveContactAvatar preserves explicit empty string avatarImage clear and clearBackupCancellationForAccount re-enables backups on fresh session', async () => {
+    const { resolveContactAvatar } = await import('../src/utils/avatarColors');
+    const resolvedCleared = resolveContactAvatar(
+      {
+        id: 'c-online-friend-clr',
+        name: '@peer_clr',
+        username: 'peer_clr',
+        avatarImage: '',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+        isOnline: true,
+        isFriend: true,
+        mode: 'ONLINE',
+      },
+      () => ({ avatarImage: 'data:image/png;base64,OLD', avatarColor: 'from-blue-500 to-indigo-600' })
+    );
+    expect(resolvedCleared.avatarImage).toBeUndefined();
+
+    // Cancel and then saveSession (which invokes clearBackupCancellationForAccount) -> new backup succeeds immediately even in same ms
+    const uid = `u_relogin_${Date.now()}`;
+    const originalFetch = (global as any).fetch;
+    (global as any).fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    });
+    try {
+      cancelPendingBackupsForAccount(uid, uid);
+      apiService.saveSession(
+        { id: uid, username: 'relogin_u', email: 'relogin@example.com', name: 'Relogin User', emailVerified: true, createdAt: new Date().toISOString() },
+        `tok_${uid}`
+      );
+      const res = await apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [],
+        walletCash: 55,
+      });
+      expect(res.success).toBe(true);
+    } finally {
+      (global as any).fetch = originalFetch;
+    }
+
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('else if (serverDeletedChangedLocal)');
+    expect(appSrc).toContain('clearBackupCancellationForAccount');
+    expect(appSrc).not.toContain('setSettings((prev) => {\n          const next = {\n            ...prev,\n            ...freshSettings');
+  });
 });

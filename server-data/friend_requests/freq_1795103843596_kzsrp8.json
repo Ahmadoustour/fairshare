@@ -1,0 +1,13 @@
+{
+  "id": "freq_1795103843596_kzsrp8",
+  "senderId": "e2e_alice_843453",
+  "senderUsername": "e2e_alice_843453",
+  "senderName": "Alice E2E",
+  "senderAvatar": "bg-emerald-500",
+  "targetUsername": "e2e_charlie_843453",
+  "targetUserId": "usr-58e85da1-58a5-4e4a-af9d-2ac844b1416e",
+  "createdAt": "2026-11-19T15:57:23.596Z",
+  "expiresAt": "2026-11-21T15:57:23.596Z",
+  "status": "ACCEPTED",
+  "__splitEntityKey": "freq_1795103843596_kzsrp8"
+}

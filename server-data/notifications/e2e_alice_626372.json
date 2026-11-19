@@ -1,0 +1,74 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-bbb1d90e-2ac2-40ee-a0ca-12c23ce7d2ca_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @e2e_bob_626372 على معاملة مالية جديدة بمبلغ (25 USD).",
+      "createdAt": "2026-11-19T15:54:25.078Z",
+      "read": false,
+      "transactionId": "tx-bbb1d90e-2ac2-40ee-a0ca-12c23ce7d2ca",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "@e2e_bob_626372",
+        "counterUsername": "e2e_bob_626372",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-1eeeaa44-65ab-46b9-ad5f-37e6f96ab258_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @e2e_dave_626372 على معاملة مالية جديدة بمبلغ (12 USD).",
+      "createdAt": "2026-11-19T15:53:46.665Z",
+      "read": false,
+      "transactionId": "tx-1eeeaa44-65ab-46b9-ad5f-37e6f96ab258",
+      "meta": {
+        "amount": 12,
+        "currency": "USD",
+        "contactName": "@e2e_dave_626372",
+        "counterUsername": "e2e_dave_626372",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795103626540_mjuydg",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_dave_626372 على طلب صداقتك",
+      "createdAt": "2026-11-19T15:53:46.548Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_dave_626372",
+        "contactName": "@e2e_dave_626372"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795103626521_81jn61",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_charlie_626372 على طلب صداقتك",
+      "createdAt": "2026-11-19T15:53:46.534Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_charlie_626372",
+        "contactName": "@e2e_charlie_626372"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795103626503_s9uhgu",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_bob_626372 على طلب صداقتك",
+      "createdAt": "2026-11-19T15:53:46.514Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_bob_626372",
+        "contactName": "@e2e_bob_626372"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "e2e_alice_626372"
+}

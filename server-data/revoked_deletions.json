@@ -1,4 +1,20 @@
 {
-  "deletedUserIds": [],
-  "revokedTokens": []
+  "deletedUserIds": [
+    "usr-f7e6d4b7-2464-4982-8bf0-4b53d829546f",
+    "usr-9ea5f32e-c19c-4bc5-a4e6-c48545cd4d14",
+    "usr-b4b17702-b509-46cf-8f07-5f5885dc0d22",
+    "usr-d33cc9ca-3e6f-4f4a-8b98-e02dcc31759e",
+    "usr-37b656b1-d1f4-481e-8293-5bb6d39e3d13"
+  ],
+  "revokedTokens": [
+    "tok_usr-f7e6d4b7-2464-4982-8bf0-4b53d829546f_1795104563135",
+    "tok_usr-f7e6d4b7-2464-4982-8bf0-4b53d829546f_1795104563141",
+    "tok_usr-9ea5f32e-c19c-4bc5-a4e6-c48545cd4d14_1795104609294",
+    "tok_usr-9ea5f32e-c19c-4bc5-a4e6-c48545cd4d14_1795104614263",
+    "tok_usr-b4b17702-b509-46cf-8f07-5f5885dc0d22_1795104609272",
+    "tok_usr-b4b17702-b509-46cf-8f07-5f5885dc0d22_1795104612467",
+    "tok_usr-d33cc9ca-3e6f-4f4a-8b98-e02dcc31759e_1795104609246",
+    "tok_usr-37b656b1-d1f4-481e-8293-5bb6d39e3d13_1795104609317",
+    "tok_usr-37b656b1-d1f4-481e-8293-5bb6d39e3d13_1795104616038"
+  ]
 }

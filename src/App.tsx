@@ -61,6 +61,7 @@ import {
   clearPendingUnloadBackup,
   flushPendingBackupsNow,
   cancelPendingBackupsForAccount,
+  clearBackupCancellationForAccount,
 } from './services/apiService';
 import {
   isTransactionForContact,
@@ -308,6 +309,7 @@ export default function App() {
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const initialRestoreCompletedRef = useRef<boolean>(!authUser);
+  const pendingPostRestoreSyncRef = useRef<boolean>(false);
   const pendingCancelTxIdsRef = useRef<Set<string>>(new Set());
   const syncCurrentLedgerRef = useRef<(...args: any[]) => void>(() => {});
 
@@ -1306,15 +1308,13 @@ export default function App() {
         setAccounts(freshAccounts);
         setAcceptedFriends(freshFriends);
         currentWalletCashRef.current = freshCash;
-        setSettings((prev) => {
-          const next = {
-            ...prev,
-            ...freshSettings,
-            currentWalletCashUSD: freshCash,
-          };
-          settingsRef.current = next;
-          return next;
-        });
+        const nextStorageSettings = {
+          ...settingsRef.current,
+          ...freshSettings,
+          currentWalletCashUSD: freshCash,
+        };
+        settingsRef.current = nextStorageSettings;
+        setSettings(nextStorageSettings);
         setNotifications(notificationService.getNotifications(curAcc.id));
       }
     };
@@ -1379,11 +1379,9 @@ export default function App() {
     setFriendRequestsCount(0);
     setNotifications([]);
     currentWalletCashRef.current = 0;
-    setSettings((prev) => {
-      const next = { ...prev, currentWalletCashUSD: 0 };
-      settingsRef.current = next;
-      return next;
-    });
+    const nextForcedLogoutSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+    settingsRef.current = nextForcedLogoutSettings;
+    setSettings(nextForcedLogoutSettings);
     setAuthUser(null);
     setAuthInitialMode('LOGIN');
     showToast(
@@ -1735,8 +1733,10 @@ export default function App() {
         });
         if (
           typeof fresh.walletCash === 'number' &&
+          initialRestoreCompletedRef.current &&
           inFlightMutationsRef.current === 0 &&
-          Date.now() >= mutationCooldownUntilRef.current
+          Date.now() >= mutationCooldownUntilRef.current &&
+          Date.now() - lastLocalWalletCashMutationRef.current >= 5000
         ) {
           const hasPendingUnloadFresh = Boolean(
             getPendingUnloadBackup(fresh.id, currentAcc.id) || getPendingUnloadBackup(fresh.id, 'acc_current')
@@ -1758,11 +1758,9 @@ export default function App() {
             storageService.saveWalletCash(0, fresh.id, 'ONLINE');
             if (currentAcc.mode === 'ONLINE') {
               currentWalletCashRef.current = 0;
-              setSettings((prev) => {
-                const next = { ...prev, currentWalletCashUSD: 0 };
-                settingsRef.current = next;
-                return next;
-              });
+              const nextClearedSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+              settingsRef.current = nextClearedSettings;
+              setSettings(nextClearedSettings);
             }
             apiService.syncWalletCash({ userId: fresh.id, walletCash: 0, mode: 'ONLINE' }).catch(() => {});
           } else if (
@@ -1773,11 +1771,9 @@ export default function App() {
             storageService.saveWalletCash(fresh.walletCash, fresh.id, 'ONLINE');
             if (currentAcc.mode === 'ONLINE') {
               currentWalletCashRef.current = fresh.walletCash ?? 0;
-              setSettings((prev) => {
-                const next = { ...prev, currentWalletCashUSD: fresh.walletCash ?? 0 };
-                settingsRef.current = next;
-                return next;
-              });
+              const nextFreshCashSettings = { ...settingsRef.current, currentWalletCashUSD: fresh.walletCash ?? 0 };
+              settingsRef.current = nextFreshCashSettings;
+              setSettings(nextFreshCashSettings);
             }
           }
         }
@@ -1786,23 +1782,22 @@ export default function App() {
           inFlightMutationsRef.current === 0 &&
           Date.now() >= mutationCooldownUntilRef.current
         ) {
-          setSettings((prev) => {
-            const next = {
-              ...prev,
-              currency: fresh.preferredCurrency || prev.currency,
-              walletCurrency: fresh.walletCurrency || prev.walletCurrency || fresh.preferredCurrency,
-              secondaryCurrency: fresh.secondaryCurrency || prev.secondaryCurrency,
-            };
-            settingsRef.current = next;
-            storageService.saveSettings(next, currentAcc.id, currentAcc.mode);
-            return next;
-          });
+          const nextPrefSettings = {
+            ...settingsRef.current,
+            currency: fresh.preferredCurrency || settingsRef.current.currency,
+            walletCurrency: fresh.walletCurrency || settingsRef.current.walletCurrency || fresh.preferredCurrency,
+            secondaryCurrency: fresh.secondaryCurrency || settingsRef.current.secondaryCurrency,
+          };
+          settingsRef.current = nextPrefSettings;
+          storageService.saveSettings(nextPrefSettings, currentAcc.id, currentAcc.mode);
+          setSettings(nextPrefSettings);
         }
       }
     }).catch(() => {});
 
     if (authUser) {
       initialRestoreCompletedRef.current = false;
+      pendingPostRestoreSyncRef.current = false;
       apiService.restoreLedger({
         userId: authUser.id,
         accountId: currentAcc.id,
@@ -2103,6 +2098,11 @@ export default function App() {
           setSettings(nextSettingsForRestore);
           storageService.saveSettings(nextSettingsForRestore, currentAcc.id, currentAcc.mode);
 
+          if (pendingPostRestoreSyncRef.current) {
+            shouldPushBack = true;
+            pendingPostRestoreSyncRef.current = false;
+          }
+          initialRestoreCompletedRef.current = true;
           if (shouldPushBack && authUser) {
             syncCurrentLedger(nextContacts, finalRestoredTxs, resolvedCash, nextSettingsForRestore);
             if (currentAcc.id !== 'acc_current') {
@@ -2298,6 +2298,7 @@ export default function App() {
 
     if (effectiveUserId) {
       initialRestoreCompletedRef.current = false;
+      pendingPostRestoreSyncRef.current = false;
       apiService.restoreLedger({
         userId: effectiveUserId,
         accountId: acc.id,
@@ -2476,12 +2477,16 @@ export default function App() {
           setSettings(finalNextSettings);
           storageService.saveSettings(finalNextSettings, acc.id, acc.mode);
 
+          const hadPendingPostRestore = pendingPostRestoreSyncRef.current;
+          pendingPostRestoreSyncRef.current = false;
           const shouldPushLoad = Boolean(
             pendingUnloadAcc ||
             hasUnsyncedLocalTxs ||
             needsContactLedgerSync ||
-            needsCashPush
+            needsCashPush ||
+            hadPendingPostRestore
           );
+          initialRestoreCompletedRef.current = true;
           if (shouldPushLoad) {
             syncCurrentLedger(contactsRef.current, transactionsRef.current, currentWalletCashRef.current, finalNextSettings);
             if (isMainForUser && acc.id !== 'acc_current') {
@@ -2547,12 +2552,16 @@ export default function App() {
             unfriendedPeersRef.current = cleanUnf;
             setUnfriendedPeers(cleanUnf);
           }
+          const currentTxsBeforeDel = transactionsRef.current || [];
           let serverDeletedChangedLocal = false;
           if (Array.isArray(res.deletedTransactionIds) && res.deletedTransactionIds.length > 0) {
             for (const did of res.deletedTransactionIds) {
               const cleanDid = String(did || '').trim();
               if (cleanDid) {
-                if (!deletedTxIdsRef.current.has(cleanDid)) {
+                if (
+                  !deletedTxIdsRef.current.has(cleanDid) ||
+                  currentTxsBeforeDel.some((t) => t.id === cleanDid || t.originalTxId === cleanDid)
+                ) {
                   serverDeletedChangedLocal = true;
                 }
                 deletedTxIdsRef.current.add(cleanDid);
@@ -2562,12 +2571,10 @@ export default function App() {
           }
           const resolvedPollManualBase = Boolean(settingsRef.current.hasManualBaseCash || res.hasManualBaseCash);
           if (resolvedPollManualBase && !settingsRef.current.hasManualBaseCash) {
-            setSettings((prev) => {
-              const next = { ...prev, hasManualBaseCash: true };
-              settingsRef.current = next;
-              storageService.saveSettings(next, activeAccount.id, activeAccount.mode);
-              return next;
-            });
+            const nextManualPollSettings = { ...settingsRef.current, hasManualBaseCash: true };
+            settingsRef.current = nextManualPollSettings;
+            storageService.saveSettings(nextManualPollSettings, activeAccount.id, activeAccount.mode);
+            setSettings(nextManualPollSettings);
           }
           const currentTxs = transactionsRef.current;
           // Protect recent local cash mutations and pending unload backups from being overwritten by stale poll data
@@ -2596,20 +2603,16 @@ export default function App() {
             if (isClearedState) {
               currentWalletCashRef.current = 0;
               storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
-              setSettings((prev) => {
-                const next = { ...prev, currentWalletCashUSD: 0 };
-                settingsRef.current = next;
-                return next;
-              });
+              const nextClearedPollSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+              settingsRef.current = nextClearedPollSettings;
+              setSettings(nextClearedPollSettings);
               apiService.syncWalletCash({ userId: authUser.id, walletCash: 0, mode: activeAccount.mode }).catch(() => {});
             } else if (!(resolvedPollManualBase && res.walletCash === 0 && currentWalletCashRef.current > 0)) {
               currentWalletCashRef.current = res.walletCash;
               storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
-              setSettings((prev) => {
-                const next = { ...prev, currentWalletCashUSD: res.walletCash! };
-                settingsRef.current = next;
-                return next;
-              });
+              const nextPollCashSettings = { ...settingsRef.current, currentWalletCashUSD: res.walletCash! };
+              settingsRef.current = nextPollCashSettings;
+              setSettings(nextPollCashSettings);
             }
           }
 
@@ -2851,21 +2854,21 @@ export default function App() {
                   const isDatedRequest = Boolean(ntx.isRequestCashflow && ntx.dueDate);
                   if (!isDatedRequest && (ntx.signedAmount > 0 || ntx.flowType === 'THEY_GAVE_YOU')) {
                     // Borrower's loan confirmed by lender -> credit wallet cash!
-                    setSettings((prev) => {
-                      const walletCurr = prev.walletCurrency || 'USD';
-                      const borrowedAmt = convertBetweenCurrencies(
-                        ntx.originalAmount || Math.abs(ntx.signedAmount),
-                        ntx.originalCurrency || 'USD',
-                        walletCurr
-                      );
-                      const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
-                      const rawCash = (prev.currentWalletCashUSD ?? 0) + borrowedAmt;
-                      const newCash = isZeroDecWallet ? Math.round(rawCash) : Math.round(rawCash * 100) / 100;
-                      currentWalletCashRef.current = newCash;
-                      lastLocalWalletCashMutationRef.current = Date.now();
-                      storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
-                      return { ...prev, currentWalletCashUSD: newCash };
-                    });
+                    const walletCurr = settingsRef.current.walletCurrency || 'USD';
+                    const borrowedAmt = convertBetweenCurrencies(
+                      ntx.originalAmount || Math.abs(ntx.signedAmount),
+                      ntx.originalCurrency || 'USD',
+                      walletCurr
+                    );
+                    const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
+                    const rawCash = (currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0) + borrowedAmt;
+                    const newCash = isZeroDecWallet ? Math.round(rawCash) : Math.round(rawCash * 100) / 100;
+                    currentWalletCashRef.current = newCash;
+                    lastLocalWalletCashMutationRef.current = Date.now();
+                    storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
+                    const nextLoanConfSettings = { ...settingsRef.current, currentWalletCashUSD: newCash };
+                    settingsRef.current = nextLoanConfSettings;
+                    setSettings(nextLoanConfSettings);
                   }
                   if (!isDirectOnlyTransaction(ntx)) {
                     const reqKind = inferTransactionRequestKind(ntx);
@@ -3349,6 +3352,24 @@ export default function App() {
               setContacts(updatedContacts);
               storageService.saveContacts(updatedContacts, activeAccount.id, 'ONLINE');
             }
+          } else if (serverDeletedChangedLocal) {
+            const purgedTxs = (transactionsRef.current || []).filter(
+              (t) =>
+                !deletedTxIdsRef.current.has(t.id) &&
+                (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId)) &&
+                !storageService.isTransactionDeleted(t.id, activeAccount.id, activeAccount.mode) &&
+                (!t.originalTxId || !storageService.isTransactionDeleted(t.originalTxId, activeAccount.id, activeAccount.mode))
+            );
+            transactionsRef.current = purgedTxs;
+            setTransactions(purgedTxs);
+            storageService.saveTransactions(purgedTxs, activeAccount.id, 'ONLINE');
+            const existingLocalContacts = (contactsRef.current && contactsRef.current.length > 0)
+              ? contactsRef.current
+              : storageService.getContacts(activeAccount.id, 'ONLINE');
+            const recalculated = recalculateContactBalances(existingLocalContacts, purgedTxs);
+            contactsRef.current = recalculated;
+            setContacts(recalculated);
+            storageService.saveContacts(recalculated, activeAccount.id, 'ONLINE');
           }
         }
       }
@@ -3441,6 +3462,11 @@ export default function App() {
       !deletedAccountIdsRef.current.has(effectiveAuthUser.id) &&
       !deletedAccountIdsRef.current.has(targetAccId)
     ) {
+      if (!initialRestoreCompletedRef.current) {
+        pendingPostRestoreSyncRef.current = true;
+        broadcastRealtimeSync();
+        return;
+      }
       inFlightMutationsRef.current += 1;
       mutationCooldownUntilRef.current = Date.now() + 2500;
       const allDeletedTxs = Array.from(
@@ -4793,13 +4819,15 @@ export default function App() {
         return c;
       });
 
+      transactionsRef.current = dedupedUpdatedTxs;
       setTransactions(dedupedUpdatedTxs);
       storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
+      contactsRef.current = updatedContacts;
       setContacts(updatedContacts);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
       // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
-      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, settings.currentWalletCashUSD ?? 0, settings);
+      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0, settingsRef.current);
 
       if (isOnline && authUser && isPeerFriend) {
         runTrackedMutation(
@@ -5017,8 +5045,9 @@ export default function App() {
         updatedAt: settleNowIso,
       };
 
-      const prevTxsBeforeSettle = transactions;
-      const updatedTxs = transactions.map((t) => {
+      const currentTxsQuickSettle = transactionsRef.current || transactions;
+      const prevTxsBeforeSettle = currentTxsQuickSettle;
+      const updatedTxs = currentTxsQuickSettle.map((t) => {
         if (candidateDebt && !isSettlementTransaction(t) && isSameDebt(t, candidateDebt)) {
           const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
           nextSts.push(settleNowIso);
@@ -5043,9 +5072,9 @@ export default function App() {
       });
 
       const dedupedUpdatedTxs = deduplicateLedgerTransactions([settlementTx, ...updatedTxs]);
+      transactionsRef.current = dedupedUpdatedTxs;
       setTransactions(dedupedUpdatedTxs);
       storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(contacts, dedupedUpdatedTxs);
 
       if (authUser) {
         runTrackedMutation(
@@ -5057,13 +5086,20 @@ export default function App() {
             transaction: settlementTx,
           }).then((res) => {
             if (res && !res.success) {
+              transactionsRef.current = prevTxsBeforeSettle;
               setTransactions(prevTxsBeforeSettle);
               storageService.saveTransactions(prevTxsBeforeSettle, activeAccount.id, activeAccount.mode);
-              syncCurrentLedger(contacts, prevTxsBeforeSettle);
-              showToast(translateServerMessage(res.error, settings.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request'));
+              syncCurrentLedger(contactsRef.current || contacts, prevTxsBeforeSettle);
+              showToast(translateServerMessage(res.error, settingsRef.current.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request'));
+              return;
             }
+            syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
+          }).catch(() => {
+            syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
           })
         ).catch(() => {});
+      } else {
+        syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
       }
 
       showToast(
@@ -5112,22 +5148,24 @@ export default function App() {
       return c;
     });
 
+    contactsRef.current = updatedContacts;
     setContacts(updatedContacts);
     storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
     const baseWalletCashQuick = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settings.currentWalletCashUSD ?? 0);
-    const activeWalletCurrQuick = settings.walletCurrency || 'USD';
+      : (settingsRef.current.currentWalletCashUSD ?? 0);
+    const activeWalletCurrQuick = settingsRef.current.walletCurrency || 'USD';
     const isZeroDecWalletQuick = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrQuick);
     const rawUpdatedQuick = baseWalletCashQuick + deltaInWallet;
     const updatedWalletCash = isZeroDecWalletQuick ? Math.round(rawUpdatedQuick) : Math.round(rawUpdatedQuick * 100) / 100;
-    const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+    const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     if (deltaInWallet !== 0) {
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
     }
+    settingsRef.current = updatedSettings;
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
@@ -5350,6 +5388,7 @@ export default function App() {
     const updatedExistingTxs = transactions.map((t) => txUpdatesMap.get(t.id) || t);
 
     const updated = deduplicateLedgerTransactions(updatedExistingTxs);
+    transactionsRef.current = updated;
     setTransactions(updated);
     storageService.saveTransactions(updated, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
@@ -5580,8 +5619,9 @@ export default function App() {
       };
 
       // Mark the original debt as having a pending settlement and record timestamp
-      const prevTxsBeforeSingleSettle = transactions;
-      const updatedTxs = transactions.map((t) => {
+      const currentTxsSingleSettle = transactionsRef.current || transactions;
+      const prevTxsBeforeSingleSettle = currentTxsSingleSettle;
+      const updatedTxs = currentTxsSingleSettle.map((t) => {
         if (!isSettlementTransaction(t) && isSameDebt(t, tx)) {
           const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
           nextSts.push(settleNowIso);
@@ -5606,9 +5646,9 @@ export default function App() {
       });
 
       const dedupedUpdatedTxs = deduplicateLedgerTransactions([settlementTx, ...updatedTxs]);
+      transactionsRef.current = dedupedUpdatedTxs;
       setTransactions(dedupedUpdatedTxs);
       storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
-      syncCurrentLedger(contacts, dedupedUpdatedTxs);
 
       runTrackedMutation(
         apiService.createOnlineTransaction({
@@ -5619,11 +5659,16 @@ export default function App() {
           transaction: settlementTx,
         }).then((res) => {
           if (res && !res.success) {
+            transactionsRef.current = prevTxsBeforeSingleSettle;
             setTransactions(prevTxsBeforeSingleSettle);
             storageService.saveTransactions(prevTxsBeforeSingleSettle, activeAccount.id, activeAccount.mode);
-            syncCurrentLedger(contacts, prevTxsBeforeSingleSettle);
-            showToast(translateServerMessage(res.error, settings.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement claim'));
+            syncCurrentLedger(contactsRef.current || contacts, prevTxsBeforeSingleSettle);
+            showToast(translateServerMessage(res.error, settingsRef.current.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement claim'));
+            return;
           }
+          syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
+        }).catch(() => {
+          syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
         })
       ).catch(() => {});
 
@@ -5682,23 +5727,25 @@ export default function App() {
         }
         return c;
       });
+      contactsRef.current = updatedContacts;
       setContacts(updatedContacts);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
     }
 
     const baseWalletCashSingle = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settings.currentWalletCashUSD ?? 0);
-    const activeWalletCurrSingle = settings.walletCurrency || 'USD';
+      : (settingsRef.current.currentWalletCashUSD ?? 0);
+    const activeWalletCurrSingle = settingsRef.current.walletCurrency || 'USD';
     const isZeroDecWalletSingle = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrSingle);
     const rawUpdatedSingle = baseWalletCashSingle + repayDeltaInWallet;
     const updatedWalletCash = isZeroDecWalletSingle ? Math.round(rawUpdatedSingle) : Math.round(rawUpdatedSingle * 100) / 100;
-    const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+    const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     if (repayDeltaInWallet !== 0) {
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
     }
+    settingsRef.current = updatedSettings;
     setSettings(updatedSettings);
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
@@ -5753,6 +5800,7 @@ export default function App() {
       return t;
     });
 
+    transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
     syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
@@ -6040,7 +6088,7 @@ export default function App() {
     storageService.saveContacts(recalculatedContacts, activeAccount.id, activeAccount.mode);
 
     // Save profile cache for friend contacts immediately so contact card and avatar rendering never drops or flickers
-    if ((isFriendContact(updatedContact) || Boolean(updatedContact.username)) && (updatedContact.avatarImage || updatedContact.avatarColor)) {
+    if ((isFriendContact(updatedContact) || Boolean(updatedContact.username)) && (updatedContact.avatarImage !== undefined || updatedContact.avatarColor)) {
       const uName = updatedContact.username || updatedContact.name;
       if (uName) {
         storageService.saveUserProfile({
@@ -8169,7 +8217,7 @@ export default function App() {
         if (res && res.success !== false) {
           const authTx = (res as any).transaction;
           const serverPendingMod = (res as any).pendingAmountModification || pendingMod;
-          const mergedTxs = transactions.map((t) => {
+          const mergedTxs = (transactionsRef.current || transactions).map((t) => {
             if (isSettlementTransaction(t) && t.id !== tx.id) return t;
             const isMatch = authTx
               ? (t.id === authTx.id || (authTx.originalTxId && t.id === authTx.originalTxId) || (t.originalTxId && t.originalTxId === authTx.id))
@@ -8189,9 +8237,10 @@ export default function App() {
             };
           });
           const deduped = deduplicateLedgerTransactions(mergedTxs);
+          transactionsRef.current = deduped;
           setTransactions(deduped);
           storageService.saveTransactions(deduped, activeAccount.id, activeAccount.mode);
-          syncCurrentLedger(contacts, deduped);
+          syncCurrentLedger(contactsRef.current || contacts, deduped);
 
           if (!isDirectOnlyTransaction(tx)) {
             const counterAcc = accounts.find(
@@ -8239,7 +8288,7 @@ export default function App() {
     }
 
     // Fallback flow
-    const updatedTxs = transactions.map((t) => {
+    const updatedTxs = (transactionsRef.current || transactions).map((t) => {
       if (isSettlementTransaction(t) && t.id !== tx.id) return t;
       const isTarget =
         t.id === tx.id ||
@@ -8260,9 +8309,10 @@ export default function App() {
     });
 
     const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedTxs);
+    transactionsRef.current = dedupedUpdatedTxs;
     setTransactions(dedupedUpdatedTxs);
     storageService.saveTransactions(dedupedUpdatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contacts, dedupedUpdatedTxs);
+    syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
 
     showToast(
       isArabic
@@ -8284,8 +8334,9 @@ export default function App() {
     actionType: 'CONFIRM' | 'REJECT',
     reason?: string
   ) => {
-    let updatedContacts = [...contacts];
-    const targetTx = transactions.find((t) => t.id === txId);
+    const verifyTxsSnap = transactionsRef.current || transactions;
+    let updatedContacts = [...(contactsRef.current || contacts)];
+    const targetTx = verifyTxsSnap.find((t) => t.id === txId);
 
     const currentClean = (authUser?.username || activeAccount.name || '').replace(/^@/, '').toLowerCase();
     const senderClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@/, '').toLowerCase();
@@ -8307,7 +8358,7 @@ export default function App() {
     const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
 
     let originalDebtFound = false;
-    const updated = transactions.map((tx) => {
+    const updated = verifyTxsSnap.map((tx) => {
       if (tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId)) {
         if (actionType === 'CONFIRM') {
           const isConfirmedUndatedCf =
@@ -8452,21 +8503,22 @@ export default function App() {
     // Credit cash to creditor upon confirming receipt of payment, OR to borrower upon confirming received loan/debt
     let nextWalletCash = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settings.currentWalletCashUSD ?? 0);
-    let nextSettingsForSync = settings;
+      : (settingsRef.current.currentWalletCashUSD ?? 0);
+    let nextSettingsForSync = settingsRef.current;
     const isDatedRequestCashflow = Boolean(targetTx?.isRequestCashflow && targetTx?.dueDate);
     if (actionType === 'CONFIRM') {
-      const walletCurr = settings.walletCurrency || 'USD';
+      const walletCurr = settingsRef.current.walletCurrency || 'USD';
       const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
       const roundWallet = (val: number) => (isZeroDecWallet ? Math.round(val) : Math.round(val * 100) / 100);
       if (isSettlementTx) {
         const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
         nextWalletCash = roundWallet(nextWalletCash + cashReceived);
-        const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
+        settingsRef.current = updatedSettings;
         setSettings(updatedSettings);
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
@@ -8480,11 +8532,12 @@ export default function App() {
           ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
           : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
         nextWalletCash = roundWallet(nextWalletCash + borrowedAmt);
-        const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
+        settingsRef.current = updatedSettings;
         setSettings(updatedSettings);
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
@@ -8507,11 +8560,12 @@ export default function App() {
           return;
         }
         nextWalletCash = Math.max(0, roundWallet(currentCash - outflowAmt));
-        const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+        const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
+        settingsRef.current = updatedSettings;
         setSettings(updatedSettings);
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
@@ -8537,7 +8591,7 @@ export default function App() {
         (targetTx.signedAmount || 0) < 0
       )
     ) {
-      const walletCurr = settings.walletCurrency || 'USD';
+      const walletCurr = settingsRef.current.walletCurrency || 'USD';
       const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
       const refundAmt = targetTx.originalCurrency && targetTx.originalAmount
         ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
@@ -8545,11 +8599,12 @@ export default function App() {
       nextWalletCash = isZeroDecWallet
         ? Math.round(nextWalletCash + refundAmt)
         : Math.round((nextWalletCash + refundAmt) * 100) / 100;
-      const updatedSettings = { ...settings, currentWalletCashUSD: nextWalletCash };
+      const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
       nextSettingsForSync = updatedSettings;
       currentWalletCashRef.current = nextWalletCash;
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
+      settingsRef.current = updatedSettings;
       setSettings(updatedSettings);
       storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
       storageService.saveWalletCash(nextWalletCash, activeAccount.id, activeAccount.mode);
@@ -9862,11 +9917,9 @@ export default function App() {
         setUnfriendedPeers([]);
         unfriendedPeersRef.current = [];
         currentWalletCashRef.current = 0;
-        setSettings((prev) => {
-          const next = { ...prev, currentWalletCashUSD: 0 };
-          settingsRef.current = next;
-          return next;
-        });
+        const nextDelCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+        settingsRef.current = nextDelCashSettings;
+        setSettings(nextDelCashSettings);
         try {
           localStorage.removeItem('fairshare_registered_users_registry_v2');
           localStorage.removeItem('fairshare_registered_users');
@@ -9884,6 +9937,7 @@ export default function App() {
 
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
     deletedAccountIdsRef.current.delete(user.id);
+    clearBackupCancellationForAccount(user.id, user.id);
     initialRestoreCompletedRef.current = false;
     authUserRef.current = user;
     setAuthUser(user);
@@ -9893,11 +9947,9 @@ export default function App() {
     setContacts([]);
     setTransactions([]);
     const initialCash = typeof user.walletCash === 'number' ? user.walletCash : 0;
-    setSettings((prev) => {
-      const next = { ...prev, currentWalletCashUSD: initialCash };
-      settingsRef.current = next;
-      return next;
-    });
+    const nextAuthInitSettings = { ...settingsRef.current, currentWalletCashUSD: initialCash };
+    settingsRef.current = nextAuthInitSettings;
+    setSettings(nextAuthInitSettings);
 
     const isAuthVerified = Boolean(user.emailVerified && user.email?.trim());
     const targetAcc: UserAccount = {
@@ -9993,41 +10045,31 @@ export default function App() {
     if (isNewRegistration && targetAcc.mode === 'ONLINE') {
       storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
       currentWalletCashRef.current = 0;
-      setSettings((prev) => {
-        const next = { ...prev, currentWalletCashUSD: 0 };
-        settingsRef.current = next;
-        return next;
-      });
+      const nextRegCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+      settingsRef.current = nextRegCashSettings;
+      setSettings(nextRegCashSettings);
     } else if (typeof user.walletCash === 'number') {
       storageService.saveWalletCash(user.walletCash, targetAcc.id, targetAcc.mode);
       currentWalletCashRef.current = user.walletCash ?? 0;
-      setSettings((prev) => {
-        const next = { ...prev, currentWalletCashUSD: user.walletCash ?? 0 };
-        settingsRef.current = next;
-        return next;
-      });
+      const nextUserCashSettings = { ...settingsRef.current, currentWalletCashUSD: user.walletCash ?? 0 };
+      settingsRef.current = nextUserCashSettings;
+      setSettings(nextUserCashSettings);
     } else if (targetAcc.mode === 'ONLINE') {
       storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
       currentWalletCashRef.current = 0;
-      setSettings((prev) => {
-        const next = { ...prev, currentWalletCashUSD: 0 };
-        settingsRef.current = next;
-        return next;
-      });
+      const nextOnlineCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+      settingsRef.current = nextOnlineCashSettings;
+      setSettings(nextOnlineCashSettings);
     } else if (localCash > 0) {
       currentWalletCashRef.current = localCash;
-      setSettings((prev) => {
-        const next = { ...prev, currentWalletCashUSD: localCash };
-        settingsRef.current = next;
-        return next;
-      });
+      const nextLocalCashSettings = { ...settingsRef.current, currentWalletCashUSD: localCash };
+      settingsRef.current = nextLocalCashSettings;
+      setSettings(nextLocalCashSettings);
     } else {
       currentWalletCashRef.current = 0;
-      setSettings((prev) => {
-        const next = { ...prev, currentWalletCashUSD: 0 };
-        settingsRef.current = next;
-        return next;
-      });
+      const nextZeroCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+      settingsRef.current = nextZeroCashSettings;
+      setSettings(nextZeroCashSettings);
     }
 
     const restored = await apiService.restoreLedger({
@@ -10197,11 +10239,12 @@ export default function App() {
       setSettings(nextAuthSettings);
       storageService.saveSettings(nextAuthSettings, targetAcc.id, targetAcc.mode);
 
+      initialRestoreCompletedRef.current = true;
+      pendingPostRestoreSyncRef.current = false;
       if (authNeedsSync) {
         syncCurrentLedger(authMergedContacts, transactionsRef.current, resolvedAuthCash, nextAuthSettings);
         clearPendingUnloadBackup(user.id, 'acc_current');
       }
-      initialRestoreCompletedRef.current = true;
     } else {
       let nextElseContacts = contactsRef.current || localContacts;
       let nextElseTxs = transactionsRef.current || localTxs;
@@ -10262,11 +10305,12 @@ export default function App() {
       setSettings(nextElseSettings);
       storageService.saveSettings(nextElseSettings, targetAcc.id, targetAcc.mode);
 
+      initialRestoreCompletedRef.current = true;
+      pendingPostRestoreSyncRef.current = false;
       if (authHasPendingUnload) {
         syncCurrentLedger(nextElseContacts, nextElseTxs, nextElseCash, nextElseSettings);
         clearPendingUnloadBackup(user.id, 'acc_current');
       }
-      initialRestoreCompletedRef.current = true;
     }
 
     const currentSettings = storageService.getSettings(targetAcc.id, targetAcc.mode);
@@ -10376,11 +10420,9 @@ export default function App() {
     setNotifications([]);
     currentWalletCashRef.current = 0;
     lastLocalWalletCashMutationRef.current = Date.now();
-    setSettings((prev) => {
-      const next = { ...prev, currentWalletCashUSD: 0 };
-      settingsRef.current = next;
-      return next;
-    });
+    const nextLogoutSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+    settingsRef.current = nextLogoutSettings;
+    setSettings(nextLogoutSettings);
 
     showToast(isArabic ? 'تم تسجيل الخروج وتطهير الخزنة الأونلاين بنجاح ✓' : 'Logged out and online vault purged successfully ✓');
   };

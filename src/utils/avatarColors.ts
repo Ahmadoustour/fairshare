@@ -180,7 +180,7 @@ export function resolveContactAvatar(
   const shouldLookupProfile = Boolean(profKey && getProfile && isFriend);
   const prof = shouldLookupProfile && profKey ? getProfile!(profKey) : null;
 
-  const avatarImage = contact.avatarImage || prof?.avatarImage;
+  const avatarImage = contact.avatarImage === '' ? undefined : (contact.avatarImage || prof?.avatarImage);
   const avatarColor =
     (contact.customColorSet ? contact.avatarColor : undefined) ||
     contact.avatarColor ||

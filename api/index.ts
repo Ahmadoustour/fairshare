@@ -5276,7 +5276,10 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
 
   const isCandidateActive = (cand: any): boolean => {
     if (!cand || cand.status !== 'PENDING') return false;
-    if (!cand.requestedAt) return false;
+    if (!cand.requestedAt) {
+      // Allow pending modifications that omit requestedAt only when no resolved history exists
+      return latestResolvedTime === 0;
+    }
     const reqTime = new Date(cand.requestedAt).getTime();
     if (isNaN(reqTime)) return false;
     // Must be requested strictly after the latest resolution event
@@ -5311,8 +5314,8 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
 
   let finalPendingMod: any = undefined;
   if (aActive && bActive) {
-    const timeA = new Date(candA.requestedAt).getTime();
-    const timeB = new Date(candB.requestedAt).getTime();
+    const timeA = candA.requestedAt ? new Date(candA.requestedAt).getTime() : 0;
+    const timeB = candB.requestedAt ? new Date(candB.requestedAt).getTime() : 0;
     finalPendingMod = timeA >= timeB ? { ...candA } : { ...candB };
   } else if (aActive) {
     finalPendingMod = { ...candA };
@@ -15238,9 +15241,9 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         return targetU === uClean || (c.userId && String(u.id).toLowerCase() === String(c.userId).toLowerCase());
       });
       if (friendU) {
-        if (friendU.avatarImage !== undefined) c.avatarImage = friendU.avatarImage;
+        if (friendU.avatarImage !== undefined && c.avatarImage !== '') c.avatarImage = friendU.avatarImage;
         if (friendU.avatarColor && !c.customColorSet) c.avatarColor = friendU.avatarColor;
-        if (friendU.phone && !c.phone) c.phone = friendU.phone;
+        if (friendU.phone && c.phone === undefined) c.phone = friendU.phone;
       }
     }
 
@@ -16953,6 +16956,15 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       if (!Array.isArray(entry.transactions)) continue;
       for (const t of entry.transactions) {
         if (t.status !== 'PENDING_APPROVAL') continue;
+        if (
+          transaction.id &&
+          (t.id === transaction.id ||
+            t.originalTxId === transaction.id ||
+            t.id === `tx_mirror_${transaction.id}` ||
+            t.pendingSettlement?.settlementTxId === transaction.id)
+        ) {
+          continue;
+        }
         const s = sanitizeUsername(t.senderUsername || '');
         const tgt = sanitizeUsername(t.targetUsername || t.contactName || '');
         const isBetweenPeers =

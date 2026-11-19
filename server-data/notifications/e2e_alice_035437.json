@@ -1,0 +1,106 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-0f404052-3d02-4696-85ec-cbdf662af3d3_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @e2e_bob_035437 على معاملة مالية جديدة بمبلغ (179000 LBP).",
+      "createdAt": "2026-11-19T16:00:53.685Z",
+      "read": false,
+      "transactionId": "tx-0f404052-3d02-4696-85ec-cbdf662af3d3",
+      "meta": {
+        "amount": 179000,
+        "currency": "LBP",
+        "contactName": "@e2e_bob_035437",
+        "counterUsername": "e2e_bob_035437",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-d3fd61e8-8a5f-45ce-8acb-70eca0c036c7_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @e2e_bob_035437 على معاملة مالية جديدة بمبلغ (20 USD).",
+      "createdAt": "2026-11-19T16:00:51.184Z",
+      "read": false,
+      "transactionId": "tx-d3fd61e8-8a5f-45ce-8acb-70eca0c036c7",
+      "meta": {
+        "amount": 20,
+        "currency": "USD",
+        "contactName": "@e2e_bob_035437",
+        "counterUsername": "e2e_bob_035437",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-6aaa0ef0-6e91-48dc-aaed-cb67ea31d5cc_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @e2e_bob_035437 على معاملة مالية جديدة بمبلغ (25 USD).",
+      "createdAt": "2026-11-19T16:00:44.768Z",
+      "read": false,
+      "transactionId": "tx-6aaa0ef0-6e91-48dc-aaed-cb67ea31d5cc",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "@e2e_bob_035437",
+        "counterUsername": "e2e_bob_035437",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-ba95d761-7ca2-4907-ae2f-fdbb3b204b62_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @e2e_dave_035437 على معاملة مالية جديدة بمبلغ (12 USD).",
+      "createdAt": "2026-11-19T16:00:35.819Z",
+      "read": false,
+      "transactionId": "tx-ba95d761-7ca2-4907-ae2f-fdbb3b204b62",
+      "meta": {
+        "amount": 12,
+        "currency": "USD",
+        "contactName": "@e2e_dave_035437",
+        "counterUsername": "e2e_dave_035437",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795104035657_6awf2e",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_dave_035437 على طلب صداقتك",
+      "createdAt": "2026-11-19T16:00:35.668Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_dave_035437",
+        "contactName": "@e2e_dave_035437"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795104035639_cmn03o",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_charlie_035437 على طلب صداقتك",
+      "createdAt": "2026-11-19T16:00:35.650Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_charlie_035437",
+        "contactName": "@e2e_charlie_035437"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795104035617_5hrtit",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @e2e_bob_035437 على طلب صداقتك",
+      "createdAt": "2026-11-19T16:00:35.633Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "e2e_bob_035437",
+        "contactName": "@e2e_bob_035437"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "e2e_alice_035437"
+}

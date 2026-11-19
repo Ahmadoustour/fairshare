@@ -996,7 +996,10 @@ export function reconcilePendingAmountModification(
 
   const isCandidateActive = (cand: any): boolean => {
     if (!cand || cand.status !== 'PENDING') return false;
-    if (!cand.requestedAt) return false;
+    if (!cand.requestedAt) {
+      // Allow pending modifications that omit requestedAt only when no resolved history exists
+      return latestResolvedTime === 0;
+    }
     const reqTime = new Date(cand.requestedAt).getTime();
     if (isNaN(reqTime)) return false;
     // Must be requested strictly after the latest resolution event
@@ -1031,8 +1034,8 @@ export function reconcilePendingAmountModification(
 
   let finalPendingMod: any = undefined;
   if (aActive && bActive) {
-    const timeA = new Date(candA.requestedAt).getTime();
-    const timeB = new Date(candB.requestedAt).getTime();
+    const timeA = candA.requestedAt ? new Date(candA.requestedAt).getTime() : 0;
+    const timeB = candB.requestedAt ? new Date(candB.requestedAt).getTime() : 0;
     finalPendingMod = timeA >= timeB ? { ...candA } : { ...candB };
   } else if (aActive) {
     finalPendingMod = { ...candA };
