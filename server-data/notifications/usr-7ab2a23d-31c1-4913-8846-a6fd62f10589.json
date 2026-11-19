@@ -1,0 +1,77 @@
+{
+  "items": [
+    {
+      "id": "freq_freq_1795110642783_l95zft",
+      "type": "FRIEND_REQUEST_RECEIVED",
+      "title": "قام أحد بطلب صداقتك",
+      "message": "قام حساب محذوف بطلب صداقتك",
+      "createdAt": "2026-11-19T17:50:42.783Z",
+      "read": false,
+      "meta": {
+        "contactName": "حساب محذوف",
+        "isDeletedPeerSnapshot": true
+      }
+    },
+    {
+      "id": "freq_freq_1795110639275_x25s0h",
+      "type": "FRIEND_REQUEST_RECEIVED",
+      "title": "قام أحد بطلب صداقتك",
+      "message": "قام حساب محذوف بطلب صداقتك",
+      "createdAt": "2026-11-19T17:50:39.275Z",
+      "read": false,
+      "meta": {
+        "contactName": "حساب محذوف",
+        "isDeletedPeerSnapshot": true
+      }
+    },
+    {
+      "id": "freq_freq_1795110634945_0r38l6",
+      "type": "FRIEND_REQUEST_RECEIVED",
+      "title": "قام أحد بطلب صداقتك",
+      "message": "قام حساب محذوف بطلب صداقتك",
+      "createdAt": "2026-11-19T17:50:34.945Z",
+      "read": false,
+      "meta": {
+        "contactName": "حساب محذوف",
+        "isDeletedPeerSnapshot": true
+      }
+    },
+    {
+      "id": "red_tx-e622dd99-a86a-4e91-992a-636f56fdc8b3_1795110621081",
+      "type": "DEBT_REDUCED",
+      "title": "تم تخفيض مبلغ المعاملة",
+      "message": "قام حساب محذوف بتخفيض مبلغ المعاملة من 20 USD الى 0 USD",
+      "createdAt": "2026-11-19T17:50:21.081Z",
+      "read": false,
+      "transactionId": "tx-e622dd99-a86a-4e91-992a-636f56fdc8b3",
+      "meta": {
+        "previousAmount": 20,
+        "amount": 0,
+        "currency": "USD",
+        "contactName": "حساب محذوف",
+        "isWaiverReduction": true,
+        "isDeletedPeerSnapshot": true
+      }
+    },
+    {
+      "id": "txresp_tx-settle-947a5baf-74bb-43d6-b030-c14317b58170_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول طلب سداد كلي",
+      "message": "وافق حساب محذوف على طلب سداد كلي بمبلغ (25 USD).",
+      "createdAt": "2026-11-19T17:50:18.570Z",
+      "read": false,
+      "transactionId": "tx-settle-947a5baf-74bb-43d6-b030-c14317b58170",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "حساب محذوف",
+        "requestKind": "FULL_SETTLEMENT",
+        "isDeletedPeerSnapshot": true
+      }
+    }
+  ],
+  "deletedIds": {
+    "freq_freq_1795110602224_7l0gca": 1795110605811
+  },
+  "__splitEntityKey": "usr-7ab2a23d-31c1-4913-8846-a6fd62f10589"
+}

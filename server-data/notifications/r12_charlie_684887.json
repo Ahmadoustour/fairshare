@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "id": "freq_freq_1795111685022_lma78h",
+      "type": "FRIEND_REQUEST_RECEIVED",
+      "title": "قام أحد بطلب صداقتك",
+      "message": "قام @r12_alice_684887 بطلب صداقتك",
+      "createdAt": "2026-11-19T18:08:05.022Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_alice_684887",
+        "contactName": "@r12_alice_684887"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "r12_charlie_684887"
+}

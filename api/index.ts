@@ -6778,7 +6778,7 @@ export interface RateLimitEntry {
 }
 export const globalRateLimitStore = new Map<string, RateLimitEntry>();
 export const GLOBAL_RATE_LIMIT_WINDOW_MS = 60 * 1000; // 60-second sliding window
-export const GLOBAL_RATE_LIMIT_MAX_REQUESTS = 180; // 180 requests per minute per IP / identity
+export const GLOBAL_RATE_LIMIT_MAX_REQUESTS = 450; // 450 requests per minute per IP / session identity (supports active 1.5s multi-tab polling)
 export const SIMULATED_STRICT_RATE_LIMIT = 5; // For explicit testing
 
 export const txWriteRateLimitStore = new Map<string, RateLimitEntry>();
@@ -6932,7 +6932,7 @@ app.use((req, res, next) => {
   const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
   const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '';
   const effectiveToken = authHeader || cookieToken;
-  const clientId = effectiveToken ? `auth:${effectiveToken.slice(0, 32)}` : `client:${threat.ip}:${threat.deviceId || 'dev'}`;
+  const clientId = effectiveToken ? `auth:${effectiveToken}` : `client:${threat.ip}:${threat.deviceId || 'dev'}`;
 
   const now = Date.now();
   let entry = globalRateLimitStore.get(clientId);
@@ -7061,6 +7061,9 @@ app.use((req, res, next) => {
     '/api/auth/send-reset-otp', '/auth/send-reset-otp',
     '/api/auth/request-password-reset-otp', '/auth/request-password-reset-otp',
     '/api/auth/confirm-reset-password', '/auth/confirm-reset-password',
+    '/api/auth/bot-challenge', '/auth/bot-challenge',
+    '/api/auth/resolve-identifier', '/auth/resolve-identifier',
+    '/api/auth/logout', '/auth/logout',
     '/api/auth/delete-all-accounts', '/auth/delete-all-accounts',
     '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts',
   ];
@@ -7095,6 +7098,10 @@ app.use((req, res, next) => {
     Boolean(hintUserId && revokedDeletedUserIds.has(hintUserId));
 
   if (isRevoked) {
+    const cookieUid = extractUserIdFromSessionToken(cookieToken);
+    if (cookieToken && (revokedSessionTokens.has(cookieToken) || (cookieUid && revokedDeletedUserIds.has(cookieUid)))) {
+      setSecureAuthCookie(res, 'fairshare_auth_token', '', 0);
+    }
     const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
     return res.status(401).json({
       success: false,
@@ -12907,6 +12914,13 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       if (isCloudflareConfigured()) {
         await clearCloudflareDatabase().catch(() => {});
       }
+    }
+
+    const reqCookieMatch = String(req.headers['cookie'] || '').match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
+    const reqCookieTok = reqCookieMatch ? decodeURIComponent(reqCookieMatch[1].trim()) : '';
+    const reqCookieUid = extractUserIdFromSessionToken(reqCookieTok);
+    if (reqCookieTok && (revokedSessionTokens.has(reqCookieTok) || (reqCookieUid && (ownerInfo.ownerIds.has(reqCookieUid) || reqCookieUid === cleanId || reqCookieUid === targetUid)))) {
+      setSecureAuthCookie(res, 'fairshare_auth_token', '', 0);
     }
 
     return res.json({
@@ -21686,9 +21700,11 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       isCreditorWaiver: rawIsWaiver,
       actorUsername: rawActorUsername,
       counterpartyUsername: rawCounterpartyUsername,
+      clientRepaymentId: rawClientRepaymentId,
     } = req.body || {};
     const debtTransactionId = rawDebtId || rawTxId;
     const isCreditorWaiver = Boolean(rawIsWaiver === true);
+    const clientRepaymentId = rawClientRepaymentId ? String(rawClientRepaymentId).trim() : '';
     if (!debtTransactionId || paymentAmount === undefined) {
       return res.status(400).json({ success: false, error: 'معرف الدين ومبلغ السداد مطلوبان' });
     }
@@ -21711,23 +21727,76 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
     return await withUserLocks(prLockKeys, async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionId).trim(), prLockKeys);
     const beforeSnap = snapshotLedgerEntries(ledgers);
-    let debtTx: any = null;
-
+    const matchingTxs: any[] = [];
     for (const entry of Object.values(ledgers)) {
       if (Array.isArray(entry.transactions)) {
-        const found = entry.transactions.find((tx: any) =>
-          tx.id === debtTransactionId || tx.originalTxId === debtTransactionId ||
-          (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))
-        );
-        if (found) {
-          debtTx = found;
-          break;
+        for (const tx of entry.transactions) {
+          if (
+            tx.id === debtTransactionId ||
+            tx.originalTxId === debtTransactionId ||
+            (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))
+          ) {
+            matchingTxs.push(tx);
+          }
         }
       }
+    }
+    const alreadyAppliedTx = clientRepaymentId
+      ? matchingTxs.find((tx) => Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.some((r: any) => r?.repaymentId === clientRepaymentId))
+      : undefined;
+    // Prefer a non-stale copy (lowest remainingAmount / most recent updatedAt) when mirrored copies exist
+    let debtTx: any = alreadyAppliedTx || null;
+    if (!debtTx && matchingTxs.length > 0) {
+      matchingTxs.sort((a, b) => {
+        const remA = a.remainingAmount !== undefined ? Number(a.remainingAmount) : (Number(a.originalAmount) || Math.abs(Number(a.signedAmount) || 0));
+        const remB = b.remainingAmount !== undefined ? Number(b.remainingAmount) : (Number(b.originalAmount) || Math.abs(Number(b.signedAmount) || 0));
+        if (remA !== remB) return remA - remB;
+        return (new Date(b.updatedAt || 0).getTime() || 0) - (new Date(a.updatedAt || 0).getTime() || 0);
+      });
+      debtTx = matchingTxs[0];
     }
 
     if (!debtTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
+    }
+
+    if (alreadyAppliedTx) {
+      const syncedRem = alreadyAppliedTx.remainingAmount !== undefined ? alreadyAppliedTx.remainingAmount : 0;
+      const syncedOrig = alreadyAppliedTx.originalAmount || Math.abs(alreadyAppliedTx.signedAmount || 0);
+      for (const entry of Object.values(ledgers)) {
+        if (!Array.isArray(entry.transactions)) continue;
+        let mod = false;
+        for (const tx of entry.transactions) {
+          if (
+            tx.id === debtTransactionId ||
+            tx.originalTxId === debtTransactionId ||
+            (alreadyAppliedTx.originalTxId && (tx.id === alreadyAppliedTx.originalTxId || tx.originalTxId === alreadyAppliedTx.originalTxId)) ||
+            (alreadyAppliedTx.id && (tx.id === alreadyAppliedTx.id || tx.originalTxId === alreadyAppliedTx.id))
+          ) {
+            tx.originalAmount = syncedOrig;
+            tx.remainingAmount = syncedRem;
+            tx.settled = Boolean(alreadyAppliedTx.settled || syncedRem <= 0);
+            if (alreadyAppliedTx.settledAt && !tx.settledAt) tx.settledAt = alreadyAppliedTx.settledAt;
+            tx.repaymentHistory = Array.isArray(alreadyAppliedTx.repaymentHistory) ? [...alreadyAppliedTx.repaymentHistory] : tx.repaymentHistory;
+            if (isCreditorWaiver && note && !String(tx.note || '').includes(String(note))) {
+              tx.note = tx.note ? `${tx.note} • ${note}` : String(note);
+            }
+            tx.updatedAt = alreadyAppliedTx.updatedAt || new Date().toISOString();
+            mod = true;
+          }
+        }
+        if (mod) entry.updatedAt = new Date().toISOString();
+      }
+      await saveChangedLedgerKeys(ledgers, beforeSnap);
+      return res.json({
+        success: true,
+        originalAmount: syncedOrig,
+        remainingAmount: syncedRem,
+        settledAmount: payAmt,
+        isSettled: Boolean(alreadyAppliedTx.settled || syncedRem <= 0),
+        repaymentHistory: alreadyAppliedTx.repaymentHistory || [],
+        message: 'تم مزامنة الدفعة بنجاح ✓',
+      });
     }
 
     if (isServerImmutableHistoryTx(debtTx)) {
@@ -21798,7 +21867,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
 
     const nowIso = new Date().toISOString();
     const repaymentRecord = {
-      repaymentId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      repaymentId: clientRepaymentId || `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       payerUsername: cleanPayer,
       amount: settledInDebt,
       paidAmount: payAmt,
@@ -22375,9 +22444,14 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
         const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         if (currentRemaining <= 0) continue;
 
-        // If specific debtTransactionIds provided, restrict to them
+        // If specific debtTransactionIds provided, restrict to them (also matching mirror/canonical aliases)
         if (Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0) {
-          const matchesId = debtTransactionIds.includes(tx.id) || (tx.originalTxId && debtTransactionIds.includes(tx.originalTxId));
+          const baseTxId = String(tx.id || '').replace(/^tx_mirror_/, '');
+          const matchesId =
+            debtTransactionIds.includes(tx.id) ||
+            debtTransactionIds.includes(baseTxId) ||
+            debtTransactionIds.includes(`tx_mirror_${baseTxId}`) ||
+            (tx.originalTxId && (debtTransactionIds.includes(tx.originalTxId) || debtTransactionIds.includes(`tx_mirror_${tx.originalTxId}`)));
           if (!matchesId) continue;
         }
 

@@ -1,0 +1,113 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-1c30df57-31ae-486c-9a97-a8a401157baf_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_858757 على معاملة مالية جديدة بمبلغ (70 USD).",
+      "createdAt": "2026-11-19T18:11:26.453Z",
+      "read": false,
+      "transactionId": "tx-1c30df57-31ae-486c-9a97-a8a401157baf",
+      "meta": {
+        "amount": 70,
+        "currency": "USD",
+        "contactName": "@r12_bob_858757",
+        "counterUsername": "r12_bob_858757",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-2a18a6cd-1989-41c5-8c31-6ed2ca175644_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_858757 على معاملة مالية جديدة بمبلغ (15 USD).",
+      "createdAt": "2026-11-19T18:11:22.412Z",
+      "read": false,
+      "transactionId": "tx-2a18a6cd-1989-41c5-8c31-6ed2ca175644",
+      "meta": {
+        "amount": 15,
+        "currency": "USD",
+        "contactName": "@r12_bob_858757",
+        "counterUsername": "r12_bob_858757",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "ext_tx_mirror_49530adf-9e3a-492f-9738-8b029f7c419b_REQUEST_1795111879632",
+      "type": "DEBT_EXTENSION_REQUESTED",
+      "title": "📩 لديك طلب تمديد مهلة جديد",
+      "message": "أرسل لك @r12_bob_858757 طلب تمديد مهلة بمبلغ (100 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T18:11:19.632Z",
+      "read": false,
+      "transactionId": "tx_mirror_49530adf-9e3a-492f-9738-8b029f7c419b",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_858757",
+        "counterUsername": "r12_bob_858757",
+        "requestKind": "EXTENSION",
+        "previousDueDate": "2026-11-26T18:11:00.000Z",
+        "dueDate": "2026-12-03T18:11:00.000Z"
+      }
+    },
+    {
+      "id": "txresp_tx-88163a51-341c-4dd4-9818-42443265d0c2_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_bob_858757 بإلغاء المعاملة (100 USD).",
+      "createdAt": "2026-11-19T18:11:14.669Z",
+      "read": false,
+      "transactionId": "tx-88163a51-341c-4dd4-9818-42443265d0c2",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_858757",
+        "counterUsername": "r12_bob_858757",
+        "requestKind": "FULL_SETTLEMENT",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    },
+    {
+      "id": "txresp_tx-88163a51-341c-4dd4-9818-42443265d0c2_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_858757 على معاملة مالية جديدة بمبلغ (100 USD).",
+      "createdAt": "2026-11-19T18:11:12.487Z",
+      "read": false,
+      "transactionId": "tx-88163a51-341c-4dd4-9818-42443265d0c2",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_858757",
+        "counterUsername": "r12_bob_858757",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795111858888_cdafv2",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق حساب محذوف على طلب صداقتك",
+      "createdAt": "2026-11-19T18:10:58.899Z",
+      "read": false,
+      "meta": {
+        "contactName": "حساب محذوف",
+        "isDeletedPeerSnapshot": true
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795111858870_s9rcfr",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_bob_858757 على طلب صداقتك",
+      "createdAt": "2026-11-19T18:10:58.883Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_bob_858757",
+        "contactName": "@r12_bob_858757"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "r12_alice_858757"
+}

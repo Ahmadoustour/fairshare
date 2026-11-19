@@ -1,0 +1,108 @@
+{
+  "items": [
+    {
+      "id": "red_tx-d7f427bd-d452-4927-83c0-f8c7bf515d9e_1795111522615",
+      "type": "DEBT_REDUCED",
+      "title": "تم تخفيض مبلغ المعاملة",
+      "message": "قام @r12_alice_474303 بتخفيض مبلغ المعاملة من 25 USD الى 0 USD",
+      "createdAt": "2026-11-19T18:05:22.615Z",
+      "read": false,
+      "transactionId": "tx-d7f427bd-d452-4927-83c0-f8c7bf515d9e",
+      "meta": {
+        "previousAmount": 25,
+        "amount": 0,
+        "currency": "USD",
+        "contactName": "@r12_alice_474303",
+        "counterUsername": "r12_alice_474303",
+        "isWaiverReduction": true
+      }
+    },
+    {
+      "id": "rem_tx-d7f427bd-d452-4927-83c0-f8c7bf515d9e_1795111504636_afe1",
+      "type": "DEBT_REMINDER_RECEIVED",
+      "title": "🔔 تذكير بموعد سداد الدين",
+      "message": "أذكركم لسداد المبلغ بقيمة 40 USD ل@r12_alice_474303 في أسرع وقت ،وشكرا",
+      "createdAt": "2026-11-19T18:05:04.636Z",
+      "read": false,
+      "transactionId": "tx-d7f427bd-d452-4927-83c0-f8c7bf515d9e",
+      "meta": {
+        "amount": 40,
+        "currency": "USD",
+        "contactName": "@r12_alice_474303",
+        "counterUsername": "r12_alice_474303",
+        "reason": "أذكركم لسداد المبلغ بقيمة 40 USD ل@r12_alice_474303 في أسرع وقت ،وشكرا"
+      }
+    },
+    {
+      "id": "txresp_tx-03dbd4e3-588b-4414-9a6b-672a737b3c5e_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_alice_474303 على معاملة مالية جديدة بمبلغ (30 USD).",
+      "createdAt": "2026-11-19T18:05:02.081Z",
+      "read": false,
+      "transactionId": "tx-03dbd4e3-588b-4414-9a6b-672a737b3c5e",
+      "meta": {
+        "amount": 30,
+        "currency": "USD",
+        "contactName": "@r12_alice_474303",
+        "counterUsername": "r12_alice_474303",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "ext_tx-13dcda73-6505-4882-9ceb-c080bf857366_REJECT_1795111498577",
+      "type": "DEBT_EXTENSION_REJECTED",
+      "title": "❌ تم رفض طلب تمديد مهلة",
+      "message": "رفض @r12_alice_474303 طلب تمديد مهلة بمبلغ (100 USD).",
+      "createdAt": "2026-11-19T18:04:58.577Z",
+      "read": false,
+      "transactionId": "tx-13dcda73-6505-4882-9ceb-c080bf857366",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_alice_474303",
+        "counterUsername": "r12_alice_474303",
+        "requestKind": "EXTENSION",
+        "previousDueDate": "2026-11-26T18:04:00.000Z",
+        "dueDate": "2026-11-26T18:04:00.000Z"
+      }
+    },
+    {
+      "id": "mod_req_tx-13dcda73-6505-4882-9ceb-c080bf857366",
+      "type": "DEBT_MODIFICATION_REQUESTED",
+      "title": "📩 لديك طلب تعديل جديد",
+      "message": "أرسل لك @r12_alice_474303 طلب تعديل بمبلغ (80 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T18:04:51.727Z",
+      "read": false,
+      "transactionId": "tx-13dcda73-6505-4882-9ceb-c080bf857366",
+      "meta": {
+        "amount": 80,
+        "currency": "USD",
+        "contactName": "@r12_alice_474303",
+        "counterUsername": "r12_alice_474303",
+        "requestKind": "MODIFICATION"
+      }
+    },
+    {
+      "id": "txresp_tx-796f3d4f-2a78-4331-83e9-22c36231bdbc_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_alice_474303 بإلغاء المعاملة (25 USD).",
+      "createdAt": "2026-11-19T18:04:43.012Z",
+      "read": false,
+      "transactionId": "tx-796f3d4f-2a78-4331-83e9-22c36231bdbc",
+      "meta": {
+        "amount": 25,
+        "currency": "USD",
+        "contactName": "@r12_alice_474303",
+        "counterUsername": "r12_alice_474303",
+        "requestKind": "NEW_TRANSACTION",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    }
+  ],
+  "deletedIds": {
+    "freq_freq_1795111474433_7preir": 1795111477914
+  },
+  "__splitEntityKey": "usr-ec21d294-e38b-4cfb-aeb9-a0ae40b5c881"
+}

@@ -4756,6 +4756,9 @@ export default function App() {
           const deductOrig = roundCurrencyAmount(convertFromBase(deductUSD, curr), curr);
 
           offsetSettledIds.push(t.id);
+          if (t.originalTxId && t.originalTxId !== t.id) {
+            offsetSettledIds.push(t.originalTxId);
+          }
 
           const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
           history.push({
@@ -4827,17 +4830,21 @@ export default function App() {
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
       // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
-      syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0, settingsRef.current);
-
       if (isOnline && authUser && isPeerFriend) {
+        const netWalletCashSnap = currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0;
+        const netSettingsSnap = settingsRef.current;
         runTrackedMutation(
           apiService.performBilateralNetting({
             userA: authUser.username,
             userB: contact.name.replace(/^@/, ''),
             mode: activeAccount.mode,
-            debtTransactionIds: offsetSettledIds,
+            debtTransactionIds: Array.from(new Set(offsetSettledIds)),
+          }).finally(() => {
+            syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, netWalletCashSnap, netSettingsSnap);
           })
         ).catch(() => {});
+      } else {
+        syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0, settingsRef.current);
       }
 
       if (finalNet === 0) {
@@ -5803,7 +5810,6 @@ export default function App() {
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
 
     if (isOnline && authUser) {
       apiService.updateSessionUser({ walletCash: updatedWalletCash });
@@ -5830,9 +5836,16 @@ export default function App() {
             paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
             exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
             note: repaymentRecord.note,
+            clientRepaymentId: repaymentRecord.repaymentId,
+          }).finally(() => {
+            syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
           })
         ).catch(() => {});
+      } else {
+        syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
       }
+    } else {
+      syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
     }
 
     if (isPartial) {
@@ -9370,13 +9383,14 @@ export default function App() {
     const currentReductionTxsSnap = transactionsRef.current || transactions;
     const currentReductionContactsSnap = contactsRef.current || contacts;
     const nowIso = new Date().toISOString();
+    const waiverRepId = `rep_waiver_${Date.now()}`;
     let updatedTxs = currentReductionTxsSnap.map((t) => {
       const isMatch = t.id === tx.id || (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId));
       if (isMatch) {
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         if (waiveAmt > 0) {
           history.push({
-            repaymentId: `rep_waiver_${Date.now()}`,
+            repaymentId: waiverRepId,
             payerUsername: myClean || activeAccount.name,
             amount: waiveAmt,
             paidAmount: waiveAmt,
@@ -9436,9 +9450,8 @@ export default function App() {
     transactionsRef.current = updatedTxs;
     setTransactions(updatedTxs);
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContacts, updatedTxs);
 
-    if (isOnline && authUser) {
+    if (isOnline && authUser && !isDirectOnlyTransaction(tx)) {
       runTrackedMutation(
         apiService.partialRepayDebt({
           debtTransactionId: tx.id,
@@ -9450,8 +9463,13 @@ export default function App() {
           isCreditorWaiver: true,
           actorUsername: myClean || authUser.username,
           counterpartyUsername: counterparty,
+          clientRepaymentId: waiverRepId,
+        }).finally(() => {
+          syncCurrentLedger(updatedContacts, updatedTxs);
         })
       ).catch(() => {});
+    } else {
+      syncCurrentLedger(updatedContacts, updatedTxs);
     }
 
     // Deliver notification ONLY to debtor / counterparty (never self, never direct-only)

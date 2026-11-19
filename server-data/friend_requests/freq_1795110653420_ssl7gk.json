@@ -1,0 +1,13 @@
+{
+  "id": "freq_1795110653420_ssl7gk",
+  "senderId": "e2e_alice_602049",
+  "senderUsername": "e2e_alice_602049",
+  "senderName": "Alice Recycled",
+  "senderAvatar": "bg-emerald-500",
+  "targetUsername": "e2e_charlie_602049",
+  "targetUserId": "usr-f4591962-795f-4aa6-9624-f52202d8c47e",
+  "createdAt": "2026-11-19T17:50:53.420Z",
+  "expiresAt": "2026-11-21T17:50:53.420Z",
+  "status": "ACCEPTED",
+  "__splitEntityKey": "freq_1795110653420_ssl7gk"
+}

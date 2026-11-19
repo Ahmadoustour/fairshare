@@ -2526,6 +2526,7 @@ export const apiService = {
     isCreditorWaiver?: boolean;
     actorUsername?: string;
     counterpartyUsername?: string;
+    clientRepaymentId?: string;
   }): Promise<{
     success: boolean;
     originalAmount?: number;
@@ -2565,10 +2566,13 @@ export const apiService = {
     if (!userId || !Array.isArray(accounts)) return false;
 
     try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const bodyStr = JSON.stringify({ userId, accounts });
       const res = await fetch('/api/sync/accounts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2586,9 +2590,12 @@ export const apiService = {
     if (!userId) return null;
 
     try {
+      const token = this.getCurrentSession()?.token;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/sync/get-accounts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ userId }),
       });
       const data = await res.json();

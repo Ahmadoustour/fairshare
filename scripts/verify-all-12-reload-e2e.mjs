@@ -39,6 +39,13 @@ const collectedErrors = [];
 let allowExpectedNetworkErrors = false;
 
 function trackPageErrors(page, label) {
+  page.on('response', async (res) => {
+    if (res.status() >= 400 && !allowExpectedNetworkErrors) {
+      let bodyText = '';
+      try { bodyText = await res.text(); } catch {}
+      console.error(`[HTTP ${res.status()}:${label}] ${res.url()} -> ${bodyText}`);
+    }
+  });
   page.on('pageerror', (err) => {
     collectedErrors.push(`[pageerror:${label}] ${err?.message || String(err)}`);
   });
@@ -597,7 +604,8 @@ async function main() {
     await alicePage.bringToFront();
     await openDesktopQuickInput(alicePage);
     form = alicePage.locator('form').last();
-    await form.getByRole('button', { name: /المصاريف والعوائد|مصاريف وعوائد/ }).click();
+    await form.getByRole('button', { name: /معاملة عوائد او مصاريف|المصاريف والعوائد|مصاريف وعوائد/ }).click();
+    await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
     await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
     await form.getByPlaceholder('0.00').fill('18');
     await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S5_CrossDevice_Del');
@@ -611,7 +619,7 @@ async function main() {
     const delCard = alicePage.locator('div.rounded-2xl', { hasText: 'S5_CrossDevice_Del' }).first();
     await delCard.click();
     await delCard.getByRole('button', { name: /حذف المعاملة/ }).click();
-    await alicePage.getByRole('button', { name: /نعم، احذفها نهائياً/ }).click();
+    await alicePage.getByRole('button', { name: /نعم، احذفها نهائي/ }).click();
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(alicePage, /سجل المعاملات/);
     await alicePage.waitForTimeout(400);
@@ -637,8 +645,11 @@ async function main() {
     await redModal.locator('button[type="submit"]').click();
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     const rest6a = await restoreLedger(alice);
-    const txAfterRed = (rest6a.body?.transactions || []).find((t) => t.note === 'S3_Net_A_70');
-    assert(Math.abs((txAfterRed?.remainingAmount ?? 40) - 25) < 0.01, 'Scenario 6a: Creditor partial reduction (40 -> 25) persisted across immediate reload');
+    const txAfterRed = (rest6a.body?.transactions || []).find((t) => String(t.note || '').includes('S3_Net_A_70') && !t.parentDebtId);
+    assert(
+      txAfterRed && Math.abs((txAfterRed.remainingAmount ?? 40) - 25) < 0.01,
+      `Scenario 6a: Creditor partial reduction (40 -> 25) persisted across immediate reload (got ${JSON.stringify({ rem: txAfterRed?.remainingAmount, orig: txAfterRed?.originalAmount, settled: txAfterRed?.settled, reps: txAfterRed?.repaymentHistory, note: txAfterRed?.note })})`
+    );
 
     // 6b. Edit local direct debt (S1_Local_Debt: amount 30 -> 45, note -> S6_Edited_Local) -> immediate reload
     await clickDesktopTab(alicePage, /سجل المعاملات/);
@@ -686,10 +697,8 @@ async function main() {
     const cashBefore7 = (await restoreLedger(alice)).body?.walletCash ?? 0;
     await openDesktopQuickInput(alicePage);
     form = alicePage.locator('form').last();
-    await form.getByRole('button', { name: /المصاريف والعوائد|مصاريف وعوائد/ }).click();
-    await form.getByRole('button', { name: 'عائد (+)' }).click().catch(async () => {
-      await form.locator('button', { hasText: /عائد \(\+\)/ }).first().click();
-    });
+    await form.getByRole('button', { name: /معاملة عوائد او مصاريف|المصاريف والعوائد|مصاريف وعوائد/ }).click();
+    await form.getByRole('button', { name: /^(عوائد|عائد \(\+\))$/ }).first().click();
     await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
     await form.getByPlaceholder('0.00').fill('250');
     await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S7_Wallet_Inflow');
@@ -733,8 +742,10 @@ async function main() {
       await alicePage.locator('div.fixed.inset-0').last().getByRole('button', { name: /تأكيد السداد/ }).click();
     }
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
-    await alicePage.getByText('لا توجد ديون حالية').first().waitFor({ state: 'visible', timeout: 10000 });
-    assert(true, 'Scenario 7c: Zeroed debts state persisted across immediate reload');
+    await alicePage.getByText('مسوّى 0.00 ✓').first().waitFor({ state: 'visible', timeout: 10000 });
+    const rest7c = await restoreLedger(alice);
+    const openContacts7c = (rest7c.body?.contacts || []).filter((c) => Math.abs(c.netBalanceUSD || 0) >= 0.01);
+    assert(openContacts7c.length === 0, `Scenario 7c: Zeroed debts state persisted across immediate reload (open=${JSON.stringify(openContacts7c.map((c) => ({ id: c.id, name: c.name, bal: c.netBalanceUSD })))})`);
 
     // =========================================================================
     // SCENARIO 8: Archive & Restore friend + local contact (with >60KB avatarImage!) -> IMMEDIATE reload
@@ -803,6 +814,7 @@ async function main() {
     await bobArchBtnCard.getByRole('button', { name: 'أرشفة' }).click();
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(alicePage, /الأرشيف/);
+    await alicePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
     const bobArchRow = alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first();
     await bobArchRow.waitFor({ state: 'visible', timeout: 10000 });
     await bobArchRow.getByRole('button', { name: 'استعادة' }).click();
@@ -900,27 +912,31 @@ async function main() {
     // SCENARIO 12: Network Offline -> Mutate -> Online Recovery -> IMMEDIATE reload
     // (Run before Scenario 11 logs Alice out!)
     // =========================================================================
-    console.log('\n--- Scenario 12: Network offline -> mutate -> online recovery -> immediate reload ---');
+    console.log('\n--- Scenario 12: Network offline/drop during sync -> PENDING_UNLOAD fallback -> online recovery -> immediate reload ---');
     const cashBefore12 = (await restoreLedger(alice)).body?.walletCash ?? 0;
     allowExpectedNetworkErrors = true;
-    await aliceObj.context.setOffline(true);
-    await alicePage.getByText(/لا يوجد اتصال بالإنترنت/).first().waitFor({ state: 'visible', timeout: 8000 });
+    await alicePage.route('**/api/sync/**', (route) => route.abort('internetdisconnected'));
 
-    // Record direct income while completely offline
+    // Record direct income while /api/sync/** fails due to dropped network
     await openDesktopQuickInput(alicePage);
     form = alicePage.locator('form').last();
-    await form.getByRole('button', { name: /المصاريف والعوائد|مصاريف وعوائد/ }).click();
-    await form.getByRole('button', { name: /عائد \(\+\)/ }).first().click();
+    await form.getByRole('button', { name: /معاملة عوائد او مصاريف|المصاريف والعوائد|مصاريف وعوائد/ }).click();
+    await form.getByRole('button', { name: /^(عوائد|عائد \(\+\))$/ }).first().click();
     await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
     await form.getByPlaceholder('0.00').fill('120');
     await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S12_Offline_Recovery');
     await form.locator('button[type="submit"]').click();
-    await alicePage.waitForTimeout(500);
+    await alicePage.waitForFunction(() => Boolean(localStorage.getItem('fairshare_pending_unload_backup_v1')), null, { timeout: 8000 }).catch(() => {});
 
     const hasPendingUnload = await alicePage.evaluate(() => Boolean(localStorage.getItem('fairshare_pending_unload_backup_v1')));
-    assert(hasPendingUnload, 'Scenario 12a: Offline mutation saved fallback into PENDING_UNLOAD_BACKUP_KEY');
+    assert(hasPendingUnload, 'Scenario 12a: Network-failed backup saved fallback into PENDING_UNLOAD_BACKUP_KEY');
+
+    // Verify full browser offline banner while preserving fallback
+    await aliceObj.context.setOffline(true);
+    await alicePage.getByText(/لا يوجد اتصال بالإنترنت/).first().waitFor({ state: 'visible', timeout: 8000 });
 
     // Bring network back online -> handleOnline auto-pushes pending changes immediately
+    await alicePage.unroute('**/api/sync/**');
     await aliceObj.context.setOffline(false);
     await alicePage.evaluate(() => window.dispatchEvent(new Event('online')));
     await alicePage.waitForFunction(() => !localStorage.getItem('fairshare_pending_unload_backup_v1'), null, { timeout: 15000 }).catch(() => {});
@@ -990,12 +1006,12 @@ async function main() {
     await alicePage.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
     await alicePage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
-    assert((await alicePage.evaluate(() => JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]').some((a) => a.id === charlie.user.id))) === false, 'Scenario 11c: Deleted account remained removed after immediate reload');
+    assert((await alicePage.evaluate((cid) => JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]').some((a) => a.id === cid), charlie.user.id)) === false, 'Scenario 11c: Deleted account remained removed after immediate reload');
 
     // 11d. Logout -> IMMEDIATE reload -> verify AuthScreen + hasManualBaseCash: false
     await clickDesktopTab(alicePage, /الحساب والأمان/);
     await alicePage.getByRole('button', { name: 'تسجيل الخروج من الحساب' }).click();
-    await alicePage.locator('div.fixed.inset-0').last().getByRole('button', { name: /تأكيد الخروج|نعم، تسجيل الخروج|تسجيل الخروج/ }).last().click();
+    await alicePage.locator('div.fixed.inset-0').last().getByRole('button', { name: /تأكيد تسجيل الخروج|تأكيد الخروج|نعم، تسجيل الخروج|تسجيل الخروج/ }).last().click();
     await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });

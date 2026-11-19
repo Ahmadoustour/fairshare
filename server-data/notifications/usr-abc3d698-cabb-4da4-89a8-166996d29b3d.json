@@ -1,0 +1,113 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-fa14359f-828f-4651-a2ef-15859f1e9523_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_684887 على معاملة مالية جديدة بمبلغ (70 USD).",
+      "createdAt": "2026-11-19T18:08:32.983Z",
+      "read": false,
+      "transactionId": "tx-fa14359f-828f-4651-a2ef-15859f1e9523",
+      "meta": {
+        "amount": 70,
+        "currency": "USD",
+        "contactName": "@r12_bob_684887",
+        "counterUsername": "r12_bob_684887",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-7647806c-94d0-4a89-b9ba-30ccf6df1344_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_684887 على معاملة مالية جديدة بمبلغ (15 USD).",
+      "createdAt": "2026-11-19T18:08:28.837Z",
+      "read": false,
+      "transactionId": "tx-7647806c-94d0-4a89-b9ba-30ccf6df1344",
+      "meta": {
+        "amount": 15,
+        "currency": "USD",
+        "contactName": "@r12_bob_684887",
+        "counterUsername": "r12_bob_684887",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "ext_tx_mirror_6a1c4751-28d4-4008-89da-1f2339eeec08_REQUEST_1795111706363",
+      "type": "DEBT_EXTENSION_REQUESTED",
+      "title": "📩 لديك طلب تمديد مهلة جديد",
+      "message": "أرسل لك @r12_bob_684887 طلب تمديد مهلة بمبلغ (100 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T18:08:26.363Z",
+      "read": false,
+      "transactionId": "tx_mirror_6a1c4751-28d4-4008-89da-1f2339eeec08",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_684887",
+        "counterUsername": "r12_bob_684887",
+        "requestKind": "EXTENSION",
+        "previousDueDate": "2026-11-26T18:08:00.000Z",
+        "dueDate": "2026-12-03T18:08:00.000Z"
+      }
+    },
+    {
+      "id": "txresp_tx-0f237e90-131d-4432-89ea-099f44dc4a0c_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_bob_684887 بإلغاء المعاملة (100 USD).",
+      "createdAt": "2026-11-19T18:08:21.011Z",
+      "read": false,
+      "transactionId": "tx-0f237e90-131d-4432-89ea-099f44dc4a0c",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_684887",
+        "counterUsername": "r12_bob_684887",
+        "requestKind": "FULL_SETTLEMENT",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    },
+    {
+      "id": "txresp_tx-0f237e90-131d-4432-89ea-099f44dc4a0c_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_684887 على معاملة مالية جديدة بمبلغ (100 USD).",
+      "createdAt": "2026-11-19T18:08:18.682Z",
+      "read": false,
+      "transactionId": "tx-0f237e90-131d-4432-89ea-099f44dc4a0c",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_684887",
+        "counterUsername": "r12_bob_684887",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795111685022_lma78h",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_charlie_684887 على طلب صداقتك",
+      "createdAt": "2026-11-19T18:08:05.034Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_charlie_684887",
+        "contactName": "@r12_charlie_684887"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795111685006_x1t73v",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_bob_684887 على طلب صداقتك",
+      "createdAt": "2026-11-19T18:08:05.018Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_bob_684887",
+        "contactName": "@r12_bob_684887"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "usr-abc3d698-cabb-4da4-89a8-166996d29b3d"
+}

@@ -1,0 +1,113 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-1dd7876a-6127-44a6-bad7-2dad95f8fa4b_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_264185 على معاملة مالية جديدة بمبلغ (70 USD).",
+      "createdAt": "2026-11-19T18:01:32.703Z",
+      "read": false,
+      "transactionId": "tx-1dd7876a-6127-44a6-bad7-2dad95f8fa4b",
+      "meta": {
+        "amount": 70,
+        "currency": "USD",
+        "contactName": "@r12_bob_264185",
+        "counterUsername": "r12_bob_264185",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-49039449-e6c6-4006-934c-ebef985ed983_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_264185 على معاملة مالية جديدة بمبلغ (15 USD).",
+      "createdAt": "2026-11-19T18:01:28.485Z",
+      "read": false,
+      "transactionId": "tx-49039449-e6c6-4006-934c-ebef985ed983",
+      "meta": {
+        "amount": 15,
+        "currency": "USD",
+        "contactName": "@r12_bob_264185",
+        "counterUsername": "r12_bob_264185",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "ext_tx_mirror_0afc68cd-6672-40e1-afa0-1f6865eb092f_REQUEST_1795111286107",
+      "type": "DEBT_EXTENSION_REQUESTED",
+      "title": "📩 لديك طلب تمديد مهلة جديد",
+      "message": "أرسل لك @r12_bob_264185 طلب تمديد مهلة بمبلغ (100 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T18:01:26.107Z",
+      "read": false,
+      "transactionId": "tx_mirror_0afc68cd-6672-40e1-afa0-1f6865eb092f",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_264185",
+        "counterUsername": "r12_bob_264185",
+        "requestKind": "EXTENSION",
+        "previousDueDate": "2026-11-26T18:01:00.000Z",
+        "dueDate": "2026-12-03T18:01:00.000Z"
+      }
+    },
+    {
+      "id": "txresp_tx-0d10e184-2a44-4636-a2c3-1562f6c4d7fb_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_bob_264185 بإلغاء المعاملة (100 USD).",
+      "createdAt": "2026-11-19T18:01:20.371Z",
+      "read": false,
+      "transactionId": "tx-0d10e184-2a44-4636-a2c3-1562f6c4d7fb",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_264185",
+        "counterUsername": "r12_bob_264185",
+        "requestKind": "FULL_SETTLEMENT",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    },
+    {
+      "id": "txresp_tx-0d10e184-2a44-4636-a2c3-1562f6c4d7fb_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_264185 على معاملة مالية جديدة بمبلغ (100 USD).",
+      "createdAt": "2026-11-19T18:01:18.155Z",
+      "read": false,
+      "transactionId": "tx-0d10e184-2a44-4636-a2c3-1562f6c4d7fb",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_264185",
+        "counterUsername": "r12_bob_264185",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795111264309_e8m3q6",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_charlie_264185 على طلب صداقتك",
+      "createdAt": "2026-11-19T18:01:04.329Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_charlie_264185",
+        "contactName": "@r12_charlie_264185"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795111264291_rk1pt4",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_bob_264185 على طلب صداقتك",
+      "createdAt": "2026-11-19T18:01:04.302Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_bob_264185",
+        "contactName": "@r12_bob_264185"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "usr-fe3cd0ea-d2aa-4d76-80bd-0202a5a096f1"
+}

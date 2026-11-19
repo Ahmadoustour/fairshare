@@ -1,0 +1,113 @@
+{
+  "items": [
+    {
+      "id": "txresp_tx-4c5a2403-8087-4147-b79d-021310731e84_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_925948 على معاملة مالية جديدة بمبلغ (70 USD).",
+      "createdAt": "2026-11-19T17:55:53.026Z",
+      "read": false,
+      "transactionId": "tx-4c5a2403-8087-4147-b79d-021310731e84",
+      "meta": {
+        "amount": 70,
+        "currency": "USD",
+        "contactName": "@r12_bob_925948",
+        "counterUsername": "r12_bob_925948",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "txresp_tx-2c31312c-f1f8-46ef-9af4-eb729c49476d_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_925948 على معاملة مالية جديدة بمبلغ (15 USD).",
+      "createdAt": "2026-11-19T17:55:48.927Z",
+      "read": false,
+      "transactionId": "tx-2c31312c-f1f8-46ef-9af4-eb729c49476d",
+      "meta": {
+        "amount": 15,
+        "currency": "USD",
+        "contactName": "@r12_bob_925948",
+        "counterUsername": "r12_bob_925948",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "ext_tx_mirror_6ed518b6-9dad-4500-9cab-a22bbc96b793_REQUEST_1795110946799",
+      "type": "DEBT_EXTENSION_REQUESTED",
+      "title": "📩 لديك طلب تمديد مهلة جديد",
+      "message": "أرسل لك @r12_bob_925948 طلب تمديد مهلة بمبلغ (100 USD) بانتظار موافقتك.",
+      "createdAt": "2026-11-19T17:55:46.800Z",
+      "read": false,
+      "transactionId": "tx_mirror_6ed518b6-9dad-4500-9cab-a22bbc96b793",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_925948",
+        "counterUsername": "r12_bob_925948",
+        "requestKind": "EXTENSION",
+        "previousDueDate": "2026-11-26T17:55:00.000Z",
+        "dueDate": "2026-12-03T17:55:00.000Z"
+      }
+    },
+    {
+      "id": "txresp_tx-25bf8c83-b24b-4fbb-b2f7-29caca7d5678_CANCELLED",
+      "type": "TRANSACTION_REJECTED",
+      "title": "✕ تم إلغاء المعاملة المعلقة",
+      "message": "قام @r12_bob_925948 بإلغاء المعاملة (100 USD).",
+      "createdAt": "2026-11-19T17:55:41.818Z",
+      "read": false,
+      "transactionId": "tx-25bf8c83-b24b-4fbb-b2f7-29caca7d5678",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_925948",
+        "counterUsername": "r12_bob_925948",
+        "requestKind": "FULL_SETTLEMENT",
+        "reason": "ملغاة بواسطة صاحب المعاملة"
+      }
+    },
+    {
+      "id": "txresp_tx-25bf8c83-b24b-4fbb-b2f7-29caca7d5678_CONFIRMED",
+      "type": "TRANSACTION_CONFIRMED",
+      "title": "✅ تم قبول معاملة مالية جديدة",
+      "message": "وافق @r12_bob_925948 على معاملة مالية جديدة بمبلغ (100 USD).",
+      "createdAt": "2026-11-19T17:55:39.839Z",
+      "read": false,
+      "transactionId": "tx-25bf8c83-b24b-4fbb-b2f7-29caca7d5678",
+      "meta": {
+        "amount": 100,
+        "currency": "USD",
+        "contactName": "@r12_bob_925948",
+        "counterUsername": "r12_bob_925948",
+        "requestKind": "NEW_TRANSACTION"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795110926089_aq6ggd",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_charlie_925948 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:55:26.099Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_charlie_925948",
+        "contactName": "@r12_charlie_925948"
+      }
+    },
+    {
+      "id": "freq_acc_freq_1795110926067_0fz6b2",
+      "type": "FRIEND_REQUEST_ACCEPTED",
+      "title": "✓ تم قبول طلب الصداقة",
+      "message": "وافق @r12_bob_925948 على طلب صداقتك",
+      "createdAt": "2026-11-19T17:55:26.078Z",
+      "read": false,
+      "meta": {
+        "counterUsername": "r12_bob_925948",
+        "contactName": "@r12_bob_925948"
+      }
+    }
+  ],
+  "deletedIds": {},
+  "__splitEntityKey": "usr-9e215a37-509c-47ac-a31b-2afc83f49f63"
+}
