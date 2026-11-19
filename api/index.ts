@@ -100,7 +100,7 @@ export async function verifyCloudflareToken(force: boolean = false): Promise<{
   }
 }
 
-let d1TableInitialized = false;
+let d1InitializedForDbId = '';
 
 const D1_SCHEMA_STATEMENTS = [
   'CREATE TABLE IF NOT EXISTS fairshare_kv (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);',
@@ -129,6 +129,7 @@ const D1_SCHEMA_STATEMENTS = [
   );`,
   'CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);',
   'CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);',
+  'CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_user_id);',
   `CREATE TABLE IF NOT EXISTS contacts (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -185,6 +186,36 @@ const D1_SCHEMA_STATEMENTS = [
     updated_at TEXT
   );`,
   'CREATE INDEX IF NOT EXISTS idx_ledgers_user ON ledgers(user_id);',
+  'CREATE INDEX IF NOT EXISTS idx_ledgers_account ON ledgers(account_id);',
+  `CREATE TABLE IF NOT EXISTS notifications (
+    user_key TEXT PRIMARY KEY,
+    items TEXT,
+    deleted_ids TEXT,
+    updated_at INTEGER
+  );`,
+  `CREATE TABLE IF NOT EXISTS friend_requests (
+    id TEXT PRIMARY KEY,
+    sender_id TEXT,
+    sender_username TEXT,
+    target_username TEXT,
+    target_user_id TEXT,
+    status TEXT,
+    expires_at TEXT,
+    data TEXT,
+    updated_at INTEGER
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_freq_sender_user ON friend_requests(sender_username);',
+  'CREATE INDEX IF NOT EXISTS idx_freq_target_user ON friend_requests(target_username);',
+  'CREATE INDEX IF NOT EXISTS idx_freq_sender_id ON friend_requests(sender_id);',
+  'CREATE INDEX IF NOT EXISTS idx_freq_target_id ON friend_requests(target_user_id);',
+  `CREATE TABLE IF NOT EXISTS user_quotas (
+    quota_key TEXT PRIMARY KEY,
+    quota_type TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    data TEXT,
+    updated_at INTEGER
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_user_quotas_type_owner ON user_quotas(quota_type, owner_key);',
   `CREATE TABLE IF NOT EXISTS pending_registrations (
     email TEXT PRIMARY KEY,
     otp_code TEXT NOT NULL,
@@ -217,9 +248,9 @@ const D1_SCHEMA_STATEMENTS = [
 ];
 
 async function ensureD1Table(): Promise<boolean> {
-  if (d1TableInitialized) return true;
   const cfg = getCloudflareConfig();
   if (!cfg.apiToken || !cfg.accountId || !cfg.d1DatabaseId) return false;
+  if (d1InitializedForDbId === cfg.d1DatabaseId) return true;
   try {
     for (const sql of D1_SCHEMA_STATEMENTS) {
       await queryCloudflareD1(sql);
@@ -227,7 +258,7 @@ async function ensureD1Table(): Promise<boolean> {
     try {
       await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
     } catch {}
-    d1TableInitialized = true;
+    d1InitializedForDbId = cfg.d1DatabaseId;
     return true;
   } catch {
     return false;
@@ -472,26 +503,38 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
     return false;
   }
   try {
-    await putCloudflareKV('fairshare_users', []);
-    await putCloudflareKV('fairshare_ledgers', {});
-    await putCloudflareKV('fairshare_pending_registrations', {});
-    await putCloudflareKV('fairshare_retired_emails', []);
-
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
       await queryCloudflareD1('DELETE FROM users;');
       await queryCloudflareD1('DELETE FROM contacts;');
       await queryCloudflareD1('DELETE FROM transactions;');
       await queryCloudflareD1('DELETE FROM ledgers;');
+      await queryCloudflareD1('DELETE FROM notifications;');
+      await queryCloudflareD1('DELETE FROM friend_requests;');
+      await queryCloudflareD1('DELETE FROM user_quotas;');
       await queryCloudflareD1('DELETE FROM pending_registrations;');
       await queryCloudflareD1('DELETE FROM otps;');
       await queryCloudflareD1('DELETE FROM distributed_locks;');
       await queryCloudflareD1('DELETE FROM retired_emails;');
       await queryCloudflareD1('DELETE FROM fairshare_kv;');
-      await putCloudflareKV('fairshare_users', []);
-      await putCloudflareKV('fairshare_ledgers', {});
-      await putCloudflareKV('fairshare_pending_registrations', {});
-      await putCloudflareKV('fairshare_retired_emails', []);
+    }
+    if (cfg.kvNamespaceId) {
+      await Promise.all([
+        deleteCloudflareKV('fairshare_users').catch(() => false),
+        deleteCloudflareKV('fairshare_users_index').catch(() => false),
+        deleteCloudflareKV('fairshare_ledgers').catch(() => false),
+        deleteCloudflareKV('fairshare_notifications').catch(() => false),
+        deleteCloudflareKV('fairshare_friend_requests').catch(() => false),
+        deleteCloudflareKV('fairshare_friend_requests_index').catch(() => false),
+        deleteCloudflareKV('fairshare_contact_quotas').catch(() => false),
+        deleteCloudflareKV('fairshare_friend_quotas').catch(() => false),
+        deleteCloudflareKV('fairshare_pending_registrations').catch(() => false),
+        deleteCloudflareKV('fairshare_pending_verifications').catch(() => false),
+        deleteCloudflareKV('fairshare_pending_password_resets').catch(() => false),
+        deleteCloudflareKV('fairshare_retired_emails').catch(() => false),
+        deleteCloudflareKV('fairshare_otp_rate_limits').catch(() => false),
+        deleteCloudflareKV('fairshare_subaccount_quotas').catch(() => false),
+      ]);
     }
     return true;
   } catch (err) {
@@ -682,6 +725,202 @@ const PENDING_EMAIL_VERIFICATIONS_FILE = path.join(DATA_DIR, 'pending_email_veri
 const PENDING_PASSWORD_RESETS_FILE = path.join(DATA_DIR, 'pending_password_resets.json');
 const FRIEND_REQUESTS_FILE = path.join(DATA_DIR, 'friend_requests.json');
 
+// Per-User & Per-Entity Split Storage Directories
+const USERS_SPLIT_DIR = path.join(DATA_DIR, 'users');
+const LEDGERS_SPLIT_DIR = path.join(DATA_DIR, 'ledgers');
+const NOTIFICATIONS_SPLIT_DIR = path.join(DATA_DIR, 'notifications');
+const FRIEND_REQUESTS_SPLIT_DIR = path.join(DATA_DIR, 'friend_requests');
+const QUOTAS_SPLIT_DIR = path.join(DATA_DIR, 'quotas');
+const PENDING_REG_SPLIT_DIR = path.join(DATA_DIR, 'pending_registrations');
+const PENDING_VERIF_SPLIT_DIR = path.join(DATA_DIR, 'pending_email_verifications');
+const PENDING_RESET_SPLIT_DIR = path.join(DATA_DIR, 'pending_password_resets');
+const RETIRED_EMAILS_SPLIT_DIR = path.join(DATA_DIR, 'retired_emails');
+
+function encodeSplitEntityFilename(rawKey: string): string {
+  const clean = String(rawKey || '').trim();
+  const encoded = encodeURIComponent(clean || '_empty_');
+  if (encoded.length <= 140) {
+    return `${encoded}.json`;
+  }
+  const digest = crypto.createHash('sha1').update(clean).digest('hex').slice(0, 16);
+  return `${encoded.slice(0, 100)}__h_${digest}.json`;
+}
+
+function writeSplitJsonFile(dirPath: string, rawKey: string, value: any): void {
+  try {
+    if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
+    const filePath = path.join(dirPath, encodeSplitEntityFilename(rawKey));
+    const wrapped = value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? { ...value, __splitEntityKey: rawKey }
+      : { __splitEntityKey: rawKey, __splitEntityValue: value };
+    const payload = JSON.stringify(wrapped, null, 2);
+    const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      fs.writeFileSync(tmpPath, payload, 'utf-8');
+      fs.renameSync(tmpPath, filePath);
+    } catch {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      fs.writeFileSync(filePath, payload, 'utf-8');
+    }
+  } catch (err) {
+    console.warn(`[Split Storage Write Warning] (${dirPath} / ${rawKey}):`, err);
+  }
+}
+
+function deleteSplitJsonFile(dirPath: string, rawKey: string): void {
+  try {
+    const filePath = path.join(dirPath, encodeSplitEntityFilename(rawKey));
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {}
+}
+
+function clearSplitDir(dirPath: string): void {
+  try {
+    if (!fs.existsSync(dirPath)) return;
+    for (const f of fs.readdirSync(dirPath)) {
+      if (f === '.migrated') continue;
+      try { fs.unlinkSync(path.join(dirPath, f)); } catch {}
+    }
+  } catch {}
+}
+
+function readAllSplitJsonDir<T = any>(dirPath: string): Array<{ key: string; value: T }> {
+  const results: Array<{ key: string; value: T }> = [];
+  try {
+    if (!fs.existsSync(dirPath)) return results;
+    for (const f of fs.readdirSync(dirPath)) {
+      if (!f.endsWith('.json') || f === '.migrated.json') continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(dirPath, f), 'utf-8'));
+        if (!parsed || typeof parsed !== 'object') continue;
+        const key = typeof parsed.__splitEntityKey === 'string'
+          ? parsed.__splitEntityKey
+          : decodeURIComponent(f.slice(0, -5));
+        if ('__splitEntityValue' in parsed) {
+          results.push({ key, value: parsed.__splitEntityValue as T });
+        } else {
+          const cloned = { ...parsed };
+          delete cloned.__splitEntityKey;
+          results.push({ key, value: cloned as T });
+        }
+      } catch {}
+    }
+  } catch {}
+  return results;
+}
+
+function readSingleSplitJsonFile<T = any>(dirPath: string, rawKey: string): T | null {
+  try {
+    const filePath = path.join(dirPath, encodeSplitEntityFilename(rawKey));
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    if ('__splitEntityValue' in parsed) return parsed.__splitEntityValue as T;
+    const cloned = { ...parsed };
+    delete cloned.__splitEntityKey;
+    return cloned as T;
+  } catch {
+    return null;
+  }
+}
+
+// ============================================================================
+// CONCURRENCY & DEADLOCK-FREE USER LOCKS (IN-PROCESS QUEUE + D1 DISTRIBUTED LOCKS)
+// ============================================================================
+const inProcessLockTails = new Map<string, Promise<void>>();
+const DISTRIBUTED_LOCK_TTL_MS = 10000;
+
+export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>): Promise<T> {
+  const normalized = Array.from(
+    new Set(
+      (lockKeys || [])
+        .map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, ''))
+        .filter(Boolean)
+    )
+  ).sort();
+
+  if (normalized.length === 0) {
+    return fn();
+  }
+
+  const releases: Array<() => void> = [];
+  for (const key of normalized) {
+    const prev = inProcessLockTails.get(key) || Promise.resolve();
+    let releaseCurrent!: () => void;
+    const current = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    const nextTail = prev.then(() => current, () => current);
+    inProcessLockTails.set(key, nextTail);
+    await prev;
+    releases.push(() => {
+      releaseCurrent();
+      if (inProcessLockTails.get(key) === nextTail) {
+        inProcessLockTails.delete(key);
+      }
+    });
+  }
+
+  const cfg = getCloudflareConfig();
+  const useD1Lock = isCloudflareConfigured() && Boolean(cfg.d1DatabaseId);
+  const holder = `srv_${process.pid}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const acquiredD1Keys: string[] = [];
+
+  try {
+    if (useD1Lock) {
+      await ensureD1Table();
+      for (const key of normalized) {
+        const deadline = Date.now() + 4500;
+        let attempt = 0;
+        while (Date.now() < deadline) {
+          const now = Date.now();
+          const expiresAt = now + DISTRIBUTED_LOCK_TTL_MS;
+          try {
+            await queryCloudflareD1(
+              'DELETE FROM distributed_locks WHERE lock_key = ? AND expires_at IS NOT NULL AND expires_at <= ?;',
+              [key, now]
+            );
+            const existing = await queryCloudflareD1(
+              'SELECT holder FROM distributed_locks WHERE lock_key = ? LIMIT 1;',
+              [key]
+            );
+            if (!Array.isArray(existing) || existing.length === 0) {
+              await queryCloudflareD1(
+                'INSERT OR IGNORE INTO distributed_locks (lock_key, locked_at, holder, expires_at) VALUES (?, ?, ?, ?);',
+                [key, now, holder, expiresAt]
+              );
+              const check = await queryCloudflareD1(
+                'SELECT holder FROM distributed_locks WHERE lock_key = ? LIMIT 1;',
+                [key]
+              );
+              if (Array.isArray(check) && check[0]?.holder === holder) {
+                acquiredD1Keys.push(key);
+                break;
+              }
+            }
+          } catch {}
+          attempt++;
+          const waitMs = Math.min(200, 15 + attempt * 20 + Math.floor(Math.random() * 15));
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+      }
+    }
+    return await fn();
+  } finally {
+    if (useD1Lock && acquiredD1Keys.length > 0) {
+      for (const key of acquiredD1Keys) {
+        await queryCloudflareD1(
+          'DELETE FROM distributed_locks WHERE lock_key = ? AND holder = ?;',
+          [key, holder]
+        ).catch(() => {});
+      }
+    }
+    for (let i = releases.length - 1; i >= 0; i--) {
+      try { releases[i](); } catch {}
+    }
+  }
+}
+
 export interface FriendRequestRecord {
   id: string;
   senderId: string;
@@ -732,53 +971,22 @@ let memoryFriendRequests: FriendRequestRecord[] | null = null;
 let memoryNotificationsStore: ServerNotificationsStore | null = null;
 let lastCloudflareHydratedAt = 0;
 let localStorageMutatedUntil = 0;
+const hydratedUserKeysAt = new Map<string, number>();
 
 function ensureContactQuotasLoaded() {
   if (contactQuotasHydratedFromDisk) return;
   contactQuotasHydratedFromDisk = true;
-  const candidateFiles = isTest
-    ? [CONTACT_QUOTAS_FILE]
-    : Array.from(
-        new Set(
-          [
-            CONTACT_QUOTAS_FILE,
-            ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'contact_quotas.json') : '',
-            path.join(process.cwd(), 'api', 'server-data', 'contact_quotas.json'),
-            path.join(appDir, 'server-data', 'contact_quotas.json'),
-          ].filter(Boolean)
-        )
-      );
-  for (const fp of candidateFiles) {
-    try {
-      if (fs.existsSync(fp)) {
-        const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
-        if (parsed && typeof parsed === 'object') {
-          for (const [k, v] of Object.entries(parsed)) {
-            if (Array.isArray(v)) {
-              const valid = v.filter((ms) => typeof ms === 'number' && !isNaN(ms) && isFinite(ms));
-              if (valid.length > 0) {
-                memoryContactQuotas.set(k, valid);
-              }
-            }
-          }
-        }
-        break;
-      }
-    } catch {}
-  }
-}
-
-function saveContactQuotas() {
-  localStorageMutatedUntil = Date.now() + 2500;
-  try {
-    const serialized: Record<string, number[]> = {};
-    for (const [k, v] of memoryContactQuotas.entries()) {
-      if (Array.isArray(v) && v.length > 0) {
-        serialized[k] = v;
-      }
+  // 1. Read already-split quota files
+  for (const item of readAllSplitJsonDir<number[]>(QUOTAS_SPLIT_DIR)) {
+    if (item.key.startsWith('contact::') && Array.isArray(item.value)) {
+      const owner = item.key.slice('contact::'.length);
+      const valid = item.value.filter((ms) => typeof ms === 'number' && !isNaN(ms) && isFinite(ms));
+      if (valid.length > 0) memoryContactQuotas.set(owner, valid);
     }
-    const payload = JSON.stringify(serialized, null, 2);
-    const targetFiles = isTest
+  }
+  // 2. Lazy migration from legacy monolithic contact_quotas.json if split has none
+  if (memoryContactQuotas.size === 0) {
+    const candidateFiles = isTest
       ? [CONTACT_QUOTAS_FILE]
       : Array.from(
           new Set(
@@ -790,16 +998,74 @@ function saveContactQuotas() {
             ].filter(Boolean)
           )
         );
-    for (const fp of targetFiles) {
+    for (const fp of candidateFiles) {
       try {
-        const dir = path.dirname(fp);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(fp, payload, 'utf-8');
+        if (fs.existsSync(fp)) {
+          const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+          if (parsed && typeof parsed === 'object') {
+            for (const [k, v] of Object.entries(parsed)) {
+              if (Array.isArray(v)) {
+                const valid = v.filter((ms) => typeof ms === 'number' && !isNaN(ms) && isFinite(ms));
+                if (valid.length > 0) {
+                  memoryContactQuotas.set(k, valid);
+                  writeSplitJsonFile(QUOTAS_SPLIT_DIR, `contact::${k}`, valid);
+                }
+              }
+            }
+          }
+          break;
+        }
       } catch {}
     }
-    if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_contact_quotas', serialized).catch(() => {});
+  }
+}
+
+async function saveSingleContactQuota(quotaKey: string, timestamps: number[]): Promise<void> {
+  if (!quotaKey) return;
+  localStorageMutatedUntil = Date.now() + 2500;
+  if (timestamps.length > 0) {
+    writeSplitJsonFile(QUOTAS_SPLIT_DIR, `contact::${quotaKey}`, timestamps);
+  } else {
+    deleteSplitJsonFile(QUOTAS_SPLIT_DIR, `contact::${quotaKey}`);
+  }
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const d1Key = `contact::${quotaKey}`;
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      if (timestamps.length > 0) {
+        await queryCloudflareD1(
+          'INSERT OR REPLACE INTO user_quotas (quota_key, quota_type, owner_key, data, updated_at) VALUES (?, ?, ?, ?, ?);',
+          [d1Key, 'contact', quotaKey, JSON.stringify(timestamps), Date.now()]
+        ).catch(() => {});
+      } else {
+        await queryCloudflareD1('DELETE FROM user_quotas WHERE quota_key = ?;', [d1Key]).catch(() => {});
+      }
     }
+    if (cfg.kvNamespaceId) {
+      const kvKey = `fairshare_quota_contact:${encodeURIComponent(quotaKey)}`;
+      if (timestamps.length > 0) {
+        await putCloudflareKV(kvKey, timestamps).catch(() => {});
+      } else {
+        await deleteCloudflareKV(kvKey).catch(() => {});
+      }
+    }
+  }
+}
+
+async function saveContactQuotas(specificKeys?: string[]): Promise<void> {
+  localStorageMutatedUntil = Date.now() + 2500;
+  try {
+    ensureContactQuotasLoaded();
+    const keys = specificKeys && specificKeys.length > 0
+      ? specificKeys
+      : Array.from(memoryContactQuotas.keys());
+    const ops: Promise<void>[] = [];
+    for (const k of keys) {
+      const vals = memoryContactQuotas.get(k) || [];
+      ops.push(saveSingleContactQuota(k, vals));
+    }
+    await Promise.all(ops);
   } catch {}
 }
 
@@ -807,12 +1073,7 @@ function resolveContactQuotaKey(userId?: string, username?: string): string {
   const cleanId = String(userId || '').trim().toLowerCase();
   const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
   try {
-    const users = getUsers();
-    const matched = users.find(
-      (u) =>
-        (cleanId && String(u.id || '').trim().toLowerCase() === cleanId) ||
-        (cleanUser && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser)
-    );
+    const matched = findUserInMemory(cleanId || undefined, cleanUser || undefined, undefined);
     if (matched?.id) {
       return String(matched.id).trim().toLowerCase();
     }
@@ -845,61 +1106,91 @@ function recordContactCreationTimestamps(quotaKey: string, count: number, nowMs:
     recent.push(nowMs);
   }
   memoryContactQuotas.set(quotaKey, recent);
-  saveContactQuotas();
+  void saveSingleContactQuota(quotaKey, recent);
 }
 
 function ensureFriendQuotasLoaded() {
   if (friendQuotasHydratedFromDisk) return;
   friendQuotasHydratedFromDisk = true;
-  try {
-    if (fs.existsSync(FRIEND_QUOTAS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(FRIEND_QUOTAS_FILE, 'utf-8'));
-      if (parsed && typeof parsed === 'object') {
-        for (const [k, v] of Object.entries(parsed)) {
-          if (v && typeof v === 'object') {
-            const q = v as any;
-            memoryUserFriendQuotas.set(k, {
-              dailySentTimestamps: Array.isArray(q.dailySentTimestamps) ? q.dailySentTimestamps : [],
-              phantomAttemptsTimestamps: Array.isArray(q.phantomAttemptsTimestamps) ? q.phantomAttemptsTimestamps : [],
-              bannedUntil: typeof q.bannedUntil === 'number' ? q.bannedUntil : undefined,
-            });
+  for (const item of readAllSplitJsonDir<UserFriendQuota>(QUOTAS_SPLIT_DIR)) {
+    if (item.key.startsWith('friend::') && item.value && typeof item.value === 'object') {
+      const owner = item.key.slice('friend::'.length);
+      const q: any = item.value;
+      memoryUserFriendQuotas.set(owner, {
+        dailySentTimestamps: Array.isArray(q.dailySentTimestamps) ? q.dailySentTimestamps : [],
+        phantomAttemptsTimestamps: Array.isArray(q.phantomAttemptsTimestamps) ? q.phantomAttemptsTimestamps : [],
+        bannedUntil: typeof q.bannedUntil === 'number' ? q.bannedUntil : undefined,
+      });
+    }
+  }
+  if (memoryUserFriendQuotas.size === 0) {
+    try {
+      if (fs.existsSync(FRIEND_QUOTAS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(FRIEND_QUOTAS_FILE, 'utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v && typeof v === 'object') {
+              const q = v as any;
+              const rec: UserFriendQuota = {
+                dailySentTimestamps: Array.isArray(q.dailySentTimestamps) ? q.dailySentTimestamps : [],
+                phantomAttemptsTimestamps: Array.isArray(q.phantomAttemptsTimestamps) ? q.phantomAttemptsTimestamps : [],
+                bannedUntil: typeof q.bannedUntil === 'number' ? q.bannedUntil : undefined,
+              };
+              memoryUserFriendQuotas.set(k, rec);
+              writeSplitJsonFile(QUOTAS_SPLIT_DIR, `friend::${k}`, rec);
+            }
           }
         }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 }
 
-function saveFriendQuotas() {
+async function saveSingleFriendQuota(quotaKey: string, quota: UserFriendQuota | undefined): Promise<void> {
+  if (!quotaKey) return;
+  localStorageMutatedUntil = Date.now() + 2500;
+  if (quota) {
+    writeSplitJsonFile(QUOTAS_SPLIT_DIR, `friend::${quotaKey}`, quota);
+  } else {
+    deleteSplitJsonFile(QUOTAS_SPLIT_DIR, `friend::${quotaKey}`);
+  }
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const d1Key = `friend::${quotaKey}`;
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      if (quota) {
+        await queryCloudflareD1(
+          'INSERT OR REPLACE INTO user_quotas (quota_key, quota_type, owner_key, data, updated_at) VALUES (?, ?, ?, ?, ?);',
+          [d1Key, 'friend', quotaKey, JSON.stringify(quota), Date.now()]
+        ).catch(() => {});
+      } else {
+        await queryCloudflareD1('DELETE FROM user_quotas WHERE quota_key = ?;', [d1Key]).catch(() => {});
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      const kvKey = `fairshare_quota_friend:${encodeURIComponent(quotaKey)}`;
+      if (quota) {
+        await putCloudflareKV(kvKey, quota).catch(() => {});
+      } else {
+        await deleteCloudflareKV(kvKey).catch(() => {});
+      }
+    }
+  }
+}
+
+async function saveFriendQuotas(specificKeys?: string[]): Promise<void> {
   localStorageMutatedUntil = Date.now() + 2500;
   try {
-    const serialized: Record<string, UserFriendQuota> = {};
-    for (const [k, v] of memoryUserFriendQuotas.entries()) {
-      serialized[k] = v;
+    ensureFriendQuotasLoaded();
+    const keys = specificKeys && specificKeys.length > 0
+      ? specificKeys
+      : Array.from(memoryUserFriendQuotas.keys());
+    const ops: Promise<void>[] = [];
+    for (const k of keys) {
+      ops.push(saveSingleFriendQuota(k, memoryUserFriendQuotas.get(k)));
     }
-    const payload = JSON.stringify(serialized, null, 2);
-    const targetFiles = isTest
-      ? [FRIEND_QUOTAS_FILE]
-      : Array.from(
-          new Set(
-            [
-              FRIEND_QUOTAS_FILE,
-              ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'friend_quotas.json') : '',
-              path.join(process.cwd(), 'api', 'server-data', 'friend_quotas.json'),
-              path.join(appDir, 'server-data', 'friend_quotas.json'),
-            ].filter(Boolean)
-          )
-        );
-    for (const fp of targetFiles) {
-      try {
-        const dir = path.dirname(fp);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(fp, payload, 'utf-8');
-      } catch {}
-    }
-    if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_friend_quotas', serialized).catch(() => {});
-    }
+    await Promise.all(ops);
   } catch {}
 }
 
@@ -907,12 +1198,7 @@ function resolveFriendQuotaKey(username?: string, userId?: string): string {
   const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
   const cleanId = String(userId || '').trim().toLowerCase();
   try {
-    const users = getUsers();
-    const matched = users.find(
-      (u) =>
-        (cleanId && String(u.id || '').trim().toLowerCase() === cleanId) ||
-        (cleanUser && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser)
-    );
+    const matched = findUserInMemory(cleanId || undefined, cleanUser || undefined, undefined);
     if (matched?.username) {
       return String(matched.username).trim().toLowerCase().replace(/^@+/, '');
     }
@@ -920,68 +1206,230 @@ function resolveFriendQuotaKey(username?: string, userId?: string): string {
   return cleanId || cleanUser;
 }
 
+interface NotificationBucketRecord {
+  items: ServerStoredNotification[];
+  deletedIds: Record<string, number>;
+}
+
+const persistedNotificationHashes = new Map<string, string>();
+
 function getNotificationsStore(): ServerNotificationsStore {
   if (memoryNotificationsStore) return memoryNotificationsStore;
-  let loaded: ServerNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
-  const targetFiles = isTest
-    ? [NOTIFICATIONS_FILE]
-    : Array.from(new Set([
-        NOTIFICATIONS_FILE,
-        path.join(ROOT_SERVER_DATA, 'notifications.json'),
-        path.join(process.cwd(), 'api', 'server-data', 'notifications.json'),
-        path.join(appDir, 'server-data', 'notifications.json'),
-      ]));
+  const loaded: ServerNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
 
-  for (const filePath of targetFiles) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-        if (parsed && typeof parsed === 'object') {
-          if (parsed.itemsByUser && typeof parsed.itemsByUser === 'object') {
-            for (const [u, list] of Object.entries(parsed.itemsByUser)) {
-              if (!Array.isArray(list)) continue;
-              if (!loaded.itemsByUser[u]) loaded.itemsByUser[u] = [];
-              for (const item of list as any[]) {
-                if (item && item.id && !loaded.itemsByUser[u].some((x) => x.id === item.id)) {
-                  loaded.itemsByUser[u].push(item);
+  // 1. Load split notification buckets on disk
+  for (const entry of readAllSplitJsonDir<NotificationBucketRecord>(NOTIFICATIONS_SPLIT_DIR)) {
+    const uKey = entry.key;
+    if (!uKey || !entry.value) continue;
+    const items = Array.isArray(entry.value.items) ? entry.value.items : [];
+    const deletedIds = entry.value.deletedIds && typeof entry.value.deletedIds === 'object' ? entry.value.deletedIds : {};
+    loaded.itemsByUser[uKey] = items;
+    loaded.deletedIdsByUser[uKey] = deletedIds;
+    persistedNotificationHashes.set(uKey, JSON.stringify({ items, deletedIds }));
+  }
+
+  // 2. Lazy migrate from legacy monolithic notifications.json if split dir had nothing yet
+  if (Object.keys(loaded.itemsByUser).length === 0 && Object.keys(loaded.deletedIdsByUser).length === 0) {
+    const targetFiles = isTest
+      ? [NOTIFICATIONS_FILE]
+      : Array.from(new Set([
+          NOTIFICATIONS_FILE,
+          path.join(ROOT_SERVER_DATA, 'notifications.json'),
+          path.join(process.cwd(), 'api', 'server-data', 'notifications.json'),
+          path.join(appDir, 'server-data', 'notifications.json'),
+        ]));
+
+    for (const filePath of targetFiles) {
+      try {
+        if (fs.existsSync(filePath)) {
+          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+          if (parsed && typeof parsed === 'object') {
+            if (parsed.itemsByUser && typeof parsed.itemsByUser === 'object') {
+              for (const [u, list] of Object.entries(parsed.itemsByUser)) {
+                if (!Array.isArray(list)) continue;
+                if (!loaded.itemsByUser[u]) loaded.itemsByUser[u] = [];
+                for (const item of list as any[]) {
+                  if (item && item.id && !loaded.itemsByUser[u].some((x) => x.id === item.id)) {
+                    loaded.itemsByUser[u].push(item);
+                  }
                 }
               }
             }
-          }
-          if (parsed.deletedIdsByUser && typeof parsed.deletedIdsByUser === 'object') {
-            for (const [u, delMap] of Object.entries(parsed.deletedIdsByUser)) {
-              if (!delMap || typeof delMap !== 'object') continue;
-              loaded.deletedIdsByUser[u] = { ...(loaded.deletedIdsByUser[u] || {}), ...(delMap as Record<string, number>) };
+            if (parsed.deletedIdsByUser && typeof parsed.deletedIdsByUser === 'object') {
+              for (const [u, delMap] of Object.entries(parsed.deletedIdsByUser)) {
+                if (!delMap || typeof delMap !== 'object') continue;
+                loaded.deletedIdsByUser[u] = { ...(loaded.deletedIdsByUser[u] || {}), ...(delMap as Record<string, number>) };
+              }
             }
           }
         }
-      }
-    } catch {}
+      } catch {}
+    }
+
+    const migratedKeys = new Set<string>([
+      ...Object.keys(loaded.itemsByUser),
+      ...Object.keys(loaded.deletedIdsByUser),
+    ]);
+    for (const uKey of migratedKeys) {
+      const bucket = {
+        items: loaded.itemsByUser[uKey] || [],
+        deletedIds: loaded.deletedIdsByUser[uKey] || {},
+      };
+      writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uKey, bucket);
+      persistedNotificationHashes.set(uKey, JSON.stringify(bucket));
+    }
   }
+
   memoryNotificationsStore = loaded;
   return memoryNotificationsStore;
 }
 
-function saveNotificationsStore(store: ServerNotificationsStore) {
+async function saveUserNotificationsBucket(
+  uKey: string,
+  items: ServerStoredNotification[],
+  deletedIds: Record<string, number>
+): Promise<void> {
+  if (!uKey) return;
+  const store = getNotificationsStore();
+  store.itemsByUser[uKey] = items;
+  store.deletedIdsByUser[uKey] = deletedIds;
+  localStorageMutatedUntil = Date.now() + 2500;
+
+  const bucket: NotificationBucketRecord = { items, deletedIds };
+  const digest = JSON.stringify(bucket);
+  persistedNotificationHashes.set(uKey, digest);
+
+  writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uKey, bucket);
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      await queryCloudflareD1(
+        'INSERT OR REPLACE INTO notifications (user_key, items, deleted_ids, updated_at) VALUES (?, ?, ?, ?);',
+        [uKey, JSON.stringify(items), JSON.stringify(deletedIds), Date.now()]
+      ).catch(() => {});
+    }
+    if (cfg.kvNamespaceId) {
+      await putCloudflareKV(`fairshare_notif:${encodeURIComponent(uKey)}`, bucket).catch(() => {});
+    }
+  }
+}
+
+async function deleteUserNotificationsBucket(uKey: string): Promise<void> {
+  if (!uKey) return;
+  if (memoryNotificationsStore) {
+    delete memoryNotificationsStore.itemsByUser[uKey];
+    delete memoryNotificationsStore.deletedIdsByUser[uKey];
+  }
+  persistedNotificationHashes.delete(uKey);
+  deleteSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uKey);
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      await queryCloudflareD1('DELETE FROM notifications WHERE user_key = ?;', [uKey]).catch(() => {});
+    }
+    if (cfg.kvNamespaceId) {
+      await deleteCloudflareKV(`fairshare_notif:${encodeURIComponent(uKey)}`).catch(() => {});
+    }
+  }
+}
+
+async function getUserNotificationsBucket(uKeys: string[]): Promise<ServerNotificationsStore> {
+  const store = getNotificationsStore();
+  const cleanKeys = Array.from(new Set(uKeys.map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)));
+  if (cleanKeys.length === 0) return store;
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const mergedKeys = new Set<string>();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const ph = cleanKeys.map(() => '?').join(', ');
+      const rows = await queryCloudflareD1(
+        `SELECT user_key, items, deleted_ids FROM notifications WHERE user_key IN (${ph});`,
+        cleanKeys
+      );
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          const uk = String(r?.user_key || '').trim().toLowerCase();
+          if (!uk) continue;
+          mergedKeys.add(uk);
+          let items: ServerStoredNotification[] = [];
+          let deletedIds: Record<string, number> = {};
+          try { items = r.items ? JSON.parse(r.items) : []; } catch {}
+          try { deletedIds = r.deleted_ids ? JSON.parse(r.deleted_ids) : {}; } catch {}
+          const mergedDel = { ...(store.deletedIdsByUser[uk] || {}), ...deletedIds };
+          const cur = (store.itemsByUser[uk] || []).filter((x) => x && x.id && !mergedDel[x.id]);
+          for (const it of Array.isArray(items) ? items : []) {
+            if (it && it.id && !mergedDel[it.id] && !cur.some((x) => x.id === it.id)) cur.push(it);
+          }
+          store.deletedIdsByUser[uk] = mergedDel;
+          store.itemsByUser[uk] = cur;
+          writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uk, { items: cur, deletedIds: mergedDel });
+          persistedNotificationHashes.set(uk, JSON.stringify({ items: cur, deletedIds: mergedDel }));
+        }
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      await Promise.all(
+        cleanKeys.map(async (uk) => {
+          if (mergedKeys.has(uk)) return;
+          const bucket = await getCloudflareKV<NotificationBucketRecord>(`fairshare_notif:${encodeURIComponent(uk)}`);
+          if (bucket && typeof bucket === 'object') {
+            mergedKeys.add(uk);
+            const mergedDel = { ...(store.deletedIdsByUser[uk] || {}), ...(bucket.deletedIds || {}) };
+            const cur = (store.itemsByUser[uk] || []).filter((x) => x && x.id && !mergedDel[x.id]);
+            for (const it of Array.isArray(bucket.items) ? bucket.items : []) {
+              if (it && it.id && !mergedDel[it.id] && !cur.some((x) => x.id === it.id)) cur.push(it);
+            }
+            store.deletedIdsByUser[uk] = mergedDel;
+            store.itemsByUser[uk] = cur;
+            writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uk, { items: cur, deletedIds: mergedDel });
+            persistedNotificationHashes.set(uk, JSON.stringify({ items: cur, deletedIds: mergedDel }));
+          }
+        })
+      );
+    }
+  }
+  return store;
+}
+
+async function saveNotificationsStore(store: ServerNotificationsStore, targetKeys?: string[]): Promise<void> {
   memoryNotificationsStore = store;
   localStorageMutatedUntil = Date.now() + 2500;
-  const payload = JSON.stringify(store, null, 2);
-  const writeTarget = (filePath: string) => {
-    try {
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(filePath, payload, 'utf-8');
-    } catch {}
-  };
-  writeTarget(NOTIFICATIONS_FILE);
-  if (!isTest) {
-    if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'notifications.json'));
-    writeTarget(path.join(process.cwd(), 'api', 'server-data', 'notifications.json'));
-    writeTarget(path.join(appDir, 'server-data', 'notifications.json'));
+  const allKeys = new Set<string>([
+    ...Object.keys(store.itemsByUser || {}),
+    ...Object.keys(store.deletedIdsByUser || {}),
+  ]);
+  const keysToInspect = targetKeys && targetKeys.length > 0 ? targetKeys : Array.from(allKeys);
+  const ops: Promise<void>[] = [];
+
+  for (const uKey of keysToInspect) {
+    const items = store.itemsByUser[uKey] || [];
+    const deletedIds = store.deletedIdsByUser[uKey] || {};
+    if (items.length === 0 && Object.keys(deletedIds).length === 0) {
+      if (persistedNotificationHashes.has(uKey)) {
+        ops.push(deleteUserNotificationsBucket(uKey));
+      }
+      continue;
+    }
+    const digest = JSON.stringify({ items, deletedIds });
+    if (persistedNotificationHashes.get(uKey) !== digest) {
+      ops.push(saveUserNotificationsBucket(uKey, items, deletedIds));
+    }
   }
-  if (isCloudflareConfigured()) {
-    putCloudflareKV('fairshare_notifications', store).catch(() => {});
+
+  // Also remove any previously persisted keys that are no longer in store (if full save)
+  if (!targetKeys) {
+    for (const prevKey of Array.from(persistedNotificationHashes.keys())) {
+      if (!allKeys.has(prevKey)) {
+        ops.push(deleteUserNotificationsBucket(prevKey));
+      }
+    }
   }
+  await Promise.all(ops);
 }
 
 function resolveAllNotificationKeys(username?: string, userId?: string): string[] {
@@ -991,11 +1439,7 @@ function resolveAllNotificationKeys(username?: string, userId?: string): string[
   if (cleanUser) keys.add(cleanUser);
   if (cleanId) keys.add(cleanId);
   try {
-    const users = getUsers();
-    const matched = users.find((u) =>
-      (cleanId && String(u.id || '').trim().toLowerCase() === cleanId) ||
-      (cleanUser && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser)
-    );
+    const matched = findUserInMemory(cleanId || undefined, cleanUser || undefined, undefined);
     if (matched) {
       if (matched.username) keys.add(String(matched.username).trim().toLowerCase().replace(/^@+/, ''));
       if (matched.id) keys.add(String(matched.id).trim().toLowerCase());
@@ -1004,7 +1448,7 @@ function resolveAllNotificationKeys(username?: string, userId?: string): string[
   return Array.from(keys).filter(Boolean);
 }
 
-export function pushServerNotification(targetIdentifier: string, notif: Omit<ServerStoredNotification, 'createdAt' | 'read'> & { createdAt?: string; read?: boolean }) {
+export async function pushServerNotification(targetIdentifier: string, notif: Omit<ServerStoredNotification, 'createdAt' | 'read'> & { createdAt?: string; read?: boolean }): Promise<void> {
   const clean = String(targetIdentifier || '').trim().toLowerCase().replace(/^@+/, '');
   if (!clean || !notif.id) return;
 
@@ -1013,7 +1457,7 @@ export function pushServerNotification(targetIdentifier: string, notif: Omit<Ser
 
   const store = getNotificationsStore();
   const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
-  let changed = false;
+  const dirtyKeys: string[] = [];
 
   for (const uKey of targetKeys) {
     const deletedMap = store.deletedIdsByUser[uKey] || {};
@@ -1024,9 +1468,6 @@ export function pushServerNotification(targetIdentifier: string, notif: Omit<Ser
       return !deletedMap[item.id] && (isNaN(ts) || ts >= cutoff);
     });
 
-    // Anti-spam deduplication:
-    // If a notification of this type already exists for this transaction (e.g. DEBT_MODIFICATION_REQUESTED or TRANSACTION_PENDING),
-    // update the existing notification in place and prune any older duplicate spam!
     const existingIndex = list.findIndex((item) => {
       if (item.id === notif.id) return true;
       if (notif.transactionId && item.transactionId === notif.transactionId && item.type === notif.type) {
@@ -1059,7 +1500,7 @@ export function pushServerNotification(targetIdentifier: string, notif: Omit<Ser
         list = list.filter((item, idx) => idx === existingIndex || !(item.transactionId === notif.transactionId && item.type === notif.type));
       }
       store.itemsByUser[uKey] = list;
-      changed = true;
+      dirtyKeys.push(uKey);
     } else {
       list.unshift({
         id: notif.id,
@@ -1072,12 +1513,12 @@ export function pushServerNotification(targetIdentifier: string, notif: Omit<Ser
         meta: notif.meta,
       });
       store.itemsByUser[uKey] = list.slice(0, 150);
-      changed = true;
+      dirtyKeys.push(uKey);
     }
   }
 
-  if (changed) {
-    saveNotificationsStore(store);
+  if (dirtyKeys.length > 0) {
+    await saveNotificationsStore(store, dirtyKeys);
   }
 }
 
@@ -1830,8 +2271,6 @@ function collectSettlementRequestTimestampsWithResetServer(
 function getUserServerNotifications(username?: string, userId?: string): ServerStoredNotification[] {
   const keys = resolveAllNotificationKeys(username, userId);
   if (keys.length === 0) return [];
-  // Ensure any 7-day expired pending transaction requests and their pending notifications are silently pruned
-  try { getLedgers(); } catch {}
   const store = getNotificationsStore();
   const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
   const combinedMap = new Map<string, ServerStoredNotification>();
@@ -1854,6 +2293,19 @@ function getUserServerNotifications(username?: string, userId?: string): ServerS
   );
 }
 
+async function getUserServerNotificationsAsync(username?: string, userId?: string): Promise<ServerStoredNotification[]> {
+  const keys = resolveAllNotificationKeys(username, userId);
+  if (keys.length === 0) return [];
+  try {
+    const userLedgers = await getUserLedgers(keys);
+    await pruneExpiredPendingRequestsForLedgers(userLedgers);
+  } catch {}
+  try {
+    await getUserNotificationsBucket(keys);
+  } catch {}
+  return getUserServerNotifications(username, userId);
+}
+
 function getUserServerDeletedNotificationIds(username?: string, userId?: string): string[] {
   const keys = resolveAllNotificationKeys(username, userId);
   if (keys.length === 0) return [];
@@ -1868,82 +2320,290 @@ function getUserServerDeletedNotificationIds(username?: string, userId?: string)
   return Array.from(ids);
 }
 
-function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestRecord[] {
+const persistedFriendRequestHashes = new Map<string, string>();
+let friendRequestsMigratedFromLegacy = false;
+
+function filterActiveFriendRequests(list: FriendRequestRecord[]): { active: FriendRequestRecord[]; expiredIds: string[] } {
   const now = Date.now();
-  const active = list.filter((r) => {
+  const active: FriendRequestRecord[] = [];
+  const expiredIds: string[] = [];
+  for (const r of list) {
+    if (!r || !r.id) continue;
     if (r.status === 'PENDING' || r.status === 'REJECTED') {
       const expTime = new Date(r.expiresAt).getTime();
       if (!isNaN(expTime) && expTime <= now) {
-        return false; // Silent 48h purge
+        expiredIds.push(r.id);
+        continue;
       }
     }
-    return true;
-  });
-  if (active.length !== list.length) {
-    saveFriendRequests(active).catch(() => {});
+    active.push(r);
+  }
+  return { active, expiredIds };
+}
+
+function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestRecord[] {
+  return filterActiveFriendRequests(list).active;
+}
+
+async function pruneExpiredFriendRequests(list?: FriendRequestRecord[]): Promise<FriendRequestRecord[]> {
+  const source = Array.isArray(list) ? list : getFriendRequests();
+  const { active, expiredIds } = filterActiveFriendRequests(source);
+  if (expiredIds.length > 0) {
+    memoryFriendRequests = active;
+    await saveFriendRequestRecords([], expiredIds);
   }
   return active;
+}
+
+function loadFriendRequestsFromDisk(): FriendRequestRecord[] {
+  const requestsMap = new Map<string, FriendRequestRecord>();
+  for (const item of readAllSplitJsonDir<FriendRequestRecord>(FRIEND_REQUESTS_SPLIT_DIR)) {
+    if (item.value && item.value.id) {
+      requestsMap.set(item.value.id, item.value);
+      persistedFriendRequestHashes.set(item.value.id, JSON.stringify(item.value));
+    }
+  }
+
+  const migratedMarker = path.join(FRIEND_REQUESTS_SPLIT_DIR, '.migrated');
+  if (requestsMap.size === 0 && !friendRequestsMigratedFromLegacy && !fs.existsSync(migratedMarker)) {
+    friendRequestsMigratedFromLegacy = true;
+    const targetFiles = isTest
+      ? [FRIEND_REQUESTS_FILE]
+      : Array.from(new Set([
+          FRIEND_REQUESTS_FILE,
+          ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'friend_requests.json') : '',
+          path.join(process.cwd(), 'api', 'server-data', 'friend_requests.json'),
+          path.join(appDir, 'server-data', 'friend_requests.json'),
+        ].filter(Boolean)));
+
+    for (const filePath of targetFiles) {
+      try {
+        if (fs.existsSync(filePath)) {
+          const raw = fs.readFileSync(filePath, 'utf-8');
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              if (item && item.id) {
+                const prev = requestsMap.get(item.id);
+                if (!prev || item.status === 'ACCEPTED' || item.status === 'REJECTED') {
+                  requestsMap.set(item.id, item);
+                }
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    for (const rec of requestsMap.values()) {
+      writeSplitJsonFile(FRIEND_REQUESTS_SPLIT_DIR, rec.id, rec);
+      persistedFriendRequestHashes.set(rec.id, JSON.stringify(rec));
+    }
+    try {
+      if (!fs.existsSync(FRIEND_REQUESTS_SPLIT_DIR)) fs.mkdirSync(FRIEND_REQUESTS_SPLIT_DIR, { recursive: true });
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    } catch {}
+  }
+
+  memoryFriendRequests = cleanExpiredFriendRequests(Array.from(requestsMap.values()));
+  return memoryFriendRequests;
 }
 
 function getFriendRequests(): FriendRequestRecord[] {
   if (Array.isArray(memoryFriendRequests)) {
     return cleanExpiredFriendRequests(memoryFriendRequests);
   }
-  const requestsMap = new Map<string, FriendRequestRecord>();
-  const targetFiles = isTest
-    ? [FRIEND_REQUESTS_FILE]
-    : Array.from(new Set([
-        FRIEND_REQUESTS_FILE,
-        path.join(ROOT_SERVER_DATA, 'friend_requests.json'),
-        path.join(process.cwd(), 'api', 'server-data', 'friend_requests.json'),
-        path.join(appDir, 'server-data', 'friend_requests.json'),
-      ]));
+  return loadFriendRequestsFromDisk();
+}
 
-  for (const filePath of targetFiles) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const raw = fs.readFileSync(filePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          for (const item of parsed) {
-            if (item && item.id) {
-              const prev = requestsMap.get(item.id);
-              if (!prev || item.status === 'ACCEPTED' || item.status === 'REJECTED') {
-                requestsMap.set(item.id, item);
-              }
-            }
-          }
+function getFriendRequestOwnerKeys(rec: FriendRequestRecord): string[] {
+  const keys = new Set<string>();
+  const add = (v?: string) => {
+    const clean = String(v || '').trim().toLowerCase().replace(/^@+/, '');
+    if (clean) keys.add(clean);
+  };
+  add(rec.senderId);
+  add(rec.senderUsername);
+  add(rec.targetUserId);
+  add(rec.targetUsername);
+  return Array.from(keys);
+}
+
+async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestRecord[]> {
+  const existing = getFriendRequests();
+  const cleanKeys = Array.from(
+    new Set((userKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
+  );
+  if (cleanKeys.length === 0 || !isCloudflareConfigured()) {
+    return existing;
+  }
+
+  const mergedMap = new Map<string, FriendRequestRecord>();
+  for (const r of existing) {
+    if (r && r.id) mergedMap.set(r.id, r);
+  }
+
+  const mergeRemoteRecord = (r: FriendRequestRecord) => {
+    if (!r || !r.id) return;
+    const prev = mergedMap.get(r.id);
+    if (!prev) {
+      mergedMap.set(r.id, r);
+    } else if ((r.status === 'ACCEPTED' || r.status === 'REJECTED') && prev.status === 'PENDING') {
+      mergedMap.set(r.id, r);
+    }
+    writeSplitJsonFile(FRIEND_REQUESTS_SPLIT_DIR, r.id, mergedMap.get(r.id)!);
+    persistedFriendRequestHashes.set(r.id, JSON.stringify(mergedMap.get(r.id)!));
+  };
+
+  try {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const ph = cleanKeys.map(() => '?').join(', ');
+      const rows = await queryCloudflareD1(
+        `SELECT id, data FROM friend_requests WHERE LOWER(sender_id) IN (${ph}) OR LOWER(sender_username) IN (${ph}) OR LOWER(target_user_id) IN (${ph}) OR LOWER(target_username) IN (${ph});`,
+        [...cleanKeys, ...cleanKeys, ...cleanKeys, ...cleanKeys]
+      );
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          try {
+            const parsed = row?.data ? JSON.parse(row.data) : null;
+            if (parsed && parsed.id) mergeRemoteRecord(parsed);
+          } catch {}
         }
       }
-    } catch {}
+    } else if (cfg.kvNamespaceId) {
+      const idLists = await Promise.all(
+        cleanKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_freq_idx:${encodeURIComponent(uk)}`))
+      );
+      const reqIds = Array.from(new Set(idLists.flat().filter((id): id is string => typeof id === 'string' && id.length > 0)));
+      if (reqIds.length > 0) {
+        const fetched = await Promise.all(
+          reqIds.map((id) => getCloudflareKV<FriendRequestRecord>(`fairshare_freq:${encodeURIComponent(id)}`))
+        );
+        for (const rec of fetched) {
+          if (rec && rec.id) mergeRemoteRecord(rec);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Cloudflare Storage] Error reading user friend requests:', err);
   }
-  memoryFriendRequests = cleanExpiredFriendRequests(Array.from(requestsMap.values()));
+
+  memoryFriendRequests = cleanExpiredFriendRequests(Array.from(mergedMap.values()));
   return memoryFriendRequests;
 }
 
-async function saveFriendRequests(requests: FriendRequestRecord[]): Promise<void> {
-  memoryFriendRequests = requests;
+async function saveFriendRequestRecords(records: FriendRequestRecord[], deletedIds: string[] = []): Promise<void> {
   localStorageMutatedUntil = Date.now() + 2500;
-  const payload = JSON.stringify(requests, null, 2);
-  const writeTarget = (filePath: string) => {
-    try {
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(filePath, payload, 'utf-8');
-    } catch {}
-  };
-  writeTarget(FRIEND_REQUESTS_FILE);
-  if (!isTest) {
-    if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'friend_requests.json'));
-    writeTarget(path.join(process.cwd(), 'api', 'server-data', 'friend_requests.json'));
-    writeTarget(path.join(appDir, 'server-data', 'friend_requests.json'));
+  const current = Array.isArray(memoryFriendRequests) ? [...memoryFriendRequests] : loadFriendRequestsFromDisk();
+  const delSet = new Set(deletedIds.filter(Boolean));
+  const map = new Map<string, FriendRequestRecord>();
+  for (const r of current) {
+    if (r && r.id && !delSet.has(r.id)) map.set(r.id, r);
   }
-  if (isCloudflareConfigured()) {
-    try {
-      await putCloudflareKV('fairshare_friend_requests', requests);
-    } catch (err) {
-      console.warn('[Cloudflare Storage] Error saving friend requests:', err);
+  const newKvIndexOwners = new Map<string, Set<string>>();
+
+  for (const rec of records) {
+    if (!rec || !rec.id || delSet.has(rec.id)) continue;
+    const isNewRecord = !persistedFriendRequestHashes.has(rec.id);
+    map.set(rec.id, rec);
+    writeSplitJsonFile(FRIEND_REQUESTS_SPLIT_DIR, rec.id, rec);
+    persistedFriendRequestHashes.set(rec.id, JSON.stringify(rec));
+    if (isNewRecord) {
+      for (const owner of getFriendRequestOwnerKeys(rec)) {
+        if (!newKvIndexOwners.has(owner)) newKvIndexOwners.set(owner, new Set());
+        newKvIndexOwners.get(owner)!.add(rec.id);
+      }
     }
+  }
+
+  for (const delId of delSet) {
+    map.delete(delId);
+    persistedFriendRequestHashes.delete(delId);
+    deleteSplitJsonFile(FRIEND_REQUESTS_SPLIT_DIR, delId);
+  }
+
+  memoryFriendRequests = Array.from(map.values());
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const ops: Promise<any>[] = [];
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const now = Date.now();
+      for (const rec of records) {
+        if (!rec || !rec.id || delSet.has(rec.id)) continue;
+        ops.push(
+          queryCloudflareD1(
+            'INSERT OR REPLACE INTO friend_requests (id, sender_id, sender_username, target_username, target_user_id, status, expires_at, data, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);',
+            [
+              rec.id,
+              String(rec.senderId || ''),
+              String(rec.senderUsername || ''),
+              String(rec.targetUsername || ''),
+              String(rec.targetUserId || ''),
+              String(rec.status || 'PENDING'),
+              String(rec.expiresAt || ''),
+              JSON.stringify(rec),
+              now,
+            ]
+          ).catch(() => {})
+        );
+      }
+      if (delSet.size > 0) {
+        const ph = Array.from(delSet).map(() => '?').join(', ');
+        ops.push(
+          queryCloudflareD1(`DELETE FROM friend_requests WHERE id IN (${ph});`, Array.from(delSet)).catch(() => {})
+        );
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      for (const rec of records) {
+        if (!rec || !rec.id || delSet.has(rec.id)) continue;
+        ops.push(putCloudflareKV(`fairshare_freq:${encodeURIComponent(rec.id)}`, rec).catch(() => {}));
+      }
+      for (const [owner, addedIds] of newKvIndexOwners.entries()) {
+        const kvIdxKey = `fairshare_freq_idx:${encodeURIComponent(owner)}`;
+        ops.push(
+          (async () => {
+            const existingIds = (await getCloudflareKV<string[]>(kvIdxKey)) || [];
+            const nextIds = Array.from(new Set([...(Array.isArray(existingIds) ? existingIds : []), ...addedIds]));
+            await putCloudflareKV(kvIdxKey, nextIds);
+          })().catch(() => {})
+        );
+      }
+      for (const delId of delSet) {
+        ops.push(deleteCloudflareKV(`fairshare_freq:${encodeURIComponent(delId)}`).catch(() => {}));
+      }
+    }
+    await Promise.all(ops);
+  }
+}
+
+async function saveFriendRequests(requests: FriendRequestRecord[]): Promise<void> {
+  if (!Array.isArray(memoryFriendRequests)) {
+    loadFriendRequestsFromDisk();
+  }
+  const incomingIds = new Set<string>();
+  const dirtyRecords: FriendRequestRecord[] = [];
+  for (const r of requests || []) {
+    if (!r || !r.id) continue;
+    incomingIds.add(r.id);
+    const digest = JSON.stringify(r);
+    if (persistedFriendRequestHashes.get(r.id) !== digest) {
+      dirtyRecords.push(r);
+    }
+  }
+  const removedIds: string[] = [];
+  for (const prevId of Array.from(persistedFriendRequestHashes.keys())) {
+    if (!incomingIds.has(prevId)) removedIds.push(prevId);
+  }
+  memoryFriendRequests = requests;
+  if (dirtyRecords.length > 0 || removedIds.length > 0) {
+    await saveFriendRequestRecords(dirtyRecords, removedIds);
+  } else {
+    localStorageMutatedUntil = Date.now() + 2500;
   }
 }
 
@@ -1964,35 +2624,141 @@ function getUserFriendQuota(userIdOrUsername: string): UserFriendQuota {
   return quota;
 }
 
+let pendingRegsMigratedFromLegacy = false;
+
 function getStoredPendingRegistrations(): Record<string, PendingRegistration> {
-  try {
-    if (fs.existsSync(PENDING_REG_FILE)) {
-      return JSON.parse(fs.readFileSync(PENDING_REG_FILE, 'utf-8'));
+  const result: Record<string, PendingRegistration> = {};
+  for (const entry of readAllSplitJsonDir<PendingRegistration>(PENDING_REG_SPLIT_DIR)) {
+    if (entry.key && entry.value) {
+      result[entry.key] = entry.value;
     }
-  } catch {}
-  return {};
+  }
+  const migratedMarker = path.join(PENDING_REG_SPLIT_DIR, '.migrated');
+  if (Object.keys(result).length === 0 && !pendingRegsMigratedFromLegacy && !fs.existsSync(migratedMarker)) {
+    pendingRegsMigratedFromLegacy = true;
+    try {
+      if (fs.existsSync(PENDING_REG_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(PENDING_REG_FILE, 'utf-8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v && typeof v === 'object') {
+              result[k] = v as PendingRegistration;
+              writeSplitJsonFile(PENDING_REG_SPLIT_DIR, k, v);
+            }
+          }
+        }
+      }
+    } catch {}
+    try {
+      if (!fs.existsSync(PENDING_REG_SPLIT_DIR)) fs.mkdirSync(PENDING_REG_SPLIT_DIR, { recursive: true });
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    } catch {}
+  }
+  return result;
 }
 
-function saveStoredPendingRegistration(email: string, data: PendingRegistration) {
+async function getStoredPendingRegistrationByEmail(email: string): Promise<PendingRegistration | undefined> {
+  const clean = String(email || '').trim().toLowerCase();
+  const canon = canonicalizeEmail(clean);
+  if (!clean) return undefined;
+
+  const localDirect = readSingleSplitJsonFile<PendingRegistration>(PENDING_REG_SPLIT_DIR, clean)
+    || (canon ? readSingleSplitJsonFile<PendingRegistration>(PENDING_REG_SPLIT_DIR, canon) : null);
+  if (localDirect) return localDirect;
+
+  const allLocal = getStoredPendingRegistrations();
+  for (const [k, v] of Object.entries(allLocal)) {
+    if (areEmailsEqual(k, clean) || areEmailsEqual(v?.userData?.email, clean)) return v;
+  }
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const candidates = Array.from(new Set([clean, canon].filter(Boolean)));
+      const ph = candidates.map(() => '?').join(', ');
+      const rows = await queryCloudflareD1(
+        `SELECT email, otp_code, user_data, expires_at, failed_attempts, created_at FROM pending_registrations WHERE LOWER(email) IN (${ph}) LIMIT 1;`,
+        candidates
+      ).catch(() => null);
+      if (Array.isArray(rows) && rows[0]) {
+        const r = rows[0];
+        try {
+          const rec: PendingRegistration = {
+            userData: JSON.parse(r.user_data),
+            otp: String(r.otp_code || ''),
+            expiresAt: Number(r.expires_at || 0),
+            lastSentAt: Number(r.created_at || Date.now()),
+            failedAttempts: Number(r.failed_attempts || 0),
+          };
+          writeSplitJsonFile(PENDING_REG_SPLIT_DIR, String(r.email || clean).toLowerCase(), rec);
+          return rec;
+        } catch {}
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      for (const candidate of Array.from(new Set([clean, canon].filter(Boolean)))) {
+        const kvRec = await getCloudflareKV<PendingRegistration>(`fairshare_preg:${encodeURIComponent(candidate)}`);
+        if (kvRec && kvRec.otp) {
+          writeSplitJsonFile(PENDING_REG_SPLIT_DIR, candidate, kvRec);
+          return kvRec;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+async function saveStoredPendingRegistration(email: string, data: PendingRegistration): Promise<void> {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean) return;
   try {
-    const all = getStoredPendingRegistrations();
-    all[email] = data;
-    fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(all, null, 2), 'utf-8');
+    writeSplitJsonFile(PENDING_REG_SPLIT_DIR, clean, data);
     if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_pending_registrations', all).catch(() => {});
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        await queryCloudflareD1(
+          'INSERT OR REPLACE INTO pending_registrations (email, otp_code, user_data, expires_at, failed_attempts, created_at) VALUES (?, ?, ?, ?, ?, ?);',
+          [
+            clean,
+            String(data.otp || ''),
+            JSON.stringify(data.userData || {}),
+            Number(data.expiresAt || 0),
+            Number(data.failedAttempts || 0),
+            Number(data.lastSentAt || Date.now()),
+          ]
+        ).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await putCloudflareKV(`fairshare_preg:${encodeURIComponent(clean)}`, data).catch(() => {});
+      }
     }
   } catch (err) {
     console.error('[Storage Error] Failed to write pending registration:', err);
   }
 }
 
-function deleteStoredPendingRegistration(email: string) {
+async function deleteStoredPendingRegistration(email: string): Promise<void> {
+  const clean = String(email || '').trim().toLowerCase();
+  const canon = canonicalizeEmail(clean);
+  if (!clean) return;
   try {
-    const all = getStoredPendingRegistrations();
-    delete all[email];
-    fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(all, null, 2), 'utf-8');
+    deleteSplitJsonFile(PENDING_REG_SPLIT_DIR, clean);
+    if (canon && canon !== clean) deleteSplitJsonFile(PENDING_REG_SPLIT_DIR, canon);
     if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_pending_registrations', all).catch(() => {});
+      const cfg = getCloudflareConfig();
+      const targets = Array.from(new Set([clean, canon].filter(Boolean)));
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const ph = targets.map(() => '?').join(', ');
+        await queryCloudflareD1(`DELETE FROM pending_registrations WHERE LOWER(email) IN (${ph});`, targets).catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        await Promise.all(
+          targets.map((t) => deleteCloudflareKV(`fairshare_preg:${encodeURIComponent(t)}`).catch(() => {}))
+        );
+      }
     }
   } catch {}
 }
@@ -2000,22 +2766,12 @@ function deleteStoredPendingRegistration(email: string) {
 async function saveUserToCloudflareStorage(user: ServerUser): Promise<boolean> {
   if (!user || !user.id) return false;
   try {
-    if (isCloudflareConfigured()) {
-      const users = getUsers();
-      const existingIdx = users.findIndex((u) => u.id === user.id);
-      if (existingIdx !== -1) {
-        users[existingIdx] = { ...users[existingIdx], ...user };
-      } else {
-        users.push(user);
-      }
-      saveUsers(users);
-      putCloudflareKV(`fairshare_user_${encodeURIComponent(user.id.toLowerCase())}`, user).catch(() => {});
-      return true;
-    }
+    await saveUserRecord(user);
+    return true;
   } catch (err) {
     console.warn('[Cloudflare User Save Warning]', err);
+    return false;
   }
-  return false;
 }
 const saveUserToFirestoreCloud = saveUserToCloudflareStorage;
 
@@ -2027,85 +2783,103 @@ interface RetiredEmailRecord {
 }
 
 let memoryRetiredEmails: Map<string, RetiredEmailRecord> | null = null;
-let lastRetiredMtime = 0;
-let lastRetiredSize = -1;
+let retiredEmailsMigratedFromLegacy = false;
 
 function getRetiredEmails(): Map<string, RetiredEmailRecord> {
-  const filePath = fs.existsSync(RETIRED_EMAILS_FILE)
-    ? RETIRED_EMAILS_FILE
-    : (!isTest && ROOT_SERVER_DATA && fs.existsSync(path.join(ROOT_SERVER_DATA, 'retired_emails.json')))
-      ? path.join(ROOT_SERVER_DATA, 'retired_emails.json')
-      : RETIRED_EMAILS_FILE;
+  if (memoryRetiredEmails !== null) {
+    return memoryRetiredEmails;
+  }
+  const map = new Map<string, RetiredEmailRecord>();
+  for (const entry of readAllSplitJsonDir<RetiredEmailRecord>(RETIRED_EMAILS_SPLIT_DIR)) {
+    const item = entry.value;
+    if (item && item.oldEmail) {
+      const clean = String(item.oldEmail).trim().toLowerCase();
+      map.set(clean, item);
+      const canon = canonicalizeEmail(clean);
+      if (canon) map.set(canon, item);
+    }
+  }
 
-  if (fs.existsSync(filePath)) {
-    try {
-      const stat = fs.statSync(filePath);
-      if (memoryRetiredEmails === null || stat.mtimeMs !== lastRetiredMtime || stat.size !== lastRetiredSize) {
-        lastRetiredMtime = stat.mtimeMs;
-        lastRetiredSize = stat.size;
-        const raw = fs.readFileSync(filePath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        const map = new Map<string, RetiredEmailRecord>();
+  const migratedMarker = path.join(RETIRED_EMAILS_SPLIT_DIR, '.migrated');
+  if (map.size === 0 && !retiredEmailsMigratedFromLegacy && !fs.existsSync(migratedMarker)) {
+    retiredEmailsMigratedFromLegacy = true;
+    const candidateFile = fs.existsSync(RETIRED_EMAILS_FILE)
+      ? RETIRED_EMAILS_FILE
+      : (!isTest && ROOT_SERVER_DATA && fs.existsSync(path.join(ROOT_SERVER_DATA, 'retired_emails.json')))
+        ? path.join(ROOT_SERVER_DATA, 'retired_emails.json')
+        : '';
+    if (candidateFile) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(candidateFile, 'utf-8'));
         if (Array.isArray(parsed)) {
           for (const item of parsed) {
             if (item && item.oldEmail) {
               const clean = String(item.oldEmail).trim().toLowerCase();
               map.set(clean, item);
-              map.set(canonicalizeEmail(clean), item);
+              const canon = canonicalizeEmail(clean);
+              if (canon) map.set(canon, item);
+              writeSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, clean, item);
             }
           }
         }
-        memoryRetiredEmails = map;
-      }
-      return memoryRetiredEmails || new Map();
-    } catch {
-      return memoryRetiredEmails || new Map();
+      } catch {}
     }
-  } else {
-    memoryRetiredEmails = new Map();
-    lastRetiredMtime = 0;
-    lastRetiredSize = -1;
+    try {
+      if (!fs.existsSync(RETIRED_EMAILS_SPLIT_DIR)) fs.mkdirSync(RETIRED_EMAILS_SPLIT_DIR, { recursive: true });
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    } catch {}
   }
-  return memoryRetiredEmails || new Map();
+
+  memoryRetiredEmails = map;
+  return memoryRetiredEmails;
 }
 
-function removeRetiredEmail(email: string) {
+async function saveRetiredEmailRecord(record: RetiredEmailRecord): Promise<void> {
+  if (!record || !record.oldEmail) return;
+  const clean = String(record.oldEmail).trim().toLowerCase();
+  const canon = canonicalizeEmail(clean);
+  const map = getRetiredEmails();
+  map.set(clean, record);
+  if (canon) map.set(canon, record);
+  writeSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, clean, record);
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const retiredAtMs = Date.parse(record.retiredAt) || Date.now();
+      await queryCloudflareD1(
+        'INSERT OR REPLACE INTO retired_emails (old_email, new_email, user_id, retired_at) VALUES (?, ?, ?, ?);',
+        [clean, String(record.newEmail || '').trim().toLowerCase(), String(record.userId || ''), retiredAtMs]
+      ).catch(() => {});
+    }
+    if (cfg.kvNamespaceId) {
+      await putCloudflareKV(`fairshare_retired:${encodeURIComponent(clean)}`, record).catch(() => {});
+    }
+  }
+}
+
+async function removeRetiredEmail(email: string): Promise<void> {
   if (!email || !email.includes('@')) return;
   const map = getRetiredEmails();
   const clean = email.trim().toLowerCase();
   const canon = canonicalizeEmail(clean);
   map.delete(clean);
   if (canon) map.delete(canon);
+  deleteSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, clean);
+  if (canon && canon !== clean) deleteSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, canon);
 
-  const list = Array.from(new Set(Array.from(map.values()))).filter(
-    (item) => !areEmailsEqual(item?.oldEmail, clean)
-  );
-  memoryRetiredEmails = map;
-  const payload = JSON.stringify(list, null, 2);
-
-  const writeTarget = (filePath: string) => {
-    try {
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(filePath, payload, 'utf-8');
-      if (filePath === RETIRED_EMAILS_FILE) {
-        try {
-          const stat = fs.statSync(filePath);
-          lastRetiredMtime = stat.mtimeMs;
-          lastRetiredSize = stat.size;
-        } catch {}
-      }
-    } catch {}
-  };
-
-  writeTarget(RETIRED_EMAILS_FILE);
-  if (!isTest) {
-    if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'retired_emails.json'));
-    writeTarget(path.join(process.cwd(), 'api', 'server-data', 'retired_emails.json'));
-    writeTarget(path.join(appDir, 'server-data', 'retired_emails.json'));
-  }
   if (isCloudflareConfigured()) {
-    putCloudflareKV('fairshare_retired_emails', list).catch(() => {});
+    const cfg = getCloudflareConfig();
+    const targets = Array.from(new Set([clean, canon].filter(Boolean)));
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const ph = targets.map(() => '?').join(', ');
+      await queryCloudflareD1(`DELETE FROM retired_emails WHERE LOWER(old_email) IN (${ph});`, targets).catch(() => {});
+    }
+    if (cfg.kvNamespaceId) {
+      await Promise.all(targets.map((t) => deleteCloudflareKV(`fairshare_retired:${encodeURIComponent(t)}`).catch(() => {})));
+    }
   }
 }
 
@@ -2122,14 +2896,69 @@ function getRetiredEmailInfo(email: string): RetiredEmailRecord | undefined {
   const item = map.get(clean) || map.get(canonicalizeEmail(clean));
   if (!item) return undefined;
 
-  // Verify that the owning user still exists in users.json; if deleted, free the retired email
-  const users = getUsers();
-  const userExists = users.some(u => String(u.id || '').toLowerCase() === String(item.userId || '').toLowerCase());
+  const owner = findUserInMemory(item.userId, undefined, undefined);
+  const userExists = owner
+    ? true
+    : getUsers().some((u) => String(u.id || '').toLowerCase() === String(item.userId || '').toLowerCase());
   if (!userExists) {
-    removeRetiredEmail(clean);
+    void removeRetiredEmail(clean);
     return undefined;
   }
   return item;
+}
+
+async function getRetiredEmailInfoAsync(email: string): Promise<RetiredEmailRecord | undefined> {
+  if (!email || !email.includes('@')) return undefined;
+  const local = getRetiredEmailInfo(email);
+  if (local) return local;
+  if (!isCloudflareConfigured()) return undefined;
+
+  const clean = email.trim().toLowerCase();
+  const canon = canonicalizeEmail(clean);
+  const candidates = Array.from(new Set([clean, canon].filter(Boolean)));
+  let found: RetiredEmailRecord | undefined;
+
+  try {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const ph = candidates.map(() => '?').join(', ');
+      const rows = await queryCloudflareD1(
+        `SELECT old_email, new_email, user_id, retired_at FROM retired_emails WHERE LOWER(old_email) IN (${ph}) LIMIT 1;`,
+        candidates
+      );
+      if (Array.isArray(rows) && rows[0]) {
+        const r = rows[0];
+        found = {
+          oldEmail: String(r.old_email || clean),
+          newEmail: String(r.new_email || ''),
+          userId: String(r.user_id || ''),
+          retiredAt: r.retired_at ? new Date(Number(r.retired_at)).toISOString() : new Date().toISOString(),
+        };
+      }
+    }
+    if (!found && cfg.kvNamespaceId) {
+      for (const c of candidates) {
+        const kvRec = await getCloudflareKV<RetiredEmailRecord>(`fairshare_retired:${encodeURIComponent(c)}`);
+        if (kvRec && kvRec.oldEmail) {
+          found = kvRec;
+          break;
+        }
+      }
+    }
+  } catch {}
+
+  if (!found) return undefined;
+  const owner = await getUserRecord(found.userId);
+  if (!owner) {
+    await removeRetiredEmail(clean);
+    return undefined;
+  }
+  const map = getRetiredEmails();
+  map.set(clean, found);
+  if (canon) map.set(canon, found);
+  writeSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, clean, found);
+  return found;
 }
 
 
@@ -2684,156 +3513,17 @@ function inspectUserFinancialClearanceServer(
 }
 
 let memoryUsers: ServerUser[] | null = null;
-let lastUsersFileMtime = 0;
-let lastUsersFileSize = -1;
+const persistedUserHashes = new Map<string, string>();
+let splitUsersMigrated = false;
 
 let memoryLedgers: Record<string, ServerLedgerEntry> | null = null;
-let lastLedgersFileMtime = 0;
-let lastLedgersFileSize = -1;
+const persistedLedgerHashes = new Map<string, string>();
+let splitLedgersMigrated = false;
+
 let isPurgingUnverified = false;
 let serverPurgedAt = 0;
 
-function getUsers(): ServerUser[] {
-  const primaryFile = USERS_FILE;
-  const candidateFiles = isTest
-    ? [USERS_FILE]
-    : Array.from(new Set([
-        USERS_FILE,
-        path.join(ROOT_SERVER_DATA, 'users.json'),
-        path.join(process.cwd(), 'api', 'server-data', 'users.json'),
-        path.join(appDir, 'server-data', 'users.json'),
-      ].filter(Boolean)));
-
-  const existingFiles = candidateFiles.filter((fp) => fs.existsSync(fp));
-  if (existingFiles.length === 0) {
-    if (memoryUsers && memoryUsers.length > 0) {
-      return [...memoryUsers];
-    }
-    memoryUsers = [];
-    lastUsersFileMtime = 0;
-    lastUsersFileSize = -1;
-    return [];
-  }
-
-  // Check if primary authoritative USERS_FILE has changed on disk
-  let filesChanged = memoryUsers === null;
-  let explicitlyEmpty = false;
-
-  if (fs.existsSync(primaryFile)) {
-    try {
-      const stat = fs.statSync(primaryFile);
-      if (stat.mtimeMs !== lastUsersFileMtime || stat.size !== lastUsersFileSize || memoryUsers === null) {
-        filesChanged = true;
-      }
-      if (stat.size <= 4) {
-        const raw = fs.readFileSync(primaryFile, 'utf-8').trim();
-        if (!raw || raw === '[]' || raw === '{}') {
-          explicitlyEmpty = true;
-        }
-      }
-    } catch {}
-  } else {
-    // USERS_FILE does not exist yet; check other existing files as initial seed
-    filesChanged = true;
-  }
-
-  // If the primary USERS_FILE was explicitly emptied to [] / 0 bytes, EMPTY WINS!
-  if (explicitlyEmpty) {
-    memoryUsers = [];
-    lastUsersFileMtime = Date.now();
-    lastUsersFileSize = 2;
-    for (const fp of candidateFiles) {
-      try {
-        if (fs.existsSync(fp)) fs.writeFileSync(fp, '[]', 'utf-8');
-      } catch {}
-    }
-    pendingRegistrations.clear();
-    pendingEmailChanges.clear();
-    pendingEmailVerifications.clear();
-    pendingPasswordResets.clear();
-    activeRegistrationLocks.clear();
-    memoryContactQuotas.clear();
-    return [];
-  }
-
-  // If disk state has changed or memoryUsers is uninitialized, reload from primary or fallback seed
-  if (filesChanged) {
-    let latestUsers: ServerUser[] | null = null;
-    let latestMtime = 0;
-    let latestSize = -1;
-
-    // Check primary authoritative file first
-    if (fs.existsSync(primaryFile)) {
-      try {
-        const stat = fs.statSync(primaryFile);
-        const raw = fs.readFileSync(primaryFile, 'utf-8').trim();
-        const parsed = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(parsed)) {
-          latestUsers = parsed;
-          latestMtime = stat.mtimeMs;
-          latestSize = stat.size;
-        }
-      } catch {}
-    }
-
-    // Fallback: check other candidate files only if primary was not found or empty
-    if (latestUsers === null || latestUsers.length === 0) {
-      for (const fp of candidateFiles) {
-        if (!fs.existsSync(fp) || fp === primaryFile) continue;
-        try {
-          const stat = fs.statSync(fp);
-          const raw = fs.readFileSync(fp, 'utf-8').trim();
-          const parsed = raw ? JSON.parse(raw) : [];
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            latestUsers = parsed;
-            latestMtime = stat.mtimeMs;
-            latestSize = stat.size;
-            break;
-          }
-        } catch {}
-      }
-    }
-
-    if (latestUsers !== null) {
-      memoryUsers = latestUsers;
-      lastUsersFileMtime = latestMtime;
-      lastUsersFileSize = latestSize;
-
-      if (latestUsers.length === 0) {
-        pendingRegistrations.clear();
-        pendingEmailChanges.clear();
-        pendingEmailVerifications.clear();
-        pendingPasswordResets.clear();
-        activeRegistrationLocks.clear();
-        for (const fp of candidateFiles) {
-          try {
-            if (fs.existsSync(fp)) fs.writeFileSync(fp, '[]', 'utf-8');
-          } catch {}
-        }
-      } else {
-        // Purge any pending states or locks for accounts that were deleted from disk
-        const activeEmails = new Set(latestUsers.map((u) => String(u.email || '').toLowerCase()));
-        const activeUsers = new Set(latestUsers.map((u) => String(u.username || '').toLowerCase().replace(/^@+/, '')));
-
-        for (const lock of Array.from(activeRegistrationLocks)) {
-          const cleanLock = lock.replace(/^(user:|email:|reg_user_|reg_email_)/, '').toLowerCase();
-          if (!activeUsers.has(cleanLock) && !activeEmails.has(cleanLock)) {
-            activeRegistrationLocks.delete(lock);
-          }
-        }
-      }
-    }
-  }
-
-  if (!isPurgingUnverified && memoryUsers && memoryUsers.length > 0) {
-    purgeExpiredUnverifiedAccounts();
-  }
-
-  return Array.isArray(memoryUsers) ? [...memoryUsers] : [];
-}
-
-function saveUsers(users: ServerUser[]) {
-  // Strictly deduplicate users before saving to prevent any duplicates across ID, Email, or Username
+function deduplicateUsersList(users: ServerUser[]): ServerUser[] {
   const uniqueUsers: ServerUser[] = [];
   const seenIds = new Set<string>();
   const seenEmails = new Set<string>();
@@ -2855,44 +3545,352 @@ function saveUsers(users: ServerUser[]) {
     if (cleanUser) seenUsernames.add(cleanUser);
     uniqueUsers.push(u);
   }
+  return uniqueUsers;
+}
 
+function ensureUsersLoadedFromSplitDisk(): ServerUser[] {
+  if (memoryUsers !== null) {
+    return memoryUsers;
+  }
+
+  const splitEntries = readAllSplitJsonDir<ServerUser>(USERS_SPLIT_DIR);
+  let loaded: ServerUser[] = [];
+  for (const entry of splitEntries) {
+    if (entry.value && entry.value.id) {
+      loaded.push(entry.value);
+      persistedUserHashes.set(String(entry.value.id).trim().toLowerCase(), JSON.stringify(entry.value));
+    }
+  }
+
+  const migratedMarker = path.join(USERS_SPLIT_DIR, '.migrated');
+  if (loaded.length === 0 && !splitUsersMigrated && !fs.existsSync(migratedMarker)) {
+    splitUsersMigrated = true;
+    const candidateFiles = isTest
+      ? [USERS_FILE]
+      : Array.from(new Set([
+          USERS_FILE,
+          ROOT_SERVER_DATA ? path.join(ROOT_SERVER_DATA, 'users.json') : '',
+          path.join(process.cwd(), 'api', 'server-data', 'users.json'),
+          path.join(appDir, 'server-data', 'users.json'),
+        ].filter(Boolean)));
+
+    for (const fp of candidateFiles) {
+      try {
+        if (!fs.existsSync(fp)) continue;
+        const raw = fs.readFileSync(fp, 'utf-8').trim();
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          loaded = deduplicateUsersList(parsed);
+          for (const u of loaded) {
+            if (!u.id) continue;
+            const cleanId = String(u.id).trim().toLowerCase();
+            writeSplitJsonFile(USERS_SPLIT_DIR, cleanId, u);
+            persistedUserHashes.set(cleanId, JSON.stringify(u));
+          }
+          break;
+        }
+      } catch {}
+    }
+
+    try {
+      if (!fs.existsSync(USERS_SPLIT_DIR)) fs.mkdirSync(USERS_SPLIT_DIR, { recursive: true });
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    } catch {}
+  }
+
+  memoryUsers = deduplicateUsersList(loaded);
+  return memoryUsers;
+}
+
+function findUserInMemory(id?: string, username?: string, email?: string): ServerUser | undefined {
+  const users = ensureUsersLoadedFromSplitDisk();
+  const cleanId = String(id || '').trim().toLowerCase();
+  const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanId && !cleanUser && !cleanEmail) return undefined;
+
+  return users.find((u) => {
+    if (!u) return false;
+    if (cleanId && String(u.id || '').trim().toLowerCase() === cleanId) return true;
+    if (cleanUser && String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser) return true;
+    if (cleanEmail && u.email && areEmailsEqual(u.email, cleanEmail)) return true;
+    return false;
+  });
+}
+
+function getUsers(): ServerUser[] {
+  const users = ensureUsersLoadedFromSplitDisk();
+  return Array.isArray(users) ? [...users] : [];
+}
+
+function mergeUserIntoMemoryCache(user: ServerUser): void {
+  if (!user || !user.id) return;
+  const users = ensureUsersLoadedFromSplitDisk();
+  const cleanId = String(user.id).trim().toLowerCase();
+  const cleanUser = String(user.username || '').trim().toLowerCase().replace(/^@+/, '');
+  const filtered = users.filter((u) => {
+    if (!u) return false;
+    const uId = String(u.id || '').trim().toLowerCase();
+    const uName = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
+    if (uId && uId === cleanId) return false;
+    if (cleanUser && uName && uName === cleanUser && uId === cleanId) return false;
+    return true;
+  });
+  filtered.push(user);
+  memoryUsers = deduplicateUsersList(filtered);
+  writeSplitJsonFile(USERS_SPLIT_DIR, cleanId, user);
+  persistedUserHashes.set(cleanId, JSON.stringify(user));
+}
+
+async function getUserRecord(identifier: string): Promise<ServerUser | undefined> {
+  const raw = String(identifier || '').trim();
+  if (!raw) return undefined;
+  const clean = raw.toLowerCase();
+  const cleanNoAt = clean.replace(/^@+/, '');
+  const isEmail = clean.includes('@') && !clean.startsWith('@');
+  const canonEmail = isEmail ? canonicalizeEmail(clean) : '';
+
+  const localMatch = findUserInMemory(clean, cleanNoAt, isEmail ? clean : undefined);
+  if (localMatch || !isCloudflareConfigured()) {
+    return localMatch;
+  }
+
+  try {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const params = isEmail
+        ? [clean, cleanNoAt, clean, canonEmail || clean]
+        : [clean, cleanNoAt, clean, cleanNoAt];
+      const rows = await queryCloudflareD1(
+        'SELECT raw_data FROM users WHERE LOWER(id) = ? OR LOWER(username) = ? OR LOWER(email) = ? OR LOWER(email) = ? LIMIT 1;',
+        params
+      );
+      if (Array.isArray(rows) && rows[0]?.raw_data) {
+        const parsed = JSON.parse(rows[0].raw_data) as ServerUser;
+        if (parsed && parsed.id) {
+          mergeUserIntoMemoryCache(parsed);
+          return parsed;
+        }
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      let kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(clean)}`);
+      if (!kvUser && cleanNoAt) {
+        const idxByName = await getCloudflareKV<string>(`fairshare_user_idx_name:${encodeURIComponent(cleanNoAt)}`);
+        if (idxByName) {
+          kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByName.toLowerCase())}`);
+        }
+      }
+      if (!kvUser && isEmail) {
+        const idxByEmail = await getCloudflareKV<string>(`fairshare_user_idx_email:${encodeURIComponent(canonEmail || clean)}`);
+        if (idxByEmail) {
+          kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByEmail.toLowerCase())}`);
+        }
+      }
+      if (kvUser && kvUser.id) {
+        mergeUserIntoMemoryCache(kvUser);
+        return kvUser;
+      }
+    }
+  } catch (err) {
+    console.warn('[Cloudflare Storage] Error querying single user:', err);
+  }
+  return undefined;
+}
+
+async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
+  const cleanKeys = Array.from(
+    new Set((keys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
+  );
+  if (cleanKeys.length === 0) return [];
+  const results = new Map<string, ServerUser>();
+  for (const k of cleanKeys) {
+    const local = findUserInMemory(k, k, k.includes('@') ? k : undefined);
+    if (local && local.id) results.set(String(local.id).toLowerCase(), local);
+  }
+
+  if (isCloudflareConfigured()) {
+    try {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const expanded = Array.from(new Set([
+          ...cleanKeys,
+          ...cleanKeys.filter((k) => k.includes('@')).map((k) => canonicalizeEmail(k)),
+        ].filter(Boolean)));
+        const ph = expanded.map(() => '?').join(', ');
+        const rows = await queryCloudflareD1(
+          `SELECT raw_data FROM users WHERE LOWER(id) IN (${ph}) OR LOWER(username) IN (${ph}) OR LOWER(email) IN (${ph});`,
+          [...expanded, ...expanded, ...expanded]
+        );
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            if (!row?.raw_data) continue;
+            try {
+              const parsed = JSON.parse(row.raw_data) as ServerUser;
+              if (parsed && parsed.id) {
+                mergeUserIntoMemoryCache(parsed);
+                results.set(String(parsed.id).toLowerCase(), parsed);
+              }
+            } catch {}
+          }
+        }
+      } else if (cfg.kvNamespaceId) {
+        await Promise.all(
+          cleanKeys.map(async (k) => {
+            const u = await getUserRecord(k);
+            if (u && u.id) results.set(String(u.id).toLowerCase(), u);
+          })
+        );
+      }
+    } catch (err) {
+      console.warn('[Cloudflare Storage] Error querying users by keys:', err);
+    }
+  }
+
+  return Array.from(results.values());
+}
+
+async function saveUserRecord(user: ServerUser): Promise<void> {
+  if (!user || !user.id) return;
+  localStorageMutatedUntil = Date.now() + 2500;
+  const cleanId = String(user.id).trim().toLowerCase();
+  const cleanUsername = String(user.username || '').trim().toLowerCase().replace(/^@+/, '');
+  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
+
+  mergeUserIntoMemoryCache(user);
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const ops: Promise<any>[] = [];
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      ops.push(
+        queryCloudflareD1(
+          'INSERT OR REPLACE INTO users (id, username, email, display_name, password_hash, email_verified, currency, phone, age, avatar_color, avatar_image, wallet_cash, wallet_currency, secondary_currency, parent_user_id, raw_data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
+          [
+            user.id,
+            cleanUsername,
+            cleanEmail,
+            String(user.name || ''),
+            String(user.passwordHash || ''),
+            user.emailVerified ? 1 : 0,
+            String(user.preferredCurrency || 'USD'),
+            user.phone ? String(user.phone) : null,
+            typeof user.age === 'number' ? user.age : null,
+            user.avatarColor ? String(user.avatarColor) : null,
+            user.avatarImage ? String(user.avatarImage) : null,
+            Number(user.walletCash || 0),
+            String(user.walletCurrency || user.preferredCurrency || 'USD'),
+            String(user.secondaryCurrency || 'LBP'),
+            (user as any).parentUserId ? String((user as any).parentUserId) : null,
+            JSON.stringify(user),
+            String(user.createdAt || new Date().toISOString()),
+            Date.now(),
+          ]
+        ).catch(() => {})
+      );
+    }
+    if (cfg.kvNamespaceId) {
+      ops.push(putCloudflareKV(`fairshare_user:${encodeURIComponent(cleanId)}`, user).catch(() => {}));
+      if (cleanUsername) {
+        ops.push(putCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(cleanUsername)}`, cleanId).catch(() => {}));
+      }
+      if (cleanEmail) {
+        ops.push(putCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(cleanEmail)}`, cleanId).catch(() => {}));
+        if (canonEmail && canonEmail !== cleanEmail) {
+          ops.push(putCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(canonEmail)}`, cleanId).catch(() => {}));
+        }
+      }
+    }
+    await Promise.all(ops);
+  }
+}
+
+async function deleteUserRecord(userOrId: ServerUser | string): Promise<void> {
+  const cleanId = typeof userOrId === 'string'
+    ? String(userOrId || '').trim().toLowerCase()
+    : String(userOrId?.id || '').trim().toLowerCase();
+  if (!cleanId) return;
+
+  const existing = typeof userOrId === 'object' && userOrId
+    ? userOrId
+    : findUserInMemory(cleanId, undefined, undefined);
+
+  const users = ensureUsersLoadedFromSplitDisk();
+  memoryUsers = users.filter((u) => String(u?.id || '').trim().toLowerCase() !== cleanId);
+  if (memoryUsers.length === 0) {
+    serverPurgedAt = Date.now();
+  }
+  persistedUserHashes.delete(cleanId);
+  deleteSplitJsonFile(USERS_SPLIT_DIR, cleanId);
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const ops: Promise<any>[] = [];
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      ops.push(queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ?;', [cleanId]).catch(() => {}));
+    }
+    if (cfg.kvNamespaceId) {
+      ops.push(deleteCloudflareKV(`fairshare_user:${encodeURIComponent(cleanId)}`).catch(() => {}));
+      ops.push(deleteCloudflareKV(`fairshare_user_${encodeURIComponent(cleanId)}`).catch(() => {}));
+      if (existing?.username) {
+        const cleanU = String(existing.username).trim().toLowerCase().replace(/^@+/, '');
+        if (cleanU) ops.push(deleteCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(cleanU)}`).catch(() => {}));
+      }
+      if (existing?.email) {
+        const cleanE = String(existing.email).trim().toLowerCase();
+        const canonE = canonicalizeEmail(cleanE);
+        if (cleanE) ops.push(deleteCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(cleanE)}`).catch(() => {}));
+        if (canonE && canonE !== cleanE) ops.push(deleteCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(canonE)}`).catch(() => {}));
+      }
+    }
+    await Promise.all(ops);
+  }
+}
+
+async function saveUsers(users: ServerUser[]): Promise<void> {
+  localStorageMutatedUntil = Date.now() + 2500;
+  const previousUsers = memoryUsers ? [...memoryUsers] : [];
+  const uniqueUsers = deduplicateUsersList(users);
   memoryUsers = [...uniqueUsers];
   if (uniqueUsers.length > 0) {
     serverPurgedAt = 0;
   } else {
     serverPurgedAt = Date.now();
   }
-  const payload = JSON.stringify(uniqueUsers, null, 2);
 
-  const writeTarget = (filePath: string) => {
-    try {
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(filePath, payload, 'utf-8');
-      if (filePath === USERS_FILE) {
-        try {
-          const stat = fs.statSync(filePath);
-          lastUsersFileMtime = stat.mtimeMs;
-          lastUsersFileSize = stat.size;
-        } catch {}
-      }
-    } catch (err) {
-      console.warn(`[Storage Warning] Failed to save users to ${filePath}:`, err);
-    }
-  };
-
-  writeTarget(USERS_FILE);
-  if (!isTest) {
-    if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'users.json'));
-    writeTarget(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
-    writeTarget(path.join(appDir, 'server-data', 'users.json'));
+  const nextById = new Map<string, ServerUser>();
+  for (const u of uniqueUsers) {
+    if (!u || !u.id) continue;
+    nextById.set(String(u.id).trim().toLowerCase(), u);
   }
-  if (isCloudflareConfigured()) {
-    putCloudflareKV('fairshare_users', uniqueUsers).catch((err) => {
-      console.warn('[Cloudflare Storage] Error syncing users:', err);
-    });
+
+  const prevById = new Map<string, ServerUser>();
+  for (const u of previousUsers) {
+    if (u && u.id) prevById.set(String(u.id).trim().toLowerCase(), u);
+  }
+
+  const ops: Promise<void>[] = [];
+
+  for (const prevId of Array.from(new Set([...persistedUserHashes.keys(), ...prevById.keys()]))) {
+    if (!nextById.has(prevId)) {
+      ops.push(deleteUserRecord(prevById.get(prevId) || prevId));
+    }
+  }
+
+  for (const [cleanId, u] of nextById.entries()) {
+    const digest = JSON.stringify(u);
+    if (persistedUserHashes.get(cleanId) !== digest) {
+      ops.push(saveUserRecord(u));
+    }
+  }
+
+  if (ops.length > 0) {
+    await Promise.all(ops);
   }
 }
 
@@ -3077,12 +4075,12 @@ function pruneExpiredPendingRequestsInTransactionArrayServer(
   };
 }
 
-function pruneExpiredPendingNotificationsServer(expired: {
+async function pruneExpiredPendingNotificationsServer(expired: {
   pendingTxIds: Set<string>;
   settleTxIds: Set<string>;
   modTxIds: Set<string>;
   extTxIds: Set<string>;
-}): void {
+}): Promise<void> {
   if (
     expired.pendingTxIds.size === 0 &&
     expired.settleTxIds.size === 0 &&
@@ -3100,7 +4098,7 @@ function pruneExpiredPendingNotificationsServer(expired: {
   try {
     const store = getNotificationsStore();
     const now = Date.now();
-    let storeChanged = false;
+    const dirtyUsers: string[] = [];
     for (const [uKey, list] of Object.entries(store.itemsByUser)) {
       if (!Array.isArray(list) || list.length === 0) continue;
       const nextList = list.filter((item) => {
@@ -3115,7 +4113,7 @@ function pruneExpiredPendingNotificationsServer(expired: {
         if (shouldRemove) {
           if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
           if (item.id) store.deletedIdsByUser[uKey][item.id] = now;
-          storeChanged = true;
+          if (!dirtyUsers.includes(uKey)) dirtyUsers.push(uKey);
           return false;
         }
         return true;
@@ -3124,8 +4122,8 @@ function pruneExpiredPendingNotificationsServer(expired: {
         store.itemsByUser[uKey] = nextList;
       }
     }
-    if (storeChanged) {
-      saveNotificationsStore(store);
+    if (dirtyUsers.length > 0) {
+      await saveNotificationsStore(store, dirtyUsers);
     }
   } catch {}
 }
@@ -3133,9 +4131,7 @@ function pruneExpiredPendingNotificationsServer(expired: {
 function cleanExpiredPendingRequestsInLedgers(
   ledgers: Record<string, ServerLedgerEntry>,
   nowMs: number = Date.now()
-): boolean {
-  if (!ledgers || typeof ledgers !== 'object') return false;
-
+): { anyChanged: boolean; dirtyEntries: Record<string, ServerLedgerEntry>; globalExpired: { pendingTxIds: Set<string>; settlementDebtIds: Set<string>; settleTxIds: Set<string>; modTxIds: Set<string>; extTxIds: Set<string> } } {
   const globalExpired = {
     pendingTxIds: new Set<string>(),
     settlementDebtIds: new Set<string>(),
@@ -3143,8 +4139,12 @@ function cleanExpiredPendingRequestsInLedgers(
     modTxIds: new Set<string>(),
     extTxIds: new Set<string>(),
   };
+  const dirtyEntries: Record<string, ServerLedgerEntry> = {};
 
-  // Pass 1: collect all expired pending request IDs across all ledgers (both parties)
+  if (!ledgers || typeof ledgers !== 'object') {
+    return { anyChanged: false, dirtyEntries, globalExpired };
+  }
+
   for (const [key, entry] of Object.entries(ledgers)) {
     if (key.endsWith('_accounts_list') || !entry || !Array.isArray(entry.transactions) || entry.transactions.length === 0) {
       continue;
@@ -3164,10 +4164,9 @@ function cleanExpiredPendingRequestsInLedgers(
     globalExpired.modTxIds.size === 0 &&
     globalExpired.extTxIds.size === 0
   ) {
-    return false;
+    return { anyChanged: false, dirtyEntries, globalExpired };
   }
 
-  // Pass 2: silently purge matched pending requests from BOTH parties' ledgers
   let anyLedgerChanged = false;
   const nowIso = new Date(nowMs).toISOString();
   for (const [key, entry] of Object.entries(ledgers)) {
@@ -3178,88 +4177,521 @@ function cleanExpiredPendingRequestsInLedgers(
     if (res.changed) {
       entry.transactions = res.transactions;
       entry.updatedAt = nowIso;
+      dirtyEntries[key] = entry;
       anyLedgerChanged = true;
     }
   }
 
-  if (anyLedgerChanged) {
-    saveLedgers(ledgers);
-    pruneExpiredPendingNotificationsServer(globalExpired);
+  return { anyChanged: anyLedgerChanged, dirtyEntries, globalExpired };
+}
+
+async function pruneExpiredPendingRequestsForLedgers(
+  targetLedgers: Record<string, ServerLedgerEntry>,
+  nowMs: number = Date.now()
+): Promise<boolean> {
+  const { anyChanged, dirtyEntries, globalExpired } = cleanExpiredPendingRequestsInLedgers(targetLedgers, nowMs);
+  if (!anyChanged) return false;
+  await saveLedgerKeys(dirtyEntries);
+  await pruneExpiredPendingNotificationsServer(globalExpired);
+  return true;
+}
+
+function doesLedgerKeyBelongToKeys(key: string, entry: ServerLedgerEntry | undefined, userKeys: Set<string>): boolean {
+  const kLow = String(key || '').trim().toLowerCase();
+  const entryUid = String(entry?.userId || '').trim().toLowerCase();
+  const entryUname = String(entry?.username || '').trim().toLowerCase().replace(/^@+/, '');
+  if (entryUid && userKeys.has(entryUid)) return true;
+  if (entryUname && userKeys.has(entryUname)) return true;
+  for (const p of userKeys) {
+    if (!p) continue;
+    if (kLow === p || kLow.startsWith(`${p}_`) || kLow.endsWith(`_${p}`) || kLow.includes(`_${p}_`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function ensureLedgersLoadedFromSplitDisk(): Record<string, ServerLedgerEntry> {
+  if (memoryLedgers !== null) {
+    return memoryLedgers;
   }
 
-  return anyLedgerChanged;
+  const loaded: Record<string, ServerLedgerEntry> = {};
+  for (const item of readAllSplitJsonDir<ServerLedgerEntry>(LEDGERS_SPLIT_DIR)) {
+    if (item.key && item.value && typeof item.value === 'object') {
+      loaded[item.key] = item.value;
+      persistedLedgerHashes.set(item.key, JSON.stringify(item.value));
+    }
+  }
+
+  const migratedMarker = path.join(LEDGERS_SPLIT_DIR, '.migrated');
+  if (Object.keys(loaded).length === 0 && !splitLedgersMigrated && !fs.existsSync(migratedMarker)) {
+    splitLedgersMigrated = true;
+    const filePath = fs.existsSync(LEDGERS_FILE)
+      ? LEDGERS_FILE
+      : (!isTest && ROOT_SERVER_DATA && fs.existsSync(path.join(ROOT_SERVER_DATA, 'ledgers.json')))
+        ? path.join(ROOT_SERVER_DATA, 'ledgers.json')
+        : '';
+    if (filePath) {
+      try {
+        const raw = fs.readFileSync(filePath, 'utf-8');
+        const data = JSON.parse(raw);
+        if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+          for (const [k, v] of Object.entries(data)) {
+            if (k && v && typeof v === 'object') {
+              loaded[k] = v as ServerLedgerEntry;
+              writeSplitJsonFile(LEDGERS_SPLIT_DIR, k, v);
+              persistedLedgerHashes.set(k, JSON.stringify(v));
+            }
+          }
+        }
+      } catch {}
+    }
+    try {
+      if (!fs.existsSync(LEDGERS_SPLIT_DIR)) fs.mkdirSync(LEDGERS_SPLIT_DIR, { recursive: true });
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    } catch {}
+  }
+
+  memoryLedgers = loaded;
+  return memoryLedgers;
 }
 
 function getLedgers(): Record<string, ServerLedgerEntry> {
-  const filePath = fs.existsSync(LEDGERS_FILE)
-    ? LEDGERS_FILE
-    : (!isTest && ROOT_SERVER_DATA && fs.existsSync(path.join(ROOT_SERVER_DATA, 'ledgers.json')))
-      ? path.join(ROOT_SERVER_DATA, 'ledgers.json')
-      : LEDGERS_FILE;
+  const loaded = ensureLedgersLoadedFromSplitDisk();
+  return { ...loaded };
+}
 
-  if (fs.existsSync(filePath)) {
-    try {
-      const stat = fs.statSync(filePath);
-      if (memoryLedgers === null || stat.mtimeMs !== lastLedgersFileMtime || stat.size !== lastLedgersFileSize) {
-        lastLedgersFileMtime = stat.mtimeMs;
-        lastLedgersFileSize = stat.size;
-        const raw = fs.readFileSync(filePath, 'utf-8');
-        const data = JSON.parse(raw);
-        memoryLedgers = (typeof data === 'object' && data !== null && !Array.isArray(data)) ? data : {};
-      }
-    } catch {
-      if (!memoryLedgers) memoryLedgers = {};
+function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, localEntry?: ServerLedgerEntry): ServerLedgerEntry {
+  if (!localEntry) return remoteEntry;
+  if (!localEntry.transactions || localEntry.transactions.length === 0) {
+    if (!remoteEntry.transactions || remoteEntry.transactions.length === 0) {
+      return (remoteEntry.updatedAt && (!localEntry.updatedAt || new Date(remoteEntry.updatedAt) >= new Date(localEntry.updatedAt)))
+        ? remoteEntry
+        : localEntry;
     }
-  } else {
-    memoryLedgers = {};
-    lastLedgersFileMtime = 0;
-    lastLedgersFileSize = -1;
+    return remoteEntry;
+  }
+  if (!remoteEntry.transactions || remoteEntry.transactions.length === 0) {
+    return localEntry;
   }
 
-  if (memoryLedgers) {
-    cleanExpiredPendingRequestsInLedgers(memoryLedgers);
+  const txMap = new Map<string, any>();
+  const preferRemote = Boolean(remoteEntry.updatedAt && (!localEntry.updatedAt || new Date(remoteEntry.updatedAt) >= new Date(localEntry.updatedAt)));
+  const olderList = preferRemote ? (localEntry.transactions || []) : (remoteEntry.transactions || []);
+  const newerList = preferRemote ? (remoteEntry.transactions || []) : (localEntry.transactions || []);
+
+  for (const tx of olderList) {
+    if (tx && tx.id) {
+      txMap.set(tx.originalTxId || tx.id, tx);
+    }
+  }
+  for (const tx of newerList) {
+    if (!tx || !tx.id) continue;
+    const cKey = tx.originalTxId || tx.id;
+    const prev = txMap.get(cKey);
+    if (!prev) {
+      txMap.set(cKey, tx);
+    } else {
+      const prevFinal = prev.status === 'CONFIRMED' || prev.status === 'REJECTED';
+      const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
+      if (prevFinal && !txFinal) continue;
+      const txPending = tx.status === 'PENDING_APPROVAL';
+      const prevNewer = Boolean(prev.updatedAt && tx.updatedAt && new Date(prev.updatedAt) > new Date(tx.updatedAt));
+      if ((txFinal && txPending) || !prevNewer) {
+        txMap.set(cKey, tx);
+      }
+    }
   }
 
-  return { ...memoryLedgers };
+  const mergedContacts = [...(preferRemote ? (remoteEntry.contacts || []) : (localEntry.contacts || []))];
+  const secondaryContacts = preferRemote ? (localEntry.contacts || []) : (remoteEntry.contacts || []);
+  for (const cc of secondaryContacts) {
+    if (!cc || !cc.name) continue;
+    const ccName = String(cc.name).toLowerCase().replace(/^@+/, '');
+    if (!mergedContacts.some((dc: any) => String(dc?.name || '').toLowerCase().replace(/^@+/, '') === ccName)) {
+      mergedContacts.push(cc);
+    }
+  }
+
+  const deletedTxIds = Array.from(new Set([...(localEntry.deletedTransactionIds || []), ...(remoteEntry.deletedTransactionIds || [])]));
+  const deletedContactIds = Array.from(new Set([...(localEntry.deletedContactIds || []), ...(remoteEntry.deletedContactIds || [])]));
+  const unfriendedPeers = Array.from(new Set([...(localEntry.unfriendedPeers || []), ...(remoteEntry.unfriendedPeers || [])]));
+  const primary = preferRemote ? remoteEntry : localEntry;
+
+  return {
+    ...primary,
+    contacts: mergedContacts,
+    transactions: Array.from(txMap.values()),
+    deletedTransactionIds: deletedTxIds.length > 0 ? deletedTxIds : undefined,
+    deletedContactIds: deletedContactIds.length > 0 ? deletedContactIds : undefined,
+    unfriendedPeers: unfriendedPeers.length > 0 ? unfriendedPeers : undefined,
+    updatedAt: (remoteEntry.updatedAt && localEntry.updatedAt)
+      ? (new Date(remoteEntry.updatedAt) > new Date(localEntry.updatedAt) ? remoteEntry.updatedAt : localEntry.updatedAt)
+      : (remoteEntry.updatedAt || localEntry.updatedAt || new Date().toISOString()),
+  };
+}
+
+async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boolean }): Promise<Record<string, ServerLedgerEntry>> {
+  const baseLedgers = ensureLedgersLoadedFromSplitDisk();
+  const cleanKeys = Array.from(
+    new Set((userKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
+  );
+  if (cleanKeys.length === 0) return {};
+
+  const keySet = new Set(cleanKeys);
+  const result: Record<string, ServerLedgerEntry> = {};
+
+  for (const [k, v] of Object.entries(baseLedgers)) {
+    if (doesLedgerKeyBelongToKeys(k, v, keySet)) {
+      result[k] = v;
+    }
+  }
+
+  if (isCloudflareConfigured() && (options?.forceRefresh !== false)) {
+    try {
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const ph = cleanKeys.map(() => '?').join(', ');
+        const likeClauses = cleanKeys.map(() => '(LOWER(ledger_key) LIKE ? OR LOWER(ledger_key) LIKE ?)').join(' OR ');
+        const likeParams = cleanKeys.flatMap((k) => [`${k}_%`, `%_${k}_%`]);
+        const rows = await queryCloudflareD1(
+          `SELECT ledger_key, data FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph}) OR LOWER(ledger_key) IN (${ph}) OR ${likeClauses};`,
+          [...cleanKeys, ...cleanKeys, ...cleanKeys, ...likeParams]
+        );
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            const lk = String(row?.ledger_key || '');
+            if (!lk || !row?.data) continue;
+            try {
+              const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
+              const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
+              baseLedgers[lk] = merged;
+              result[lk] = merged;
+              writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
+              persistedLedgerHashes.set(lk, JSON.stringify(merged));
+            } catch {}
+          }
+        }
+      } else if (cfg.kvNamespaceId) {
+        const indexLists = await Promise.all(
+          cleanKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_user_ledger_keys:${encodeURIComponent(uk)}`))
+        );
+        const candidateKeys = new Set<string>(Object.keys(result));
+        for (const list of indexLists) {
+          if (Array.isArray(list)) {
+            for (const lk of list) {
+              if (typeof lk === 'string' && lk) candidateKeys.add(lk);
+            }
+          }
+        }
+        // Also probe standard direct key patterns in KV
+        for (const uk of cleanKeys) {
+          candidateKeys.add(`${uk}_acc_default_ONLINE`);
+          candidateKeys.add(`${uk}_acc_main_ONLINE`);
+          candidateKeys.add(`${uk}_accounts_list`);
+          candidateKeys.add(uk);
+        }
+        const fetched = await Promise.all(
+          Array.from(candidateKeys).map(async (lk) => ({
+            key: lk,
+            entry: await getCloudflareKV<ServerLedgerEntry>(`fairshare_ledger:${encodeURIComponent(lk)}`),
+          }))
+        );
+        for (const { key: lk, entry: remoteEntry } of fetched) {
+          if (!remoteEntry || typeof remoteEntry !== 'object') continue;
+          const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
+          baseLedgers[lk] = merged;
+          result[lk] = merged;
+          writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
+          persistedLedgerHashes.set(lk, JSON.stringify(merged));
+        }
+      }
+    } catch (err) {
+      console.warn('[Cloudflare Storage] Error reading user ledgers:', err);
+    }
+  }
+
+  return result;
+}
+
+async function deleteLedgerKeys(keys: string[]): Promise<void> {
+  const targetKeys = Array.from(new Set((keys || []).map((k) => String(k || '').trim()).filter(Boolean)));
+  if (targetKeys.length === 0) return;
+
+  localStorageMutatedUntil = Date.now() + 2500;
+  const store = ensureLedgersLoadedFromSplitDisk();
+  for (const lk of targetKeys) {
+    delete store[lk];
+    persistedLedgerHashes.delete(lk);
+    deleteSplitJsonFile(LEDGERS_SPLIT_DIR, lk);
+  }
+
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    const ops: Promise<any>[] = [];
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const ph = targetKeys.map(() => '?').join(', ');
+      ops.push(queryCloudflareD1(`DELETE FROM ledgers WHERE ledger_key IN (${ph});`, targetKeys).catch(() => {}));
+    }
+    if (cfg.kvNamespaceId) {
+      for (const lk of targetKeys) {
+        ops.push(deleteCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`).catch(() => {}));
+      }
+    }
+    await Promise.all(ops);
+  }
+}
+
+async function saveLedgerKeys(
+  dirtyEntries: Record<string, ServerLedgerEntry>,
+  deletedKeys: string[] = []
+): Promise<void> {
+  localStorageMutatedUntil = Date.now() + 2500;
+  const store = ensureLedgersLoadedFromSplitDisk();
+  const entriesList = Object.entries(dirtyEntries || {}).filter(([k, v]) => Boolean(k && v && typeof v === 'object'));
+  const kvOwnerKeyUpdates = new Map<string, Set<string>>();
+
+  for (const [lk, entry] of entriesList) {
+    const isNewKey = !persistedLedgerHashes.has(lk);
+    store[lk] = entry;
+    writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, entry);
+    persistedLedgerHashes.set(lk, JSON.stringify(entry));
+    if (isNewKey) {
+      const owners = new Set<string>();
+      if (entry.userId) owners.add(String(entry.userId).trim().toLowerCase());
+      if (entry.username) owners.add(String(entry.username).trim().toLowerCase().replace(/^@+/, ''));
+      const prefix = String(lk.split('_')[0] || '').trim().toLowerCase();
+      if (prefix) owners.add(prefix);
+      for (const ow of owners) {
+        if (!kvOwnerKeyUpdates.has(ow)) kvOwnerKeyUpdates.set(ow, new Set());
+        kvOwnerKeyUpdates.get(ow)!.add(lk);
+      }
+    }
+  }
+
+  if (isCloudflareConfigured() && entriesList.length > 0) {
+    const cfg = getCloudflareConfig();
+    const ops: Promise<any>[] = [];
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      for (const [lk, entry] of entriesList) {
+        ops.push(
+          queryCloudflareD1(
+            'INSERT OR REPLACE INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
+            [
+              lk,
+              entry.userId ? String(entry.userId) : String(lk.split('_')[0] || ''),
+              entry.accountId ? String(entry.accountId) : null,
+              String(entry.mode || 'ONLINE'),
+              Number(entry.walletCash || 0),
+              String(entry.currency || 'USD'),
+              Array.isArray(entry.contacts) ? entry.contacts.length : 0,
+              Array.isArray(entry.transactions) ? entry.transactions.length : 0,
+              JSON.stringify(entry),
+              String(entry.updatedAt || new Date().toISOString()),
+            ]
+          ).catch(() => {})
+        );
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      for (const [lk, entry] of entriesList) {
+        ops.push(putCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`, entry).catch(() => {}));
+      }
+      for (const [ow, newKeys] of kvOwnerKeyUpdates.entries()) {
+        const idxKey = `fairshare_user_ledger_keys:${encodeURIComponent(ow)}`;
+        ops.push(
+          (async () => {
+            const existing = (await getCloudflareKV<string[]>(idxKey)) || [];
+            const combined = Array.from(new Set([...(Array.isArray(existing) ? existing : []), ...newKeys]));
+            await putCloudflareKV(idxKey, combined);
+          })().catch(() => {})
+        );
+      }
+    }
+    await Promise.all(ops);
+  }
+
+  if (deletedKeys.length > 0) {
+    await deleteLedgerKeys(deletedKeys);
+  }
 }
 
 async function saveLedgers(ledgers: Record<string, ServerLedgerEntry>): Promise<void> {
-  memoryLedgers = { ...ledgers };
-  localStorageMutatedUntil = Date.now() + 2500;
-  const payload = JSON.stringify(ledgers, null, 2);
+  const prevStore = ensureLedgersLoadedFromSplitDisk();
+  const prevKeys = new Set<string>([...Object.keys(prevStore), ...persistedLedgerHashes.keys()]);
+  const incomingKeys = new Set<string>(Object.keys(ledgers || {}));
+  const dirtyEntries: Record<string, ServerLedgerEntry> = {};
+  const deletedKeys: string[] = [];
 
-  const writeTarget = (filePath: string) => {
-    try {
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+  for (const prevK of prevKeys) {
+    if (!incomingKeys.has(prevK)) deletedKeys.push(prevK);
+  }
+
+  for (const [lk, entry] of Object.entries(ledgers || {})) {
+    if (!lk || !entry) continue;
+    const digest = JSON.stringify(entry);
+    if (persistedLedgerHashes.get(lk) !== digest) {
+      dirtyEntries[lk] = entry;
+    }
+  }
+
+  memoryLedgers = { ...ledgers };
+  if (Object.keys(dirtyEntries).length > 0 || deletedKeys.length > 0) {
+    await saveLedgerKeys(dirtyEntries, deletedKeys);
+  } else {
+    localStorageMutatedUntil = Date.now() + 2500;
+  }
+}
+
+function snapshotLedgerEntries(ledgers: Record<string, ServerLedgerEntry>): Map<string, string> {
+  const snap = new Map<string, string>();
+  for (const [k, v] of Object.entries(ledgers || {})) {
+    if (k && v) snap.set(k, JSON.stringify(v));
+  }
+  return snap;
+}
+
+async function saveChangedLedgerKeys(
+  ledgers: Record<string, ServerLedgerEntry>,
+  beforeSnap: Map<string, string>
+): Promise<void> {
+  const dirty: Record<string, ServerLedgerEntry> = {};
+  for (const [k, v] of Object.entries(ledgers || {})) {
+    if (!k || !v) continue;
+    const prev = beforeSnap.get(k);
+    const curr = JSON.stringify(v);
+    if (prev !== curr) {
+      dirty[k] = v;
+    }
+  }
+  if (Object.keys(dirty).length > 0) {
+    await saveLedgerKeys(dirty);
+  }
+}
+
+function collectRelatedKeysFromEntryAndTx(entryKey: string, entry: ServerLedgerEntry, tx?: any): string[] {
+  const keys: string[] = [];
+  if (entry?.userId) keys.push(String(entry.userId));
+  if (entry?.username) keys.push(String(entry.username));
+  if (entry?.accountId) keys.push(String(entry.accountId));
+  const prefix = String(entryKey || '').split('_')[0];
+  if (prefix) keys.push(prefix);
+  if (tx) {
+    if (tx.senderUsername) keys.push(String(tx.senderUsername));
+    if (tx.targetUsername) keys.push(String(tx.targetUsername));
+    if (tx.senderUserId) keys.push(String(tx.senderUserId));
+    if (tx.targetUserId) keys.push(String(tx.targetUserId));
+    if (tx.contactName) keys.push(String(tx.contactName));
+    if (tx.initiatedBy) keys.push(String(tx.initiatedBy));
+  }
+  return Array.from(
+    new Set(keys.map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
+  );
+}
+
+async function loadLedgersByTxOrUserKeys(
+  txId: string,
+  userKeys: string[] = []
+): Promise<Record<string, ServerLedgerEntry>> {
+  const cleanTxId = String(txId || '').trim();
+  const initialCleanKeys = Array.from(
+    new Set((userKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
+  );
+  const loadedKeys = new Set<string>(initialCleanKeys);
+  const result: Record<string, ServerLedgerEntry> =
+    initialCleanKeys.length > 0 ? await getUserLedgers(initialCleanKeys) : {};
+
+  const txMatchesId = (tx: any): boolean =>
+    Boolean(
+      cleanTxId &&
+        tx &&
+        (tx.id === cleanTxId ||
+          tx.originalTxId === cleanTxId ||
+          (tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`)))
+    );
+
+  const discoveredExtraKeys = new Set<string>();
+  const scanIntoDiscovered = (map: Record<string, ServerLedgerEntry>, includeEntry = false) => {
+    for (const [k, entry] of Object.entries(map || {})) {
+      if (!entry || !Array.isArray(entry.transactions)) continue;
+      for (const tx of entry.transactions) {
+        if (txMatchesId(tx)) {
+          if (includeEntry) result[k] = entry;
+          for (const rk of collectRelatedKeysFromEntryAndTx(k, entry, tx)) {
+            if (!loadedKeys.has(rk)) discoveredExtraKeys.add(rk);
+          }
+        }
       }
-      fs.writeFileSync(filePath, payload, 'utf-8');
-      if (filePath === LEDGERS_FILE) {
-        try {
-          const stat = fs.statSync(filePath);
-          lastLedgersFileMtime = stat.mtimeMs;
-          lastLedgersFileSize = stat.size;
-        } catch {}
-      }
-    } catch (err) {
-      console.warn(`[Storage Warning] Failed to save ledgers to ${filePath}:`, err);
     }
   };
 
-  writeTarget(LEDGERS_FILE);
-  if (!isTest) {
-    if (ROOT_SERVER_DATA) writeTarget(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
-    writeTarget(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
-    writeTarget(path.join(appDir, 'server-data', 'ledgers.json'));
-  }
-  if (isCloudflareConfigured()) {
-    try {
-      await putCloudflareKV('fairshare_ledgers', ledgers);
-    } catch (err) {
-      console.warn('[Cloudflare Storage] Error syncing ledgers:', err);
+  scanIntoDiscovered(result, false);
+
+  // If tx wasn't found in the scoped keys (or caller didn't pass keys), check split disk cache and D1 by txId
+  const foundInResult = Object.values(result).some(
+    (entry) => Array.isArray(entry?.transactions) && entry.transactions.some(txMatchesId)
+  );
+  if (!foundInResult || initialCleanKeys.length === 0) {
+    const diskMap = getLedgers();
+    scanIntoDiscovered(diskMap, true);
+
+    if (cleanTxId && isCloudflareConfigured()) {
+      try {
+        const cfg = getCloudflareConfig();
+        if (cfg.d1DatabaseId) {
+          await ensureD1Table();
+          const escapedLike = cleanTxId.replace(/[\\%_]/g, '\\$&');
+          const rows = await queryCloudflareD1(
+            `SELECT ledger_key, data FROM ledgers WHERE data LIKE ? ESCAPE '\\';`,
+            [`%${escapedLike}%`]
+          );
+          if (Array.isArray(rows)) {
+            const baseLedgers = ensureLedgersLoadedFromSplitDisk();
+            for (const row of rows) {
+              const lk = String(row?.ledger_key || '');
+              if (!lk || !row?.data) continue;
+              try {
+                const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
+                const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
+                baseLedgers[lk] = merged;
+                result[lk] = merged;
+                writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
+                persistedLedgerHashes.set(lk, JSON.stringify(merged));
+                if (Array.isArray(merged.transactions)) {
+                  for (const tx of merged.transactions) {
+                    if (txMatchesId(tx)) {
+                      for (const rk of collectRelatedKeysFromEntryAndTx(lk, merged, tx)) {
+                        if (!loadedKeys.has(rk)) discoveredExtraKeys.add(rk);
+                      }
+                    }
+                  }
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch {}
     }
   }
+
+  if (discoveredExtraKeys.size > 0) {
+    const extraList = Array.from(discoveredExtraKeys);
+    await getUsersByKeys(extraList);
+    const extraLedgers = await getUserLedgers(extraList);
+    Object.assign(result, extraLedgers);
+  }
+
+  // Ensure users referenced in result are hydrated in memory for getUsers() callers
+  const allUserKeysToHydrate = Array.from(new Set([...initialCleanKeys, ...discoveredExtraKeys]));
+  if (allUserKeysToHydrate.length > 0) {
+    await getUsersByKeys(allUserKeysToHydrate);
+  }
+
+  return result;
 }
 
 function getNegotiationCountIn24h(tx: any): number {
@@ -3516,339 +4948,150 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
   };
 }
 
-// Cloudflare Storage Automatic Hydration (Critical for serverless cold-starts & warm multi-instance consistency)
-let isCloudflareHydrated = false;
-let cloudflareHydrationPromise: Promise<void> | null = null;
+// Cloudflare Scoped Per-User Hydration (Eliminates full-database dumps & cross-user interference)
+const inFlightUserHydrations = new Map<string, Promise<void>>();
 
-async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<void> {
+async function hydrateUserStorage(userKeys: string[], forceRefresh: boolean = false): Promise<void> {
   if (!isCloudflareConfigured()) return;
-  if (isCloudflareHydrated && !forceRefresh) return;
+  const cleanKeys = Array.from(
+    new Set((userKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
+  );
+  if (cleanKeys.length === 0) return;
   if (forceRefresh && Date.now() < localStorageMutatedUntil) return;
-  if (cloudflareHydrationPromise) return cloudflareHydrationPromise;
 
-  cloudflareHydrationPromise = (async () => {
+  const now = Date.now();
+  const keysNeedingSync = forceRefresh
+    ? cleanKeys
+    : cleanKeys.filter((k) => now - (hydratedUserKeysAt.get(k) || 0) > 2000);
+  if (keysNeedingSync.length === 0) return;
+
+  const inflightKey = [...keysNeedingSync].sort().join('|');
+  const existingPromise = inFlightUserHydrations.get(inflightKey);
+  if (existingPromise) return existingPromise;
+
+  const task = (async () => {
     try {
-      const [cfUsers, cfLedgers, cfRetired, cfPending, cfFriendRequests, cfNotifications, cfFriendQuotas, cfContactQuotas, cfOtpRateLimits, cfSubaccountQuotas] = await Promise.all([
-        getCloudflareKV<ServerUser[]>('fairshare_users'),
-        getCloudflareKV<Record<string, ServerLedgerEntry>>('fairshare_ledgers'),
-        getCloudflareKV<RetiredEmailRecord[]>('fairshare_retired_emails'),
-        getCloudflareKV<Record<string, PendingRegistration>>('fairshare_pending_registrations'),
-        getCloudflareKV<FriendRequestRecord[]>('fairshare_friend_requests'),
-        getCloudflareKV<ServerNotificationsStore>('fairshare_notifications'),
-        getCloudflareKV<Record<string, UserFriendQuota>>('fairshare_friend_quotas'),
-        getCloudflareKV<Record<string, number[]>>('fairshare_contact_quotas'),
-        getCloudflareKV<Record<string, number[]>>('fairshare_otp_rate_limits'),
-        getCloudflareKV<Record<string, number[]>>('fairshare_subaccount_quotas'),
+      const users = await getUsersByKeys(keysNeedingSync);
+      const expandedKeys = new Set<string>(keysNeedingSync);
+      for (const u of users) {
+        if (u?.id) expandedKeys.add(String(u.id).trim().toLowerCase());
+        if (u?.username) expandedKeys.add(String(u.username).trim().toLowerCase().replace(/^@+/, ''));
+      }
+      const allKeys = Array.from(expandedKeys);
+
+      await Promise.all([
+        getUserLedgers(allKeys, { forceRefresh: true }),
+        getUserFriendRequests(allKeys),
+        getUserNotificationsBucket(allKeys),
       ]);
 
-      if (cfContactQuotas && typeof cfContactQuotas === 'object') {
+      // Fetch per-user contact & friend quotas from D1 / split KV if configured
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const ph = allKeys.map(() => '?').join(', ');
+        const qRows = await queryCloudflareD1(
+          `SELECT quota_key, quota_type, owner_key, data FROM user_quotas WHERE LOWER(owner_key) IN (${ph});`,
+          allKeys
+        ).catch(() => null);
+        if (Array.isArray(qRows)) {
+          ensureContactQuotasLoaded();
+          ensureFriendQuotasLoaded();
+          for (const row of qRows) {
+            try {
+              const owner = String(row?.owner_key || '').trim().toLowerCase();
+              const qType = String(row?.quota_type || '');
+              const data = row?.data ? JSON.parse(row.data) : null;
+              if (!owner || !data) continue;
+              if (qType === 'contact' && Array.isArray(data)) {
+                const merged = Array.from(new Set([...(memoryContactQuotas.get(owner) || []), ...data.filter((n) => typeof n === 'number' && !isNaN(n))]));
+                if (merged.length > 0) memoryContactQuotas.set(owner, merged);
+              } else if (qType === 'friend' && typeof data === 'object') {
+                const prev = memoryUserFriendQuotas.get(owner);
+                const maxBan = Math.max(prev?.bannedUntil || 0, typeof data.bannedUntil === 'number' ? data.bannedUntil : 0);
+                memoryUserFriendQuotas.set(owner, {
+                  dailySentTimestamps: Array.from(new Set([...(prev?.dailySentTimestamps || []), ...(Array.isArray(data.dailySentTimestamps) ? data.dailySentTimestamps : [])])),
+                  phantomAttemptsTimestamps: Array.from(new Set([...(prev?.phantomAttemptsTimestamps || []), ...(Array.isArray(data.phantomAttemptsTimestamps) ? data.phantomAttemptsTimestamps : [])])),
+                  bannedUntil: maxBan > 0 ? maxBan : undefined,
+                });
+              }
+            } catch {}
+          }
+        }
+      } else if (cfg.kvNamespaceId) {
         ensureContactQuotasLoaded();
-        for (const [k, v] of Object.entries(cfContactQuotas)) {
-          if (Array.isArray(v)) {
-            const mergedTs = Array.from(new Set([...(memoryContactQuotas.get(k) || []), ...v.filter((n) => typeof n === 'number' && !isNaN(n))]));
-            if (mergedTs.length > 0) memoryContactQuotas.set(k, mergedTs);
-          }
-        }
-      }
-
-      // Abort merge if a local write happened while remote KV fetch was in flight
-      if (forceRefresh && Date.now() < localStorageMutatedUntil) {
-        return;
-      }
-
-      if (Array.isArray(cfRetired) && cfRetired.length > 0) {
-        const map = getRetiredEmails();
-        for (const r of cfRetired) {
-          if (r && r.oldEmail) {
-            const clean = r.oldEmail.trim().toLowerCase();
-            map.set(clean, r);
-            map.set(canonicalizeEmail(clean), r);
-          }
-        }
-        memoryRetiredEmails = map;
-      }
-
-      if (Array.isArray(cfUsers) && cfUsers.length > 0) {
-        const diskUsers = getUsers();
-        const diskById = new Map<string, ServerUser>();
-        for (const du of diskUsers) {
-          if (du?.id) diskById.set(String(du.id).trim().toLowerCase(), du);
-        }
-
-        // Heal any stale Cloudflare KV user whose email was already retired in favor of a newer email
-        const normalizedCfUsers = cfUsers.map((cu) => {
-          if (!cu) return cu;
-          const cuId = String(cu.id || '').trim().toLowerCase();
-          const cuEmail = String(cu.email || '').trim().toLowerCase();
-          if (cuEmail) {
-            const retired = getRetiredEmailInfo(cuEmail);
-            if (retired && String(retired.userId || '').trim().toLowerCase() === cuId && retired.newEmail && !areEmailsEqual(retired.newEmail, cuEmail)) {
-              const diskMatch = cuId ? diskById.get(cuId) : undefined;
-              return { ...cu, email: diskMatch?.email || retired.newEmail };
+        ensureFriendQuotasLoaded();
+        await Promise.all(
+          allKeys.map(async (uk) => {
+            const [cQ, fQ] = await Promise.all([
+              getCloudflareKV<number[]>(`fairshare_quota_contact:${encodeURIComponent(uk)}`),
+              getCloudflareKV<UserFriendQuota>(`fairshare_quota_friend:${encodeURIComponent(uk)}`),
+            ]);
+            if (Array.isArray(cQ)) {
+              const merged = Array.from(new Set([...(memoryContactQuotas.get(uk) || []), ...cQ.filter((n) => typeof n === 'number' && !isNaN(n))]));
+              if (merged.length > 0) memoryContactQuotas.set(uk, merged);
             }
-          }
-          return cu;
-        });
-
-        const mergedList = [...diskUsers, ...normalizedCfUsers];
-        const uniqueUsers: ServerUser[] = [];
-        const seenIds = new Set<string>();
-        const seenEmails = new Set<string>();
-        const seenUsernames = new Set<string>();
-
-        // Merge from newest (Cloudflare) to oldest (Disk)
-        for (let i = mergedList.length - 1; i >= 0; i--) {
-          const u = mergedList[i];
-          if (!u) continue;
-          const cleanId = String(u.id || '').trim().toLowerCase();
-          const cleanEmail = String(u.email || '').trim().toLowerCase();
-          const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
-          const cleanUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
-
-          if (cleanId && seenIds.has(cleanId)) continue;
-          if (canonEmail && seenEmails.has(canonEmail)) continue;
-          if (cleanUser && seenUsernames.has(cleanUser)) continue;
-
-          if (cleanId) seenIds.add(cleanId);
-          if (canonEmail) seenEmails.add(canonEmail);
-          if (cleanUser) seenUsernames.add(cleanUser);
-          uniqueUsers.unshift(u);
-        }
-        memoryUsers = uniqueUsers;
-      }
-
-      if (cfLedgers && typeof cfLedgers === 'object') {
-        const diskLedgers = getLedgers();
-        const mergedLedgers: Record<string, ServerLedgerEntry> = { ...diskLedgers };
-        for (const [k, cfEntry] of Object.entries(cfLedgers)) {
-          if (!mergedLedgers[k]) {
-            mergedLedgers[k] = cfEntry;
-          } else {
-            const diskEntry = mergedLedgers[k];
-            if (!diskEntry.transactions || diskEntry.transactions.length === 0) {
-              mergedLedgers[k] = cfEntry;
-            } else if (!cfEntry.transactions || cfEntry.transactions.length === 0) {
-              // keep diskEntry
-            } else {
-              const txMap = new Map<string, any>();
-              const preferCf = Boolean(cfEntry.updatedAt && (!diskEntry.updatedAt || new Date(cfEntry.updatedAt) >= new Date(diskEntry.updatedAt)));
-              const olderList = preferCf ? (diskEntry.transactions || []) : (cfEntry.transactions || []);
-              const newerList = preferCf ? (cfEntry.transactions || []) : (diskEntry.transactions || []);
-              for (const tx of olderList) {
-                if (tx && tx.id) {
-                  const cKey = tx.originalTxId || tx.id;
-                  txMap.set(cKey, tx);
-                }
-              }
-              for (const tx of newerList) {
-                if (!tx || !tx.id) continue;
-                const cKey = tx.originalTxId || tx.id;
-                const prev = txMap.get(cKey);
-                if (!prev) {
-                  txMap.set(cKey, tx);
-                } else {
-                  const prevFinal = prev.status === 'CONFIRMED' || prev.status === 'REJECTED';
-                  const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
-                  if (prevFinal && !txFinal) {
-                    continue; // Never overwrite finalized transaction with pending
-                  }
-                  const txPending = tx.status === 'PENDING_APPROVAL';
-                  const prevNewer = Boolean(prev.updatedAt && tx.updatedAt && new Date(prev.updatedAt) > new Date(tx.updatedAt));
-                  if ((txFinal && txPending) || !prevNewer) {
-                    txMap.set(cKey, tx);
-                  }
-                }
-              }
-              const mergedContacts = [...(diskEntry.contacts || [])];
-              for (const cc of (cfEntry.contacts || [])) {
-                if (!cc || !cc.name) continue;
-                const ccName = String(cc.name).toLowerCase().replace(/^@+/, '');
-                if (!mergedContacts.some((dc: any) => String(dc?.name || '').toLowerCase().replace(/^@+/, '') === ccName)) {
-                  mergedContacts.push(cc);
-                }
-              }
-              const mergedTxs = Array.from(txMap.values());
-              mergedLedgers[k] = {
-                ...cfEntry,
-                ...diskEntry,
-                contacts: mergedContacts,
-                transactions: mergedTxs,
-                updatedAt: (cfEntry.updatedAt && diskEntry.updatedAt)
-                  ? (new Date(cfEntry.updatedAt) > new Date(diskEntry.updatedAt) ? cfEntry.updatedAt : diskEntry.updatedAt)
-                  : (cfEntry.updatedAt || diskEntry.updatedAt || new Date().toISOString()),
-              };
-            }
-          }
-        }
-
-        // Reconcile ALL _accounts_list ledgers (including cold-start hydrated entries) against authoritative memoryUsers
-        if (Array.isArray(memoryUsers) && memoryUsers.length > 0) {
-          const authById = new Map<string, ServerUser>();
-          const authByUsername = new Map<string, ServerUser>();
-          for (const mu of memoryUsers) {
-            if (!mu) continue;
-            if (mu.id) authById.set(String(mu.id).trim().toLowerCase(), mu);
-            if (mu.username) authByUsername.set(String(mu.username).trim().toLowerCase().replace(/^@+/, ''), mu);
-          }
-          for (const [k, lEntry] of Object.entries(mergedLedgers)) {
-            if (k.endsWith('_accounts_list') && lEntry && Array.isArray(lEntry.transactions)) {
-              lEntry.transactions = lEntry.transactions.map((acc: any) => {
-                if (!acc) return acc;
-                const aId = String(acc.id || '').trim().toLowerCase();
-                const aUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
-                const match = (aId && authById.get(aId)) || (aUser && authByUsername.get(aUser));
-                if (match?.email && !areEmailsEqual(acc.email, match.email)) {
-                  return { ...acc, email: match.email, emailVerified: Boolean(match.emailVerified) };
-                }
-                return acc;
+            if (fQ && typeof fQ === 'object') {
+              const prev = memoryUserFriendQuotas.get(uk);
+              const maxBan = Math.max(prev?.bannedUntil || 0, typeof fQ.bannedUntil === 'number' ? fQ.bannedUntil : 0);
+              memoryUserFriendQuotas.set(uk, {
+                dailySentTimestamps: Array.from(new Set([...(prev?.dailySentTimestamps || []), ...(Array.isArray(fQ.dailySentTimestamps) ? fQ.dailySentTimestamps : [])])),
+                phantomAttemptsTimestamps: Array.from(new Set([...(prev?.phantomAttemptsTimestamps || []), ...(Array.isArray(fQ.phantomAttemptsTimestamps) ? fQ.phantomAttemptsTimestamps : [])])),
+                bannedUntil: maxBan > 0 ? maxBan : undefined,
               });
             }
-          }
-        }
-
-        memoryLedgers = mergedLedgers;
+          })
+        );
       }
 
-      if (cfPending && typeof cfPending === 'object') {
-        const diskPending = getStoredPendingRegistrations();
-        const combined = { ...diskPending, ...cfPending };
-        try {
-          fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(combined, null, 2), 'utf-8');
-        } catch {}
+      const doneAt = Date.now();
+      for (const k of allKeys) {
+        hydratedUserKeysAt.set(k, doneAt);
       }
-
-      if (Array.isArray(cfFriendRequests) && cfFriendRequests.length > 0) {
-        const diskReqs = getFriendRequests();
-        const mergedReqsMap = new Map<string, FriendRequestRecord>();
-        for (const r of diskReqs) {
-          if (r && r.id) mergedReqsMap.set(r.id, r);
-        }
-        for (const r of cfFriendRequests) {
-          if (r && r.id) {
-            const existing = mergedReqsMap.get(r.id);
-            if (!existing) {
-              mergedReqsMap.set(r.id, r);
-            } else if (
-              (r.status === 'ACCEPTED' || r.status === 'REJECTED') &&
-              existing.status === 'PENDING'
-            ) {
-              mergedReqsMap.set(r.id, r);
-            }
-          }
-        }
-        memoryFriendRequests = cleanExpiredFriendRequests(Array.from(mergedReqsMap.values()));
-      }
-
-      if (cfFriendQuotas && typeof cfFriendQuotas === 'object') {
-        ensureFriendQuotasLoaded();
-        for (const [qk, qv] of Object.entries(cfFriendQuotas)) {
-          if (!qv || typeof qv !== 'object') continue;
-          const existingQ = memoryUserFriendQuotas.get(qk);
-          const mergedSent = Array.from(new Set([...(existingQ?.dailySentTimestamps || []), ...(Array.isArray(qv.dailySentTimestamps) ? qv.dailySentTimestamps : [])]));
-          const mergedPhantom = Array.from(new Set([...(existingQ?.phantomAttemptsTimestamps || []), ...(Array.isArray(qv.phantomAttemptsTimestamps) ? qv.phantomAttemptsTimestamps : [])]));
-          const maxBan = Math.max(existingQ?.bannedUntil || 0, typeof qv.bannedUntil === 'number' ? qv.bannedUntil : 0);
-          memoryUserFriendQuotas.set(qk, {
-            dailySentTimestamps: mergedSent,
-            phantomAttemptsTimestamps: mergedPhantom,
-            bannedUntil: maxBan > 0 ? maxBan : undefined,
-          });
-        }
-      }
-
-      if (cfOtpRateLimits && typeof cfOtpRateLimits === 'object') {
-        const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
-        for (const [ok, tsList] of Object.entries(cfOtpRateLimits)) {
-          if (!Array.isArray(tsList)) continue;
-          const validCf = tsList.filter((ts) => typeof ts === 'number' && ts > cutoff);
-          if (validCf.length === 0) continue;
-          const existing = (otpRateLimitHistory.get(ok) || []).filter((ts) => ts > cutoff);
-          const merged = Array.from(new Set([...existing, ...validCf])).sort((a, b) => a - b);
-          otpRateLimitHistory.set(ok, merged);
-          const latestTs = merged[merged.length - 1];
-          if (latestTs && latestTs > (otpRateLimits.get(ok) || 0)) {
-            otpRateLimits.set(ok, latestTs);
-          }
-        }
-      }
-
-      if (cfSubaccountQuotas && typeof cfSubaccountQuotas === 'object') {
-        const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
-        for (const [sk, tsList] of Object.entries(cfSubaccountQuotas)) {
-          if (!Array.isArray(tsList)) continue;
-          const validCf = tsList.filter((ts) => typeof ts === 'number' && ts > cutoff);
-          if (validCf.length === 0) continue;
-          const existing = (deviceSubaccountCreations.get(sk) || []).filter((ts) => ts > cutoff);
-          deviceSubaccountCreations.set(sk, Array.from(new Set([...existing, ...validCf])).sort((a, b) => a - b));
-        }
-      }
-
-      if (cfNotifications && typeof cfNotifications === 'object') {
-        const store = getNotificationsStore();
-        if (cfNotifications.deletedIdsByUser && typeof cfNotifications.deletedIdsByUser === 'object') {
-          for (const [u, delMap] of Object.entries(cfNotifications.deletedIdsByUser)) {
-            if (delMap && typeof delMap !== 'object') continue;
-            if (delMap && typeof delMap === 'object') {
-              store.deletedIdsByUser[u] = { ...(store.deletedIdsByUser[u] || {}), ...(delMap as Record<string, number>) };
-            }
-          }
-        }
-        if (cfNotifications.itemsByUser && typeof cfNotifications.itemsByUser === 'object') {
-          for (const [u, list] of Object.entries(cfNotifications.itemsByUser)) {
-            if (!Array.isArray(list)) continue;
-            const deletedMap = store.deletedIdsByUser[u] || {};
-            const cur = (store.itemsByUser[u] || []).filter((x) => !deletedMap[x.id]);
-            for (const item of list) {
-              if (item && item.id && !deletedMap[item.id] && !cur.some((x) => x.id === item.id)) {
-                cur.push(item);
-              }
-            }
-            store.itemsByUser[u] = cur;
-          }
-        }
-        memoryNotificationsStore = store;
-      }
-
-      // Persist hydrated state to disk storage so cold-started processes are synchronized
-      try {
-        if (memoryUsers && memoryUsers.length > 0) {
-          fs.writeFileSync(USERS_FILE, JSON.stringify(memoryUsers, null, 2), 'utf-8');
-        }
-        if (memoryLedgers && Object.keys(memoryLedgers).length > 0) {
-          fs.writeFileSync(LEDGERS_FILE, JSON.stringify(memoryLedgers, null, 2), 'utf-8');
-        }
-        if (memoryRetiredEmails && memoryRetiredEmails.size > 0) {
-          const list = Array.from(new Set(Array.from(memoryRetiredEmails.values())));
-          fs.writeFileSync(RETIRED_EMAILS_FILE, JSON.stringify(list, null, 2), 'utf-8');
-        }
-      } catch (e) {
-        console.warn('[Cloudflare Storage] Disk sync warning during hydration:', e);
-      }
-
-      // If remote Cloudflare was empty on initial connect, seed it from existing local state
-      if ((!cfUsers || cfUsers.length === 0) && memoryUsers && memoryUsers.length > 0) {
-        putCloudflareKV('fairshare_users', memoryUsers).catch(() => {});
-      }
-      if ((!cfLedgers || Object.keys(cfLedgers).length === 0) && memoryLedgers && Object.keys(memoryLedgers).length > 0) {
-        putCloudflareKV('fairshare_ledgers', memoryLedgers).catch(() => {});
-      }
-
-      isCloudflareHydrated = true;
-      lastCloudflareHydratedAt = Date.now();
+      lastCloudflareHydratedAt = doneAt;
     } catch (err) {
-      console.warn('[Cloudflare Storage] Hydration warning:', err);
+      console.warn('[Cloudflare Storage] Scoped user hydration warning:', err);
     } finally {
-      cloudflareHydrationPromise = null;
+      inFlightUserHydrations.delete(inflightKey);
     }
   })();
 
-  return cloudflareHydrationPromise;
+  inFlightUserHydrations.set(inflightKey, task);
+  return task;
 }
 
-if (!isTest && isCloudflareConfigured()) {
-  hydrateCloudflareStorage().catch(() => {});
+// Legacy helper alias preserved only for explicit on-demand calls (never runs on cold-start or global polling)
+async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<void> {
+  return Promise.resolve();
 }
 
-// Middleware to ensure on-demand Cloudflare hydration for cold-started & multi-instance serverless lambdas
+function extractRequestHydrationKeys(req: express.Request): string[] {
+  const keys = new Set<string>();
+  const push = (val: any) => {
+    const clean = String(val || '').trim().toLowerCase().replace(/^@+/, '');
+    if (clean && clean !== 'undefined' && clean !== 'null') keys.add(clean);
+  };
+  const b = (req.body || {}) as Record<string, any>;
+  const q = (req.query || {}) as Record<string, any>;
+  for (const field of [
+    'userId', 'senderUserId', 'targetUserId', 'recipientUserId', 'ownerId', 'actorUserId',
+    'username', 'senderUsername', 'targetUsername', 'recipientUsername', 'counterpartyUsername',
+    'friendUsername', 'actorUsername', 'identifier', 'email', 'newEmail', 'oldEmail', 'accountId',
+  ]) {
+    push(b[field]);
+    push(q[field]);
+  }
+  push(req.headers['x-user-id']);
+  const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
+  const rawCookie = String(req.headers['cookie'] || '');
+  const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
+  const effectiveToken = authHeader || (cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '');
+  const tokenUid = extractUserIdFromSessionToken(effectiveToken);
+  if (tokenUid) push(tokenUid);
+  return Array.from(keys);
+}
+
+// Middleware to ensure scoped per-user Cloudflare hydration (zero full-database downloads)
 app.use(async (req, _res, next) => {
   const isStaticAsset =
     req.path.startsWith('/assets') ||
@@ -3864,21 +5107,17 @@ app.use(async (req, _res, next) => {
     req.path === '/health';
 
   if (isCloudflareConfigured() && !isStaticAsset && !isPingOrHealth) {
-    const isRealtimePollRoute =
-      req.path.includes('/sync/restore') ||
-      req.path.includes('/friends/requests') ||
-      req.path.includes('/friends/status') ||
-      req.path.includes('/notifications');
-    const needsPeriodicSync =
-      isRealtimePollRoute &&
-      Date.now() - lastCloudflareHydratedAt > 2000 &&
-      Date.now() >= localStorageMutatedUntil;
-
-    if (!isCloudflareHydrated || needsPeriodicSync) {
+    const reqKeys = extractRequestHydrationKeys(req);
+    if (reqKeys.length > 0) {
+      const isRealtimePollRoute =
+        req.path.includes('/sync/restore') ||
+        req.path.includes('/friends/requests') ||
+        req.path.includes('/friends/status') ||
+        req.path.includes('/notifications');
       try {
-        await hydrateCloudflareStorage(needsPeriodicSync);
+        await hydrateUserStorage(reqKeys, isRealtimePollRoute);
       } catch (err) {
-        console.warn('[Cloudflare Hydration Middleware Warning]', err);
+        console.warn('[Cloudflare Scoped Hydration Middleware Warning]', err);
       }
     }
   }
@@ -4021,72 +5260,111 @@ const pendingPasswordResets = new Map<string, PendingPasswordReset>();
 const pendingEmailChanges = new Map<string, PendingEmailChange>();
 const pendingEmailVerifications = new Map<string, PendingEmailVerification>();
 
+let pendingVerifsMigratedFromLegacy = false;
+let pendingResetsMigratedFromLegacy = false;
+
 function getStoredPendingEmailVerifications(): Record<string, PendingEmailVerification> {
-  try {
-    if (fs.existsSync(PENDING_EMAIL_VERIFICATIONS_FILE)) {
-      return JSON.parse(fs.readFileSync(PENDING_EMAIL_VERIFICATIONS_FILE, 'utf-8'));
-    }
-  } catch {}
-  return {};
+  const result: Record<string, PendingEmailVerification> = {};
+  for (const entry of readAllSplitJsonDir<PendingEmailVerification>(PENDING_VERIF_SPLIT_DIR)) {
+    if (entry.key && entry.value) result[entry.key] = entry.value;
+  }
+  const migratedMarker = path.join(PENDING_VERIF_SPLIT_DIR, '.migrated');
+  if (Object.keys(result).length === 0 && !pendingVerifsMigratedFromLegacy && !fs.existsSync(migratedMarker)) {
+    pendingVerifsMigratedFromLegacy = true;
+    try {
+      if (fs.existsSync(PENDING_EMAIL_VERIFICATIONS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(PENDING_EMAIL_VERIFICATIONS_FILE, 'utf-8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v && typeof v === 'object') {
+              result[k] = v as PendingEmailVerification;
+              writeSplitJsonFile(PENDING_VERIF_SPLIT_DIR, k, v);
+            }
+          }
+        }
+      }
+    } catch {}
+    try {
+      if (!fs.existsSync(PENDING_VERIF_SPLIT_DIR)) fs.mkdirSync(PENDING_VERIF_SPLIT_DIR, { recursive: true });
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    } catch {}
+  }
+  return result;
 }
 
-function saveStoredPendingEmailVerification(key: string, data: PendingEmailVerification) {
+async function saveStoredPendingEmailVerification(key: string, data: PendingEmailVerification): Promise<void> {
   if (!key) return;
+  const clean = key.toLowerCase();
   try {
-    const all = getStoredPendingEmailVerifications();
-    all[key.toLowerCase()] = data;
-    fs.writeFileSync(PENDING_EMAIL_VERIFICATIONS_FILE, JSON.stringify(all, null, 2), 'utf-8');
-    if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_pending_verifications', all).catch(() => {});
+    writeSplitJsonFile(PENDING_VERIF_SPLIT_DIR, clean, data);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await putCloudflareKV(`fairshare_pverif:${encodeURIComponent(clean)}`, data).catch(() => {});
     }
   } catch (err) {
     console.error('[Storage Error] Failed to write pending email verification:', err);
   }
 }
 
-function deleteStoredPendingEmailVerification(key: string) {
+async function deleteStoredPendingEmailVerification(key: string): Promise<void> {
   if (!key) return;
+  const clean = key.toLowerCase();
   try {
-    const all = getStoredPendingEmailVerifications();
-    delete all[key.toLowerCase()];
-    fs.writeFileSync(PENDING_EMAIL_VERIFICATIONS_FILE, JSON.stringify(all, null, 2), 'utf-8');
-    if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_pending_verifications', all).catch(() => {});
+    deleteSplitJsonFile(PENDING_VERIF_SPLIT_DIR, clean);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await deleteCloudflareKV(`fairshare_pverif:${encodeURIComponent(clean)}`).catch(() => {});
     }
   } catch {}
 }
 
 function getStoredPendingPasswordResets(): Record<string, PendingPasswordReset> {
-  try {
-    if (fs.existsSync(PENDING_PASSWORD_RESETS_FILE)) {
-      return JSON.parse(fs.readFileSync(PENDING_PASSWORD_RESETS_FILE, 'utf-8'));
-    }
-  } catch {}
-  return {};
+  const result: Record<string, PendingPasswordReset> = {};
+  for (const entry of readAllSplitJsonDir<PendingPasswordReset>(PENDING_RESET_SPLIT_DIR)) {
+    if (entry.key && entry.value) result[entry.key] = entry.value;
+  }
+  const migratedMarker = path.join(PENDING_RESET_SPLIT_DIR, '.migrated');
+  if (Object.keys(result).length === 0 && !pendingResetsMigratedFromLegacy && !fs.existsSync(migratedMarker)) {
+    pendingResetsMigratedFromLegacy = true;
+    try {
+      if (fs.existsSync(PENDING_PASSWORD_RESETS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(PENDING_PASSWORD_RESETS_FILE, 'utf-8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v && typeof v === 'object') {
+              result[k] = v as PendingPasswordReset;
+              writeSplitJsonFile(PENDING_RESET_SPLIT_DIR, k, v);
+            }
+          }
+        }
+      }
+    } catch {}
+    try {
+      if (!fs.existsSync(PENDING_RESET_SPLIT_DIR)) fs.mkdirSync(PENDING_RESET_SPLIT_DIR, { recursive: true });
+      fs.writeFileSync(migratedMarker, '1', 'utf-8');
+    } catch {}
+  }
+  return result;
 }
 
-function saveStoredPendingPasswordReset(key: string, data: PendingPasswordReset) {
+async function saveStoredPendingPasswordReset(key: string, data: PendingPasswordReset): Promise<void> {
   if (!key) return;
+  const clean = key.toLowerCase();
   try {
-    const all = getStoredPendingPasswordResets();
-    all[key.toLowerCase()] = data;
-    fs.writeFileSync(PENDING_PASSWORD_RESETS_FILE, JSON.stringify(all, null, 2), 'utf-8');
-    if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_pending_password_resets', all).catch(() => {});
+    writeSplitJsonFile(PENDING_RESET_SPLIT_DIR, clean, data);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await putCloudflareKV(`fairshare_preset:${encodeURIComponent(clean)}`, data).catch(() => {});
     }
   } catch (err) {
     console.error('[Storage Error] Failed to write pending password reset:', err);
   }
 }
 
-function deleteStoredPendingPasswordReset(key: string) {
+async function deleteStoredPendingPasswordReset(key: string): Promise<void> {
   if (!key) return;
+  const clean = key.toLowerCase();
   try {
-    const all = getStoredPendingPasswordResets();
-    delete all[key.toLowerCase()];
-    fs.writeFileSync(PENDING_PASSWORD_RESETS_FILE, JSON.stringify(all, null, 2), 'utf-8');
-    if (isCloudflareConfigured()) {
-      putCloudflareKV('fairshare_pending_password_resets', all).catch(() => {});
+    deleteSplitJsonFile(PENDING_RESET_SPLIT_DIR, clean);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await deleteCloudflareKV(`fairshare_preset:${encodeURIComponent(clean)}`).catch(() => {});
     }
   } catch {}
 }
@@ -4268,21 +5546,21 @@ function isHoneypotTriggered(req: express.Request): boolean {
 const UNVERIFIED_ACCOUNT_PURGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days grace period
 export const purgedUserIds = new Set<string>();
 
-function cleanUpPurgedUser(userId: string, email?: string): void {
+async function cleanUpPurgedUser(userId: string, email?: string): Promise<void> {
   const cleanId = String(userId || '').trim().toLowerCase();
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (cleanId) purgedUserIds.add(cleanId);
   if (cleanEmail) purgedUserIds.add(cleanEmail);
 
-  // 1. Remove ledgers & filter unverified sub-account from all _accounts_list
+  // 1. Remove user's ledgers & filter unverified sub-account from _accounts_list
   const ledgers = getLedgers();
-  let ledgersChanged = false;
+  const keysToDelete: string[] = [];
+  const dirtyEntries: Record<string, ServerLedgerEntry> = {};
   for (const key of Object.keys(ledgers)) {
     const entry = ledgers[key];
     const entryUid = String(entry?.userId || key.split('_')[0] || '').toLowerCase();
-    if (cleanId && (entryUid === cleanId || key.startsWith(cleanId))) {
-      delete ledgers[key];
-      ledgersChanged = true;
+    if (cleanId && (entryUid === cleanId || key.toLowerCase().startsWith(`${cleanId}_`) || key.toLowerCase() === cleanId)) {
+      keysToDelete.push(key);
     } else if (key.includes('_accounts_list') && Array.isArray(entry?.transactions)) {
       const origLen = entry.transactions.length;
       entry.transactions = entry.transactions.filter((sub: any) => {
@@ -4294,76 +5572,70 @@ function cleanUpPurgedUser(userId: string, email?: string): void {
         return true;
       });
       if (entry.transactions.length !== origLen) {
-        ledgersChanged = true;
+        dirtyEntries[key] = entry;
       }
     }
   }
-  if (ledgersChanged) {
-    saveLedgers(ledgers);
+  if (Object.keys(dirtyEntries).length > 0 || keysToDelete.length > 0) {
+    await saveLedgerKeys(dirtyEntries, keysToDelete);
   }
 
   // 2. Remove pending registrations & OTPs
   if (cleanEmail) {
     pendingRegistrations.delete(cleanEmail);
     pendingEmailVerifications.delete(cleanEmail);
-    deleteStoredPendingRegistration(cleanEmail);
-    removeRetiredEmail(cleanEmail);
+    await deleteStoredPendingRegistration(cleanEmail);
+    await deleteStoredPendingEmailVerification(cleanEmail);
+    await removeRetiredEmail(cleanEmail);
   }
   if (cleanId) {
     pendingEmailVerifications.delete(cleanId);
-  }
-
-  // 3. Remove permanently from Cloudflare KV if configured
-  if (cleanId && isCloudflareConfigured()) {
-    deleteCloudflareKV(`fairshare_user_${encodeURIComponent(cleanId)}`).catch(() => {});
+    await deleteStoredPendingEmailVerification(cleanId);
+    await deleteUserRecord(cleanId);
   }
 }
 
-function purgeExpiredUnverifiedAccounts(): void {
+async function purgeExpiredUnverifiedAccounts(): Promise<void> {
   if (isPurgingUnverified) return;
   isPurgingUnverified = true;
   try {
     const users = getUsers();
     const now = Date.now();
-    let hasPurged = false;
-    const kept = users.filter((u) => {
+    const expiredUsers: ServerUser[] = [];
+    for (const u of users) {
       if (u.emailVerified === false && u.createdAt) {
         const age = now - new Date(u.createdAt).getTime();
         if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
-          hasPurged = true;
-          cleanUpPurgedUser(u.id, u.email);
-          return false;
+          expiredUsers.push(u);
         }
       }
-      return true;
-    });
-    if (hasPurged) {
-      saveUsers(kept);
+    }
+    for (const u of expiredUsers) {
+      await cleanUpPurgedUser(u.id, u.email);
     }
 
     // 2. Also automatically purge unverified sub-accounts in _accounts_list older than 7 days
     const ledgers = getLedgers();
-    let ledgersChanged = false;
+    const dirtyAccountsLedgers: Record<string, ServerLedgerEntry> = {};
     for (const key of Object.keys(ledgers)) {
       if (key.includes('_accounts_list') && Array.isArray(ledgers[key]?.transactions)) {
         const origLen = ledgers[key].transactions.length;
-        ledgers[key].transactions = ledgers[key].transactions.filter((sub: any) => {
-          if (sub && sub.emailVerified === false && sub.createdAt) {
-            const age = now - new Date(sub.createdAt).getTime();
-            if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
-              cleanUpPurgedUser(sub.id, sub.email);
-              return false;
-            }
+        const nextList: any[] = [];
+        for (const sub of ledgers[key].transactions) {
+          if (sub && sub.emailVerified === false && sub.createdAt && now - new Date(sub.createdAt).getTime() > UNVERIFIED_ACCOUNT_PURGE_MS) {
+            await cleanUpPurgedUser(sub.id, sub.email);
+          } else {
+            nextList.push(sub);
           }
-          return true;
-        });
-        if (ledgers[key].transactions.length !== origLen) {
-          ledgersChanged = true;
+        }
+        if (nextList.length !== origLen) {
+          ledgers[key].transactions = nextList;
+          dirtyAccountsLedgers[key] = ledgers[key];
         }
       }
     }
-    if (ledgersChanged) {
-      saveLedgers(ledgers);
+    if (Object.keys(dirtyAccountsLedgers).length > 0) {
+      await saveLedgerKeys(dirtyAccountsLedgers);
     }
   } catch (err) {
     console.warn('[purgeExpiredUnverifiedAccounts error]', err);
@@ -4504,16 +5776,32 @@ function validatePasswordStrength(password: string, username?: string, email?: s
 // ============================================================================
 const deviceSubaccountCreations = new Map<string, number[]>();
 
-function syncSubaccountQuotasToCloudflare(): void {
+function syncSubaccountQuotasToCloudflare(specificKey?: string): void {
   if (!isCloudflareConfigured() || isTest) return;
   try {
     const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
-    const serialized: Record<string, number[]> = {};
-    for (const [k, list] of deviceSubaccountCreations.entries()) {
-      const valid = list.filter((ts) => ts > cutoff);
-      if (valid.length > 0) serialized[k] = valid;
+    const keys = specificKey ? [specificKey] : Array.from(deviceSubaccountCreations.keys());
+    const cfg = getCloudflareConfig();
+    for (const k of keys) {
+      const valid = (deviceSubaccountCreations.get(k) || []).filter((ts) => ts > cutoff);
+      const d1Key = `subaccount::${k}`;
+      if (cfg.d1DatabaseId) {
+        ensureD1Table()
+          .then(() =>
+            valid.length > 0
+              ? queryCloudflareD1(
+                  'INSERT OR REPLACE INTO user_quotas (quota_key, quota_type, owner_key, data, updated_at) VALUES (?, ?, ?, ?, ?);',
+                  [d1Key, 'subaccount', k, JSON.stringify(valid), Date.now()]
+                )
+              : queryCloudflareD1('DELETE FROM user_quotas WHERE quota_key = ?;', [d1Key])
+          )
+          .catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        const kvKey = `fairshare_quota_subaccount:${encodeURIComponent(k)}`;
+        (valid.length > 0 ? putCloudflareKV(kvKey, valid) : deleteCloudflareKV(kvKey)).catch(() => {});
+      }
     }
-    putCloudflareKV('fairshare_subaccount_quotas', serialized).catch(() => {});
   } catch {}
 }
 
@@ -4689,16 +5977,32 @@ export let lastServerRatesUpdated: number = Date.now();
 export const STALE_RATES_WARNING_AR = 'أسعار الصرف غير محدثة بسبب انقطاع الاتصال - يرجى المراجعة يدوياً أو تشغيل الواي فاي أو 4G';
 export const STALE_RATES_WARNING_EN = 'Exchange rates are outdated due to connection loss - please review manually or turn on Wi-Fi or 4G';
 
-function syncOtpRateLimitsToCloudflare(): void {
+function syncOtpRateLimitsToCloudflare(specificKeys?: string[]): void {
   if (!isCloudflareConfigured() || isTest) return;
   try {
-    const serialized: Record<string, number[]> = {};
     const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
-    for (const [k, list] of otpRateLimitHistory.entries()) {
-      const valid = list.filter((ts) => ts > cutoff);
-      if (valid.length > 0) serialized[k] = valid;
+    const keys = specificKeys && specificKeys.length > 0 ? specificKeys : Array.from(otpRateLimitHistory.keys());
+    const cfg = getCloudflareConfig();
+    for (const k of keys) {
+      const valid = (otpRateLimitHistory.get(k) || []).filter((ts) => ts > cutoff);
+      const d1Key = `otp::${k}`;
+      if (cfg.d1DatabaseId) {
+        ensureD1Table()
+          .then(() =>
+            valid.length > 0
+              ? queryCloudflareD1(
+                  'INSERT OR REPLACE INTO user_quotas (quota_key, quota_type, owner_key, data, updated_at) VALUES (?, ?, ?, ?, ?);',
+                  [d1Key, 'otp', k, JSON.stringify(valid), Date.now()]
+                )
+              : queryCloudflareD1('DELETE FROM user_quotas WHERE quota_key = ?;', [d1Key])
+          )
+          .catch(() => {});
+      }
+      if (cfg.kvNamespaceId) {
+        const kvKey = `fairshare_quota_otp:${encodeURIComponent(k)}`;
+        (valid.length > 0 ? putCloudflareKV(kvKey, valid) : deleteCloudflareKV(kvKey)).catch(() => {});
+      }
     }
-    putCloudflareKV('fairshare_otp_rate_limits', serialized).catch(() => {});
   } catch {}
 }
 
@@ -5427,13 +6731,35 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
     if (isTest && fs.existsSync(CONTACT_QUOTAS_FILE)) fs.unlinkSync(CONTACT_QUOTAS_FILE);
     if (isTest && fs.existsSync(NOTIFICATIONS_FILE)) fs.unlinkSync(NOTIFICATIONS_FILE);
     if (isTest && fs.existsSync(REVOKED_DELETIONS_FILE)) fs.unlinkSync(REVOKED_DELETIONS_FILE);
-    if (!isTest) {
-      saveFriendRequests([]);
-      saveFriendQuotas();
-      saveContactQuotas();
-      saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
-      saveRevokedDeletions();
-      clearNonTestAuxiliaryStoresOnDisk();
+
+    const hasTargetedCleanup = Boolean(
+      req.body?.cleanAllTestUsers ||
+      req.body?.cleanUsers ||
+      req.body?.timestamp ||
+      (Array.isArray(req.body?.userIds) && req.body.userIds.length > 0) ||
+      (Array.isArray(req.body?.emails) && req.body.emails.length > 0) ||
+      (Array.isArray(req.body?.usernames) && req.body.usernames.length > 0)
+    );
+
+    if (!hasTargetedCleanup) {
+      clearSplitDir(FRIEND_REQUESTS_SPLIT_DIR);
+      clearSplitDir(QUOTAS_SPLIT_DIR);
+      clearSplitDir(NOTIFICATIONS_SPLIT_DIR);
+      persistedFriendRequestHashes.clear();
+      persistedNotificationHashes.clear();
+      if (!isTest) {
+        await saveFriendRequests([]);
+        await saveFriendQuotas();
+        await saveContactQuotas();
+        await saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
+        saveRevokedDeletions();
+        clearNonTestAuxiliaryStoresOnDisk();
+        clearSplitDir(PENDING_REG_SPLIT_DIR);
+        clearSplitDir(PENDING_VERIF_SPLIT_DIR);
+        clearSplitDir(PENDING_RESET_SPLIT_DIR);
+        clearSplitDir(RETIRED_EMAILS_SPLIT_DIR);
+        memoryRetiredEmails = new Map();
+      }
     }
   } catch {}
 
@@ -5453,7 +6779,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
         }
       }
     }
-    if (changed) saveUsers(allUsers);
+    if (changed) await saveUsers(allUsers);
   } catch {}
 
   const ts = req.body?.timestamp ? String(req.body.timestamp) : '';
@@ -5529,37 +6855,14 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
       return false;
     };
 
-    // Filter users.json across all file locations and memory
     const allUsers = getUsers();
     const targetedUsers = allUsers.filter(isTargetUser);
     const filteredUsers = allUsers.filter((u) => !isTargetUser(u));
-    memoryUsers = [...filteredUsers];
 
-    const usersPayload = JSON.stringify(filteredUsers, null, 2);
-    const writeUsersToFile = (fp: string) => {
-      try {
-        const dir = path.dirname(fp);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(fp, usersPayload, 'utf-8');
-        if (fp === USERS_FILE) {
-          try {
-            const stat = fs.statSync(fp);
-            lastUsersFileMtime = stat.mtimeMs;
-            lastUsersFileSize = stat.size;
-          } catch {}
-        }
-      } catch {}
-    };
-    writeUsersToFile(USERS_FILE);
-    if (!isTest) {
-      if (ROOT_SERVER_DATA) writeUsersToFile(path.join(ROOT_SERVER_DATA, 'users.json'));
-      writeUsersToFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
-      writeUsersToFile(path.join(appDir, 'server-data', 'users.json'));
-    }
+    await Promise.all(targetedUsers.map((tu) => deleteUserRecord(tu)));
 
-    // Filter ledgers.json across all file locations
     const allLedgers = getLedgers();
-    let ledgersChanged = false;
+    const ledgerKeysToDelete: string[] = [];
     for (const key of Object.keys(allLedgers)) {
       const entry = allLedgers[key];
       const entryUid = String(entry?.userId || key.split('_')[0] || '').toLowerCase();
@@ -5571,55 +6874,26 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
           !filteredUsers.some((u) => u.id && key.toLowerCase().includes(String(u.id).toLowerCase()))
         ))
       ) {
-        delete allLedgers[key];
-        ledgersChanged = true;
+        ledgerKeysToDelete.push(key);
       }
     }
-    if (ledgersChanged) {
-      memoryLedgers = { ...allLedgers };
-      const ledgersPayload = JSON.stringify(allLedgers, null, 2);
-      const writeLedgersToFile = (fp: string) => {
-        try {
-          const dir = path.dirname(fp);
-          if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-          fs.writeFileSync(fp, ledgersPayload, 'utf-8');
-          if (fp === LEDGERS_FILE) {
-            try {
-              const stat = fs.statSync(fp);
-              lastLedgersFileMtime = stat.mtimeMs;
-              lastLedgersFileSize = stat.size;
-            } catch {}
-          }
-        } catch {}
-      };
-      writeLedgersToFile(LEDGERS_FILE);
-      if (!isTest) {
-        if (ROOT_SERVER_DATA) writeLedgersToFile(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
-        writeLedgersToFile(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
-        writeLedgersToFile(path.join(appDir, 'server-data', 'ledgers.json'));
-      }
+    if (ledgerKeysToDelete.length > 0) {
+      await deleteLedgerKeys(ledgerKeysToDelete);
     }
 
-    // Clean pending_registrations.json
     try {
       const pAll = getStoredPendingRegistrations();
-      let pChanged = false;
       for (const [key, val] of Object.entries(pAll)) {
         if (
           (ts && key.includes(ts)) ||
           isTargetUser(val?.userData) ||
           emails.some((em) => areEmailsEqual(key, em))
         ) {
-          delete pAll[key];
-          pChanged = true;
+          await deleteStoredPendingRegistration(key);
         }
-      }
-      if (pChanged) {
-        fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
       }
     } catch {}
 
-    // Clean retired_emails.json
     try {
       const retMap = getRetiredEmails();
       for (const [key, val] of Array.from(retMap.entries())) {
@@ -5628,27 +6902,14 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
           emails.some((em) => areEmailsEqual(key, em)) ||
           targetedUsers.some((u) => u.email && areEmailsEqual(key, u.email))
         ) {
-          removeRetiredEmail(key);
-          if (val?.oldEmail) removeRetiredEmail(val.oldEmail);
+          await removeRetiredEmail(key);
+          if (val?.oldEmail) await removeRetiredEmail(val.oldEmail);
         }
       }
     } catch {}
 
-    // Clean Cloudflare KV if configured
-    if (isCloudflareConfigured()) {
-      for (const tu of targetedUsers) {
-        const uId = tu.id;
-        if (uId) {
-          deleteCloudflareKV(`fairshare_user_${encodeURIComponent(uId)}`).catch(() => {});
-        }
-      }
-      putCloudflareKV('fairshare_users', filteredUsers).catch(() => {});
-      if (ledgersChanged) {
-        putCloudflareKV('fairshare_ledgers', allLedgers).catch(() => {});
-      }
-    }
     cleanedUsersCount = targetedUsers.length;
-    remainingUsersCount = filteredUsers.length;
+    remainingUsersCount = getUsers().length;
   }
 
   res.json({
@@ -5814,76 +7075,45 @@ app.post(['/api/test/delete-user', '/test/delete-user'], async (req, res) => {
     otpRateLimitHistory.delete(cleanId);
   }
 
-  // Remove from users.json across all locations
+  const keysToSearch = [cleanId, cleanUser, cleanEmail].filter(Boolean);
+  if (keysToSearch.length > 0 && isCloudflareConfigured()) {
+    await getUsersByKeys(keysToSearch);
+  }
+
   const allUsers = getUsers();
-  const filteredUsers = allUsers.filter((u) => {
+  const matchedUsers = allUsers.filter((u) => {
     const uId = String(u.id || '').toLowerCase();
     const uEmail = String(u.email || '').toLowerCase();
     const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
     const matchId = cleanId && uId === cleanId;
     const matchEmail = cleanEmail && areEmailsEqual(uEmail, cleanEmail);
     const matchUser = cleanUser && uUser === cleanUser;
-    return !(matchId || matchEmail || matchUser);
+    return Boolean(matchId || matchEmail || matchUser);
   });
-  memoryUsers = [...filteredUsers];
 
-  const usersPayload = JSON.stringify(filteredUsers, null, 2);
-  const writeUsersToFile = (fp: string) => {
-    try {
-      const dir = path.dirname(fp);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(fp, usersPayload, 'utf-8');
-    } catch {}
-  };
-  writeUsersToFile(USERS_FILE);
-  if (!isTest) {
-    if (ROOT_SERVER_DATA) writeUsersToFile(path.join(ROOT_SERVER_DATA, 'users.json'));
-    writeUsersToFile(path.join(process.cwd(), 'api', 'server-data', 'users.json'));
-    writeUsersToFile(path.join(appDir, 'server-data', 'users.json'));
+  await Promise.all(matchedUsers.map((u) => deleteUserRecord(u)));
+  if (cleanId) {
+    await deleteUserRecord(cleanId);
   }
 
-  // Remove from ledgers.json
   const allLedgers = getLedgers();
-  let ledgersChanged = false;
+  const ledgerKeysToDelete: string[] = [];
   for (const key of Object.keys(allLedgers)) {
     const entry = allLedgers[key];
     const entryUid = String(entry?.userId || key.split('_')[0] || '').toLowerCase();
-    if (cleanId && entryUid === cleanId) {
-      delete allLedgers[key];
-      ledgersChanged = true;
+    if (
+      (cleanId && entryUid === cleanId) ||
+      matchedUsers.some((mu) => String(mu.id || '').toLowerCase() === entryUid)
+    ) {
+      ledgerKeysToDelete.push(key);
     }
   }
-  if (ledgersChanged) {
-    memoryLedgers = { ...allLedgers };
-    const ledgersPayload = JSON.stringify(allLedgers, null, 2);
-    const writeLedgersToFile = (fp: string) => {
-      try {
-        const dir = path.dirname(fp);
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(fp, ledgersPayload, 'utf-8');
-      } catch {}
-    };
-    writeLedgersToFile(LEDGERS_FILE);
-    if (!isTest) {
-      if (ROOT_SERVER_DATA) writeLedgersToFile(path.join(ROOT_SERVER_DATA, 'ledgers.json'));
-      writeLedgersToFile(path.join(process.cwd(), 'api', 'server-data', 'ledgers.json'));
-      writeLedgersToFile(path.join(appDir, 'server-data', 'ledgers.json'));
-    }
+  if (ledgerKeysToDelete.length > 0) {
+    await deleteLedgerKeys(ledgerKeysToDelete);
   }
 
-  deleteStoredPendingRegistration(cleanEmail);
-  if (cleanEmail) removeRetiredEmail(cleanEmail);
-
-  // Cloudflare KV deletion if configured
-  if (isCloudflareConfigured()) {
-    if (cleanId) {
-      deleteCloudflareKV(`fairshare_user_${cleanId}`).catch(() => {});
-    }
-    putCloudflareKV('fairshare_users', filteredUsers).catch(() => {});
-    if (ledgersChanged) {
-      putCloudflareKV('fairshare_ledgers', allLedgers).catch(() => {});
-    }
-  }
+  await deleteStoredPendingRegistration(cleanEmail);
+  if (cleanEmail) await removeRetiredEmail(cleanEmail);
 
   return res.json({ success: true, message: 'User permanently deleted from server and Cloudflare ✓' });
 });
@@ -5899,7 +7129,7 @@ app.post(['/api/test/backdate-user', '/test/backdate-user'], async (req, res) =>
   let foundAny = false;
   const backdatedDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
-  // 1. Backdate in central users registry
+  // 1. Backdate in central split users registry
   const users = getUsers();
   let target = users.find((u) =>
     (cleanId && u.id?.toLowerCase() === cleanId) ||
@@ -5907,36 +7137,32 @@ app.post(['/api/test/backdate-user', '/test/backdate-user'], async (req, res) =>
     (cleanUser && u.username?.toLowerCase().replace(/^@+/, '') === cleanUser)
   );
 
-  // Query Cloudflare KV if user was created on another serverless container
+  // Query split Cloudflare storage if user was created on another serverless container
   if (!target && isCloudflareConfigured()) {
     try {
-      const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-      if (Array.isArray(cfUsers)) {
-        target = cfUsers.find((u) =>
-          (cleanId && u.id?.toLowerCase() === cleanId) ||
-          (cleanEmail && areEmailsEqual(u.email, cleanEmail)) ||
-          (cleanUser && u.username?.toLowerCase().replace(/^@+/, '') === cleanUser)
-        );
-        if (target) {
-          users.push(target);
-        }
-      }
+      const lookupKeys = [cleanId, cleanEmail, cleanUser].filter(Boolean);
+      const foundCloud = await getUsersByKeys(lookupKeys);
+      target = foundCloud.find((u) =>
+        (cleanId && u.id?.toLowerCase() === cleanId) ||
+        (cleanEmail && areEmailsEqual(u.email, cleanEmail)) ||
+        (cleanUser && u.username?.toLowerCase().replace(/^@+/, '') === cleanUser)
+      );
     } catch {}
   }
 
   if (target) {
     target.createdAt = backdatedDate;
     target.emailVerified = false;
-    saveUsers(users);
-    await saveUserToFirestoreCloud(target);
+    await saveUserRecord(target);
     foundAny = true;
   }
 
   // 2. Also backdate in ledgers _accounts_list
   const ledgers = getLedgers();
-  let ledgersChanged = false;
+  const dirtyLedgers: Record<string, ServerLedgerEntry> = {};
   for (const key of Object.keys(ledgers)) {
     if (key.includes('_accounts_list') && Array.isArray(ledgers[key]?.transactions)) {
+      let entryDirty = false;
       for (const sub of ledgers[key].transactions) {
         if (!sub) continue;
         const subId = String(sub.id || '').toLowerCase();
@@ -5945,14 +7171,17 @@ app.post(['/api/test/backdate-user', '/test/backdate-user'], async (req, res) =>
         if ((cleanId && subId === cleanId) || (cleanEmail && areEmailsEqual(subEmail, cleanEmail)) || (cleanUser && subUser === cleanUser)) {
           sub.createdAt = backdatedDate;
           sub.emailVerified = false;
-          ledgersChanged = true;
+          entryDirty = true;
           foundAny = true;
         }
       }
+      if (entryDirty) {
+        dirtyLedgers[key] = ledgers[key];
+      }
     }
   }
-  if (ledgersChanged) {
-    saveLedgers(ledgers);
+  if (Object.keys(dirtyLedgers).length > 0) {
+    await saveLedgerKeys(dirtyLedgers);
   }
 
   if (!foundAny) {
@@ -5963,7 +7192,7 @@ app.post(['/api/test/backdate-user', '/test/backdate-user'], async (req, res) =>
 });
 
 // Dedicated Backdating Test Endpoint for 7-day pending transaction request expiration live simulation
-app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'], (req, res) => {
+app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'], async (req, res) => {
   if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
     return res.status(403).json({ success: false, error: 'Forbidden' });
   }
@@ -5982,9 +7211,11 @@ app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'
 
   const ledgers = getLedgers();
   let matchedCount = 0;
+  const dirtyLedgers: Record<string, ServerLedgerEntry> = {};
 
   for (const [key, entry] of Object.entries(ledgers)) {
     if (key.endsWith('_accounts_list') || !entry || !Array.isArray(entry.transactions)) continue;
+    let entryMatched = false;
     for (const tx of entry.transactions) {
       if (!tx || typeof tx !== 'object') continue;
       const txId = String(tx.id || '');
@@ -6009,31 +7240,38 @@ app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'
         tx.date = targetIso;
         tx.updatedAt = targetIso;
         matchedCount++;
+        entryMatched = true;
       }
       if (tx.pendingSettlement?.status === 'PENDING' && (kind === 'ALL' || kind === 'SETTLEMENT')) {
         tx.pendingSettlement.requestedAt = targetIso;
         matchedCount++;
+        entryMatched = true;
       }
       if (tx.pendingAmountModification?.status === 'PENDING' && (kind === 'ALL' || kind === 'MODIFICATION')) {
         tx.pendingAmountModification.requestedAt = targetIso;
         matchedCount++;
+        entryMatched = true;
       }
       if (tx.pendingExtension?.status === 'PENDING' && (kind === 'ALL' || kind === 'EXTENSION')) {
         tx.pendingExtension.requestedAt = targetIso;
         matchedCount++;
+        entryMatched = true;
       }
+    }
+    if (entryMatched) {
+      dirtyLedgers[key] = entry;
     }
   }
 
-  if (matchedCount > 0) {
-    saveLedgers(ledgers);
+  if (Object.keys(dirtyLedgers).length > 0) {
+    await saveLedgerKeys(dirtyLedgers);
   }
   return res.json({ success: true, matchedCount, targetIso });
 });
 
 // Trigger manual unverified users purge
-app.post(['/api/test/purge-unverified', '/test/purge-unverified'], (_req, res) => {
-  purgeExpiredUnverifiedAccounts();
+app.post(['/api/test/purge-unverified', '/test/purge-unverified'], async (_req, res) => {
+  await purgeExpiredUnverifiedAccounts();
   return res.json({ success: true, remainingUsers: getUsers() });
 });
 
@@ -6756,13 +7994,11 @@ async function syncCloudflareEmailChangeOnServer(
   }
 
   try {
-    if (isCloudflareConfigured()) {
-      const users = getUsers();
-      const retired = Array.from(new Set(Array.from(getRetiredEmails().values())));
-      await Promise.all([
-        putCloudflareKV('fairshare_users', users),
-        putCloudflareKV('fairshare_retired_emails', retired),
-      ]);
+    await removeRetiredEmail(cleanOld);
+    await removeRetiredEmail(cleanNew);
+    const matched = findUserInMemory(undefined, undefined, cleanNew);
+    if (matched) {
+      await saveUserRecord(matched);
     }
     return { success: true };
   } catch (err: any) {
@@ -6772,11 +8008,11 @@ async function syncCloudflareEmailChangeOnServer(
 }
 
 /**
- * Centrally and uniformly updates a user's email server-wide across users.json,
- * ledgers.json sub-accounts, pending_registrations.json, and in-memory caches.
+ * Centrally and uniformly updates a user's email server-wide across split user storage,
+ * ledgers sub-accounts, pending registrations, and in-memory caches.
  * Radically purges and unties the old email so it is immediately freed and never orphaned.
  */
-function updateUserEmailServerWide(
+async function updateUserEmailServerWide(
   targetUserId: string,
   newEmail: string,
   options?: {
@@ -6787,7 +8023,21 @@ function updateUserEmailServerWide(
     name?: string;
     passwordHash?: string;
   }
-): { success: boolean; error?: string; user?: ServerUser } {
+  ): Promise<{ success: boolean; error?: string; user?: ServerUser }> {
+    return updateUserEmailServerWideImpl(targetUserId, newEmail, options);
+  }
+async function updateUserEmailServerWideImpl(
+  targetUserId: string,
+  newEmail: string,
+  options?: {
+    username?: string;
+    oldEmail?: string;
+    extraOldEmails?: string[];
+    isVerified?: boolean;
+    name?: string;
+    passwordHash?: string;
+  }
+): Promise<{ success: boolean; error?: string; user?: ServerUser }> {
   const cleanTargetNew = String(newEmail || '').trim().toLowerCase();
   if (!cleanTargetNew || !cleanTargetNew.includes('@')) {
     return { success: false, error: 'البريد الإلكتروني الجديد غير صالح' };
@@ -6808,7 +8058,6 @@ function updateUserEmailServerWide(
       const sameById = Boolean(cleanUserId && uId && uId === cleanUserId);
       const sameByUser = Boolean(cleanUser && uUser && uUser === cleanUser);
       if (sameById || sameByUser) continue;
-      // If both target and u have distinct non-empty IDs or usernames, u is a separate legitimate owner
       if ((cleanUserId && uId && uId !== cleanUserId) || (cleanUser && uUser && uUser !== cleanUser)) {
         return true;
       }
@@ -6816,7 +8065,7 @@ function updateUserEmailServerWide(
     return false;
   };
 
-  // Collect ALL previous emails belonging to this user (authoritative server email + caller-supplied oldEmail + sub-account email)
+  // Collect ALL previous emails belonging to this user
   const emailsToPurgeSet = new Set<string>();
   const addOldCandidate = (raw?: string | null) => {
     const c = String(raw || '').trim().toLowerCase();
@@ -6874,7 +8123,7 @@ function updateUserEmailServerWide(
     return false;
   };
 
-  // 1. Strict Duplicate Check: ensure cleanTargetNew is not taken by another user
+  // 1. Strict Duplicate Check
   const takenCheck = isEmailTakenOnServer(cleanTargetNew, cleanUserId, cleanOld, cleanUser);
   if (takenCheck.taken) {
     return {
@@ -6883,7 +8132,6 @@ function updateUserEmailServerWide(
     };
   }
 
-  // Double check directly against users.json
   const collisionUser = users.find((u) =>
     u && u.email && areEmailsEqual(u.email, cleanTargetNew) &&
     !(
@@ -6899,7 +8147,7 @@ function updateUserEmailServerWide(
     };
   }
 
-  // 2. Locate or create target user (preferring exact ID/username match first) and update email to cleanTargetNew
+  // 2. Locate or create target user
   let targetUser: ServerUser | undefined = users.find((u) =>
     Boolean(
       u &&
@@ -6944,7 +8192,6 @@ function updateUserEmailServerWide(
 
   const emailsToPurge = Array.from(emailsToPurgeSet);
 
-  // Track vacated emails on targetUser.previousEmails so stale client /api/sync/accounts payloads can never revert post-OTP email changes
   if (targetUser) {
     const prevList = Array.isArray(targetUser.previousEmails) ? [...targetUser.previousEmails] : [];
     for (const oldE of emailsToPurge) {
@@ -6955,12 +8202,10 @@ function updateUserEmailServerWide(
     targetUser.previousEmails = prevList.filter((p) => p && !areEmailsEqual(p, cleanTargetNew));
   }
 
-  // RADICAL PURGE OF ALL OLD EMAILS FROM users.json:
-  // No user in users.json may retain any old email freed by targetUser!
-  removeRetiredEmail(cleanTargetNew);
+  await removeRetiredEmail(cleanTargetNew);
   if (emailsToPurge.length > 0) {
     for (const oldE of emailsToPurge) {
-      removeRetiredEmail(oldE);
+      await removeRetiredEmail(oldE);
     }
 
     if (targetUser.name && isPurgedEmail(targetUser.name)) {
@@ -6970,7 +8215,6 @@ function updateUserEmailServerWide(
       targetUser.username = cleanUser || cleanTargetNew.split('@')[0];
     }
 
-    // Purge any duplicate or orphan records holding any purged old email or duplicate identity
     users = users.filter((u) => {
       if (u === targetUser) return true;
       if (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) return false;
@@ -6991,40 +8235,27 @@ function updateUserEmailServerWide(
     }
   }
 
-  // Ensure cleanTargetNew is stripped from any other user's previousEmails history since targetUser now actively owns it
   for (const u of users) {
     if (u && u !== targetUser && Array.isArray(u.previousEmails)) {
       u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, cleanTargetNew));
     }
   }
 
-  // Deduplicate and save to disk
-  saveUsers(users);
-
-  // Synchronize updated user record to Firestore/Cloudflare Cloud so cloud instances and availability checks stay in sync
+  await saveUsers(users);
   if (targetUser) {
-    saveUserToFirestoreCloud(targetUser).catch((err) => {
-      console.warn('[Firestore Cloud Save in updateUserEmailServerWide Warning]', err);
-    });
+    await saveUserRecord(targetUser);
   }
 
-  // If old email changed, synchronize immediately to Cloudflare KV
-  if (emailsToPurge.length > 0 && isCloudflareConfigured()) {
-    const latestUsers = getUsers();
-    const retired = Array.from(new Set(Array.from(getRetiredEmails().values())));
-    putCloudflareKV('fairshare_users', latestUsers).catch(() => {});
-    putCloudflareKV('fairshare_retired_emails', retired).catch(() => {});
-  }
-
-  // 3. RADICAL PURGE OF ALL OLD EMAILS FROM ledgers.json AND ALL _accounts_list
+  // 3. Purge old emails ONLY from affected ledgers & save dirty keys
   try {
     const ledgers = getLedgers();
-    let ledgersChanged = false;
+    const dirtyLedgers: Record<string, ServerLedgerEntry> = {};
+    const deletedLedgerKeys: string[] = [];
 
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry) continue;
+      let entryDirty = false;
 
-      // Clean _accounts_list
       if (key.endsWith('_accounts_list') && Array.isArray(entry.transactions)) {
         for (const acc of entry.transactions) {
           if (!acc) continue;
@@ -7038,68 +8269,66 @@ function updateUserEmailServerWide(
             if (options?.isVerified !== undefined) {
               acc.emailVerified = options.isVerified;
             }
-            ledgersChanged = true;
+            entryDirty = true;
           }
         }
       }
 
-      // Clean contacts in any ledger
       if (Array.isArray(entry.contacts)) {
         for (const c of entry.contacts) {
           if (c && c.email && isPurgedEmail(c.email)) {
             c.email = cleanTargetNew;
-            ledgersChanged = true;
+            entryDirty = true;
           }
         }
       }
 
-      // Clean transactions in any ledger
       if (Array.isArray(entry.transactions) && !key.endsWith('_accounts_list')) {
         for (const t of entry.transactions) {
           if (!t) continue;
           if (t.payerEmail && isPurgedEmail(t.payerEmail)) {
             t.payerEmail = cleanTargetNew;
-            ledgersChanged = true;
+            entryDirty = true;
           }
           if (t.debtorEmail && isPurgedEmail(t.debtorEmail)) {
             t.debtorEmail = cleanTargetNew;
-            ledgersChanged = true;
+            entryDirty = true;
           }
         }
       }
+
+      if (entryDirty) {
+        dirtyLedgers[key] = entry;
+      }
     }
 
-    // Re-key any ledger entries containing any purged old email so old emails are completely detached
     for (const oldE of emailsToPurge) {
       for (const key of Object.keys(ledgers)) {
         if (key.includes(oldE)) {
           const newKey = key.split(oldE).join(cleanTargetNew);
-          ledgers[newKey] = ledgers[key];
-          delete ledgers[key];
-          ledgersChanged = true;
+          dirtyLedgers[newKey] = ledgers[key];
+          delete dirtyLedgers[key];
+          deletedLedgerKeys.push(key);
         }
       }
     }
 
-    if (ledgersChanged) {
-      saveLedgers(ledgers);
+    if (Object.keys(dirtyLedgers).length > 0 || deletedLedgerKeys.length > 0) {
+      await saveLedgerKeys(dirtyLedgers, deletedLedgerKeys);
     }
   } catch {}
 
-  // 4. RADICAL PURGE OF ALL OLD EMAILS FROM pending_registrations.json
+  // 4. Purge old emails from pending registrations split store
   try {
     const pAll = getStoredPendingRegistrations();
-    let pChanged = false;
     for (const oldE of emailsToPurge) {
       if (pAll[oldE]) {
-        delete pAll[oldE];
-        pChanged = true;
+        await deleteStoredPendingRegistration(oldE);
       }
     }
     for (const [k, pv] of Object.entries(pAll)) {
       if (isPurgedEmail(k) || areEmailsEqual(k, cleanTargetNew)) {
-        delete pAll[k];
-        pChanged = true;
+        await deleteStoredPendingRegistration(k);
       } else if (pv?.userData) {
         if (
           isPurgedEmail(pv.userData.email) ||
@@ -7107,19 +8336,13 @@ function updateUserEmailServerWide(
           (cleanUser && pv.userData.username && pv.userData.username.toLowerCase().replace(/^@+/, '') === cleanUser)
         ) {
           pv.userData.email = cleanTargetNew;
-          pChanged = true;
+          await saveStoredPendingRegistration(k, pv);
         }
-      }
-    }
-    if (pChanged) {
-      fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
-      if (isCloudflareConfigured()) {
-        putCloudflareKV('fairshare_pending_registrations', pAll).catch(() => {});
       }
     }
   } catch {}
 
-  // 5. Clean up active OTP maps and completed-hop rate limits for userId, all purged old emails, and new email
+  // 5. Clean up active OTP maps and rate limits
   if (cleanUserId) {
     pendingEmailChanges.delete(cleanUserId);
     pendingEmailVerifications.delete(cleanUserId);
@@ -7143,7 +8366,7 @@ function updateUserEmailServerWide(
     pendingRegistrations.delete(oldE);
     otpRateLimits.delete(oldE);
     otpRateLimits.delete(canonicalizeEmail(oldE));
-    deleteStoredPendingRegistration(oldE);
+    await deleteStoredPendingRegistration(oldE);
     if (isCloudflareConfigured()) {
       deleteOtpFromCloudflare(oldE).catch(() => {});
     }
@@ -7154,12 +8377,11 @@ function updateUserEmailServerWide(
   pendingEmailVerifications.delete(canonicalizeEmail(cleanTargetNew));
   otpRateLimits.delete(cleanTargetNew);
   otpRateLimits.delete(canonicalizeEmail(cleanTargetNew));
-  deleteStoredPendingRegistration(cleanTargetNew);
+  await deleteStoredPendingRegistration(cleanTargetNew);
   if (isCloudflareConfigured()) {
     deleteOtpFromCloudflare(cleanTargetNew).catch(() => {});
   }
 
-  // Sweep map entries so no alias key retains stale pendingEmailChanges or pendingEmailVerifications
   for (const [k, val] of pendingEmailChanges.entries()) {
     if (
       !val ||
@@ -7344,45 +8566,32 @@ async function checkCloudUserExists(
     if (lu.username) localByUsername.set(String(lu.username).trim().toLowerCase().replace(/^@+/, ''), lu);
   }
 
-  // 1. Check Cloudflare KV users if configured (reconciling against authoritative local state & retired emails to avoid 60s KV edge cache lag)
+  // 1. Check split Cloudflare user storage per queried username/email (no global fairshare_users scan)
   if (isCloudflareConfigured()) {
     try {
-      const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-      if (Array.isArray(cfUsers) && cfUsers.length > 0) {
-        // If localUsers is empty on cold start but KV has users, hydrate local container
-        if (localUsers.length === 0 && serverPurgedAt === 0) {
-          saveUsers(cfUsers);
+      const probeKeys = [cleanUser, cleanEmail].filter(Boolean);
+      const cfUsers = await getUsersByKeys(probeKeys);
+      for (const u of cfUsers) {
+        if (isUserIgnored(u)) continue;
+        const uId = String(u.id || '').trim().toLowerCase();
+        const rawCfUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
+        const localMatch = (uId ? localById.get(uId) : undefined) || (rawCfUser ? localByUsername.get(rawCfUser) : undefined);
+
+        let effectiveEmail = String((localMatch ? localMatch.email : u.email) || '').trim().toLowerCase();
+        let effectiveUser = String((localMatch ? localMatch.username : u.username) || '').trim().toLowerCase().replace(/^@+/, '');
+
+        if (effectiveEmail) {
+          const retired = await getRetiredEmailInfoAsync(effectiveEmail);
+          if (retired && String(retired.userId || '').trim().toLowerCase() === uId && retired.newEmail && !areEmailsEqual(retired.newEmail, effectiveEmail)) {
+            effectiveEmail = String(retired.newEmail).trim().toLowerCase();
+          }
         }
 
-        for (const u of cfUsers) {
-          if (isUserIgnored(u)) continue;
-          const uId = String(u.id || '').trim().toLowerCase();
-          const rawCfUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
-          const localMatch = (uId ? localById.get(uId) : undefined) || (rawCfUser ? localByUsername.get(rawCfUser) : undefined);
-
-          // If localUsers is non-empty and localMatch is NOT found, it means the user was deleted locally:
-          // local disk is authoritative. But if localUsers was empty (cold start), cloud user is authoritative!
-          if (localUsers.length > 0 && !localMatch) {
-            continue;
-          }
-
-          // If this user exists locally on the server, trust its authoritative updated email/username over cached KV edge state
-          let effectiveEmail = String((localMatch ? localMatch.email : u.email) || '').trim().toLowerCase();
-          let effectiveUser = String((localMatch ? localMatch.username : u.username) || '').trim().toLowerCase().replace(/^@+/, '');
-
-          if (effectiveEmail) {
-            const retired = getRetiredEmailInfo(effectiveEmail);
-            if (retired && String(retired.userId || '').trim().toLowerCase() === uId && retired.newEmail && !areEmailsEqual(retired.newEmail, effectiveEmail)) {
-              effectiveEmail = String(retired.newEmail).trim().toLowerCase();
-            }
-          }
-
-          if (!isEmailSelf && cleanEmail && effectiveEmail && areEmailsEqual(effectiveEmail, cleanEmail)) {
-            emailTaken = true;
-          }
-          if (!isUserSelf && cleanUser && effectiveUser && effectiveUser === cleanUser) {
-            usernameTaken = true;
-          }
+        if (!isEmailSelf && cleanEmail && effectiveEmail && areEmailsEqual(effectiveEmail, cleanEmail)) {
+          emailTaken = true;
+        }
+        if (!isUserSelf && cleanUser && effectiveUser && effectiveUser === cleanUser) {
+          usernameTaken = true;
         }
       }
     } catch {}
@@ -7835,14 +9044,18 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     };
     registerOriginDeviceOnUser(newUser, extractThreatContext(req));
 
+    const modifiedPrevUsers: ServerUser[] = [];
     for (const u of users) {
-      if (u && Array.isArray(u.previousEmails)) {
+      if (u && Array.isArray(u.previousEmails) && u.previousEmails.some((pe) => areEmailsEqual(pe, cleanEmail))) {
         u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, cleanEmail));
+        modifiedPrevUsers.push(u);
       }
     }
-    users.push(newUser);
-    saveUsers(users);
-    removeRetiredEmail(cleanEmail);
+    await Promise.all([
+      saveUserRecord(newUser),
+      ...modifiedPrevUsers.map((u) => saveUserRecord(u)),
+      removeRetiredEmail(cleanEmail),
+    ]);
 
     // Synchronize newly created user with Firestore cloud database immediately
     await saveUserToFirestoreCloud(newUser);
@@ -7999,8 +9212,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
         createdAt: new Date().toISOString(),
         emailVerified: false,
       };
-      users.push(user);
-      saveUsers(users);
+      await saveUserRecord(user);
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
@@ -8021,13 +9233,13 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       pendingEmailVerifications.set(canonicalizeEmail(targetEmail), pendingData);
     }
 
-    // Persist to disk for cross-process and serverless persistence
-    saveStoredPendingEmailVerification(targetEmail, pendingData);
+    // Persist to split storage for cross-process and serverless persistence
+    await saveStoredPendingEmailVerification(targetEmail, pendingData);
     if (canonicalizeEmail(targetEmail) !== targetEmail) {
-      saveStoredPendingEmailVerification(canonicalizeEmail(targetEmail), pendingData);
+      await saveStoredPendingEmailVerification(canonicalizeEmail(targetEmail), pendingData);
     }
-    if (user.id) saveStoredPendingEmailVerification(user.id, pendingData);
-    if (cleanUserId && cleanUserId !== user.id) saveStoredPendingEmailVerification(cleanUserId, pendingData);
+    if (user.id) await saveStoredPendingEmailVerification(user.id, pendingData);
+    if (cleanUserId && cleanUserId !== user.id) await saveStoredPendingEmailVerification(cleanUserId, pendingData);
 
     // Save OTP to Firestore Cloud for cross-container serverless routing
     saveOtpToFirestoreCloud(targetEmail, { otp, type: 'email_verification', email: targetEmail, userId: user.id });
@@ -8148,14 +9360,25 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 
     // 4. Cross-reference with existing registered users on server
     if (!pending) {
-      const users = getUsers();
-      const matchedUser = users.find(
+      let users = getUsers();
+      let matchedUser = users.find(
         (u) =>
           (userId && u.id === userId) ||
           (cleanUserId && u.id.toLowerCase() === cleanUserId) ||
           (cleanUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUsername) ||
           (cleanEmail && u.email?.toLowerCase() === cleanEmail)
       );
+      if (!matchedUser && (cleanUserId || cleanUsername || cleanEmail)) {
+        await getUsersByKeys([cleanUserId, cleanUsername, cleanEmail].filter(Boolean));
+        users = getUsers();
+        matchedUser = users.find(
+          (u) =>
+            (userId && u.id === userId) ||
+            (cleanUserId && u.id.toLowerCase() === cleanUserId) ||
+            (cleanUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUsername) ||
+            (cleanEmail && u.email?.toLowerCase() === cleanEmail)
+        );
+      }
       if (matchedUser && matchedUser.email) {
         const uEmail = matchedUser.email.toLowerCase();
         const uCanon = canonicalizeEmail(uEmail);
@@ -8196,11 +9419,11 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
         pendingEmailVerifications.delete(pending.email.toLowerCase());
         pendingEmailVerifications.delete(canonicalizeEmail(pending.email));
       }
-      deleteStoredPendingEmailVerification(cleanEmail);
-      if (canonEmail) deleteStoredPendingEmailVerification(canonEmail);
-      if (userId) deleteStoredPendingEmailVerification(userId);
-      if (cleanUserId) deleteStoredPendingEmailVerification(cleanUserId);
-      if (pending.email) deleteStoredPendingEmailVerification(pending.email);
+      await deleteStoredPendingEmailVerification(cleanEmail);
+      if (canonEmail) await deleteStoredPendingEmailVerification(canonEmail);
+      if (userId) await deleteStoredPendingEmailVerification(userId);
+      if (cleanUserId) await deleteStoredPendingEmailVerification(cleanUserId);
+      if (pending.email) await deleteStoredPendingEmailVerification(pending.email);
       deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
       if (canonEmail) deleteOtpFromFirestoreCloud(canonEmail).catch(() => {});
       if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
@@ -8221,11 +9444,11 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
           pendingEmailVerifications.delete(pending.email.toLowerCase());
           pendingEmailVerifications.delete(canonicalizeEmail(pending.email));
         }
-        deleteStoredPendingEmailVerification(cleanEmail);
-        if (canonEmail) deleteStoredPendingEmailVerification(canonEmail);
-        if (userId) deleteStoredPendingEmailVerification(userId);
-        if (cleanUserId) deleteStoredPendingEmailVerification(cleanUserId);
-        if (pending.email) deleteStoredPendingEmailVerification(pending.email);
+        await deleteStoredPendingEmailVerification(cleanEmail);
+        if (canonEmail) await deleteStoredPendingEmailVerification(canonEmail);
+        if (userId) await deleteStoredPendingEmailVerification(userId);
+        if (cleanUserId) await deleteStoredPendingEmailVerification(cleanUserId);
+        if (pending.email) await deleteStoredPendingEmailVerification(pending.email);
         deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
         if (canonEmail) deleteOtpFromFirestoreCloud(canonEmail).catch(() => {});
         if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
@@ -8250,11 +9473,11 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       pendingEmailVerifications.delete(pending.email.toLowerCase());
       pendingEmailVerifications.delete(canonicalizeEmail(pending.email));
     }
-    deleteStoredPendingEmailVerification(cleanEmail);
-    if (canonEmail) deleteStoredPendingEmailVerification(canonEmail);
-    if (userId) deleteStoredPendingEmailVerification(userId);
-    if (cleanUserId) deleteStoredPendingEmailVerification(cleanUserId);
-    if (pending.email) deleteStoredPendingEmailVerification(pending.email);
+    await deleteStoredPendingEmailVerification(cleanEmail);
+    if (canonEmail) await deleteStoredPendingEmailVerification(canonEmail);
+    if (userId) await deleteStoredPendingEmailVerification(userId);
+    if (cleanUserId) await deleteStoredPendingEmailVerification(cleanUserId);
+    if (pending.email) await deleteStoredPendingEmailVerification(pending.email);
     deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
     if (canonEmail) deleteOtpFromFirestoreCloud(canonEmail).catch(() => {});
     if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
@@ -8273,7 +9496,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       });
     }
 
-    const updResult = updateUserEmailServerWide(effectiveUserId, verifiedEmail, {
+    const updResult = await updateUserEmailServerWide(effectiveUserId, verifiedEmail, {
       username: user?.username || verifiedEmail.split('@')[0],
       oldEmail: user?.email,
       isVerified: true,
@@ -8301,7 +9524,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 });
 
 // 4. LEGACY REGISTER VERIFY OTP ROUTE (for backward compatibility)
-app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verify-otp', '/auth/verify-otp'], (req, res) => {
+app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verify-otp', '/auth/verify-otp'], async (req, res) => {
   try {
     const { email, otp } = req.body || {};
 
@@ -8318,8 +9541,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
 
     let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
     if (!pending) {
-      const storedPending = getStoredPendingRegistrations();
-      pending = storedPending[cleanEmail] || (canonEmail ? storedPending[canonEmail] : undefined);
+      pending = await getStoredPendingRegistrationByEmail(cleanEmail);
     }
 
     if (!pending) {
@@ -8331,10 +9553,10 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
 
     if (Date.now() > pending.expiresAt) {
       pendingRegistrations.delete(cleanEmail);
-      deleteStoredPendingRegistration(cleanEmail);
+      await deleteStoredPendingRegistration(cleanEmail);
       if (canonEmail && canonEmail !== cleanEmail) {
         pendingRegistrations.delete(canonEmail);
-        deleteStoredPendingRegistration(canonEmail);
+        await deleteStoredPendingRegistration(canonEmail);
       }
       return res.status(400).json({
         success: false,
@@ -8347,10 +9569,10 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
         pendingRegistrations.delete(cleanEmail);
-        deleteStoredPendingRegistration(cleanEmail);
+        await deleteStoredPendingRegistration(cleanEmail);
         if (canonEmail && canonEmail !== cleanEmail) {
           pendingRegistrations.delete(canonEmail);
-          deleteStoredPendingRegistration(canonEmail);
+          await deleteStoredPendingRegistration(canonEmail);
         }
         return res.status(400).json({
           success: false,
@@ -8366,9 +9588,9 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
 
     // Success: Create the actual user
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const users = getUsers();
     const cleanPendingUser = (pending.userData.username || '').toLowerCase().trim().replace(/^@+/, '');
     const cleanPendingEmail = (pending.userData.email || '').toLowerCase().trim();
+    await getUsersByKeys([cleanPendingUser, cleanPendingEmail].filter(Boolean));
 
     const userCheck = isUsernameTakenOnServer(cleanPendingUser);
     if (userCheck.taken) {
@@ -8411,13 +9633,12 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     ];
     registerOriginDeviceOnUser(newUser, regThreat);
 
-    users.push(newUser);
-    saveUsers(users);
+    await saveUserRecord(newUser);
     pendingRegistrations.delete(cleanEmail);
-    deleteStoredPendingRegistration(cleanEmail);
+    await deleteStoredPendingRegistration(cleanEmail);
     if (canonEmail && canonEmail !== cleanEmail) {
       pendingRegistrations.delete(canonEmail);
-      deleteStoredPendingRegistration(canonEmail);
+      await deleteStoredPendingRegistration(canonEmail);
     }
 
     const safeUser = { ...newUser };
@@ -8450,8 +9671,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     const canonEmail = canonicalizeEmail(cleanEmail);
     let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
     if (!pending) {
-      const storedPending = getStoredPendingRegistrations();
-      pending = storedPending[cleanEmail] || (canonEmail ? storedPending[canonEmail] : undefined);
+      pending = await getStoredPendingRegistrationByEmail(cleanEmail);
     }
 
     if (!pending) {
@@ -8482,7 +9702,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     pending.expiresAt = now + 15 * 60 * 1000;
     pending.lastSentAt = now;
     pendingRegistrations.set(cleanEmail, pending);
-    saveStoredPendingRegistration(cleanEmail, pending);
+    await saveStoredPendingRegistration(cleanEmail, pending);
 
     const mailRes = await sendEmailOtp(
       cleanEmail,
@@ -8516,7 +9736,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
 // 4. LOGIN ROUTE
 app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
   try {
-    purgeExpiredUnverifiedAccounts();
+    await purgeExpiredUnverifiedAccounts();
     const { identifier, password } = req.body;
 
     if (!identifier || !password) {
@@ -8631,26 +9851,12 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       }
     }
 
-    // If not found in local memory instance, query Cloudflare KV storage
+    // If not found in local memory instance, query split Cloudflare user storage
     if (!matchedUser && isCloudflareConfigured()) {
       try {
-        const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-        if (Array.isArray(cfUsers)) {
-          const cfMatch = cfUsers.find(
-            (u) =>
-              (isEmailInput && u.email && areEmailsEqual(u.email, cleanId)) ||
-              (!isEmailInput && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanIdNoAt)
-          );
-          if (cfMatch) {
-            matchedUser = cfMatch;
-            if (!users.some((u) => u.id === cfMatch.id)) {
-              users.push(cfMatch);
-              saveUsers(users);
-            }
-          }
-        }
+        matchedUser = await getUserRecord(isEmailInput ? cleanId : cleanIdNoAt);
       } catch (err) {
-        console.warn('[Cloudflare KV User Lookup Warning]', err);
+        console.warn('[Cloudflare Split User Lookup Warning]', err);
       }
     }
 
@@ -8659,9 +9865,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       if (matchedUser.emailVerified === false && matchedUser.createdAt) {
         const age = now - new Date(matchedUser.createdAt).getTime();
         if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
-          cleanUpPurgedUser(matchedUser.id, matchedUser.email);
-          const currentUsers = getUsers().filter((u) => u.id !== matchedUser.id);
-          saveUsers(currentUsers);
+          await cleanUpPurgedUser(matchedUser.id, matchedUser.email);
+          await deleteUserRecord(matchedUser);
           return res.status(401).json({
             success: false,
             accountDeleted: true,
@@ -8684,7 +9889,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
 
       // If this email was in retired_emails, purge it because an active user is now its rightful owner
       if (isEmailInput) {
-        removeRetiredEmail(cleanId);
+        await removeRetiredEmail(cleanId);
       }
 
       // Check password strictly (case-sensitive)
@@ -8773,10 +9978,6 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           sendLoginSecurityAlertEmail(matchedUser.email, matchedUser.username, threat.ip, isAr).catch(() => {});
         }
       }
-      if (userTrustUpdated) {
-        saveUsers(users);
-      }
-
       // Successful password: clear any failed attempts for this multi-dimensional signature
       threatStore.delete(threatSig);
       threatStore.delete(ipLockKey);
@@ -8785,8 +9986,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       const safeUser = { ...matchedUser };
       delete (safeUser as any).passwordHash;
 
-      // Attach saved currency preferences and online wallet cash from ONLINE ledgers strictly
-      const ledgers = getLedgers();
+      // Attach saved currency preferences and online wallet cash from ONLINE ledgers strictly (scoped to this user)
+      const ledgers = await getUserLedgers([matchedUser.id, matchedUser.username]);
       const userOnlineLedgerKeys = Object.keys(ledgers).filter(
         (k) => k.startsWith(`${matchedUser.id}_`) && k.endsWith('_ONLINE') && !k.endsWith('_accounts_list')
       );
@@ -8835,7 +10036,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         matchedUser.activeSessions = matchedUser.activeSessions.slice(-20);
       }
       matchedUser.currentDeviceId = callerDevId;
-      saveUsers(users);
+      await saveUserRecord(matchedUser);
       setSecureAuthCookie(res, 'fairshare_auth_token', loginToken);
       return res.json({
         success: true,
@@ -8846,16 +10047,18 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     }
 
     // 2. Only if NO active user owns this email, check if it was retired/changed by an old account
-    if (isEmailInput && isEmailRetired(cleanId)) {
-      const retiredInfo = getRetiredEmailInfo(cleanId);
-      return res.status(401).json({
-        success: false,
-        retiredEmail: true,
-        error: isAr
-          ? 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة'
-          : 'Invalid username, email, or password',
-        newEmail: retiredInfo?.newEmail,
-      });
+    if (isEmailInput) {
+      const retiredInfo = await getRetiredEmailInfoAsync(cleanId);
+      if (retiredInfo) {
+        return res.status(401).json({
+          success: false,
+          retiredEmail: true,
+          error: isAr
+            ? 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة'
+            : 'Invalid username, email, or password',
+          newEmail: retiredInfo?.newEmail,
+        });
+      }
     }
 
     threatRec.failedAttempts += 1;
@@ -8959,8 +10162,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
 
     // Also look up in _accounts_list if created as a sub-account from accounts list
     if (matchedUsers.length === 0) {
-      const ledgers = getLedgers();
-      for (const [k, entry] of Object.entries(ledgers)) {
+      const scopedLedgers = cleanId || cleanUsername ? await getUserLedgers([cleanId, cleanUsername].filter(Boolean)) : getLedgers();
+      const allLedgers = Object.keys(scopedLedgers).length > 0 ? scopedLedgers : getLedgers();
+      for (const [k, entry] of Object.entries(allLedgers)) {
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
           const subAcc = entry.transactions.find((a: any) =>
             (cleanId && (a.id === cleanId || (a.username && a.username.toLowerCase() === cleanId.toLowerCase()) || (a.email && areEmailsEqual(a.email, cleanId)))) ||
@@ -8978,8 +10182,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
               createdAt: subAcc.createdAt || new Date().toISOString(),
               emailVerified: Boolean(subAcc.emailVerified),
             };
-            users.push(fetchedSubUser);
-            saveUsers(users);
+            await saveUserRecord(fetchedSubUser);
             matchedUsers = [fetchedSubUser];
             break;
           }
@@ -8987,29 +10190,15 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       }
     }
 
-    // If not found in local memory, check Cloudflare KV storage
+    // If not found in local memory, check split Cloudflare user storage
     if (matchedUsers.length === 0 && isCloudflareConfigured() && (cleanEmail || cleanUsername || userId)) {
       try {
-        const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-        if (Array.isArray(cfUsers)) {
-          const found = cfUsers.filter(
-            (u) =>
-              (cleanEmail && u.email && areEmailsEqual(u.email, cleanEmail)) ||
-              (cleanUsername && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUsername) ||
-              (userId && u.id && u.id.toLowerCase() === userId.toLowerCase())
-          );
-          if (found.length > 0) {
-            matchedUsers = found;
-            for (const f of found) {
-              if (!users.some((u) => u.id === f.id)) {
-                users.push(f);
-              }
-            }
-            saveUsers(users);
-          }
+        const found = await getUsersByKeys([cleanEmail, cleanUsername, cleanId].filter(Boolean));
+        if (found.length > 0) {
+          matchedUsers = found;
         }
       } catch (err) {
-        console.warn('[Cloudflare KV Availability Check Warning]', err);
+        console.warn('[Cloudflare Split User Lookup Warning]', err);
       }
     }
 
@@ -9090,14 +10279,13 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
         u.currentDeviceId = callerDeviceId;
       }
     }
-    saveUsers(users);
-
     // Sync credentials to _accounts_list if this was a sub-account
     try {
       const ledgers = getLedgers();
-      let ledgersChanged = false;
+      const dirtySubLedgers: Record<string, ServerLedgerEntry> = {};
       for (const [k, entry] of Object.entries(ledgers)) {
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
+          let entryDirty = false;
           for (const acc of entry.transactions) {
             if (acc && matchedUsers.some((mu) => (acc.id && mu.id === acc.id) || (acc.email && areEmailsEqual(acc.email, mu.email)))) {
               acc.passwordHash = cleanNew;
@@ -9105,26 +10293,26 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
               acc.passwordHistory = [...curHist, cleanNew].slice(-3);
               acc.passwordChangedAt = now;
               acc.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS;
-              ledgersChanged = true;
+              entryDirty = true;
             }
+          }
+          if (entryDirty) {
+            dirtySubLedgers[k] = entry;
           }
         }
       }
-      if (ledgersChanged) saveLedgers(ledgers);
+      if (Object.keys(dirtySubLedgers).length > 0) {
+        await saveLedgerKeys(dirtySubLedgers);
+      }
     } catch {}
-
-    // Sync updated credentials to Firestore Cloud database immediately
-    for (const u of matchedUsers) {
-      await saveUserToFirestoreCloud(u);
-    }
 
     // Also update pending registrations if present
     try {
       if (cleanEmail) {
-        const pAll = getStoredPendingRegistrations();
-        if (pAll[cleanEmail]?.userData) {
-          pAll[cleanEmail].userData.password = cleanNew;
-          fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+        const pRec = await getStoredPendingRegistrationByEmail(cleanEmail);
+        if (pRec?.userData) {
+          pRec.userData.password = cleanNew;
+          await saveStoredPendingRegistration(cleanEmail, pRec);
         }
       }
     } catch {}
@@ -9146,7 +10334,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
         },
       ];
     }
-    saveUsers(users);
+    await Promise.all(matchedUsers.map((u) => saveUserRecord(u)));
 
     return res.json({
       success: true,
@@ -9236,30 +10424,19 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
               createdAt: subAcc.createdAt || new Date().toISOString(),
               emailVerified: Boolean(subAcc.emailVerified ?? true),
             };
-            users.push(user);
-            saveUsers(users);
+            await saveUserRecord(user);
             break;
           }
         }
       }
     }
 
-    // If not found in memory (e.g. fresh Vercel serverless container), check Cloudflare KV
+    // If not found in memory (e.g. fresh Vercel serverless container), check split Cloudflare storage
     if (!user && isCloudflareConfigured()) {
       try {
-        const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-        if (Array.isArray(cfUsers)) {
-          const cfMatch = cfUsers.find((u) => u && u.email && areEmailsEqual(u.email, cleanEmail));
-          if (cfMatch) {
-            user = cfMatch;
-            if (!users.some((u) => u.id === cfMatch.id)) {
-              users.push(cfMatch);
-              saveUsers(users);
-            }
-          }
-        }
+        user = await getUserRecord(cleanEmail);
       } catch (err) {
-        console.warn('[Cloudflare KV Password Reset User Lookup Warning]', err);
+        console.warn('[Cloudflare Split Password Reset User Lookup Warning]', err);
       }
     }
 
@@ -9315,10 +10492,10 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     if (targetEmail) pendingPasswordResets.set(targetEmail, resetData);
     if (cleanEmail) pendingPasswordResets.set(cleanEmail, resetData);
 
-    // Persist to disk for cross-process/serverless persistence
-    if (targetEmail) saveStoredPendingPasswordReset(targetEmail, resetData);
-    if (cleanEmail && cleanEmail !== targetEmail) saveStoredPendingPasswordReset(cleanEmail, resetData);
-    if (user.id) saveStoredPendingPasswordReset(user.id, resetData);
+    // Persist to split storage for cross-process/serverless persistence
+    if (targetEmail) await saveStoredPendingPasswordReset(targetEmail, resetData);
+    if (cleanEmail && cleanEmail !== targetEmail) await saveStoredPendingPasswordReset(cleanEmail, resetData);
+    if (user.id) await saveStoredPendingPasswordReset(user.id, resetData);
 
     // Save OTP to Firestore Cloud for cross-container serverless routing
     saveOtpToFirestoreCloud(targetEmail, { otp, type: 'password_reset', email: targetEmail, userId: user.id });
@@ -9515,7 +10692,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     let targetUserId = userId;
     const now = Date.now();
 
-    // If target user is not loaded in local memory, check Cloudflare KV storage
+    // If target user is not loaded in local memory, check split Cloudflare storage
     const userInMemory = users.some(u =>
       (userId && u.id === userId) ||
       (targetEmail && u.email && areEmailsEqual(u.email, targetEmail)) ||
@@ -9523,23 +10700,12 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     );
     if (!userInMemory && isCloudflareConfigured()) {
       try {
-        const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-        if (Array.isArray(cfUsers)) {
-          const userObj = cfUsers.find(
-            (u) =>
-              (userId && u.id === userId) ||
-              (targetEmail && u.email && areEmailsEqual(u.email, targetEmail)) ||
-              (cleanUsername && u.username && u.username.toLowerCase() === cleanUsername)
-          );
-          if (userObj) {
-            if (!users.some((u) => u.id === userObj.id)) {
-              users.push(userObj);
-              saveUsers(users);
-            }
-          }
+        const found = await getUsersByKeys([userId, targetEmail, cleanUsername].filter(Boolean));
+        for (const f of found) {
+          if (!users.some((u) => u.id === f.id)) users.push(f);
         }
       } catch (err) {
-        console.warn('[Cloudflare KV User Lookup in Password Change Warning]', err);
+        console.warn('[Cloudflare Split User Lookup in Password Change Warning]', err);
       }
     }
 
@@ -9596,6 +10762,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       }
     }
 
+    const callerDeviceId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : undefined);
     for (const u of matchedTargetUsers) {
       const history = (u.passwordHistory || [u.passwordHash]).filter(Boolean);
       u.passwordHistory = [...history, cleanNew].slice(-3);
@@ -9603,17 +10770,19 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       u.passwordChangedAt = now;
       u.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS; // 24 hours (1 day) freeze period
       recordPasswordChangeEvent(u, threat, 'OTP', now);
+      if (callerDeviceId) {
+        u.currentDeviceId = callerDeviceId;
+      }
       targetUserId = u.id;
     }
-
-    saveUsers(users);
 
     // Sync credentials to _accounts_list if this was a sub-account
     try {
       const ledgers = getLedgers();
-      let ledgersChanged = false;
+      const dirtySubLedgers: Record<string, ServerLedgerEntry> = {};
       for (const [k, entry] of Object.entries(ledgers)) {
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
+          let entryDirty = false;
           for (const acc of entry.transactions) {
             if (acc && ((targetUserId && acc.id === targetUserId) || (targetEmail && acc.email && areEmailsEqual(acc.email, targetEmail)))) {
               acc.passwordHash = cleanNew;
@@ -9621,38 +10790,26 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
               acc.passwordHistory = [...aHistory, cleanNew].slice(-3);
               acc.passwordChangedAt = now;
               acc.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS;
-              ledgersChanged = true;
+              entryDirty = true;
             }
+          }
+          if (entryDirty) {
+            dirtySubLedgers[k] = entry;
           }
         }
       }
-      if (ledgersChanged) saveLedgers(ledgers);
+      if (Object.keys(dirtySubLedgers).length > 0) {
+        await saveLedgerKeys(dirtySubLedgers);
+      }
     } catch {}
-
-    const callerDeviceId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : undefined);
-    if (callerDeviceId && targetUserId) {
-      for (const u of users) {
-        if (u.id === targetUserId) {
-          u.currentDeviceId = callerDeviceId;
-        }
-      }
-      saveUsers(users);
-    }
-
-    // Sync updated credentials to Firestore Cloud database immediately
-    for (const u of users) {
-      if (u.id === targetUserId) {
-        await saveUserToFirestoreCloud(u);
-      }
-    }
 
     // Also update pending registrations if present
     try {
       if (targetEmail) {
-        const pAll = getStoredPendingRegistrations();
-        if (pAll[targetEmail]?.userData) {
-          pAll[targetEmail].userData.password = cleanNew;
-          fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
+        const pRec = await getStoredPendingRegistrationByEmail(targetEmail);
+        if (pRec?.userData) {
+          pRec.userData.password = cleanNew;
+          await saveStoredPendingRegistration(targetEmail, pRec);
         }
       }
     } catch {}
@@ -9662,17 +10819,17 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (cleanEmail) pendingPasswordResets.delete(cleanEmail);
     if (pending.email) pendingPasswordResets.delete(pending.email.toLowerCase());
 
-    if (cleanEmail) deleteStoredPendingPasswordReset(cleanEmail);
-    if (pending.email) deleteStoredPendingPasswordReset(pending.email);
-    if (pending.userId) deleteStoredPendingPasswordReset(pending.userId);
-    if (userId) deleteStoredPendingPasswordReset(userId);
+    if (cleanEmail) await deleteStoredPendingPasswordReset(cleanEmail);
+    if (pending.email) await deleteStoredPendingPasswordReset(pending.email);
+    if (pending.userId) await deleteStoredPendingPasswordReset(pending.userId);
+    if (userId) await deleteStoredPendingPasswordReset(userId);
 
     deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
     if (pending.email) deleteOtpFromFirestoreCloud(pending.email).catch(() => {});
     if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
 
     const newSessionToken = `tok_${targetUserId || 'usr'}_${now + 1000}`;
-    const resetTargetUser = users.find((u) => u.id === targetUserId);
+    const resetTargetUser = matchedTargetUsers.find((u) => u.id === targetUserId) || matchedTargetUsers[0];
     if (resetTargetUser) {
       if (Array.isArray(resetTargetUser.activeSessions)) {
         for (const s of resetTargetUser.activeSessions) {
@@ -9687,8 +10844,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
           lastActiveAt: now,
         },
       ];
-      saveUsers(users);
     }
+    await Promise.all(matchedTargetUsers.map((u) => saveUserRecord(u)));
 
     return res.json({
       success: true,
@@ -9763,7 +10920,6 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       });
     }
 
-    const users = getUsers();
     const cleanUserId = String(userId || '').trim().toLowerCase();
     const currentEmail = String(req.body.currentEmail || req.body.email || req.body.oldEmail || '').trim().toLowerCase();
     const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
@@ -9777,6 +10933,8 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     }
 
     // Discover authoritative server user first so a stale client currentEmail never masks or overwrites the real email
+    await getUsersByKeys([cleanUserId, currentUsername, currentEmail, cleanNewEmail].filter(Boolean));
+    const users = getUsers();
     let preResolvedUser = cleanUserId ? users.find((u) => u && u.id && u.id.toLowerCase() === cleanUserId) : undefined;
     if (!preResolvedUser && currentUsername) {
       preResolvedUser = users.find((u) => u && u.username && u.username.toLowerCase().replace(/^@+/, '') === currentUsername);
@@ -9855,8 +11013,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
         createdAt: new Date().toISOString(),
         emailVerified: isUnverified !== undefined ? !Boolean(isUnverified) : true,
       };
-      users.push(user);
-      saveUsers(users);
+      await saveUserRecord(user);
     }
 
     if (user.email && areEmailsEqual(user.email, cleanNewEmail)) {
@@ -9876,13 +11033,17 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       : !Boolean(user.emailVerified);
 
     if (!accountIsUnverified) {
+      let userUpdated = false;
       if (!user.emailVerified) {
         user.emailVerified = true;
-        saveUsers(users);
+        userUpdated = true;
       }
       if (!user.email && currentEmail) {
         user.email = currentEmail;
-        saveUsers(users);
+        userUpdated = true;
+      }
+      if (userUpdated) {
+        await saveUserRecord(user);
       }
     }
 
@@ -10105,7 +11266,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     const targetUsername = pending.username || currentUsername;
 
     // Use unified server-wide email updater to atomically update and synchronize
-    const updateResult = updateUserEmailServerWide(targetUserId, targetNewEmail, {
+    const updateResult = await updateUserEmailServerWide(targetUserId, targetNewEmail, {
       username: targetUsername,
       oldEmail: cleanOldEmail,
       extraOldEmails: currentEmail && !areEmailsEqual(currentEmail, cleanOldEmail) ? [currentEmail] : undefined,
@@ -10178,7 +11339,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
 });
 
 // 10. UPDATE PROFILE (Name, Phone, Age, AvatarColor)
-app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
+app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username, name, phone, age, avatarColor, avatarImage } = req.body || {};
@@ -10213,79 +11374,23 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase() : '';
 
-    const users = getUsers();
-    let userIdx = users.findIndex(
-      (u) =>
-        (userId && u.id === userId) ||
-        (cleanEmail && u.email?.toLowerCase() === cleanEmail)
-    );
+    return await withUserLocks([userId, cleanUsername, cleanEmail].filter(Boolean), async () => {
+      await getUsersByKeys([userId, cleanEmail, cleanUsername].filter(Boolean));
+      const users = getUsers();
+      let userIdx = users.findIndex(
+        (u) =>
+          (userId && u.id === userId) ||
+          (cleanEmail && u.email?.toLowerCase() === cleanEmail)
+      );
 
-    if (userIdx === -1 && cleanUsername) {
-      userIdx = users.findIndex((u) => u.username?.toLowerCase() === cleanUsername);
-    }
-
-    if (userIdx !== -1 && cleanUsername) {
-      const cleanU = cleanUsername.replace(/^@+/, '');
-      const conflict = users.find((u, idx) => idx !== userIdx && (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU);
-      if (conflict) {
-        return res.status(409).json({
-          success: false,
-          error: isAr
-            ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر'
-            : 'This username is already taken on the server, please choose another username',
-        });
-      }
-    }
-
-    if (userIdx === -1) {
-      const cleanU = cleanUsername ? cleanUsername.replace(/^@+/, '') : '';
-      if (cleanU && users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU)) {
-        return res.status(409).json({
-          success: false,
-          error: isAr
-            ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر'
-            : 'This username is already taken on the server, please choose another username',
-        });
+      if (userIdx === -1 && cleanUsername) {
+        userIdx = users.findIndex((u) => u.username?.toLowerCase() === cleanUsername);
       }
 
-      if (cleanEmail) {
-        const emailCheck = isEmailTakenOnServer(cleanEmail, userId);
-        if (emailCheck.taken) {
-          return res.status(409).json({
-            success: false,
-            error: isAr
-              ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر'
-              : 'Sorry, this email address is already registered to another account on the server',
-          });
-        }
-      }
-
-      // Upsert user if missing
-      const newUser: ServerUser = {
-        id: userId || `u_${Date.now()}`,
-        username: cleanU || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
-        email: cleanEmail || '',
-        passwordHash: '',
-        name: name ? String(name).trim() : cleanU || 'User',
-        phone: phone ? String(phone).trim() : undefined,
-        age: age ? Number(age) : undefined,
-        avatarColor: avatarColor ? String(avatarColor) : undefined,
-        avatarImage: avatarImage ? String(avatarImage) : undefined,
-        createdAt: new Date().toISOString(),
-      };
-      users.push(newUser);
-      saveUsers(users);
-      const safeUser = { ...newUser };
-      delete (safeUser as any).passwordHash;
-      return res.json({ success: true, user: safeUser, message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓' });
-    }
-
-    if (cleanUsername) {
-      const targetUser = cleanUsername.replace(/^@+/, '');
-      const currentUser = (users[userIdx].username || '').trim().toLowerCase().replace(/^@+/, '');
-      if (targetUser.toLowerCase() !== currentUser) {
-        const uCheck = isUsernameTakenOnServer(targetUser, users[userIdx].id || userId, users[userIdx].username);
-        if (uCheck.taken) {
+      if (userIdx !== -1 && cleanUsername) {
+        const cleanU = cleanUsername.replace(/^@+/, '');
+        const conflict = users.find((u, idx) => idx !== userIdx && (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU);
+        if (conflict) {
           return res.status(409).json({
             success: false,
             error: isAr
@@ -10294,108 +11399,172 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
           });
         }
       }
-      users[userIdx].username = targetUser;
-    }
-    const isStalePreviousProfileEmail = Boolean(
-      cleanEmail &&
-      users[userIdx].email &&
-      Array.isArray(users[userIdx].previousEmails) &&
-      users[userIdx].previousEmails!.some((pe) => areEmailsEqual(pe, cleanEmail))
-    );
-    if (cleanEmail && !isStalePreviousProfileEmail && (!users[userIdx].email || !areEmailsEqual(cleanEmail, users[userIdx].email))) {
-      const emailCheck = isEmailTakenOnServer(cleanEmail, userId || users[userIdx].id, users[userIdx].email, cleanUsername);
-      if (emailCheck.taken) {
-        return res.status(409).json({
-          success: false,
-          error: isAr
-            ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر (سواء كان موثقاً أم لا)'
-            : 'Sorry, this email address is already registered to another account on the server (whether verified or not)',
-        });
-      }
-      const upd = updateUserEmailServerWide(users[userIdx].id || userId, cleanEmail, {
-        username: cleanUsername || users[userIdx].username,
-        oldEmail: users[userIdx].email,
-        isVerified: false,
-        name: name ? String(name).trim() : undefined,
-      });
-      if (!upd.success) {
-        return res.status(409).json({
-          success: false,
-          error: upd.error || 'خطأ في تحديث البريد الإلكتروني',
-        });
-      }
-      users[userIdx].email = cleanEmail;
-      if (upd.user) {
-        users[userIdx] = { ...users[userIdx], ...upd.user };
-      }
-    }
-    if (name) users[userIdx].name = String(name).trim();
-    if (phone !== undefined) users[userIdx].phone = phone ? String(phone).trim() : undefined;
-    if (age !== undefined) users[userIdx].age = age ? Number(age) : undefined;
-    if (avatarColor) users[userIdx].avatarColor = String(avatarColor);
-    if (avatarImage !== undefined) users[userIdx].avatarImage = avatarImage ? String(avatarImage) : undefined;
 
-    saveUsers(users);
+      if (userIdx === -1) {
+        const cleanU = cleanUsername ? cleanUsername.replace(/^@+/, '') : '';
+        if (cleanU && users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU)) {
+          return res.status(409).json({
+            success: false,
+            error: isAr
+              ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر'
+              : 'This username is already taken on the server, please choose another username',
+          });
+        }
 
-    // Propagate avatarImage, avatarColor and name to all ledgers and friend requests
-    const userUName = sanitizeUsername(users[userIdx].username);
-    if (userUName) {
-      try {
-        const ledgers = getLedgers();
-        let ledgerUpdated = false;
-        for (const lEntry of Object.values(ledgers)) {
-          if (Array.isArray(lEntry?.contacts)) {
-            for (const c of lEntry.contacts) {
-              if (!c || c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) continue;
-              const cClean = sanitizeUsername(c?.username || extractLegacyOnlineFriendUsernameServer(c?.id) || c?.name);
-              const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
-              if (isMatch) {
-                if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
-                if (avatarColor) c.avatarColor = String(avatarColor);
-                if (name) c.displayName = String(name).trim();
-                ledgerUpdated = true;
+        if (cleanEmail) {
+          const emailCheck = isEmailTakenOnServer(cleanEmail, userId);
+          if (emailCheck.taken) {
+            return res.status(409).json({
+              success: false,
+              error: isAr
+                ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر'
+                : 'Sorry, this email address is already registered to another account on the server',
+            });
+          }
+        }
+
+        // Upsert user if missing
+        const newUser: ServerUser = {
+          id: userId || `u_${Date.now()}`,
+          username: cleanU || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
+          email: cleanEmail || '',
+          passwordHash: '',
+          name: name ? String(name).trim() : cleanU || 'User',
+          phone: phone ? String(phone).trim() : undefined,
+          age: age ? Number(age) : undefined,
+          avatarColor: avatarColor ? String(avatarColor) : undefined,
+          avatarImage: avatarImage ? String(avatarImage) : undefined,
+          createdAt: new Date().toISOString(),
+        };
+        await saveUserRecord(newUser);
+        const safeUser = { ...newUser };
+        delete (safeUser as any).passwordHash;
+        return res.json({ success: true, user: safeUser, message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓' });
+      }
+
+      if (cleanUsername) {
+        const targetUser = cleanUsername.replace(/^@+/, '');
+        const currentUser = (users[userIdx].username || '').trim().toLowerCase().replace(/^@+/, '');
+        if (targetUser.toLowerCase() !== currentUser) {
+          const uCheck = isUsernameTakenOnServer(targetUser, users[userIdx].id || userId, users[userIdx].username);
+          if (uCheck.taken) {
+            return res.status(409).json({
+              success: false,
+              error: isAr
+                ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر'
+                : 'This username is already taken on the server, please choose another username',
+            });
+          }
+        }
+        users[userIdx].username = targetUser;
+      }
+      const isStalePreviousProfileEmail = Boolean(
+        cleanEmail &&
+        users[userIdx].email &&
+        Array.isArray(users[userIdx].previousEmails) &&
+        users[userIdx].previousEmails!.some((pe) => areEmailsEqual(pe, cleanEmail))
+      );
+      if (cleanEmail && !isStalePreviousProfileEmail && (!users[userIdx].email || !areEmailsEqual(cleanEmail, users[userIdx].email))) {
+        const emailCheck = isEmailTakenOnServer(cleanEmail, userId || users[userIdx].id, users[userIdx].email, cleanUsername);
+        if (emailCheck.taken) {
+          return res.status(409).json({
+            success: false,
+            error: isAr
+              ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر (سواء كان موثقاً أم لا)'
+              : 'Sorry, this email address is already registered to another account on the server (whether verified or not)',
+          });
+        }
+        const upd = await updateUserEmailServerWide(users[userIdx].id || userId, cleanEmail, {
+          username: cleanUsername || users[userIdx].username,
+          oldEmail: users[userIdx].email,
+          isVerified: false,
+          name: name ? String(name).trim() : undefined,
+        });
+        if (!upd.success) {
+          return res.status(409).json({
+            success: false,
+            error: upd.error || 'خطأ في تحديث البريد الإلكتروني',
+          });
+        }
+        users[userIdx].email = cleanEmail;
+        if (upd.user) {
+          users[userIdx] = { ...users[userIdx], ...upd.user };
+        }
+      }
+      if (name) users[userIdx].name = String(name).trim();
+      if (phone !== undefined) users[userIdx].phone = phone ? String(phone).trim() : undefined;
+      if (age !== undefined) users[userIdx].age = age ? Number(age) : undefined;
+      if (avatarColor) users[userIdx].avatarColor = String(avatarColor);
+      if (avatarImage !== undefined) users[userIdx].avatarImage = avatarImage ? String(avatarImage) : undefined;
+
+      await saveUserRecord(users[userIdx]);
+
+      // Propagate avatarImage, avatarColor and name to affected ledgers and friend requests
+      const userUName = sanitizeUsername(users[userIdx].username);
+      if (userUName) {
+        try {
+          const ledgers = getLedgers();
+          const dirtyLedgers: Record<string, ServerLedgerEntry> = {};
+          for (const [lk, lEntry] of Object.entries(ledgers)) {
+            let entryDirty = false;
+            if (Array.isArray(lEntry?.contacts)) {
+              for (const c of lEntry.contacts) {
+                if (!c || c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) continue;
+                const cClean = sanitizeUsername(c?.username || extractLegacyOnlineFriendUsernameServer(c?.id) || c?.name);
+                const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
+                if (isMatch) {
+                  if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
+                  if (avatarColor) c.avatarColor = String(avatarColor);
+                  if (name) c.displayName = String(name).trim();
+                  entryDirty = true;
+                }
               }
             }
-          }
-        }
-        if (ledgerUpdated) {
-          saveLedgers(ledgers).catch(() => {});
-        }
-      } catch {}
-
-      try {
-        const requests = getFriendRequests();
-        let reqsUpdated = false;
-        for (const r of requests) {
-          if (sanitizeUsername(r.senderUsername) === userUName) {
-            if (avatarImage !== undefined) (r as any).senderAvatarImage = avatarImage ? String(avatarImage) : undefined;
-            if (avatarColor) {
-              r.senderAvatar = String(avatarColor);
-              (r as any).senderAvatarColor = String(avatarColor);
+            if (entryDirty) {
+              dirtyLedgers[lk] = lEntry;
             }
-            reqsUpdated = true;
           }
-          if (sanitizeUsername(r.targetUsername) === userUName) {
-            if (avatarImage !== undefined) (r as any).targetAvatarImage = avatarImage ? String(avatarImage) : undefined;
-            if (avatarColor) {
-              (r as any).targetAvatarColor = String(avatarColor);
+          if (Object.keys(dirtyLedgers).length > 0) {
+            await saveLedgerKeys(dirtyLedgers);
+          }
+        } catch {}
+
+        try {
+          const requests = getFriendRequests();
+          const dirtyReqs: FriendRequestRecord[] = [];
+          for (const r of requests) {
+            let rDirty = false;
+            if (sanitizeUsername(r.senderUsername) === userUName) {
+              if (avatarImage !== undefined) (r as any).senderAvatarImage = avatarImage ? String(avatarImage) : undefined;
+              if (avatarColor) {
+                r.senderAvatar = String(avatarColor);
+                (r as any).senderAvatarColor = String(avatarColor);
+              }
+              rDirty = true;
             }
-            reqsUpdated = true;
+            if (sanitizeUsername(r.targetUsername) === userUName) {
+              if (avatarImage !== undefined) (r as any).targetAvatarImage = avatarImage ? String(avatarImage) : undefined;
+              if (avatarColor) {
+                (r as any).targetAvatarColor = String(avatarColor);
+              }
+              rDirty = true;
+            }
+            if (rDirty) dirtyReqs.push(r);
           }
-        }
-        if (reqsUpdated) {
-          saveFriendRequests(requests).catch(() => {});
-        }
-      } catch {}
-    }
+          if (dirtyReqs.length > 0) {
+            await saveFriendRequestRecords(dirtyReqs);
+          }
+        } catch {}
+      }
 
-    const safeUser = { ...users[userIdx] };
-    delete (safeUser as any).passwordHash;
+      const safeUser = { ...users[userIdx] };
+      delete (safeUser as any).passwordHash;
 
-    return res.json({
-      success: true,
-      user: safeUser,
-      message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓',
+      return res.json({
+        success: true,
+        user: safeUser,
+        message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓',
+      });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في السيرفر' });
@@ -10403,7 +11572,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], (req, res) => {
 });
 
 // ACCOUNT DELETION PREFLIGHT (Checks zero net balances & zero pending items across main + sub-account ONLINE ledgers)
-app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'], (req, res) => {
+app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username } = req.body || {};
@@ -10419,6 +11588,7 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
       });
     }
 
+    await getUsersByKeys([cleanId, cleanEmail, cleanUser].filter(Boolean));
     const users = getUsers();
     const targetUser = users.find((u) => {
       const uId = String(u.id || '').toLowerCase();
@@ -10427,7 +11597,8 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
       return (cleanId && uId === cleanId) || (cleanEmail && areEmailsEqual(uEmail, cleanEmail)) || (cleanUser && uUser === cleanUser);
     });
 
-    const ledgers = getLedgers();
+    const ledgers = await getUserLedgers([cleanId, cleanUser, targetUser?.id || '', targetUser?.username || ''].filter(Boolean));
+    await getUserFriendRequests([cleanId, cleanUser, targetUser?.id || '', targetUser?.username || ''].filter(Boolean));
     const check = inspectUserFinancialClearanceServer(ledgers, users, targetUser, cleanId, cleanUser);
 
     return res.json({
@@ -10731,7 +11902,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
     // STEP 2: Freeze & anonymize counterparty transactions across ALL other users' ledgers ("حساب محذوف")
     // while removing friend cards pointing to the deleted account (records stay ONLY on counterparties' ledgers)
-    let ledgersChanged = false;
+    const dirtyLedgers: Record<string, ServerLedgerEntry> = {};
+    const deletedLedgerKeys: string[] = [];
     const frozenNowIso = new Date().toISOString();
     const deletedLabelAr = 'حساب محذوف';
     for (const [k, entry] of Object.entries(ledgers)) {
@@ -10747,7 +11919,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
       if (belongsToDeletedUser) {
         delete ledgers[k];
-        ledgersChanged = true;
+        deletedLedgerKeys.push(k);
         continue;
       }
 
@@ -10773,7 +11945,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           return !matchesDeleted;
         });
         if (entry.contacts.length !== beforeC) {
-          ledgersChanged = true;
+          dirtyLedgers[k] = entry;
           entry.updatedAt = frozenNowIso;
         }
       }
@@ -10785,7 +11957,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           (p: any) => !ownerInfo.ownerUsernames.has(sanitizeUsername(p))
         );
         if (entry.unfriendedPeers.length !== beforeUnf) {
-          ledgersChanged = true;
+          dirtyLedgers[k] = entry;
           entry.updatedAt = frozenNowIso;
         }
       }
@@ -10945,7 +12117,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           }
         }
         if (txMod) {
-          ledgersChanged = true;
+          dirtyLedgers[k] = entry;
           entry.updatedAt = frozenNowIso;
         }
       }
@@ -10953,17 +12125,19 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
     // Remove deleted user's _accounts_list keys too
     for (const oid of ownerInfo.ownerIds) {
-      if (ledgers[`${oid}_accounts_list`]) {
-        delete ledgers[`${oid}_accounts_list`];
-        ledgersChanged = true;
+      const accListKey = `${oid}_accounts_list`;
+      if (ledgers[accListKey]) {
+        delete ledgers[accListKey];
+        deletedLedgerKeys.push(accListKey);
       }
     }
 
-    if (ledgersChanged) {
-      await saveLedgers(ledgers);
+    if (Object.keys(dirtyLedgers).length > 0 || deletedLedgerKeys.length > 0) {
+      await saveLedgerKeys(dirtyLedgers, deletedLedgerKeys);
     }
 
-    // STEP 3: Remove deleted user (and their sub-users) from users.json, friend_requests, notifications, pending caches, locks
+    // STEP 3: Remove deleted user (and their sub-users) from split users, friend_requests, notifications, pending caches, locks
+    const deletedUsersToPurge: ServerUser[] = [];
     const remainingUsers = users.filter((u) => {
       const uId = String(u.id || '').toLowerCase();
       const uEmail = String(u.email || '').toLowerCase();
@@ -10973,51 +12147,63 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       const matchEmail = (cleanEmail && areEmailsEqual(uEmail, cleanEmail)) || (targetUemail && areEmailsEqual(uEmail, targetUemail));
       const matchUser = (uUser && ownerInfo.ownerUsernames.has(uUser)) || (cleanUser && uUser === cleanUser) || (targetUname && uUser === targetUname);
 
-      return !(matchId || matchEmail || matchUser);
+      if (matchId || matchEmail || matchUser) {
+        deletedUsersToPurge.push(u);
+        return false;
+      }
+      return true;
     });
-    saveUsers(remainingUsers);
+    await Promise.all(deletedUsersToPurge.map((u) => deleteUserRecord(u)));
+    for (const oid of [...ownerInfo.ownerIds, cleanId, targetUid].filter(Boolean)) {
+      if (!deletedUsersToPurge.some((du) => String(du.id || '').toLowerCase() === oid)) {
+        await deleteUserRecord(oid);
+      }
+    }
 
     // Purge friend_requests & friend_quotas involving the deleted account
     try {
       const requests = getFriendRequests();
+      const removedReqIds: string[] = [];
       const filteredReqs = requests.filter((r) => {
         if (!r) return false;
         const rSender = sanitizeUsername(r.senderUsername);
         const rTarget = sanitizeUsername(r.targetUsername);
         const rSId = String(r.senderId || '').trim().toLowerCase();
         const rTId = String(r.targetUserId || '').trim().toLowerCase();
-        return !(
+        const shouldRemove =
           (rSender && ownerInfo.ownerUsernames.has(rSender)) ||
           (rTarget && ownerInfo.ownerUsernames.has(rTarget)) ||
           (rSId && ownerInfo.ownerIds.has(rSId)) ||
-          (rTId && ownerInfo.ownerIds.has(rTId))
-        );
+          (rTId && ownerInfo.ownerIds.has(rTId));
+        if (shouldRemove && r.id) {
+          removedReqIds.push(r.id);
+        }
+        return !shouldRemove;
       });
       if (filteredReqs.length !== requests.length) {
-        await saveFriendRequests(filteredReqs);
+        memoryFriendRequests = filteredReqs;
+        await saveFriendRequestRecords([], removedReqIds);
       }
+      const affectedQuotaKeys = Array.from(new Set([...ownerInfo.ownerUsernames, ...ownerInfo.ownerIds].filter(Boolean)));
       for (const un of ownerInfo.ownerUsernames) {
         memoryUserFriendQuotas.delete(un);
       }
       for (const oid of ownerInfo.ownerIds) {
         memoryUserFriendQuotas.delete(oid);
       }
-      saveFriendQuotas();
+      await saveFriendQuotas(affectedQuotaKeys);
     } catch {}
 
     // Purge notifications belonging to the deleted user & scrub deleted username from counterparty notifications
     try {
       const nStore = getNotificationsStore();
-      let nChanged = false;
+      const dirtyNotifKeys = new Set<string>();
       for (const k of [...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames]) {
-        if (nStore.itemsByUser[k]) {
+        if (nStore.itemsByUser[k] || nStore.deletedIdsByUser[k]) {
           delete nStore.itemsByUser[k];
-          nChanged = true;
-        }
-        if (nStore.deletedIdsByUser[k]) {
           delete nStore.deletedIdsByUser[k];
-          nChanged = true;
         }
+        await deleteUserNotificationsBucket(k);
       }
       const scrubNotifText = (val: any): string => {
         let out = String(val || '');
@@ -11137,17 +12323,18 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
               n.meta.contactName = deletedLabelAr;
               (n.meta as any).isDeletedPeerSnapshot = true;
             }
-            nChanged = true;
+            dirtyNotifKeys.add(peerStoreKey);
           }
         }
       }
-      if (nChanged) saveNotificationsStore(nStore);
+      if (dirtyNotifKeys.size > 0) {
+        await saveNotificationsStore(nStore, Array.from(dirtyNotifKeys));
+      }
     } catch {}
 
-    // Also remove from pending registrations
+    // Also remove from split pending registrations
     try {
       const pAll = getStoredPendingRegistrations();
-      let pChanged = false;
       for (const [key, val] of Object.entries(pAll)) {
         const pEmail = String(val?.userData?.email || key || '').toLowerCase();
         const pId = String(val?.userData?.id || '').toLowerCase();
@@ -11158,27 +12345,15 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           (pId && ownerInfo.ownerIds.has(pId)) ||
           (pUser && ownerInfo.ownerUsernames.has(pUser))
         ) {
-          delete pAll[key];
-          pChanged = true;
-        }
-      }
-      if (pChanged) {
-        fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(pAll, null, 2), 'utf-8');
-        try {
-          const rootPending = path.join(ROOT_SERVER_DATA, 'pending_registrations.json');
-          if (fs.existsSync(rootPending)) fs.writeFileSync(rootPending, JSON.stringify(pAll, null, 2), 'utf-8');
-          const apiPending = path.join(process.cwd(), 'api', 'server-data', 'pending_registrations.json');
-          if (fs.existsSync(apiPending)) fs.writeFileSync(apiPending, JSON.stringify(pAll, null, 2), 'utf-8');
-        } catch {}
-        if (isCloudflareConfigured()) {
-          putCloudflareKV('fairshare_pending_registrations', pAll).catch(() => {});
+          await deleteStoredPendingRegistration(key);
+          if (pEmail && pEmail !== key) await deleteStoredPendingRegistration(pEmail);
         }
       }
     } catch {}
 
     // Clean retired emails
-    if (targetUemail) removeRetiredEmail(targetUemail);
-    if (cleanEmail && cleanEmail !== targetUemail) removeRetiredEmail(cleanEmail);
+    if (targetUemail) await removeRetiredEmail(targetUemail);
+    if (cleanEmail && cleanEmail !== targetUemail) await removeRetiredEmail(cleanEmail);
 
     // Clean rate limits and pending caches
     for (const em of [cleanEmail, targetUemail].filter(Boolean)) {
@@ -11187,30 +12362,13 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       pendingPasswordResets.delete(em);
       pendingEmailChanges.delete(em);
       otpRateLimits.delete(em);
+      await deleteOtpFromCloudflare(em).catch(() => {});
     }
     for (const id of [...ownerInfo.ownerIds, cleanId, targetUid].filter(Boolean)) {
       pendingEmailVerifications.delete(id);
       pendingPasswordResets.delete(id);
       pendingEmailChanges.delete(id);
       otpRateLimits.delete(id);
-    }
-
-    // Delete user from Cloudflare KV edge storage & D1
-    if (isCloudflareConfigured()) {
-      for (const oid of ownerInfo.ownerIds) {
-        deleteCloudflareKV(`fairshare_user_${encodeURIComponent(oid)}`).catch(() => {});
-      }
-      if (targetUemail) {
-        deleteCloudflareKV(`fairshare_otp_${encodeURIComponent(targetUemail.toLowerCase())}`).catch(() => {});
-      }
-      const cfg = getCloudflareConfig();
-      if (cfg.d1DatabaseId && (targetUid || targetUemail || targetUname)) {
-        queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ? OR LOWER(email) = ? OR LOWER(username) = ?;', [
-          targetUid || '',
-          targetUemail || '',
-          targetUname || '',
-        ]).catch(() => {});
-      }
     }
 
     // Clean registration locks & contact quotas
@@ -11222,42 +12380,45 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       activeRegistrationLocks.delete(`reg_email_${em}`);
       activeRegistrationLocks.delete(`email:${em}`);
     }
-    for (const idKey of [...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames, cleanId, targetUid, cleanUser, targetUname].filter(Boolean)) {
+    const affectedContactQuotaKeys = [...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames, cleanId, targetUid, cleanUser, targetUname].filter(Boolean);
+    for (const idKey of affectedContactQuotaKeys) {
       memoryContactQuotas.delete(idKey);
     }
-    saveContactQuotas();
+    await saveContactQuotas(affectedContactQuotaKeys);
 
     if (remainingUsers.length === 0 && Object.keys(ledgers).length === 0) {
       memoryUsers = [];
       memoryLedgers = {};
+      persistedUserHashes.clear();
+      persistedLedgerHashes.clear();
+      persistedFriendRequestHashes.clear();
+      persistedNotificationHashes.clear();
+      splitUsersMigrated = true;
+      splitLedgersMigrated = true;
       memoryRetiredEmails = new Map();
       memoryFriendRequests = [];
       memoryUserFriendQuotas.clear();
       memoryContactQuotas.clear();
-      saveContactQuotas();
       pendingRegistrations.clear();
       pendingEmailChanges.clear();
       pendingEmailVerifications.clear();
       pendingPasswordResets.clear();
       pendingAccountDeletions.clear();
       activeRegistrationLocks.clear();
-      saveUsers([]);
-      saveLedgers({});
-      saveFriendRequests([]);
-      try {
-        if (fs.existsSync(PENDING_REG_FILE)) fs.writeFileSync(PENDING_REG_FILE, '{}', 'utf-8');
-        if (fs.existsSync(RETIRED_EMAILS_FILE)) fs.writeFileSync(RETIRED_EMAILS_FILE, '[]', 'utf-8');
-        const rootPending = path.join(ROOT_SERVER_DATA, 'pending_registrations.json');
-        if (fs.existsSync(rootPending)) fs.writeFileSync(rootPending, '{}', 'utf-8');
-        const rootRetired = path.join(ROOT_SERVER_DATA, 'retired_emails.json');
-        if (fs.existsSync(rootRetired)) fs.writeFileSync(rootRetired, '[]', 'utf-8');
-        const apiPending = path.join(process.cwd(), 'api', 'server-data', 'pending_registrations.json');
-        if (fs.existsSync(apiPending)) fs.writeFileSync(apiPending, '{}', 'utf-8');
-        const apiRetired = path.join(process.cwd(), 'api', 'server-data', 'retired_emails.json');
-        if (fs.existsSync(apiRetired)) fs.writeFileSync(apiRetired, '[]', 'utf-8');
-      } catch {}
+      clearSplitDir(USERS_SPLIT_DIR);
+      clearSplitDir(LEDGERS_SPLIT_DIR);
+      clearSplitDir(FRIEND_REQUESTS_SPLIT_DIR);
+      clearSplitDir(QUOTAS_SPLIT_DIR);
+      clearSplitDir(NOTIFICATIONS_SPLIT_DIR);
+      clearSplitDir(PENDING_REG_SPLIT_DIR);
+      clearSplitDir(PENDING_VERIF_SPLIT_DIR);
+      clearSplitDir(PENDING_RESET_SPLIT_DIR);
+      clearSplitDir(RETIRED_EMAILS_SPLIT_DIR);
+      if (!isTest) {
+        clearNonTestAuxiliaryStoresOnDisk();
+      }
       if (isCloudflareConfigured()) {
-        clearCloudflareDatabase().catch(() => {});
+        await clearCloudflareDatabase().catch(() => {});
       }
     }
 
@@ -11287,14 +12448,17 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     // Clear in-memory stores
     memoryUsers = [];
     memoryLedgers = {};
+    persistedUserHashes.clear();
+    persistedLedgerHashes.clear();
+    persistedFriendRequestHashes.clear();
+    persistedNotificationHashes.clear();
+    splitUsersMigrated = true;
+    splitLedgersMigrated = true;
     memoryRetiredEmails = new Map();
     memoryFriendRequests = [];
     memoryUserFriendQuotas.clear();
     memoryContactQuotas.clear();
-    saveContactQuotas();
-    saveFriendQuotas();
     memoryNotificationsStore = { itemsByUser: {}, deletedIdsByUser: {} };
-    saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
     pendingRegistrations.clear();
     pendingEmailChanges.clear();
     pendingEmailVerifications.clear();
@@ -11309,18 +12473,26 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     otpRateLimits.clear();
     globalRateLimitStore.clear();
 
-    // Clear disk files
-    lastUsersFileMtime = 0;
-    lastUsersFileSize = -1;
-    lastLedgersFileMtime = 0;
-    lastLedgersFileSize = -1;
-    saveUsers([]);
-    saveLedgers({});
-    saveFriendRequests([]);
+    // Clear split disk directories & auxiliary stores
+    clearSplitDir(USERS_SPLIT_DIR);
+    clearSplitDir(LEDGERS_SPLIT_DIR);
+    clearSplitDir(FRIEND_REQUESTS_SPLIT_DIR);
+    clearSplitDir(QUOTAS_SPLIT_DIR);
+    clearSplitDir(NOTIFICATIONS_SPLIT_DIR);
+    clearSplitDir(PENDING_REG_SPLIT_DIR);
+    clearSplitDir(PENDING_VERIF_SPLIT_DIR);
+    clearSplitDir(PENDING_RESET_SPLIT_DIR);
+    clearSplitDir(RETIRED_EMAILS_SPLIT_DIR);
+    await saveContactQuotas();
+    await saveFriendQuotas();
+    await saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
+    await saveUsers([]);
+    await saveLedgers({});
+    await saveFriendRequests([]);
     clearNonTestAuxiliaryStoresOnDisk();
 
     if (isCloudflareConfigured()) {
-      clearCloudflareDatabase().catch(() => {});
+      await clearCloudflareDatabase().catch(() => {});
     }
 
     return res.json({
@@ -11506,7 +12678,7 @@ function isTransactionOnlineServer(tx: any): boolean {
 // 3. BACKUP / SYNC TO SERVER
 // Explicit requirement: Transactions, Contacts, Net Debts, and Wallet Balance are synced to the server to prevent loss.
 // Security lock (PIN / Pattern) is NEVER transferred or stored here!
-app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledgers', '/api/save-ledger', '/save-ledger', '/api/ledger/sync-backup', '/ledger/sync-backup'], (req, res) => {
+app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledgers', '/api/save-ledger', '/save-ledger', '/api/ledger/sync-backup', '/ledger/sync-backup'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
@@ -11589,6 +12761,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
     }
 
+    return await withUserLocks([String(userId), String(req.body?.username || ''), String(accountId || '')].filter(Boolean), async () => {
     const currentMode = 'ONLINE';
     const safeAccountId = accountId || userId;
     const ledgerKey = `${userId}_${safeAccountId}_${currentMode}`;
@@ -11596,14 +12769,17 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const cleanAccSubLower = String(accountId || '').trim().toLowerCase().replace(/^@+/, '');
     const cleanUidSubLower = String(userId || '').trim().toLowerCase();
     const callerUsernameForSub = String(req.body?.username || '').trim().toLowerCase().replace(/^@+/, '');
-    const ledgers = getLedgers();
+
+    const user = await getUserRecord(String(userId));
+    const resolvedCallerUsername = String(user?.username || callerUsernameForSub || '').trim().toLowerCase().replace(/^@+/, '');
+    const backupLookupKeys = Array.from(
+      new Set([String(userId), user?.id, resolvedCallerUsername, callerUsernameForSub, accountId].filter(Boolean) as string[])
+    );
+    const ledgers = await getUserLedgers(backupLookupKeys);
+    await getUserFriendRequests(backupLookupKeys);
+    const dirtyLedgerKeys = new Set<string>();
 
     const existingSameMode = ledgers[ledgerKey];
-
-    const users = getUsers();
-    const uIdx = users.findIndex((u) => u.id === userId);
-    const user = uIdx !== -1 ? users[uIdx] : undefined;
-    const resolvedCallerUsername = String(user?.username || callerUsernameForSub || '').trim().toLowerCase().replace(/^@+/, '');
     const isSpecificSubAccount = Boolean(
       accountId &&
       cleanAccSubLower !== cleanUidSubLower &&
@@ -12183,9 +13359,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           (belongsToBackupUser(k) || (accountId && k.includes(`_${accountId}_`))) &&
           Array.isArray(lEntry?.transactions)
         ) {
+          const prevLen = lEntry.transactions.length;
           lEntry.transactions = lEntry.transactions.filter(
             (t: any) => t && (Boolean(t.isDeletedPeerSnapshot || t.isFormerFriendTx) || (!deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId))))
           );
+          if (lEntry.transactions.length !== prevLen) {
+            dirtyLedgerKeys.add(k);
+          }
         }
       }
     }
@@ -12370,7 +13550,14 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       updatedAt: nowIso,
     };
 
-    ledgers[ledgerKey] = { ...unifiedPayload };
+    ledgers[ledgerKey] = {
+      ...unifiedPayload,
+      userId: user?.id || String(userId),
+      username: resolvedCallerUsername || undefined,
+      accountId: String(safeAccountId),
+      mode: currentMode,
+    };
+    dirtyLedgerKeys.add(ledgerKey);
 
     // Purge deleted transactions and contacts across ALL ledgers belonging to this user
     if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0 || activeMergedNames.size > 0 || combinedUnfriendedPeers.length > 0) {
@@ -12407,13 +13594,21 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             return true;
           });
         }
+        dirtyLedgerKeys.add(k);
       }
     }
 
     // Mirror to all primary user keys when not targeting an isolated sub-account so polling/restoring never flickers
     if (!isSpecificSubAccount) {
       for (const smKey of sameModeKeys) {
-        ledgers[smKey] = JSON.parse(JSON.stringify(unifiedPayload));
+        ledgers[smKey] = {
+          ...JSON.parse(JSON.stringify(unifiedPayload)),
+          userId: user?.id || String(userId),
+          username: resolvedCallerUsername || undefined,
+          accountId: String(safeAccountId),
+          mode: currentMode,
+        };
+        dirtyLedgerKeys.add(smKey);
       }
     }
 
@@ -12438,24 +13633,30 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         lEntry.walletCurrency = finalWalletCurrency;
         lEntry.secondaryCurrency = finalSecondaryCurrency;
         lEntry.updatedAt = nowIso;
+        dirtyLedgerKeys.add(key);
       }
     }
 
-    saveLedgers(ledgers);
+    const dirtyLedgersToSave: Record<string, ServerLedgerEntry> = {};
+    for (const dk of dirtyLedgerKeys) {
+      if (ledgers[dk]) dirtyLedgersToSave[dk] = ledgers[dk];
+    }
+    await saveLedgerKeys(dirtyLedgersToSave);
 
     if (newlyCreatedLocalContacts.length > 0 && contactQuotaKey) {
       recordContactCreationTimestamps(contactQuotaKey, newlyCreatedLocalContacts.length, Date.now());
+      await saveContactQuotas([contactQuotaKey]);
     }
 
     // Also persist wallet cash and preferred currency to user profile
-    if (uIdx !== -1) {
+    if (user) {
       if (currentMode === 'ONLINE') {
-        users[uIdx].walletCash = finalWalletCash;
+        user.walletCash = finalWalletCash;
       }
-      users[uIdx].preferredCurrency = finalCurrency;
-      users[uIdx].walletCurrency = finalWalletCurrency;
-      users[uIdx].secondaryCurrency = finalSecondaryCurrency;
-      saveUsers(users);
+      user.preferredCurrency = finalCurrency;
+      user.walletCurrency = finalWalletCurrency;
+      user.secondaryCurrency = finalSecondaryCurrency;
+      await saveUserRecord(user);
     }
 
     return res.json({
@@ -12464,34 +13665,38 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       walletCash: finalWalletCash,
       updatedAt: ledgers[ledgerKey].updatedAt,
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في المزامنة' });
   }
 });
 
 // 3.1 DIRECT WALLET CASH SYNC (Ultra-fast synchronization of pocket cash balance)
-app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet-cash', '/ledger/sync-wallet-cash'], (req, res) => {
+app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet-cash', '/ledger/sync-wallet-cash'], async (req, res) => {
   try {
     const { userId, walletCash, currency, walletCurrency, secondaryCurrency } = req.body || {};
     if (!userId || typeof walletCash !== 'number') {
       return res.status(400).json({ success: false, error: 'معرف المستخدم والرصيد مطلوبان' });
     }
 
+    return await withUserLocks([String(userId), String(req.body?.username || ''), String(req.body?.accountId || '')].filter(Boolean), async () => {
     const targetMode = req.body?.mode || 'ONLINE';
-    const users = getUsers();
-    const uIdx = users.findIndex((u) => u.id === userId);
-    const user = uIdx !== -1 ? users[uIdx] : undefined;
-    if (uIdx !== -1) {
+    const user = await getUserRecord(String(userId));
+    if (user) {
       if (targetMode === 'ONLINE') {
-        users[uIdx].walletCash = walletCash;
+        user.walletCash = walletCash;
       }
-      if (currency) users[uIdx].preferredCurrency = currency;
-      if (walletCurrency) users[uIdx].walletCurrency = walletCurrency;
-      if (secondaryCurrency) users[uIdx].secondaryCurrency = secondaryCurrency;
-      saveUsers(users);
+      if (currency) user.preferredCurrency = currency;
+      if (walletCurrency) user.walletCurrency = walletCurrency;
+      if (secondaryCurrency) user.secondaryCurrency = secondaryCurrency;
+      await saveUserRecord(user);
     }
 
-    const ledgers = getLedgers();
+    const walletLookupKeys = Array.from(
+      new Set([String(userId), user?.id, user?.username, req.body?.username, req.body?.accountId].filter(Boolean) as string[])
+    );
+    const ledgers = await getUserLedgers(walletLookupKeys);
+    const dirtyWalletLedgers: Record<string, ServerLedgerEntry> = {};
     let updatedAny = false;
     const nowIso = new Date().toISOString();
     const walletSyncCandidatePrefixes = Array.from(new Set([
@@ -12514,32 +13719,39 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
         if (walletCurrency) lEntry.walletCurrency = walletCurrency;
         if (secondaryCurrency) lEntry.secondaryCurrency = secondaryCurrency;
         lEntry.updatedAt = nowIso;
+        dirtyWalletLedgers[key] = lEntry;
         updatedAny = true;
       }
     }
     if (!updatedAny) {
-      const nowIso = new Date().toISOString();
-      const defaultEntry = {
+      const defaultKey = `${userId}_${userId}_${targetMode}`;
+      const defaultEntry: ServerLedgerEntry = {
         contacts: [],
         transactions: [],
         walletCash,
         currency: currency || user?.preferredCurrency || 'USD',
         walletCurrency: walletCurrency || user?.walletCurrency || currency || 'USD',
         secondaryCurrency: secondaryCurrency || user?.secondaryCurrency || 'LBP',
+        userId: user?.id || String(userId),
+        username: user?.username,
+        accountId: String(userId),
+        mode: targetMode,
         updatedAt: nowIso,
       };
-      ledgers[`${userId}_${userId}_${targetMode}`] = { ...defaultEntry };
+      ledgers[defaultKey] = { ...defaultEntry };
+      dirtyWalletLedgers[defaultKey] = ledgers[defaultKey];
     }
-    saveLedgers(ledgers);
+    await saveLedgerKeys(dirtyWalletLedgers);
 
     return res.json({ success: true, walletCash });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في تحديث الرصيد' });
   }
 });
 
 // 4. RESTORE / PULL FROM SERVER
-app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers', '/api/ledger/restore', '/ledger/restore'], (req, res) => {
+app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers', '/api/ledger/restore', '/ledger/restore'], async (req, res) => {
   try {
     const rawUserId = String(req.body?.userId || req.query?.userId || '').trim();
     const rawAccountId = String(req.body?.accountId || req.query?.accountId || '').trim();
@@ -12549,13 +13761,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     }
 
     const cleanRawLower = rawUserId.toLowerCase().replace(/^@+/, '');
-    const usersList = getUsers();
-    const matchedUser = usersList.find(
-      (u) =>
-        (u.id && u.id.toLowerCase() === rawUserId.toLowerCase()) ||
-        (u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanRawLower) ||
-        (u.email && areEmailsEqual(u.email, rawUserId))
-    );
+    const matchedUser = await getUserRecord(rawUserId);
 
     const userId = matchedUser ? matchedUser.id : rawUserId;
     const userUsername = matchedUser ? matchedUser.username.toLowerCase().replace(/^@+/, '') : cleanRawLower;
@@ -12574,7 +13780,27 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       matchedUser?.username,
     ].filter(Boolean) as string[]));
 
-    const ledgers = getLedgers();
+    return await withUserLocks(userCandidatePrefixes, async () => {
+    const ledgers = await getUserLedgers(userCandidatePrefixes);
+    await pruneExpiredPendingRequestsForLedgers(ledgers);
+    const friendReqs = await getUserFriendRequests(userCandidatePrefixes);
+    const peerHydrateKeys = new Set<string>(userCandidatePrefixes);
+    for (const r of friendReqs) {
+      if (r?.senderUsername) peerHydrateKeys.add(String(r.senderUsername));
+      if (r?.targetUsername) peerHydrateKeys.add(String(r.targetUsername));
+      if (r?.senderId) peerHydrateKeys.add(String(r.senderId));
+      if (r?.targetUserId) peerHydrateKeys.add(String(r.targetUserId));
+    }
+    for (const lEntry of Object.values(ledgers)) {
+      if (Array.isArray(lEntry?.contacts)) {
+        for (const c of lEntry.contacts) {
+          if (c?.userId) peerHydrateKeys.add(String(c.userId));
+          if (c?.username) peerHydrateKeys.add(String(c.username));
+        }
+      }
+    }
+    await getUsersByKeys(Array.from(peerHydrateKeys));
+    const usersList = getUsers();
     const isSpecificSubAccount = Boolean(
       accountId &&
       accountId !== userId &&
@@ -13058,18 +14284,19 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       }
       if (user && user.walletCash !== finalWalletCash) {
         user.walletCash = finalWalletCash;
-        const uIdx = usersList.findIndex((u) => u.id === user.id);
-        if (uIdx !== -1) {
-          usersList[uIdx].walletCash = finalWalletCash;
-          saveUsers(usersList);
-        }
+        await saveUserRecord(user);
       }
       // Ensure all primary same-mode keys share the exact same walletCash so no stale key can ever cause flickering
       if (primarySameModeKeys && primarySameModeKeys.length > 0) {
+        const dirtyRestoreLedgers: Record<string, ServerLedgerEntry> = {};
         for (const smKey of primarySameModeKeys) {
-          if (ledgers[smKey]) {
+          if (ledgers[smKey] && ledgers[smKey].walletCash !== finalWalletCash) {
             ledgers[smKey].walletCash = finalWalletCash;
+            dirtyRestoreLedgers[smKey] = ledgers[smKey];
           }
+        }
+        if (Object.keys(dirtyRestoreLedgers).length > 0) {
+          await saveLedgerKeys(dirtyRestoreLedgers);
         }
       }
     }
@@ -13079,7 +14306,6 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
     const finalSecondaryCurrency = entry?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
 
     if (!isSpecificSubAccount && currentMode === 'ONLINE' && (userUsername || userId)) {
-      const friendReqs = getFriendRequests();
       const myLowerId = String(userId || '').trim().toLowerCase();
       const myLowerRawId = String(rawUserId || '').trim().toLowerCase();
       const acceptedPeerUsernames = Array.from(
@@ -13408,13 +14634,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       secondaryCurrency: finalSecondaryCurrency,
       updatedAt: entry.updatedAt,
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في استرجاع البيانات' });
   }
 });
 
 // 5. USER ACCOUNTS SYNC (Sync sub-accounts list to server database & central users ledger)
-app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
+app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
   try {
     const { userId, accounts } = req.body || {};
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
@@ -13457,6 +14684,16 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
       }
     }
 
+    const accountLockKeys = [String(userId), ...accounts.map((a: any) => String(a?.id || '')).filter(Boolean)];
+    return await withUserLocks(accountLockKeys, async () => {
+    const accountHydrateKeys = Array.from(
+      new Set([
+        String(userId),
+        ...accounts.flatMap((a: any) => [a?.id, a?.username, a?.email].filter(Boolean).map((v: any) => String(v))),
+      ])
+    );
+    await getUsersByKeys(accountHydrateKeys);
+
     // 4. Device Fingerprinting: Max 5 sub-accounts per device within 24 hours
     const currentUsers = getUsers();
     let newSubCount = 0;
@@ -13481,187 +14718,187 @@ app.post(['/api/sync/accounts', '/sync/accounts'], (req, res) => {
       }
     }
 
-    // CRITICAL: Validate and synchronize each account into central users.json registry
-    try {
-      let users = getUsers();
-      let usersChanged = false;
-      const sanitizedAccounts: any[] = [];
-      const seenSyncUsers = new Set<string>();
-      const seenSyncEmails = new Set<string>();
+    // CRITICAL: Validate and synchronize each account into per-user records
+    let users = getUsers();
+    const dirtyUsersById = new Map<string, ServerUser>();
+    const sanitizedAccounts: any[] = [];
+    const seenSyncUsers = new Set<string>();
+    const seenSyncEmails = new Set<string>();
 
-      for (const acc of accounts) {
-        if (!acc || !acc.id) continue;
-        const accId = String(acc.id).trim().toLowerCase();
-        let accUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
-        let accEmail = String(acc.email || '').trim().toLowerCase();
+    for (const acc of accounts) {
+      if (!acc || !acc.id) continue;
+      const accId = String(acc.id).trim().toLowerCase();
+      let accUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
+      let accEmail = String(acc.email || '').trim().toLowerCase();
 
-        // Check intra-payload duplicates to prevent registering multiple accounts with same email/username
-        if (accUser) {
-          if (seenSyncUsers.has(accUser)) {
-            console.warn('[Sync Accounts] Intra-payload duplicate username rejected:', accUser);
-            continue;
-          }
-          seenSyncUsers.add(accUser);
+      // Check intra-payload duplicates to prevent registering multiple accounts with same email/username
+      if (accUser) {
+        if (seenSyncUsers.has(accUser)) {
+          console.warn('[Sync Accounts] Intra-payload duplicate username rejected:', accUser);
+          continue;
         }
-        if (accEmail) {
-          if (seenSyncEmails.has(accEmail)) {
-            console.warn('[Sync Accounts] Intra-payload duplicate email rejected:', accEmail);
-            continue;
+        seenSyncUsers.add(accUser);
+      }
+      if (accEmail) {
+        if (seenSyncEmails.has(accEmail)) {
+          console.warn('[Sync Accounts] Intra-payload duplicate email rejected:', accEmail);
+          continue;
+        }
+        seenSyncEmails.add(accEmail);
+      }
+
+      if (accUser) await getUserRecord(accUser);
+      if (accEmail) await getUserRecord(accEmail);
+      users = getUsers();
+
+      let existingIdx = users.findIndex((u) => {
+        if (!u) return false;
+        const uId = String(u.id || '').trim().toLowerCase();
+        return uId === accId;
+      });
+      let existing = existingIdx !== -1 ? users[existingIdx] : await getUserRecord(accId);
+
+      if (existing) {
+        let thisUserChanged = false;
+        if (acc.name && existing.name !== acc.name) { existing.name = acc.name; thisUserChanged = true; }
+        const pPass = acc.password || acc.passwordHash;
+        if (pPass && !existing.passwordHash) { existing.passwordHash = pPass; thisUserChanged = true; }
+
+        if (accUser && existing.username !== accUser) {
+          const uCheck = isUsernameTakenOnServer(accUser, existing.id, existing.username);
+          if (!uCheck.taken) {
+            existing.username = accUser;
+            thisUserChanged = true;
+          } else {
+            accUser = existing.username;
+            acc.username = existing.username;
           }
-          seenSyncEmails.add(accEmail);
         }
 
-        let existingIdx = users.findIndex((u) => {
-          if (!u) return false;
-          const uId = String(u.id || '').trim().toLowerCase();
-          return uId === accId;
-        });
-        let existing = existingIdx !== -1 ? users[existingIdx] : undefined;
+        if (accEmail && !areEmailsEqual(existing.email, accEmail)) {
+          const retiredInfo = await getRetiredEmailInfoAsync(accEmail);
+          const isStaleRetiredEmailForSameUser = Boolean(
+            retiredInfo &&
+            String(retiredInfo.userId || '').trim().toLowerCase() === String(existing.id || '').trim().toLowerCase() &&
+            existing.email &&
+            areEmailsEqual(retiredInfo.newEmail, existing.email)
+          );
+          const wasPreviouslyOwnedBySameUser = Boolean(
+            existing.email &&
+            Array.isArray(existing.previousEmails) &&
+            existing.previousEmails.some((pe) => areEmailsEqual(pe, accEmail))
+          );
 
-        if (existing) {
-          if (acc.name && existing.name !== acc.name) { existing.name = acc.name; usersChanged = true; }
-          const pPass = acc.password || acc.passwordHash;
-          if (pPass && !existing.passwordHash) { existing.passwordHash = pPass; usersChanged = true; }
-
-          if (accUser && existing.username !== accUser) {
-            const uCheck = isUsernameTakenOnServer(accUser, existing.id, existing.username);
-            if (!uCheck.taken) {
-              existing.username = accUser;
-              usersChanged = true;
+          if (isStaleRetiredEmailForSameUser || wasPreviouslyOwnedBySameUser) {
+            accEmail = existing.email;
+            acc.email = existing.email;
+          } else {
+            const emailCheck = isEmailTakenOnServer(accEmail, existing.id, existing.email, existing.username);
+            if (!emailCheck.taken) {
+              const oldEmailToPurge = existing.email;
+              const upd = await updateUserEmailServerWide(existing.id, accEmail, {
+                username: accUser || existing.username,
+                oldEmail: oldEmailToPurge,
+                passwordHash: existing.passwordHash || pPass,
+                name: acc.name || existing.name,
+                isVerified: Boolean(acc.emailVerified),
+              });
+              if (upd.success && upd.user) {
+                existing = (await getUserRecord(upd.user.id)) || upd.user;
+                users = getUsers();
+                thisUserChanged = true;
+              }
             } else {
-              // Revert to legal existing username
-              accUser = existing.username;
-              acc.username = existing.username;
-            }
-          }
-
-          if (accEmail && !areEmailsEqual(existing.email, accEmail)) {
-            const retiredInfo = getRetiredEmailInfo(accEmail);
-            const isStaleRetiredEmailForSameUser = Boolean(
-              retiredInfo &&
-              String(retiredInfo.userId || '').trim().toLowerCase() === String(existing.id || '').trim().toLowerCase() &&
-              existing.email &&
-              areEmailsEqual(retiredInfo.newEmail, existing.email)
-            );
-            const wasPreviouslyOwnedBySameUser = Boolean(
-              existing.email &&
-              Array.isArray(existing.previousEmails) &&
-              existing.previousEmails.some((pe) => areEmailsEqual(pe, accEmail))
-            );
-
-            if (isStaleRetiredEmailForSameUser || wasPreviouslyOwnedBySameUser) {
-              // Heal stale client sub-account email to the authoritative post-OTP email on server (never revert!)
               accEmail = existing.email;
               acc.email = existing.email;
-            } else {
-              // Check if accEmail is already taken by ANY other account
-              const emailCheck = isEmailTakenOnServer(accEmail, existing.id, existing.email, existing.username);
-              if (!emailCheck.taken) {
-                const oldEmailToPurge = existing.email;
-                const upd = updateUserEmailServerWide(existing.id, accEmail, {
-                  username: accUser || existing.username,
-                  oldEmail: oldEmailToPurge,
-                  passwordHash: existing.passwordHash || pPass,
-                  name: acc.name || existing.name,
-                  isVerified: Boolean(acc.emailVerified),
-                });
-                if (upd.success && upd.user) {
-                  // Reload users array from storage so subsequent saveUsers(users) never overwrites upd.user with a stale snapshot
-                  users = getUsers();
-                  existingIdx = users.findIndex((u) => u && String(u.id || '').trim().toLowerCase() === String(upd.user!.id || '').trim().toLowerCase());
-                  existing = existingIdx !== -1 ? users[existingIdx] : upd.user;
-                  usersChanged = true;
-                }
-              } else {
-                // Revert to existing email if taken
-                accEmail = existing.email;
-                acc.email = existing.email;
-              }
             }
           }
-
-          if (acc.phone && existing.phone !== acc.phone) { existing.phone = acc.phone; usersChanged = true; }
-          if (acc.age !== undefined && existing.age !== acc.age) { existing.age = acc.age; usersChanged = true; }
-          if (acc.avatarColor && existing.avatarColor !== acc.avatarColor) { existing.avatarColor = acc.avatarColor; usersChanged = true; }
-          if (acc.emailVerified !== undefined && existing.emailVerified !== acc.emailVerified) { existing.emailVerified = acc.emailVerified; usersChanged = true; }
-          sanitizedAccounts.push(acc);
-        } else if (accEmail || accUser) {
-          const inMemEmailTaken = Boolean(accEmail && users.some((u) => u && u.id !== acc.id && u.email && areEmailsEqual(u.email, accEmail)));
-          const inMemUserTaken = Boolean(accUser && users.some((u) => u && u.id !== acc.id && u.username && u.username.toLowerCase().replace(/^@+/, '') === accUser));
-          const emailCheck = accEmail ? isEmailTakenOnServer(accEmail, accId) : { taken: false };
-          const userCheck = accUser ? isUsernameTakenOnServer(accUser, accId) : { taken: false };
-          if (!emailCheck.taken && !userCheck.taken && !inMemEmailTaken && !inMemUserTaken) {
-            if (acc.password || acc.passwordHash) {
-              const pPass = acc.password || acc.passwordHash;
-              const pVal = validatePassword(pPass);
-              if (!pVal.valid && (!isAuthorizedLiveTestBot(req) || req.headers['x-check-password-strength'] === 'true')) {
-                return res.status(400).json({ success: false, error: pVal.error });
-              }
-              const pCheck = validatePasswordStrength(pPass, accUser, accEmail);
-              if (!pCheck.valid && (!isAuthorizedLiveTestBot(req) || req.headers['x-check-password-strength'] === 'true')) {
-                return res.status(400).json({ success: false, error: pCheck.reason });
-              }
-            }
-
-            if (accEmail) {
-              removeRetiredEmail(accEmail);
-              for (const u of users) {
-                if (u && Array.isArray(u.previousEmails)) {
-                  u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, accEmail));
-                }
-              }
-            }
-
-            const newUser: any = {
-              id: acc.id,
-              username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${Date.now()}`),
-              email: accEmail,
-              passwordHash: acc.password || acc.passwordHash || '',
-              passwordHistory: [acc.password || acc.passwordHash].filter(Boolean),
-              name: acc.name || 'User',
-              phone: acc.phone,
-              age: acc.age,
-              avatarColor: acc.avatarColor || 'from-emerald-500 to-teal-600',
-              createdAt: acc.createdAt || new Date().toISOString(),
-              emailVerified: Boolean(acc.emailVerified),
-            };
-            registerOriginDeviceOnUser(newUser, extractThreatContext(req));
-            users.push(newUser);
-            usersChanged = true;
-            sanitizedAccounts.push(acc);
-          } else {
-            console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
-          }
-        } else {
-          sanitizedAccounts.push(acc);
         }
-      }
 
-      if (usersChanged) {
-        saveUsers(users);
-      }
+        if (acc.phone && existing.phone !== acc.phone) { existing.phone = acc.phone; thisUserChanged = true; }
+        if (acc.age !== undefined && existing.age !== acc.age) { existing.age = acc.age; thisUserChanged = true; }
+        if (acc.avatarColor && existing.avatarColor !== acc.avatarColor) { existing.avatarColor = acc.avatarColor; thisUserChanged = true; }
+        if (acc.emailVerified !== undefined && existing.emailVerified !== acc.emailVerified) { existing.emailVerified = acc.emailVerified; thisUserChanged = true; }
+        if (thisUserChanged) {
+          dirtyUsersById.set(String(existing.id).toLowerCase(), existing);
+        }
+        sanitizedAccounts.push(acc);
+      } else if (accEmail || accUser) {
+        const inMemEmailTaken = Boolean(accEmail && users.some((u) => u && u.id !== acc.id && u.email && areEmailsEqual(u.email, accEmail)));
+        const inMemUserTaken = Boolean(accUser && users.some((u) => u && u.id !== acc.id && u.username && u.username.toLowerCase().replace(/^@+/, '') === accUser));
+        const emailCheck = accEmail ? isEmailTakenOnServer(accEmail, accId) : { taken: false };
+        const userCheck = accUser ? isUsernameTakenOnServer(accUser, accId) : { taken: false };
+        if (!emailCheck.taken && !userCheck.taken && !inMemEmailTaken && !inMemUserTaken) {
+          if (acc.password || acc.passwordHash) {
+            const pPass = acc.password || acc.passwordHash;
+            const pVal = validatePassword(pPass);
+            if (!pVal.valid && (!isAuthorizedLiveTestBot(req) || req.headers['x-check-password-strength'] === 'true')) {
+              return res.status(400).json({ success: false, error: pVal.error });
+            }
+            const pCheck = validatePasswordStrength(pPass, accUser, accEmail);
+            if (!pCheck.valid && (!isAuthorizedLiveTestBot(req) || req.headers['x-check-password-strength'] === 'true')) {
+              return res.status(400).json({ success: false, error: pCheck.reason });
+            }
+          }
 
-      const ledgers = getLedgers();
-      const accountsKey = `${userId}_accounts_list`;
-      ledgers[accountsKey] = {
-        contacts: [],
-        transactions: sanitizedAccounts,
-        walletCash: 0,
-        updatedAt: new Date().toISOString(),
-      };
-      saveLedgers(ledgers);
-    } catch (e) {
-      console.warn('[Sync accounts to users error]', e);
+          if (accEmail) {
+            await removeRetiredEmail(accEmail);
+            for (const u of users) {
+              if (u && Array.isArray(u.previousEmails) && u.previousEmails.some((pe) => areEmailsEqual(pe, accEmail))) {
+                u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, accEmail));
+                dirtyUsersById.set(String(u.id).toLowerCase(), u);
+              }
+            }
+          }
+
+          const newUser: any = {
+            id: acc.id,
+            username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${Date.now()}`),
+            email: accEmail,
+            passwordHash: acc.password || acc.passwordHash || '',
+            passwordHistory: [acc.password || acc.passwordHash].filter(Boolean),
+            name: acc.name || 'User',
+            phone: acc.phone,
+            age: acc.age,
+            avatarColor: acc.avatarColor || 'from-emerald-500 to-teal-600',
+            createdAt: acc.createdAt || new Date().toISOString(),
+            emailVerified: Boolean(acc.emailVerified),
+          };
+          registerOriginDeviceOnUser(newUser, extractThreatContext(req));
+          dirtyUsersById.set(String(newUser.id).toLowerCase(), newUser);
+          sanitizedAccounts.push(acc);
+        } else {
+          console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
+        }
+      } else {
+        sanitizedAccounts.push(acc);
+      }
     }
 
+    if (dirtyUsersById.size > 0) {
+      await Promise.all(Array.from(dirtyUsersById.values()).map((u) => saveUserRecord(u)));
+    }
+
+    const accountsKey = `${userId}_accounts_list`;
+    const accountsEntry: ServerLedgerEntry = {
+      contacts: [],
+      transactions: sanitizedAccounts,
+      walletCash: 0,
+      userId: String(userId),
+      mode: 'ACCOUNTS_LIST',
+      updatedAt: new Date().toISOString(),
+    };
+    await saveLedgerKeys({ [accountsKey]: accountsEntry });
+
     return res.json({ success: true, message: 'تم حفظ ومزامنة الحسابات مع السيرفر بنجاح ✓' });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في حفظ الحسابات' });
   }
 });
 
 // RESOLVE IDENTIFIER (Username or Email -> User Profile & Associated Email for Login)
-app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/resolve-email', '/auth/resolve-email'], (req, res) => {
+app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/resolve-email', '/auth/resolve-email'], async (req, res) => {
   try {
     const rawId = String(req.body?.identifier || req.query?.identifier || req.body?.username || req.query?.username || '').trim();
     if (!rawId) {
@@ -13671,35 +14908,39 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
     const cleanIdNoAt = cleanId.replace(/^@+/, '');
 
     // Strict Anti-Dual-Auth: Check if the provided identifier is a retired/changed old email
-    if (cleanId.includes('@') && isEmailRetired(cleanId)) {
-      const retiredInfo = getRetiredEmailInfo(cleanId);
-      return res.status(400).json({
-        success: false,
-        retiredEmail: true,
-        error: 'تم إلغاء هذا البريد الإلكتروني بعد تغييره لحسابك. يرجى استخدام البريد الجديد أو اسم المستخدم.',
-        newEmail: retiredInfo?.newEmail,
-      });
+    if (cleanId.includes('@')) {
+      const retiredInfo = await getRetiredEmailInfoAsync(cleanId);
+      if (retiredInfo || isEmailRetired(cleanId)) {
+        return res.status(400).json({
+          success: false,
+          retiredEmail: true,
+          error: 'تم إلغاء هذا البريد الإلكتروني بعد تغييره لحسابك. يرجى استخدام البريد الجديد أو اسم المستخدم.',
+          newEmail: retiredInfo?.newEmail,
+        });
+      }
     }
 
+    let matched = await getUserRecord(cleanId);
     const users = getUsers();
-    let matched = users.find((u) => {
-      if (!u) return false;
-      const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
-      const uEmail = String(u.email || '').toLowerCase();
-      const uId = String(u.id || '').toLowerCase();
-      const uPhone = String(u.phone || '').trim().toLowerCase();
-      if (cleanId.includes('@')) {
-        return areEmailsEqual(uEmail, cleanId) && !isEmailRetired(cleanId);
-      }
-      return uUser === cleanIdNoAt || uId === cleanId || uPhone === cleanId;
-    });
+    if (!matched) {
+      matched = users.find((u) => {
+        if (!u) return false;
+        const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
+        const uEmail = String(u.email || '').toLowerCase();
+        const uId = String(u.id || '').toLowerCase();
+        const uPhone = String(u.phone || '').trim().toLowerCase();
+        if (cleanId.includes('@')) {
+          return areEmailsEqual(uEmail, cleanId) && !isEmailRetired(cleanId);
+        }
+        return uUser === cleanIdNoAt || uId === cleanId || uPhone === cleanId;
+      });
+    }
 
     if (matched && matched.emailVerified === false && matched.createdAt) {
       const age = Date.now() - new Date(matched.createdAt).getTime();
       if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
-        cleanUpPurgedUser(matched.id, matched.email);
-        const kept = getUsers().filter((u) => u.id !== matched.id);
-        saveUsers(kept);
+        await cleanUpPurgedUser(matched.id, matched.email);
+        await deleteUserRecord(matched);
         return res.status(404).json({
           success: false,
           accountDeleted: true,
@@ -13709,7 +14950,7 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
     }
 
     if (!matched) {
-      // Also check ledgers.json sub-accounts (reconciled against authoritative users so freed emails never match)
+      // Also check sub-accounts reconciled against authoritative users so freed emails never match
       try {
         const authById = new Map<string, ServerUser>();
         const authByUsername = new Map<string, ServerUser>();
@@ -13719,14 +14960,15 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
           if (u.username) authByUsername.set(String(u.username).trim().toLowerCase().replace(/^@+/, ''), u);
         }
 
-        const ledgers = getLedgers();
+        const scopedLedgers = await getUserLedgers([cleanId, cleanIdNoAt]);
+        const ledgers = { ...getLedgers(), ...scopedLedgers };
         for (const [key, entry] of Object.entries(ledgers)) {
           if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
             for (const acc of entry.transactions) {
               if (!acc) continue;
               const aUser = String(acc.username || '').toLowerCase().replace(/^@+/, '');
               const aId = String(acc.id || '').toLowerCase();
-              const authMatch = (aId && authById.get(aId)) || (aUser && authByUsername.get(aUser));
+              const authMatch = (aId && (authById.get(aId) || await getUserRecord(aId))) || (aUser && (authByUsername.get(aUser) || await getUserRecord(aUser)));
               const effectiveAccEmail = String(authMatch?.email ?? acc.email ?? '').toLowerCase();
               if (cleanId.includes('@')) {
                 if (!effectiveAccEmail || !areEmailsEqual(effectiveAccEmail, cleanId)) continue;
@@ -13772,20 +15014,25 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
 });
 
 // 6. GET USER ACCOUNTS LIST
-app.post(['/api/sync/get-accounts', '/sync/get-accounts'], (req, res) => {
+app.post(['/api/sync/get-accounts', '/sync/get-accounts'], async (req, res) => {
   try {
     const { userId } = req.body || {};
     if (!userId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
     }
 
-    const ledgers = getLedgers();
+    const ledgers = await getUserLedgers([String(userId)]);
     const accountsKey = `${userId}_accounts_list`;
     const entry = ledgers[accountsKey];
 
     if (!entry || !Array.isArray(entry.transactions) || entry.transactions.length === 0) {
       return res.json({ success: true, hasData: false, accounts: [] });
     }
+
+    const subKeys = entry.transactions
+      .flatMap((acc: any) => [acc?.id, acc?.username].filter(Boolean).map((v: any) => String(v)))
+      .filter(Boolean);
+    await getUsersByKeys(subKeys);
 
     const users = getUsers();
     const authById = new Map<string, ServerUser>();
@@ -13831,13 +15078,50 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
       return res.json({ success: true, users: [] });
     }
 
-    const users = getUsers();
-    let matches = users
-      .filter(
-        (u) =>
-          Boolean((u?.username && String(u.username).toLowerCase().includes(q)) ||
-          (u?.name && String(u.name).toLowerCase().includes(q)))
-      )
+    const matchedById = new Map<string, ServerUser>();
+    for (const u of getUsers()) {
+      if (
+        u &&
+        u.id &&
+        ((u.username && String(u.username).toLowerCase().includes(q)) ||
+          (u.name && String(u.name).toLowerCase().includes(q)))
+      ) {
+        matchedById.set(String(u.id).toLowerCase(), u);
+      }
+    }
+
+    if (isCloudflareConfigured()) {
+      try {
+        const cfg = getCloudflareConfig();
+        if (cfg.d1DatabaseId) {
+          await ensureD1Table();
+          const likePattern = `%${q}%`;
+          const rows = await queryCloudflareD1(
+            'SELECT raw_data FROM users WHERE LOWER(username) LIKE ? OR LOWER(display_name) LIKE ? LIMIT 25;',
+            [likePattern, likePattern]
+          );
+          if (Array.isArray(rows)) {
+            for (const row of rows) {
+              if (!row?.raw_data) continue;
+              try {
+                const parsed = JSON.parse(row.raw_data) as ServerUser;
+                if (parsed && parsed.id) {
+                  mergeUserIntoMemoryCache(parsed);
+                  matchedById.set(String(parsed.id).toLowerCase(), parsed);
+                }
+              } catch {}
+            }
+          }
+        } else if (cfg.kvNamespaceId) {
+          const exactUser = await getUserRecord(q);
+          if (exactUser && exactUser.id) {
+            matchedById.set(String(exactUser.id).toLowerCase(), exactUser);
+          }
+        }
+      } catch {}
+    }
+
+    const matches = Array.from(matchedById.values())
       .slice(0, 10)
       .map((u) => ({
         id: u.id,
@@ -13846,28 +15130,6 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
         avatarColor: u.avatarColor || 'from-emerald-500 to-teal-600',
         avatarImage: u.avatarImage,
       }));
-
-    if (matches.length === 0 && isCloudflareConfigured()) {
-      try {
-        const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-        if (Array.isArray(cfUsers)) {
-          matches = cfUsers
-            .filter(
-              (u) =>
-                u.username.toLowerCase().includes(q) ||
-                u.name.toLowerCase().includes(q)
-            )
-            .slice(0, 10)
-            .map((u) => ({
-              id: u.id,
-              username: u.username,
-              name: u.name,
-              avatarColor: u.avatarColor || 'from-emerald-500 to-teal-600',
-              avatarImage: u.avatarImage,
-            }));
-        }
-      } catch {}
-    }
 
     return res.json({ success: true, users: matches });
   } catch (err: any) {
@@ -13891,6 +15153,8 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       });
     }
 
+    return await withUserLocks([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean), async () => {
+    await getUsersByKeys([String(senderUserId || ''), cleanSender, cleanTarget].filter(Boolean));
     const allUsers = getUsers();
     const senderObj = allUsers.find(u => (senderUserId && u.id === senderUserId) || (cleanSender && u.username.toLowerCase() === cleanSender));
     const targetObj = allUsers.find(u => u.username.toLowerCase() === cleanTarget || (u.email && areEmailsEqual(u.email, cleanTarget)) || u.id.toLowerCase() === cleanTarget);
@@ -13948,7 +15212,10 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     }
 
     // 3. Check existing pending requests (real user or phantom)
-    const requests = getFriendRequests();
+    const freqLookupKeys = Array.from(
+      new Set([String(senderUserId || ''), cleanSender, cleanTarget, senderObj?.id, targetObj?.id].filter(Boolean) as string[])
+    );
+    const requests = await getUserFriendRequests(freqLookupKeys);
     const existingPending = requests.find(
       (r) =>
         r.status === 'PENDING' &&
@@ -13990,14 +15257,13 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
         status: 'PENDING',
         isPhantom: true,
       };
-      requests.push(phantomRequest);
-      await saveFriendRequests(requests);
+      await saveFriendRequestRecords([phantomRequest]);
 
       // If 5 or more phantom attempts in 24 hours -> 24h ban!
       if (quota.phantomAttemptsTimestamps.length >= 5) {
         quota.bannedUntil = now + 24 * 60 * 60 * 1000; // 24 hour ban
       }
-      saveFriendQuotas();
+      await saveFriendQuotas([quotaKey]);
       // Return 200 OK fake success so attackers cannot enumerate valid usernames
       return res.json({
         success: true,
@@ -14046,14 +15312,24 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     );
     if (reversePending) {
       reversePending.status = 'ACCEPTED';
-      await saveFriendRequests(requests);
+      await saveFriendRequestRecords([reversePending]);
       quota.dailySentTimestamps.push(now);
-      saveFriendQuotas();
+      await saveFriendQuotas([quotaKey]);
 
       // Ensure mutual contacts exist in server ledgers upon mutual auto-accept
       let senderAutoFriendContact: any = null;
       try {
-        const ledgers = getLedgers();
+        const bilateralLedgerKeys = Array.from(
+          new Set([
+            senderObj?.id,
+            senderUserId,
+            cleanSender,
+            targetUser.id,
+            cleanTarget,
+          ].filter(Boolean) as string[])
+        );
+        const ledgers = await getUserLedgers(bilateralLedgerKeys);
+        const dirtyAutoLedgers: Record<string, ServerLedgerEntry> = {};
         const nowIso = new Date().toISOString();
         const ensureAutoAcceptContact = (owner: ServerUser | undefined, friendUsername: string, friendPhone: string, friendColor: string, friendAvatarImage?: string): any => {
           if (!owner) return null;
@@ -14092,6 +15368,9 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
                 currency: owner.preferredCurrency || 'USD',
                 walletCurrency: owner.walletCurrency || owner.preferredCurrency || 'USD',
                 secondaryCurrency: owner.secondaryCurrency || 'LBP',
+                userId: owner.id,
+                username: owner.username,
+                mode: 'ONLINE',
                 updatedAt: nowIso,
               };
             }
@@ -14145,8 +15424,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
             if (Array.isArray(entry.unfriendedPeers)) {
               entry.unfriendedPeers = entry.unfriendedPeers.filter((p: any) => sanitizeUsername(p) !== cleanFriendUser);
             }
-            // Historical former-friend transactions stay safely in Archive (with formerFriendPeerUserId preserved)
-            // until the user explicitly chooses "Restore" from Archive (enabled only for matching userId).
+            dirtyAutoLedgers[key] = entry;
           }
           return builtCard;
         };
@@ -14154,10 +15432,10 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
         const senderUser = users.find((u) => sanitizeUsername(u.username) === cleanSender);
         ensureAutoAcceptContact(targetUser, cleanSender, senderUser?.phone || '', senderAvatar || senderUser?.avatarColor || 'bg-emerald-500', senderUser?.avatarImage);
         senderAutoFriendContact = ensureAutoAcceptContact(senderUser, cleanTarget, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage);
-        await saveLedgers(ledgers);
+        await saveLedgerKeys(dirtyAutoLedgers);
       } catch {}
 
-      pushServerNotification(cleanTarget, {
+      await pushServerNotification(cleanTarget, {
         id: `freq_acc_${reversePending.id}`,
         type: 'FRIEND_REQUEST_ACCEPTED',
         title: '✓ تم قبول طلب الصداقة',
@@ -14195,13 +15473,12 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       status: 'PENDING',
     };
 
-    requests.push(newRequest);
-    await saveFriendRequests(requests);
+    await saveFriendRequestRecords([newRequest]);
     quota.dailySentTimestamps.push(now);
-    saveFriendQuotas();
+    await saveFriendQuotas([quotaKey]);
 
     // Persist instant online notification for recipient
-    pushServerNotification(cleanTarget, {
+    await pushServerNotification(cleanTarget, {
       id: `freq_${newRequest.id}`,
       type: 'FRIEND_REQUEST_RECEIVED',
       title: 'قام أحد بطلب صداقتك',
@@ -14218,12 +15495,13 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
       request: newRequest,
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Error sending friend request' });
   }
 });
 
-app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
+app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
   try {
     let rawUsername = sanitizeUsername(req.query.username || req.headers['x-username']);
     const rawUserId = String(req.query.userId || req.headers['x-user-id'] || '').trim().toLowerCase();
@@ -14232,17 +15510,15 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
       return res.status(400).json({ success: false, error: 'Username or userId is required' });
     }
 
-    if (!rawUsername && rawUserId) {
-      const matchedUser = getUsers().find((u) => String(u.id || '').trim().toLowerCase() === rawUserId);
-      if (matchedUser?.username) {
-        rawUsername = sanitizeUsername(matchedUser.username);
-      }
+    const reqUserLookup = await getUserRecord(rawUserId || rawUsername);
+    if (!rawUsername && reqUserLookup?.username) {
+      rawUsername = sanitizeUsername(reqUserLookup.username);
     }
 
     const isAr = !((req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en'));
     const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
 
-    const reqUser = getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
+    const reqUser = reqUserLookup || getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
     if (reqUser && !reqUser.emailVerified && !isAuthTest) {
       return res.json({
         success: true,
@@ -14255,7 +15531,7 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
       });
     }
 
-    const requests = getFriendRequests(); // cleans expired requests silently
+    const requests = await getUserFriendRequests([rawUsername, rawUserId, reqUser?.id, reqUser?.username].filter(Boolean) as string[]); // cleans expired requests silently
 
     const acceptedFriends = requests
       .filter(
@@ -14276,7 +15552,7 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
     const uniqueFriends = Array.from(new Set(acceptedFriends));
     const friendsSet = new Set(uniqueFriends);
 
-    let requestsModified = false;
+    const modifiedReqs: FriendRequestRecord[] = [];
     const incoming = requests
       .filter((r) => {
         if (r.status !== 'PENDING') return false;
@@ -14288,7 +15564,7 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
         // If the sender is already in friendsSet, they are already verified friends -> heal to ACCEPTED and omit from incoming!
         if (friendsSet.has(senderClean)) {
           r.status = 'ACCEPTED';
-          requestsModified = true;
+          modifiedReqs.push(r);
           return false;
         }
         return true;
@@ -14305,16 +15581,23 @@ app.get(['/api/friends/requests', '/friends/requests'], (req, res) => {
         const targetClean = sanitizeUsername(r.targetUsername);
         if (friendsSet.has(targetClean)) {
           r.status = 'ACCEPTED';
-          requestsModified = true;
+          modifiedReqs.push(r);
           return false;
         }
         return true;
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-    if (requestsModified) {
-      saveFriendRequests(requests).catch(() => {});
+    if (modifiedReqs.length > 0) {
+      await saveFriendRequestRecords(modifiedReqs).catch(() => {});
     }
+
+    const peerUserKeys = new Set<string>(uniqueFriends);
+    for (const r of incoming) {
+      if (r.senderUsername) peerUserKeys.add(String(r.senderUsername));
+      if (r.senderId) peerUserKeys.add(String(r.senderId));
+    }
+    await getUsersByKeys(Array.from(peerUserKeys));
 
     const allUsers = getUsers();
     const userMap = new Map<string, any>();
@@ -14368,15 +15651,30 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
     const cleanUser = sanitizeUsername(username || responderUsername);
     const cleanId = String(userId || '').trim().toLowerCase();
 
-    const requests = getFriendRequests();
-    const reqItem = requests.find((r) => r.id === requestId);
+    const initialRequests = await getUserFriendRequests([cleanUser, cleanId].filter(Boolean));
+    const initialReqItem = initialRequests.find((r) => r.id === requestId);
 
-    if (!reqItem) {
+    if (!initialReqItem) {
       return res.status(404).json({
         success: false,
         error: isAr ? 'طلب الصداقة غير موجود أو انتهت صلاحيته' : 'Friend request not found or expired',
       });
     }
+
+    const pairLockKeys = Array.from(
+      new Set([
+        sanitizeUsername(initialReqItem.senderUsername),
+        sanitizeUsername(initialReqItem.targetUsername),
+        String(initialReqItem.senderId || '').toLowerCase(),
+        String(initialReqItem.targetUserId || '').toLowerCase(),
+        cleanUser,
+        cleanId,
+      ].filter(Boolean))
+    );
+
+    return await withUserLocks(pairLockKeys, async () => {
+    const requests = await getUserFriendRequests(pairLockKeys);
+    const reqItem = requests.find((r) => r.id === requestId) || initialReqItem;
 
     // Verify recipient authorization
     const isTarget =
@@ -14393,6 +15691,9 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
     const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
 
     if (action === 'ACCEPT') {
+      const senderClean = sanitizeUsername(reqItem.senderUsername);
+      const targetClean = sanitizeUsername(reqItem.targetUsername);
+      await getUsersByKeys([senderClean, targetClean, reqItem.senderId, reqItem.targetUserId, cleanId, cleanUser].filter(Boolean) as string[]);
       const allUsers = getUsers();
       const responderUser = allUsers.find(
         (u) => (cleanId && u.id.toLowerCase() === cleanId) || (cleanUser && sanitizeUsername(u.username) === cleanUser)
@@ -14408,32 +15709,26 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       }
 
       reqItem.status = 'ACCEPTED';
-      const senderClean = sanitizeUsername(reqItem.senderUsername);
-      const targetClean = sanitizeUsername(reqItem.targetUsername);
-
-      // Auto-resolve and heal all requests between this mutual pair to ACCEPTED
+      const updatedReqRecords: FriendRequestRecord[] = [];
       for (const r of requests) {
         if (!r) continue;
         const s = sanitizeUsername(r.senderUsername);
         const t = sanitizeUsername(r.targetUsername);
-        if ((s === senderClean && t === targetClean) || (s === targetClean && t === senderClean)) {
+        if (r.id === reqItem.id || (s === senderClean && t === targetClean) || (s === targetClean && t === senderClean)) {
           r.status = 'ACCEPTED';
+          updatedReqRecords.push(r);
         }
       }
 
-      await saveFriendRequests(requests);
+      await saveFriendRequestRecords(updatedReqRecords.length > 0 ? updatedReqRecords : [reqItem]);
 
       const users = getUsers();
-      const senderUser = users.find(
-        (u) => sanitizeUsername(u.username) === senderClean
-      );
-      const targetUser = users.find(
-        (u) => sanitizeUsername(u.username) === targetClean
-      );
+      const senderUser = users.find((u) => sanitizeUsername(u.username) === senderClean);
+      const targetUser = users.find((u) => sanitizeUsername(u.username) === targetClean);
 
       // Push persistent online notification to sender that their friend request was accepted
       const accepterClean = String(reqItem.targetUsername || '').trim().replace(/^@+/, '');
-      pushServerNotification(reqItem.senderUsername, {
+      await pushServerNotification(reqItem.senderUsername, {
         id: `freq_acc_${reqItem.id}`,
         type: 'FRIEND_REQUEST_ACCEPTED',
         title: '✓ تم قبول طلب الصداقة',
@@ -14446,7 +15741,18 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
 
       // Bilateral Ledger Auto-Sync: ensure mutual contact exists in server ledgers (including initializing default ONLINE ledgers)
       try {
-        const ledgers = getLedgers();
+        const bilateralKeys = Array.from(
+          new Set([
+            senderUser?.id,
+            reqItem.senderId,
+            senderClean,
+            targetUser?.id,
+            reqItem.targetUserId,
+            targetClean,
+          ].filter(Boolean) as string[])
+        );
+        const ledgers = await getUserLedgers(bilateralKeys);
+        const dirtyRespondLedgers: Record<string, ServerLedgerEntry> = {};
         const nowIso = new Date().toISOString();
 
         let acceptedResponderCardId = generateServerFriendContactId();
@@ -14487,6 +15793,9 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
                 currency: owner.preferredCurrency || 'USD',
                 walletCurrency: owner.walletCurrency || owner.preferredCurrency || 'USD',
                 secondaryCurrency: owner.secondaryCurrency || 'LBP',
+                userId: owner.id,
+                username: owner.username,
+                mode: 'ONLINE',
                 updatedAt: nowIso,
               };
             }
@@ -14538,14 +15847,13 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
             if (Array.isArray(entry.unfriendedPeers)) {
               entry.unfriendedPeers = entry.unfriendedPeers.filter((p: any) => sanitizeUsername(p) !== cleanFriendUser);
             }
-            // Historical former-friend transactions stay safely in Archive (with formerFriendPeerUserId preserved)
-            // until the user explicitly chooses "Restore" from Archive (enabled only for matching userId).
+            dirtyRespondLedgers[key] = entry;
           }
         };
 
         ensureOnlineFriendContact(targetUser, reqItem.senderUsername, senderUser?.phone || '', reqItem.senderAvatar || senderUser?.avatarColor || 'bg-emerald-500', senderUser?.avatarImage, true);
         ensureOnlineFriendContact(senderUser, reqItem.targetUsername, targetUser?.phone || '', targetUser?.avatarColor || 'bg-indigo-500', targetUser?.avatarImage, false);
-        await saveLedgers(ledgers);
+        await saveLedgerKeys(dirtyRespondLedgers);
 
         return res.json({
           success: true,
@@ -14593,7 +15901,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       // Reject: retain REJECTED tombstone until 48h expiry so multi-instance/KV merges never resurrect dismissed requests
       reqItem.status = 'REJECTED';
       reqItem.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
-      await saveFriendRequests(requests);
+      await saveFriendRequestRecords([reqItem]);
 
       return res.json({
         success: true,
@@ -14601,6 +15909,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
         message: isAr ? 'تم تجاهل طلب الصداقة' : 'Friend request dismissed',
       });
     }
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'Error responding to friend request' });
   }
@@ -14624,6 +15933,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
       });
     }
 
+    await getUsersByKeys([cleanActorId, cleanActorUser, cleanPeerId, cleanPeerUser].filter(Boolean));
     const users = getUsers();
     const actorUser = users.find(
       (u) =>
@@ -14652,7 +15962,19 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
       acquiredPairLock = pairLockKey;
     }
 
-    const ledgers = getLedgers();
+    const bilateralUserKeys = Array.from(
+      new Set([
+        actorUser?.id,
+        cleanActorId,
+        effActorUser,
+        peerUser?.id,
+        cleanPeerId,
+        effPeerUser,
+      ].filter(Boolean) as string[])
+    );
+
+    return await withUserLocks(bilateralUserKeys, async () => {
+    const ledgers = await getUserLedgers(bilateralUserKeys);
 
     const clearance = inspectPairFinancialClearanceServer(ledgers, users, actorUser, peerUser, effActorUser, effPeerUser);
     if (!clearance.canRemove) {
@@ -14670,9 +15992,10 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
 
     // 1. Remove active mutual friendship records (do NOT refund/reset daily 15/24h friend request quotas!)
-    const requests = getFriendRequests();
-    const remainingReqs = requests.filter((r) => {
-      if (!r) return false;
+    const requests = await getUserFriendRequests(bilateralUserKeys);
+    const removedReqIds: string[] = [];
+    for (const r of requests) {
+      if (!r || !r.id) continue;
       const rs = sanitizeUsername(r.senderUsername);
       const rt = sanitizeUsername(r.targetUsername);
       const rSid = String(r.senderId || '').toLowerCase();
@@ -14682,16 +16005,17 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
         ((effPeerUser && rt === effPeerUser) || (peerUser?.id && rTid === peerUser.id.toLowerCase())) ||
         ((effPeerUser && rs === effPeerUser) || (peerUser?.id && rSid === peerUser.id.toLowerCase())) &&
         ((effActorUser && rt === effActorUser) || (actorUser?.id && rTid === actorUser.id.toLowerCase()));
-      return !isPair;
-    });
-    if (remainingReqs.length !== requests.length) {
-      await saveFriendRequests(remainingReqs);
+      if (isPair) removedReqIds.push(r.id);
+    }
+    if (removedReqIds.length > 0) {
+      await saveFriendRequestRecords([], removedReqIds);
     }
 
     // 2. Mutual card removal & permanent historical locking (keep walletCash untouched!)
     const infoA = resolveUserAllLedgerIdentifiersServer(actorUser, ledgers, users, actorUser?.id || cleanActorId, effActorUser);
     const infoB = resolveUserAllLedgerIdentifiersServer(peerUser, ledgers, users, peerUser?.id || cleanPeerId, effPeerUser);
     const nowIso = new Date().toISOString();
+    const dirtyUnfriendLedgers: Record<string, ServerLedgerEntry> = {};
 
     const processUserSideUnfriend = (
       sideKeys: Set<string>,
@@ -14768,12 +16092,13 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
           }
         }
         entry.updatedAt = nowIso;
+        dirtyUnfriendLedgers[k] = entry;
       }
     };
 
     processUserSideUnfriend(infoA.ledgerKeys, infoA.ownerIds, infoB.ownerUsernames, infoB.ownerIds, effPeerUser, peerUser?.id);
     processUserSideUnfriend(infoB.ledgerKeys, infoB.ownerIds, infoA.ownerUsernames, infoA.ownerIds, effActorUser, actorUser?.id);
-    await saveLedgers(ledgers);
+    await saveLedgerKeys(dirtyUnfriendLedgers);
 
     return res.json({
       success: true,
@@ -14783,6 +16108,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
         ? `تم حذف @${effPeerUser} من قائمة الأصدقاء لدى الطرفين مع حفظ سجل المعاملات الموثق بشكل دائم`
         : `Removed @${effPeerUser} from friends list for both parties while permanently preserving the verified transaction record`,
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في حذف الصديق' });
   } finally {
@@ -14790,7 +16116,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
   }
 });
 
-app.get(['/api/friends/status', '/friends/status'], (req, res) => {
+app.get(['/api/friends/status', '/friends/status'], async (req, res) => {
   try {
     const rawUsername = String(req.query.username || '').trim().toLowerCase().replace(/^@+/, '');
     const rawUserId = String(req.query.userId || '').trim();
@@ -14801,7 +16127,8 @@ app.get(['/api/friends/status', '/friends/status'], (req, res) => {
     const bannedRemainingMinutes = isBanned ? Math.ceil((quota.bannedUntil! - now) / 60000) : 0;
     const remainingDailyQuota = Math.max(0, 15 - quota.dailySentTimestamps.length);
 
-    const matchedUser = getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId.toLowerCase()) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
+    const fetchedUser = (rawUserId && (await getUserRecord(rawUserId))) || (rawUsername && (await getUserRecord(rawUsername))) || undefined;
+    const matchedUser = fetchedUser || getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId.toLowerCase()) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
     const isVerified = matchedUser ? Boolean(matchedUser.emailVerified) : true;
 
     return res.json({
@@ -14819,14 +16146,14 @@ app.get(['/api/friends/status', '/friends/status'], (req, res) => {
 });
 
 // 5.6 PERSISTENT SERVER-SYNCED ONLINE NOTIFICATIONS (7-day retention unless explicitly deleted by user)
-app.all(['/api/notifications', '/notifications', '/api/notifications/poll', '/notifications/poll'], (req, res) => {
+app.all(['/api/notifications', '/notifications', '/api/notifications/poll', '/notifications/poll'], async (req, res) => {
   try {
     const username = String(req.query.username || req.body?.username || req.headers['x-username'] || '').trim();
     const userId = String(req.query.userId || req.body?.userId || req.headers['x-user-id'] || '').trim();
     if (!username && !userId) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
     }
-    const notifications = getUserServerNotifications(username, userId);
+    const notifications = await getUserServerNotificationsAsync(username, userId);
     const deletedIds = getUserServerDeletedNotificationIds(username, userId);
     return res.json({ success: true, notifications, deletedIds });
   } catch (err: any) {
@@ -14834,58 +16161,62 @@ app.all(['/api/notifications', '/notifications', '/api/notifications/poll', '/no
   }
 });
 
-app.post(['/api/notifications/read', '/notifications/read'], (req, res) => {
+app.post(['/api/notifications/read', '/notifications/read'], async (req, res) => {
   try {
     const { username, userId, notificationId, markAll } = req.body || {};
     const keys = resolveAllNotificationKeys(username, userId);
     if (keys.length === 0) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
     }
-    const store = getNotificationsStore();
-    let changed = false;
-    for (const uKey of keys) {
-      const list = store.itemsByUser[uKey] || [];
-      for (const item of list) {
-        if (markAll || (notificationId && item.id === notificationId)) {
-          if (!item.read) {
-            item.read = true;
-            changed = true;
+    return await withUserLocks(keys, async () => {
+      const store = await getUserNotificationsBucket(keys);
+      let changed = false;
+      for (const uKey of keys) {
+        const list = store.itemsByUser[uKey] || [];
+        for (const item of list) {
+          if (markAll || (notificationId && item.id === notificationId)) {
+            if (!item.read) {
+              item.read = true;
+              changed = true;
+            }
           }
         }
       }
-    }
-    if (changed) saveNotificationsStore(store);
-    return res.json({ success: true });
+      if (changed) await saveNotificationsStore(store, keys);
+      return res.json({ success: true });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });
   }
 });
 
-app.post(['/api/notifications/delete', '/notifications/delete'], (req, res) => {
+app.post(['/api/notifications/delete', '/notifications/delete'], async (req, res) => {
   try {
     const { username, userId, notificationId, clearAll } = req.body || {};
     const keys = resolveAllNotificationKeys(username, userId);
     if (keys.length === 0) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
     }
-    const store = getNotificationsStore();
-    const now = Date.now();
-    for (const uKey of keys) {
-      if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
-      const currentList = store.itemsByUser[uKey] || [];
+    return await withUserLocks(keys, async () => {
+      const store = await getUserNotificationsBucket(keys);
+      const now = Date.now();
+      for (const uKey of keys) {
+        if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
+        const currentList = store.itemsByUser[uKey] || [];
 
-      if (clearAll) {
-        for (const item of currentList) {
-          if (item?.id) store.deletedIdsByUser[uKey][item.id] = now;
+        if (clearAll) {
+          for (const item of currentList) {
+            if (item?.id) store.deletedIdsByUser[uKey][item.id] = now;
+          }
+          store.itemsByUser[uKey] = [];
+        } else if (notificationId) {
+          store.deletedIdsByUser[uKey][String(notificationId)] = now;
+          store.itemsByUser[uKey] = currentList.filter((item) => item.id !== notificationId);
         }
-        store.itemsByUser[uKey] = [];
-      } else if (notificationId) {
-        store.deletedIdsByUser[uKey][String(notificationId)] = now;
-        store.itemsByUser[uKey] = currentList.filter((item) => item.id !== notificationId);
       }
-    }
-    saveNotificationsStore(store);
-    return res.json({ success: true });
+      await saveNotificationsStore(store, keys);
+      return res.json({ success: true });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });
   }
@@ -14966,7 +16297,22 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     // Strict Guard: Mutual Settlement Collision Prevention (منع تعدد أو تعارض طلبات السداد بين الصديقين)
-    // If user A sent a settlement request to user B, neither party can send another settlement request until the pending one is resolved.
+    const createLockKeys = Array.from(
+      new Set([String(senderUserId || ''), cleanSenderUser, cleanTargetUser].filter(Boolean))
+    );
+    return await withUserLocks(createLockKeys, async () => {
+    await getUsersByKeys(createLockKeys);
+    const hydratedUsers = getUsers();
+    const targetUserPreview = hydratedUsers.find((u) => u.username.toLowerCase() === cleanTargetUser);
+    const senderPreview = hydratedUsers.find((u) => u.id === senderUserId || u.username.toLowerCase() === cleanSenderUser);
+    const bilateralLedgerKeys = Array.from(
+      new Set([
+        ...createLockKeys,
+        senderPreview?.id,
+        targetUserPreview?.id,
+      ].filter(Boolean) as string[])
+    );
+
     const isNewSettlementReq = Boolean(
       transaction.subType === 'SETTLEMENT' ||
       String(transaction.id || '').startsWith('tx-settle-') ||
@@ -14974,7 +16320,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       (transaction.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(transaction.note))
     );
 
-    const ledgers = getLedgers();
+    const ledgers = await getUserLedgers(bilateralLedgerKeys);
+    const ledgerBeforeSnap = snapshotLedgerEntries(ledgers);
     let hasActiveSettlementBetweenPeers = false;
     for (const entry of Object.values(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
@@ -15196,7 +16543,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       !transaction.isDirectCashflow &&
       cleanTargetUser
     ) {
-      const allRequests = getFriendRequests();
+      const allRequests = await getUserFriendRequests(bilateralLedgerKeys);
       const isMutualFriend = allRequests.some(
         (r) =>
           r.status === 'ACCEPTED' &&
@@ -15748,7 +17095,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     if (shouldSaveLedgers) {
-      saveLedgers(ledgers);
+      await saveChangedLedgerKeys(ledgers, ledgerBeforeSnap);
     }
 
     if (targetUser && cleanTargetUser) {
@@ -15762,7 +17109,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         amount: txAmt,
         currency: txCurr,
       });
-      pushServerNotification(cleanTargetUser, {
+      await pushServerNotification(cleanTargetUser, {
         id: `txpend_${transaction.id}`,
         type: 'TRANSACTION_PENDING',
         title: notifTitle,
@@ -15799,6 +17146,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     return res.json(responsePayload);
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في معالجة المعاملة أونلاين' });
   }
@@ -15815,10 +17163,6 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
     const cleanSender = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
     const cleanResponder = String(responderUsername).trim().toLowerCase().replace(/^@/, '');
-
-    const users = getUsers();
-    const senderUser = users.find((u) => u.username.toLowerCase() === cleanSender);
-    const responderUser = users.find((u) => u.username.toLowerCase() === cleanResponder);
 
     const isConfirmed = actionType === 'CONFIRM' || actionType === 'ACCEPT';
     const finalStatus = isConfirmed ? 'CONFIRMED' : 'REJECTED';
@@ -15858,9 +17202,23 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       recentlyResolvedTransactions.set(cleanTxId, Date.now());
     }
 
-    // 1. Guard against modifying / deleting / rejecting an already finalized (CONFIRMED or REJECTED) transaction
-    let foundTargetTx: any = null;
-    const ledgers = getLedgers();
+    try {
+      await getUsersByKeys([cleanSender, cleanResponder].filter(Boolean));
+      const initialUsers = getUsers();
+      const initialSenderUser = initialUsers.find((u) => u.username.toLowerCase() === cleanSender);
+      const initialResponderUser = initialUsers.find((u) => u.username.toLowerCase() === cleanResponder);
+      const lockKeys = Array.from(
+        new Set([cleanSender, cleanResponder, initialSenderUser?.id, initialResponderUser?.id].filter(Boolean) as string[])
+      );
+
+      return await withUserLocks(lockKeys, async () => {
+        let ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys);
+        const users = getUsers();
+        const senderUser = users.find((u) => u.username.toLowerCase() === cleanSender);
+        const responderUser = users.find((u) => u.username.toLowerCase() === cleanResponder);
+
+        // 1. Guard against modifying / deleting / rejecting an already finalized (CONFIRMED or REJECTED) transaction
+        let foundTargetTx: any = null;
     const targetLooksLikeSettle = cleanTxId.startsWith('tx-settle-') || cleanTxId.includes('settle');
     const matchesInitialTx = (tx: any): boolean => {
       if (!tx) return false;
@@ -15929,7 +17287,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     // Guard against nonexistent or cross-worker phantom transactions in race conditions
     if (!foundTargetTx) {
       // Re-scan ledgers one last time to ensure it's not a cross-ledger sync delay
-      const freshLedgers = getLedgers();
+      const freshLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys);
+      Object.assign(ledgers, freshLedgers);
       for (const entry of Object.values(freshLedgers)) {
         if (Array.isArray(entry.transactions)) {
           const found = entry.transactions.find(matchesInitialTx);
@@ -16077,6 +17436,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         error: 'طلب متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Resolution Detected)',
       });
     }
+
+    // Fresh authoritative read inside lock after race yield, before snapshotting & mutating
+    ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys);
+    const ledgerBeforeSnap = snapshotLedgerEntries(ledgers);
+    const userWalletBefore = new Map<string, number | undefined>(
+      users.filter((u) => u && u.id).map((u) => [u.id, u.walletCash])
+    );
 
     const settledDebtKeys = new Set<string>();
     const updateLedgerTransaction = (userObj: ServerUser | undefined, isSender: boolean, targetUsername?: string) => {
@@ -16919,12 +18285,23 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         }
       }
 
-      saveLedgers(ledgers);
-      saveUsers(users);
+      await saveChangedLedgerKeys(ledgers, ledgerBeforeSnap);
+      for (const u of users) {
+        if (u && u.id && u.walletCash !== userWalletBefore.get(u.id)) {
+          await saveUserRecord(u);
+        }
+      }
 
       // Clean up any pending notification for this transaction so the pending request message is removed for both parties
       try {
-        const notifStore = getNotificationsStore();
+        const notifKeys = Array.from(
+          new Set([
+            ...lockKeys,
+            ...resolveAllNotificationKeys(cleanSender, senderUser?.id),
+            ...resolveAllNotificationKeys(cleanResponder, responderUser?.id),
+          ].filter(Boolean))
+        );
+        const notifStore = await getUserNotificationsBucket(notifKeys);
         let notifStoreChanged = false;
         const pendingNotifIds = new Set([
           `txpend_${cleanTxId}`,
@@ -16950,7 +18327,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           }
         }
         if (notifStoreChanged) {
-          saveNotificationsStore(notifStore);
+          await saveNotificationsStore(notifStore, notifKeys);
         }
       } catch {}
 
@@ -16982,7 +18359,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           finalNotifMsg = built.message;
         }
 
-        pushServerNotification(notifyTarget, {
+        await pushServerNotification(notifyTarget, {
           id: `txresp_${canonicalNotifyTxKey}_${respSuffix}`,
           type: isConfirmed ? 'TRANSACTION_CONFIRMED' : 'TRANSACTION_REJECTED',
           title: finalNotifTitle,
@@ -17012,6 +18389,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       activeResolvingTransactions.delete(cleanTxId);
       recentlyResolvedTransactions.set(cleanTxId, Date.now());
       setTimeout(() => recentlyResolvedTransactions.delete(cleanTxId), 120000);
+    }
+      });
+    } finally {
+      activeResolvingTransactions.delete(cleanTxId);
     }
   } catch (err: any) {
     if (req.body?.transactionId) {

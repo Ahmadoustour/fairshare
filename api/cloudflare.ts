@@ -98,7 +98,7 @@ export async function verifyCloudflareToken(force: boolean = false): Promise<{
 
 let d1TableInitialized = false;
 
-const D1_SCHEMA_STATEMENTS = [
+export const D1_SCHEMA_STATEMENTS = [
   'CREATE TABLE IF NOT EXISTS fairshare_kv (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);',
   'CREATE INDEX IF NOT EXISTS idx_fairshare_kv_key ON fairshare_kv(key);',
   'CREATE INDEX IF NOT EXISTS idx_fairshare_kv_updated ON fairshare_kv(updated_at);',
@@ -125,6 +125,7 @@ const D1_SCHEMA_STATEMENTS = [
   );`,
   'CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);',
   'CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);',
+  'CREATE INDEX IF NOT EXISTS idx_users_parent ON users(parent_user_id);',
   `CREATE TABLE IF NOT EXISTS contacts (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -181,6 +182,36 @@ const D1_SCHEMA_STATEMENTS = [
     updated_at TEXT
   );`,
   'CREATE INDEX IF NOT EXISTS idx_ledgers_user ON ledgers(user_id);',
+  'CREATE INDEX IF NOT EXISTS idx_ledgers_account ON ledgers(account_id);',
+  `CREATE TABLE IF NOT EXISTS notifications (
+    user_key TEXT PRIMARY KEY,
+    items TEXT,
+    deleted_ids TEXT,
+    updated_at INTEGER
+  );`,
+  `CREATE TABLE IF NOT EXISTS friend_requests (
+    id TEXT PRIMARY KEY,
+    sender_id TEXT,
+    sender_username TEXT,
+    target_username TEXT,
+    target_user_id TEXT,
+    status TEXT,
+    expires_at TEXT,
+    data TEXT,
+    updated_at INTEGER
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_freq_sender_user ON friend_requests(sender_username);',
+  'CREATE INDEX IF NOT EXISTS idx_freq_target_user ON friend_requests(target_username);',
+  'CREATE INDEX IF NOT EXISTS idx_freq_sender_id ON friend_requests(sender_id);',
+  'CREATE INDEX IF NOT EXISTS idx_freq_target_id ON friend_requests(target_user_id);',
+  `CREATE TABLE IF NOT EXISTS user_quotas (
+    quota_key TEXT PRIMARY KEY,
+    quota_type TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    data TEXT,
+    updated_at INTEGER
+  );`,
+  'CREATE INDEX IF NOT EXISTS idx_user_quotas_type_owner ON user_quotas(quota_type, owner_key);',
   `CREATE TABLE IF NOT EXISTS pending_registrations (
     email TEXT PRIMARY KEY,
     otp_code TEXT NOT NULL,
@@ -212,7 +243,7 @@ const D1_SCHEMA_STATEMENTS = [
   );`,
 ];
 
-async function ensureD1Table(): Promise<boolean> {
+export async function ensureD1Table(): Promise<boolean> {
   if (d1TableInitialized) return true;
   const cfg = getCloudflareConfig();
   if (!cfg.apiToken || !cfg.accountId || !cfg.d1DatabaseId) return false;
@@ -484,4 +515,44 @@ export async function deleteOtpFromCloudflare(identifier: string): Promise<boole
   if (!isCloudflareConfigured() || !identifier) return false;
   const cleanKey = `fairshare_otp_${encodeURIComponent(identifier.trim().toLowerCase())}`;
   return deleteCloudflareKV(cleanKey);
+}
+
+export async function clearCloudflareDatabase(): Promise<boolean> {
+  const cfg = getCloudflareConfig();
+  if (!cfg.apiToken || !cfg.accountId || (!cfg.kvNamespaceId && !cfg.d1DatabaseId)) {
+    return false;
+  }
+  try {
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      await queryCloudflareD1('DELETE FROM users;');
+      await queryCloudflareD1('DELETE FROM contacts;');
+      await queryCloudflareD1('DELETE FROM transactions;');
+      await queryCloudflareD1('DELETE FROM ledgers;');
+      await queryCloudflareD1('DELETE FROM notifications;');
+      await queryCloudflareD1('DELETE FROM friend_requests;');
+      await queryCloudflareD1('DELETE FROM user_quotas;');
+      await queryCloudflareD1('DELETE FROM pending_registrations;');
+      await queryCloudflareD1('DELETE FROM otps;');
+      await queryCloudflareD1('DELETE FROM distributed_locks;');
+      await queryCloudflareD1('DELETE FROM retired_emails;');
+      await queryCloudflareD1('DELETE FROM fairshare_kv;');
+    }
+    if (cfg.kvNamespaceId) {
+      await Promise.all([
+        deleteCloudflareKV('fairshare_users').catch(() => false),
+        deleteCloudflareKV('fairshare_ledgers').catch(() => false),
+        deleteCloudflareKV('fairshare_notifications').catch(() => false),
+        deleteCloudflareKV('fairshare_friend_requests').catch(() => false),
+        deleteCloudflareKV('fairshare_contact_quotas').catch(() => false),
+        deleteCloudflareKV('fairshare_friend_quotas').catch(() => false),
+        deleteCloudflareKV('fairshare_pending_registrations').catch(() => false),
+        deleteCloudflareKV('fairshare_retired_emails').catch(() => false),
+      ]);
+    }
+    return true;
+  } catch (err) {
+    console.warn('[Cloudflare Clear Database Error]', err);
+    return false;
+  }
 }
