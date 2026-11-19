@@ -497,12 +497,114 @@ export async function deleteOtpFromCloudflare(identifier: string): Promise<boole
   return deleteCloudflareKV(cleanKey);
 }
 
+export async function deleteCloudflareKVByPrefix(prefix: string): Promise<number> {
+  const cfg = getCloudflareConfig();
+  if (!cfg.apiToken || !cfg.accountId || (!cfg.kvNamespaceId && !cfg.d1DatabaseId)) {
+    return 0;
+  }
+
+  let deletedCount = 0;
+
+  if (cfg.kvNamespaceId) {
+    try {
+      let cursor: string | undefined = undefined;
+      const keysToDelete: string[] = [];
+      do {
+        const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/keys?prefix=${encodeURIComponent(prefix)}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${cfg.apiToken}`,
+          },
+        });
+        if (!res.ok) break;
+        const data = await res.json().catch(() => null);
+        const list = Array.isArray(data?.result) ? data.result : [];
+        for (const item of list) {
+          if (item?.name && typeof item.name === 'string') {
+            keysToDelete.push(item.name);
+          }
+        }
+        cursor = data?.result_info?.cursor || undefined;
+      } while (cursor);
+
+      for (let i = 0; i < keysToDelete.length; i += 10000) {
+        const chunk = keysToDelete.slice(i, i + 10000);
+        if (chunk.length === 0) continue;
+        let bulkOk = false;
+        try {
+          const bulkUrl = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/bulk`;
+          const bulkRes = await fetch(bulkUrl, {
+            method: 'DELETE',
+            headers: {
+              Authorization: `Bearer ${cfg.apiToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(chunk),
+          });
+          bulkOk = bulkRes.ok;
+        } catch {}
+
+        if (!bulkOk) {
+          await Promise.all(chunk.map((k) => deleteCloudflareKV(k).catch(() => false)));
+        }
+        deletedCount += chunk.length;
+      }
+    } catch (err) {
+      console.warn(`[Cloudflare KV] Error deleting prefix "${prefix}":`, err);
+    }
+  }
+
+  if (cfg.d1DatabaseId) {
+    try {
+      await ensureD1Table();
+      const escaped = prefix.replace(/[\\%_]/g, '\\$&');
+      await queryCloudflareD1(`DELETE FROM fairshare_kv WHERE key LIKE ? ESCAPE '\\';`, [`${escaped}%`]);
+    } catch {}
+  }
+
+  return deletedCount;
+}
+
+const CLOUDFLARE_SPLIT_KV_PREFIXES = [
+  'fairshare_ledger:',
+  'fairshare_user_ledger_keys:',
+  'fairshare_user:',
+  'fairshare_user_',
+  'fairshare_notif:',
+  'fairshare_freq:',
+  'fairshare_freq_idx:',
+  'fairshare_quota_',
+  'fairshare_preg:',
+  'fairshare_pverif:',
+  'fairshare_preset:',
+  'fairshare_retired:',
+  'fairshare_otp_',
+  'fairshare_resolved_lock_',
+];
+
+let legacyUsersKvMigratedForCfg = '';
+let legacyLedgersKvMigratedForCfg = '';
+let legacyNotifsKvMigratedForCfg = '';
+let legacyFriendReqsKvMigratedForCfg = '';
+
+function getCloudflareConfigSignature(): string {
+  const cfg = getCloudflareConfig();
+  return `${cfg.accountId}:${cfg.kvNamespaceId || ''}:${cfg.d1DatabaseId || ''}`;
+}
+
 export async function clearCloudflareDatabase(): Promise<boolean> {
   const cfg = getCloudflareConfig();
   if (!cfg.apiToken || !cfg.accountId || (!cfg.kvNamespaceId && !cfg.d1DatabaseId)) {
     return false;
   }
   try {
+    d1InitializedForDbId = '';
+    legacyUsersKvMigratedForCfg = '';
+    legacyLedgersKvMigratedForCfg = '';
+    legacyNotifsKvMigratedForCfg = '';
+    legacyFriendReqsKvMigratedForCfg = '';
+
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
       await queryCloudflareD1('DELETE FROM users;');
@@ -534,6 +636,7 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
         deleteCloudflareKV('fairshare_retired_emails').catch(() => false),
         deleteCloudflareKV('fairshare_otp_rate_limits').catch(() => false),
         deleteCloudflareKV('fairshare_subaccount_quotas').catch(() => false),
+        ...CLOUDFLARE_SPLIT_KV_PREFIXES.map((p) => deleteCloudflareKVByPrefix(p).catch(() => 0)),
       ]);
     }
     return true;
@@ -872,6 +975,8 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
       for (const key of normalized) {
         const deadline = Date.now() + 4500;
         let attempt = 0;
+        let acquired = false;
+        let lockHeldByOther = false;
         while (Date.now() < deadline) {
           const now = Date.now();
           const expiresAt = now + DISTRIBUTED_LOCK_TTL_MS;
@@ -895,13 +1000,22 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
               );
               if (Array.isArray(check) && check[0]?.holder === holder) {
                 acquiredD1Keys.push(key);
+                acquired = true;
                 break;
               }
+              if (Array.isArray(check) && check[0]?.holder) {
+                lockHeldByOther = true;
+              }
+            } else if (existing[0]?.holder) {
+              lockHeldByOther = true;
             }
           } catch {}
           attempt++;
           const waitMs = Math.min(200, 15 + attempt * 20 + Math.floor(Math.random() * 15));
           await new Promise((r) => setTimeout(r, waitMs));
+        }
+        if (!acquired && lockHeldByOther) {
+          throw new Error(`Distributed lock acquisition timeout for key: ${key}`);
         }
       }
     }
@@ -969,7 +1083,6 @@ const memoryContactQuotas = new Map<string, number[]>();
 let contactQuotasHydratedFromDisk = false;
 let memoryFriendRequests: FriendRequestRecord[] | null = null;
 let memoryNotificationsStore: ServerNotificationsStore | null = null;
-let lastCloudflareHydratedAt = 0;
 let localStorageMutatedUntil = 0;
 const hydratedUserKeysAt = new Map<string, number>();
 
@@ -1336,6 +1449,32 @@ async function deleteUserNotificationsBucket(uKey: string): Promise<void> {
   }
 }
 
+async function lazyMigrateNotificationsFromLegacyKV(force = false): Promise<number> {
+  if (!isCloudflareConfigured()) return 0;
+  const sig = getCloudflareConfigSignature();
+  if (!force && legacyNotifsKvMigratedForCfg === sig) return 0;
+  legacyNotifsKvMigratedForCfg = sig;
+  try {
+    const legacy = await getCloudflareKV<ServerNotificationsStore>('fairshare_notifications');
+    if (!legacy || typeof legacy !== 'object') return 0;
+    const keys = new Set<string>([
+      ...Object.keys(legacy.itemsByUser || {}),
+      ...Object.keys(legacy.deletedIdsByUser || {}),
+    ]);
+    let count = 0;
+    for (const uKey of keys) {
+      if (!uKey) continue;
+      const items = Array.isArray(legacy.itemsByUser?.[uKey]) ? legacy.itemsByUser[uKey] : [];
+      const deletedIds = legacy.deletedIdsByUser?.[uKey] && typeof legacy.deletedIdsByUser[uKey] === 'object' ? legacy.deletedIdsByUser[uKey] : {};
+      await saveUserNotificationsBucket(uKey, items, deletedIds);
+      count++;
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
 async function getUserNotificationsBucket(uKeys: string[]): Promise<ServerNotificationsStore> {
   const store = getNotificationsStore();
   const cleanKeys = Array.from(new Set(uKeys.map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)));
@@ -1344,44 +1483,26 @@ async function getUserNotificationsBucket(uKeys: string[]): Promise<ServerNotifi
   if (isCloudflareConfigured()) {
     const cfg = getCloudflareConfig();
     const mergedKeys = new Set<string>();
-    if (cfg.d1DatabaseId) {
-      await ensureD1Table();
-      const ph = cleanKeys.map(() => '?').join(', ');
-      const rows = await queryCloudflareD1(
-        `SELECT user_key, items, deleted_ids FROM notifications WHERE user_key IN (${ph});`,
-        cleanKeys
-      );
-      if (Array.isArray(rows)) {
-        for (const r of rows) {
-          const uk = String(r?.user_key || '').trim().toLowerCase();
-          if (!uk) continue;
-          mergedKeys.add(uk);
-          let items: ServerStoredNotification[] = [];
-          let deletedIds: Record<string, number> = {};
-          try { items = r.items ? JSON.parse(r.items) : []; } catch {}
-          try { deletedIds = r.deleted_ids ? JSON.parse(r.deleted_ids) : {}; } catch {}
-          const mergedDel = { ...(store.deletedIdsByUser[uk] || {}), ...deletedIds };
-          const cur = (store.itemsByUser[uk] || []).filter((x) => x && x.id && !mergedDel[x.id]);
-          for (const it of Array.isArray(items) ? items : []) {
-            if (it && it.id && !mergedDel[it.id] && !cur.some((x) => x.id === it.id)) cur.push(it);
-          }
-          store.deletedIdsByUser[uk] = mergedDel;
-          store.itemsByUser[uk] = cur;
-          writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uk, { items: cur, deletedIds: mergedDel });
-          persistedNotificationHashes.set(uk, JSON.stringify({ items: cur, deletedIds: mergedDel }));
-        }
-      }
-    }
-    if (cfg.kvNamespaceId) {
-      await Promise.all(
-        cleanKeys.map(async (uk) => {
-          if (mergedKeys.has(uk)) return;
-          const bucket = await getCloudflareKV<NotificationBucketRecord>(`fairshare_notif:${encodeURIComponent(uk)}`);
-          if (bucket && typeof bucket === 'object') {
+    const fetchSplitNotifs = async () => {
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const ph = cleanKeys.map(() => '?').join(', ');
+        const rows = await queryCloudflareD1(
+          `SELECT user_key, items, deleted_ids FROM notifications WHERE user_key IN (${ph});`,
+          cleanKeys
+        );
+        if (Array.isArray(rows)) {
+          for (const r of rows) {
+            const uk = String(r?.user_key || '').trim().toLowerCase();
+            if (!uk) continue;
             mergedKeys.add(uk);
-            const mergedDel = { ...(store.deletedIdsByUser[uk] || {}), ...(bucket.deletedIds || {}) };
+            let items: ServerStoredNotification[] = [];
+            let deletedIds: Record<string, number> = {};
+            try { items = r.items ? JSON.parse(r.items) : []; } catch {}
+            try { deletedIds = r.deleted_ids ? JSON.parse(r.deleted_ids) : {}; } catch {}
+            const mergedDel = { ...(store.deletedIdsByUser[uk] || {}), ...deletedIds };
             const cur = (store.itemsByUser[uk] || []).filter((x) => x && x.id && !mergedDel[x.id]);
-            for (const it of Array.isArray(bucket.items) ? bucket.items : []) {
+            for (const it of Array.isArray(items) ? items : []) {
               if (it && it.id && !mergedDel[it.id] && !cur.some((x) => x.id === it.id)) cur.push(it);
             }
             store.deletedIdsByUser[uk] = mergedDel;
@@ -1389,8 +1510,36 @@ async function getUserNotificationsBucket(uKeys: string[]): Promise<ServerNotifi
             writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uk, { items: cur, deletedIds: mergedDel });
             persistedNotificationHashes.set(uk, JSON.stringify({ items: cur, deletedIds: mergedDel }));
           }
-        })
-      );
+        }
+      }
+      if (cfg.kvNamespaceId) {
+        await Promise.all(
+          cleanKeys.map(async (uk) => {
+            if (mergedKeys.has(uk)) return;
+            const bucket = await getCloudflareKV<NotificationBucketRecord>(`fairshare_notif:${encodeURIComponent(uk)}`);
+            if (bucket && typeof bucket === 'object') {
+              mergedKeys.add(uk);
+              const mergedDel = { ...(store.deletedIdsByUser[uk] || {}), ...(bucket.deletedIds || {}) };
+              const cur = (store.itemsByUser[uk] || []).filter((x) => x && x.id && !mergedDel[x.id]);
+              for (const it of Array.isArray(bucket.items) ? bucket.items : []) {
+                if (it && it.id && !mergedDel[it.id] && !cur.some((x) => x.id === it.id)) cur.push(it);
+              }
+              store.deletedIdsByUser[uk] = mergedDel;
+              store.itemsByUser[uk] = cur;
+              writeSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uk, { items: cur, deletedIds: mergedDel });
+              persistedNotificationHashes.set(uk, JSON.stringify({ items: cur, deletedIds: mergedDel }));
+            }
+          })
+        );
+      }
+    };
+
+    await fetchSplitNotifs();
+    if (mergedKeys.size === 0 && cfg.kvNamespaceId) {
+      const migrated = await lazyMigrateNotificationsFromLegacyKV();
+      if (migrated > 0) {
+        await fetchSplitNotifs();
+      }
     }
   }
   return store;
@@ -1455,7 +1604,7 @@ export async function pushServerNotification(targetIdentifier: string, notif: Om
   const targetKeys = resolveAllNotificationKeys(clean, clean);
   if (targetKeys.length === 0) targetKeys.push(clean);
 
-  const store = getNotificationsStore();
+  const store = await getUserNotificationsBucket(targetKeys);
   const cutoff = Date.now() - NOTIFICATION_RETENTION_MS;
   const dirtyKeys: string[] = [];
 
@@ -2345,16 +2494,6 @@ function cleanExpiredFriendRequests(list: FriendRequestRecord[]): FriendRequestR
   return filterActiveFriendRequests(list).active;
 }
 
-async function pruneExpiredFriendRequests(list?: FriendRequestRecord[]): Promise<FriendRequestRecord[]> {
-  const source = Array.isArray(list) ? list : getFriendRequests();
-  const { active, expiredIds } = filterActiveFriendRequests(source);
-  if (expiredIds.length > 0) {
-    memoryFriendRequests = active;
-    await saveFriendRequestRecords([], expiredIds);
-  }
-  return active;
-}
-
 function loadFriendRequestsFromDisk(): FriendRequestRecord[] {
   const requestsMap = new Map<string, FriendRequestRecord>();
   for (const item of readAllSplitJsonDir<FriendRequestRecord>(FRIEND_REQUESTS_SPLIT_DIR)) {
@@ -2429,6 +2568,24 @@ function getFriendRequestOwnerKeys(rec: FriendRequestRecord): string[] {
   return Array.from(keys);
 }
 
+async function lazyMigrateFriendRequestsFromLegacyKV(force = false): Promise<number> {
+  if (!isCloudflareConfigured()) return 0;
+  const sig = getCloudflareConfigSignature();
+  if (!force && legacyFriendReqsKvMigratedForCfg === sig) return 0;
+  legacyFriendReqsKvMigratedForCfg = sig;
+  try {
+    const legacy = await getCloudflareKV<FriendRequestRecord[]>('fairshare_friend_requests');
+    if (!Array.isArray(legacy) || legacy.length === 0) return 0;
+    const valid = cleanExpiredFriendRequests(legacy.filter((r) => Boolean(r && r.id)));
+    if (valid.length > 0) {
+      await saveFriendRequestRecords(valid);
+    }
+    return valid.length;
+  } catch {
+    return 0;
+  }
+}
+
 async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestRecord[]> {
   const existing = getFriendRequests();
   const cleanKeys = Array.from(
@@ -2443,8 +2600,10 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
     if (r && r.id) mergedMap.set(r.id, r);
   }
 
+  let fetchedRemoteCount = 0;
   const mergeRemoteRecord = (r: FriendRequestRecord) => {
     if (!r || !r.id) return;
+    fetchedRemoteCount++;
     const prev = mergedMap.get(r.id);
     if (!prev) {
       mergedMap.set(r.id, r);
@@ -2457,32 +2616,44 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
 
   try {
     const cfg = getCloudflareConfig();
-    if (cfg.d1DatabaseId) {
-      await ensureD1Table();
-      const ph = cleanKeys.map(() => '?').join(', ');
-      const rows = await queryCloudflareD1(
-        `SELECT id, data FROM friend_requests WHERE LOWER(sender_id) IN (${ph}) OR LOWER(sender_username) IN (${ph}) OR LOWER(target_user_id) IN (${ph}) OR LOWER(target_username) IN (${ph});`,
-        [...cleanKeys, ...cleanKeys, ...cleanKeys, ...cleanKeys]
-      );
-      if (Array.isArray(rows)) {
-        for (const row of rows) {
-          try {
-            const parsed = row?.data ? JSON.parse(row.data) : null;
-            if (parsed && parsed.id) mergeRemoteRecord(parsed);
-          } catch {}
+    const fetchRemoteReqs = async () => {
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const ph = cleanKeys.map(() => '?').join(', ');
+        const rows = await queryCloudflareD1(
+          `SELECT id, data FROM friend_requests WHERE LOWER(sender_id) IN (${ph}) OR LOWER(sender_username) IN (${ph}) OR LOWER(target_user_id) IN (${ph}) OR LOWER(target_username) IN (${ph});`,
+          [...cleanKeys, ...cleanKeys, ...cleanKeys, ...cleanKeys]
+        );
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            try {
+              const parsed = row?.data ? JSON.parse(row.data) : null;
+              if (parsed && parsed.id) mergeRemoteRecord(parsed);
+            } catch {}
+          }
+        }
+      } else if (cfg.kvNamespaceId) {
+        const idLists = await Promise.all(
+          cleanKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_freq_idx:${encodeURIComponent(uk)}`))
+        );
+        const reqIds = Array.from(new Set(idLists.flat().filter((id): id is string => typeof id === 'string' && id.length > 0)));
+        if (reqIds.length > 0) {
+          const fetched = await Promise.all(
+            reqIds.map((id) => getCloudflareKV<FriendRequestRecord>(`fairshare_freq:${encodeURIComponent(id)}`))
+          );
+          for (const rec of fetched) {
+            if (rec && rec.id) mergeRemoteRecord(rec);
+          }
         }
       }
-    } else if (cfg.kvNamespaceId) {
-      const idLists = await Promise.all(
-        cleanKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_freq_idx:${encodeURIComponent(uk)}`))
-      );
-      const reqIds = Array.from(new Set(idLists.flat().filter((id): id is string => typeof id === 'string' && id.length > 0)));
-      if (reqIds.length > 0) {
-        const fetched = await Promise.all(
-          reqIds.map((id) => getCloudflareKV<FriendRequestRecord>(`fairshare_freq:${encodeURIComponent(id)}`))
-        );
-        for (const rec of fetched) {
-          if (rec && rec.id) mergeRemoteRecord(rec);
+    };
+
+    await fetchRemoteReqs();
+    if (fetchedRemoteCount === 0 && cfg.kvNamespaceId) {
+      const migrated = await lazyMigrateFriendRequestsFromLegacyKV();
+      if (migrated > 0) {
+        for (const r of memoryFriendRequests || []) {
+          if (r && r.id) mergedMap.set(r.id, r);
         }
       }
     }
@@ -2671,6 +2842,24 @@ async function getStoredPendingRegistrationByEmail(email: string): Promise<Pendi
     if (areEmailsEqual(k, clean) || areEmailsEqual(v?.userData?.email, clean)) return v;
   }
 
+  // Fallback check on legacy pending_registrations.json (e.g. direct legacy file seeding in tests after .migrated marker exists)
+  try {
+    if (fs.existsSync(PENDING_REG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PENDING_REG_FILE, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && typeof v === 'object') {
+            const rec = v as PendingRegistration;
+            if (areEmailsEqual(k, clean) || areEmailsEqual(rec?.userData?.email, clean)) {
+              writeSplitJsonFile(PENDING_REG_SPLIT_DIR, clean, rec);
+              return rec;
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+
   if (isCloudflareConfigured()) {
     const cfg = getCloudflareConfig();
     if (cfg.d1DatabaseId) {
@@ -2746,6 +2935,23 @@ async function deleteStoredPendingRegistration(email: string): Promise<void> {
   try {
     deleteSplitJsonFile(PENDING_REG_SPLIT_DIR, clean);
     if (canon && canon !== clean) deleteSplitJsonFile(PENDING_REG_SPLIT_DIR, canon);
+    try {
+      if (fs.existsSync(PENDING_REG_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(PENDING_REG_FILE, 'utf-8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          let dirtyLegacy = false;
+          for (const k of Object.keys(parsed)) {
+            if (areEmailsEqual(k, clean) || areEmailsEqual(parsed[k]?.userData?.email, clean)) {
+              delete parsed[k];
+              dirtyLegacy = true;
+            }
+          }
+          if (dirtyLegacy) {
+            fs.writeFileSync(PENDING_REG_FILE, JSON.stringify(parsed, null, 2), 'utf-8');
+          }
+        }
+      }
+    } catch {}
     if (isCloudflareConfigured()) {
       const cfg = getCloudflareConfig();
       const targets = Array.from(new Set([clean, canon].filter(Boolean)));
@@ -2832,31 +3038,6 @@ function getRetiredEmails(): Map<string, RetiredEmailRecord> {
 
   memoryRetiredEmails = map;
   return memoryRetiredEmails;
-}
-
-async function saveRetiredEmailRecord(record: RetiredEmailRecord): Promise<void> {
-  if (!record || !record.oldEmail) return;
-  const clean = String(record.oldEmail).trim().toLowerCase();
-  const canon = canonicalizeEmail(clean);
-  const map = getRetiredEmails();
-  map.set(clean, record);
-  if (canon) map.set(canon, record);
-  writeSplitJsonFile(RETIRED_EMAILS_SPLIT_DIR, clean, record);
-
-  if (isCloudflareConfigured()) {
-    const cfg = getCloudflareConfig();
-    if (cfg.d1DatabaseId) {
-      await ensureD1Table();
-      const retiredAtMs = Date.parse(record.retiredAt) || Date.now();
-      await queryCloudflareD1(
-        'INSERT OR REPLACE INTO retired_emails (old_email, new_email, user_id, retired_at) VALUES (?, ?, ?, ?);',
-        [clean, String(record.newEmail || '').trim().toLowerCase(), String(record.userId || ''), retiredAtMs]
-      ).catch(() => {});
-    }
-    if (cfg.kvNamespaceId) {
-      await putCloudflareKV(`fairshare_retired:${encodeURIComponent(clean)}`, record).catch(() => {});
-    }
-  }
 }
 
 async function removeRetiredEmail(email: string): Promise<void> {
@@ -3642,6 +3823,24 @@ function mergeUserIntoMemoryCache(user: ServerUser): void {
   persistedUserHashes.set(cleanId, JSON.stringify(user));
 }
 
+async function lazyMigrateUsersFromLegacyKV(force = false): Promise<number> {
+  if (!isCloudflareConfigured()) return 0;
+  const sig = getCloudflareConfigSignature();
+  if (!force && legacyUsersKvMigratedForCfg === sig) return 0;
+  legacyUsersKvMigratedForCfg = sig;
+  try {
+    const legacyUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
+    if (!Array.isArray(legacyUsers) || legacyUsers.length === 0) return 0;
+    const unique = deduplicateUsersList(legacyUsers.filter((u) => Boolean(u && u.id)));
+    for (const u of unique) {
+      await saveUserRecord(u);
+    }
+    return unique.length;
+  } catch {
+    return 0;
+  }
+}
+
 async function getUserRecord(identifier: string): Promise<ServerUser | undefined> {
   const raw = String(identifier || '').trim();
   if (!raw) return undefined;
@@ -3675,17 +3874,30 @@ async function getUserRecord(identifier: string): Promise<ServerUser | undefined
       }
     }
     if (cfg.kvNamespaceId) {
-      let kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(clean)}`);
-      if (!kvUser && cleanNoAt) {
-        const idxByName = await getCloudflareKV<string>(`fairshare_user_idx_name:${encodeURIComponent(cleanNoAt)}`);
-        if (idxByName) {
-          kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByName.toLowerCase())}`);
+      const lookupSplitKVUser = async (): Promise<ServerUser | null> => {
+        let kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(clean)}`);
+        if (!kvUser && cleanNoAt) {
+          const idxByName = await getCloudflareKV<string>(`fairshare_user_idx_name:${encodeURIComponent(cleanNoAt)}`);
+          if (idxByName) {
+            kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByName.toLowerCase())}`);
+          }
         }
-      }
-      if (!kvUser && isEmail) {
-        const idxByEmail = await getCloudflareKV<string>(`fairshare_user_idx_email:${encodeURIComponent(canonEmail || clean)}`);
-        if (idxByEmail) {
-          kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByEmail.toLowerCase())}`);
+        if (!kvUser && isEmail) {
+          const idxByEmail = await getCloudflareKV<string>(`fairshare_user_idx_email:${encodeURIComponent(canonEmail || clean)}`);
+          if (idxByEmail) {
+            kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(idxByEmail.toLowerCase())}`);
+          }
+        }
+        return kvUser && kvUser.id ? kvUser : null;
+      };
+
+      let kvUser = await lookupSplitKVUser();
+      if (!kvUser) {
+        const migrated = await lazyMigrateUsersFromLegacyKV();
+        if (migrated > 0) {
+          const memAfter = findUserInMemory(clean, cleanNoAt, isEmail ? clean : undefined);
+          if (memAfter) return memAfter;
+          kvUser = await lookupSplitKVUser();
         }
       }
       if (kvUser && kvUser.id) {
@@ -3760,6 +3972,7 @@ async function saveUserRecord(user: ServerUser): Promise<void> {
   const cleanEmail = String(user.email || '').trim().toLowerCase();
   const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
 
+  const prevUser = findUserInMemory(cleanId, undefined, undefined);
   mergeUserIntoMemoryCache(user);
 
   if (isCloudflareConfigured()) {
@@ -3794,6 +4007,22 @@ async function saveUserRecord(user: ServerUser): Promise<void> {
       );
     }
     if (cfg.kvNamespaceId) {
+      if (prevUser?.username) {
+        const prevU = String(prevUser.username).trim().toLowerCase().replace(/^@+/, '');
+        if (prevU && prevU !== cleanUsername) {
+          ops.push(deleteCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(prevU)}`).catch(() => {}));
+        }
+      }
+      if (prevUser?.email) {
+        const prevE = String(prevUser.email).trim().toLowerCase();
+        const prevCanonE = canonicalizeEmail(prevE);
+        if (prevE && prevE !== cleanEmail && prevE !== canonEmail) {
+          ops.push(deleteCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(prevE)}`).catch(() => {}));
+        }
+        if (prevCanonE && prevCanonE !== cleanEmail && prevCanonE !== canonEmail) {
+          ops.push(deleteCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(prevCanonE)}`).catch(() => {}));
+        }
+      }
       ops.push(putCloudflareKV(`fairshare_user:${encodeURIComponent(cleanId)}`, user).catch(() => {}));
       if (cleanUsername) {
         ops.push(putCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(cleanUsername)}`, cleanId).catch(() => {}));
@@ -3968,7 +4197,11 @@ function pruneExpiredPendingRequestsInTransactionArrayServer(
         if (isServerSettlementTx(tx)) {
           addCanonicalId(expiredPendingTxIds, tx.id);
           addCanonicalId(expiredSettleTxIds, tx.id);
-          const parentDebtId = tx.debtTransactionId || tx.originalTxId;
+          if (tx.originalTxId && (!tx.debtTransactionId || String(tx.originalTxId) !== String(tx.debtTransactionId))) {
+            addCanonicalId(expiredPendingTxIds, tx.originalTxId);
+            addCanonicalId(expiredSettleTxIds, tx.originalTxId);
+          }
+          const parentDebtId = tx.debtTransactionId || (!String(tx.originalTxId || '').startsWith('tx-settle-') ? tx.originalTxId : undefined);
           addCanonicalId(expiredSettlementDebtIds, parentDebtId);
         } else {
           addCanonicalId(expiredPendingTxIds, tx.id);
@@ -4015,10 +4248,16 @@ function pruneExpiredPendingRequestsInTransactionArrayServer(
     }
     const isPendingStatus = (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') && !tx.isDirectCashflow;
     if (isPendingStatus) {
+      const isSettleTx = isServerSettlementTx(tx);
+      const isOrigSeparateFromDebt = Boolean(tx.originalTxId && (!tx.debtTransactionId || String(tx.originalTxId) !== String(tx.debtTransactionId)));
       const isExpired =
         hasCanonicalId(expiredPendingTxIds, tx.id) ||
-        (!isServerSettlementTx(tx) && hasCanonicalId(expiredPendingTxIds, tx.originalTxId)) ||
-        (isServerSettlementTx(tx) && (hasCanonicalId(expiredSettlementDebtIds, tx.debtTransactionId) || hasCanonicalId(expiredSettlementDebtIds, tx.originalTxId)));
+        (!isSettleTx && hasCanonicalId(expiredPendingTxIds, tx.originalTxId)) ||
+        (isSettleTx && (
+          hasCanonicalId(expiredSettlementDebtIds, tx.debtTransactionId) ||
+          hasCanonicalId(expiredSettleTxIds, tx.id) ||
+          (isOrigSeparateFromDebt && (hasCanonicalId(expiredPendingTxIds, tx.originalTxId) || hasCanonicalId(expiredSettleTxIds, tx.originalTxId)))
+        ));
       if (isExpired) {
         changed = true;
         continue;
@@ -4332,6 +4571,137 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
   };
 }
 
+async function lazyMigrateLedgersFromLegacyKV(force = false): Promise<number> {
+  if (!isCloudflareConfigured()) return 0;
+  const sig = getCloudflareConfigSignature();
+  if (!force && legacyLedgersKvMigratedForCfg === sig) return 0;
+  legacyLedgersKvMigratedForCfg = sig;
+  try {
+    const legacy = await getCloudflareKV<Record<string, ServerLedgerEntry>>('fairshare_ledgers');
+    if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) return 0;
+    const validEntries: Record<string, ServerLedgerEntry> = {};
+    for (const [lk, val] of Object.entries(legacy)) {
+      if (lk && val && typeof val === 'object') {
+        validEntries[lk] = val as ServerLedgerEntry;
+      }
+    }
+    const count = Object.keys(validEntries).length;
+    if (count > 0) {
+      await saveLedgerKeys(validEntries);
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+export async function migrateAllLegacyStorageToSplit(): Promise<{
+  users: number;
+  ledgers: number;
+  notifications: number;
+  friendRequests: number;
+}> {
+  let usersCount = 0;
+  let ledgersCount = 0;
+  let notifsCount = 0;
+  let friendReqsCount = 0;
+
+  // Reset migration markers & memory caches to ensure all legacy disk files are cleanly migrated into split storage
+  try {
+    for (const dir of [
+      USERS_SPLIT_DIR,
+      LEDGERS_SPLIT_DIR,
+      NOTIFICATIONS_SPLIT_DIR,
+      FRIEND_REQUESTS_SPLIT_DIR,
+      PENDING_REG_SPLIT_DIR,
+      RETIRED_EMAILS_SPLIT_DIR,
+    ]) {
+      const marker = path.join(dir, '.migrated');
+      if (fs.existsSync(marker)) {
+        try { fs.unlinkSync(marker); } catch {}
+      }
+    }
+  } catch {}
+
+  splitUsersMigrated = false;
+  splitLedgersMigrated = false;
+  friendRequestsMigratedFromLegacy = false;
+  pendingRegsMigratedFromLegacy = false;
+  retiredEmailsMigratedFromLegacy = false;
+  contactQuotasHydratedFromDisk = false;
+  friendQuotasHydratedFromDisk = false;
+  memoryUsers = null;
+  memoryLedgers = null;
+  memoryNotificationsStore = null;
+  memoryFriendRequests = null;
+  memoryRetiredEmails = null;
+
+  let uList = ensureUsersLoadedFromSplitDisk();
+  if (fs.existsSync(USERS_FILE)) {
+    try {
+      const rawUsers = JSON.parse(fs.readFileSync(USERS_FILE, 'utf-8') || '[]');
+      if (Array.isArray(rawUsers)) {
+        const existingIds = new Set(uList.map((u) => String(u.id || '').trim().toLowerCase()).filter(Boolean));
+        for (const u of rawUsers) {
+          if (!u || !u.id) continue;
+          const cleanId = String(u.id).trim().toLowerCase();
+          if (!existingIds.has(cleanId)) {
+            mergeUserIntoMemoryCache(u);
+            existingIds.add(cleanId);
+          }
+        }
+        uList = ensureUsersLoadedFromSplitDisk();
+      }
+    } catch {}
+  }
+  usersCount = uList.length;
+
+  const lMap = ensureLedgersLoadedFromSplitDisk();
+  if (fs.existsSync(LEDGERS_FILE)) {
+    try {
+      const rawLedgers = JSON.parse(fs.readFileSync(LEDGERS_FILE, 'utf-8') || '{}');
+      if (rawLedgers && typeof rawLedgers === 'object' && !Array.isArray(rawLedgers)) {
+        for (const [lk, val] of Object.entries(rawLedgers)) {
+          if (lk && val && typeof val === 'object' && !lMap[lk]) {
+            lMap[lk] = val as ServerLedgerEntry;
+            writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, val);
+            persistedLedgerHashes.set(lk, JSON.stringify(val));
+          }
+        }
+      }
+    } catch {}
+  }
+  ledgersCount = Object.keys(lMap).length;
+  const nStore = getNotificationsStore();
+  notifsCount = new Set([...Object.keys(nStore.itemsByUser || {}), ...Object.keys(nStore.deletedIdsByUser || {})]).size;
+  const fList = loadFriendRequestsFromDisk();
+  friendReqsCount = fList.length;
+  ensureContactQuotasLoaded();
+  ensureFriendQuotasLoaded();
+  getStoredPendingRegistrations();
+  getRetiredEmails();
+
+  if (isCloudflareConfigured()) {
+    const [kvU, kvL, kvN, kvF] = await Promise.all([
+      lazyMigrateUsersFromLegacyKV(true),
+      lazyMigrateLedgersFromLegacyKV(true),
+      lazyMigrateNotificationsFromLegacyKV(true),
+      lazyMigrateFriendRequestsFromLegacyKV(true),
+    ]);
+    usersCount = Math.max(usersCount, kvU);
+    ledgersCount = Math.max(ledgersCount, kvL);
+    notifsCount = Math.max(notifsCount, kvN);
+    friendReqsCount = Math.max(friendReqsCount, kvF);
+  }
+
+  return {
+    users: usersCount,
+    ledgers: ledgersCount,
+    notifications: notifsCount,
+    friendRequests: friendReqsCount,
+  };
+}
+
 async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boolean }): Promise<Record<string, ServerLedgerEntry>> {
   const baseLedgers = ensureLedgersLoadedFromSplitDisk();
   const cleanKeys = Array.from(
@@ -4351,30 +4721,7 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
   if (isCloudflareConfigured() && (options?.forceRefresh !== false)) {
     try {
       const cfg = getCloudflareConfig();
-      if (cfg.d1DatabaseId) {
-        await ensureD1Table();
-        const ph = cleanKeys.map(() => '?').join(', ');
-        const likeClauses = cleanKeys.map(() => '(LOWER(ledger_key) LIKE ? OR LOWER(ledger_key) LIKE ?)').join(' OR ');
-        const likeParams = cleanKeys.flatMap((k) => [`${k}_%`, `%_${k}_%`]);
-        const rows = await queryCloudflareD1(
-          `SELECT ledger_key, data FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph}) OR LOWER(ledger_key) IN (${ph}) OR ${likeClauses};`,
-          [...cleanKeys, ...cleanKeys, ...cleanKeys, ...likeParams]
-        );
-        if (Array.isArray(rows)) {
-          for (const row of rows) {
-            const lk = String(row?.ledger_key || '');
-            if (!lk || !row?.data) continue;
-            try {
-              const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
-              const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
-              baseLedgers[lk] = merged;
-              result[lk] = merged;
-              writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
-              persistedLedgerHashes.set(lk, JSON.stringify(merged));
-            } catch {}
-          }
-        }
-      } else if (cfg.kvNamespaceId) {
+      const loadKVUserLedgers = async () => {
         const indexLists = await Promise.all(
           cleanKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_user_ledger_keys:${encodeURIComponent(uk)}`))
         );
@@ -4407,6 +4754,46 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
           writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
           persistedLedgerHashes.set(lk, JSON.stringify(merged));
         }
+      };
+
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const ph = cleanKeys.map(() => '?').join(', ');
+        const likeClauses = cleanKeys.map(() => '(LOWER(ledger_key) LIKE ? OR LOWER(ledger_key) LIKE ?)').join(' OR ');
+        const likeParams = cleanKeys.flatMap((k) => [`${k}_%`, `%_${k}_%`]);
+        const rows = await queryCloudflareD1(
+          `SELECT ledger_key, data FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph}) OR LOWER(ledger_key) IN (${ph}) OR ${likeClauses};`,
+          [...cleanKeys, ...cleanKeys, ...cleanKeys, ...likeParams]
+        );
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            const lk = String(row?.ledger_key || '');
+            if (!lk || !row?.data) continue;
+            try {
+              const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
+              const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
+              baseLedgers[lk] = merged;
+              result[lk] = merged;
+              writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
+              persistedLedgerHashes.set(lk, JSON.stringify(merged));
+            } catch {}
+          }
+        }
+      } else if (cfg.kvNamespaceId) {
+        await loadKVUserLedgers();
+        if (Object.keys(result).length === 0) {
+          const migrated = await lazyMigrateLedgersFromLegacyKV();
+          if (migrated > 0) {
+            for (const [k, v] of Object.entries(ensureLedgersLoadedFromSplitDisk())) {
+              if (doesLedgerKeyBelongToKeys(k, v, keySet)) {
+                result[k] = v;
+              }
+            }
+            if (Object.keys(result).length === 0) {
+              await loadKVUserLedgers();
+            }
+          }
+        }
       }
     } catch (err) {
       console.warn('[Cloudflare Storage] Error reading user ledgers:', err);
@@ -4422,7 +4809,16 @@ async function deleteLedgerKeys(keys: string[]): Promise<void> {
 
   localStorageMutatedUntil = Date.now() + 2500;
   const store = ensureLedgersLoadedFromSplitDisk();
+  const targetSet = new Set(targetKeys);
+  const ownerIndexUpdates = new Set<string>();
+
   for (const lk of targetKeys) {
+    const existing = store[lk];
+    if (existing?.userId) ownerIndexUpdates.add(String(existing.userId).trim().toLowerCase());
+    if (existing?.username) ownerIndexUpdates.add(String(existing.username).trim().toLowerCase().replace(/^@+/, ''));
+    const prefix = String(lk.split('_')[0] || '').trim().toLowerCase();
+    if (prefix) ownerIndexUpdates.add(prefix);
+
     delete store[lk];
     persistedLedgerHashes.delete(lk);
     deleteSplitJsonFile(LEDGERS_SPLIT_DIR, lk);
@@ -4439,6 +4835,21 @@ async function deleteLedgerKeys(keys: string[]): Promise<void> {
     if (cfg.kvNamespaceId) {
       for (const lk of targetKeys) {
         ops.push(deleteCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`).catch(() => {}));
+      }
+      for (const ow of ownerIndexUpdates) {
+        const idxKey = `fairshare_user_ledger_keys:${encodeURIComponent(ow)}`;
+        ops.push(
+          (async () => {
+            const existingIdx = await getCloudflareKV<string[]>(idxKey);
+            if (!Array.isArray(existingIdx)) return;
+            const remaining = existingIdx.filter((k) => !targetSet.has(k));
+            if (remaining.length === 0) {
+              await deleteCloudflareKV(idxKey);
+            } else if (remaining.length !== existingIdx.length) {
+              await putCloudflareKV(idxKey, remaining);
+            }
+          })().catch(() => {})
+        );
       }
     }
     await Promise.all(ops);
@@ -4601,9 +5012,17 @@ async function loadLedgersByTxOrUserKeys(
   const initialCleanKeys = Array.from(
     new Set((userKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
   );
-  const loadedKeys = new Set<string>(initialCleanKeys);
+  if (initialCleanKeys.length > 0) {
+    const fetchedInitialUsers = await getUsersByKeys(initialCleanKeys);
+    for (const u of fetchedInitialUsers) {
+      if (u?.id) initialCleanKeys.push(String(u.id).trim().toLowerCase());
+      if (u?.username) initialCleanKeys.push(String(u.username).trim().toLowerCase().replace(/^@+/, ''));
+    }
+  }
+  const uniqueInitialKeys = Array.from(new Set(initialCleanKeys.filter(Boolean)));
+  const loadedKeys = new Set<string>(uniqueInitialKeys);
   const result: Record<string, ServerLedgerEntry> =
-    initialCleanKeys.length > 0 ? await getUserLedgers(initialCleanKeys) : {};
+    uniqueInitialKeys.length > 0 ? await getUserLedgers(uniqueInitialKeys) : {};
 
   const txMatchesId = (tx: any): boolean =>
     Boolean(
@@ -4635,7 +5054,7 @@ async function loadLedgersByTxOrUserKeys(
   const foundInResult = Object.values(result).some(
     (entry) => Array.isArray(entry?.transactions) && entry.transactions.some(txMatchesId)
   );
-  if (!foundInResult || initialCleanKeys.length === 0) {
+  if (!foundInResult || uniqueInitialKeys.length === 0) {
     const diskMap = getLedgers();
     scanIntoDiscovered(diskMap, true);
 
@@ -4680,13 +5099,19 @@ async function loadLedgersByTxOrUserKeys(
 
   if (discoveredExtraKeys.size > 0) {
     const extraList = Array.from(discoveredExtraKeys);
-    await getUsersByKeys(extraList);
-    const extraLedgers = await getUserLedgers(extraList);
+    const fetchedExtraUsers = await getUsersByKeys(extraList);
+    const expandedExtraKeys = new Set<string>(extraList);
+    for (const u of fetchedExtraUsers) {
+      if (u?.id) expandedExtraKeys.add(String(u.id).trim().toLowerCase());
+      if (u?.username) expandedExtraKeys.add(String(u.username).trim().toLowerCase().replace(/^@+/, ''));
+    }
+    const extraLedgers = await getUserLedgers(Array.from(expandedExtraKeys));
     Object.assign(result, extraLedgers);
+    for (const ek of expandedExtraKeys) discoveredExtraKeys.add(ek);
   }
 
   // Ensure users referenced in result are hydrated in memory for getUsers() callers
-  const allUserKeysToHydrate = Array.from(new Set([...initialCleanKeys, ...discoveredExtraKeys]));
+  const allUserKeysToHydrate = Array.from(new Set([...uniqueInitialKeys, ...discoveredExtraKeys]));
   if (allUserKeysToHydrate.length > 0) {
     await getUsersByKeys(allUserKeysToHydrate);
   }
@@ -5048,7 +5473,6 @@ async function hydrateUserStorage(userKeys: string[], forceRefresh: boolean = fa
       for (const k of allKeys) {
         hydratedUserKeysAt.set(k, doneAt);
       }
-      lastCloudflareHydratedAt = doneAt;
     } catch (err) {
       console.warn('[Cloudflare Storage] Scoped user hydration warning:', err);
     } finally {
@@ -5058,11 +5482,6 @@ async function hydrateUserStorage(userKeys: string[], forceRefresh: boolean = fa
 
   inFlightUserHydrations.set(inflightKey, task);
   return task;
-}
-
-// Legacy helper alias preserved only for explicit on-demand calls (never runs on cold-start or global polling)
-async function hydrateCloudflareStorage(forceRefresh: boolean = false): Promise<void> {
-  return Promise.resolve();
 }
 
 function extractRequestHydrationKeys(req: express.Request): string[] {
@@ -5553,7 +5972,8 @@ async function cleanUpPurgedUser(userId: string, email?: string): Promise<void> 
   if (cleanEmail) purgedUserIds.add(cleanEmail);
 
   // 1. Remove user's ledgers & filter unverified sub-account from _accounts_list
-  const ledgers = getLedgers();
+  const scopedLedgers = cleanId ? await getUserLedgers([cleanId]) : {};
+  const ledgers = { ...getLedgers(), ...scopedLedgers };
   const keysToDelete: string[] = [];
   const dirtyEntries: Record<string, ServerLedgerEntry> = {};
   for (const key of Object.keys(ledgers)) {
@@ -5775,9 +6195,22 @@ function validatePasswordStrength(password: string, username?: string, email?: s
 // DEVICE FINGERPRINTING & SUB-ACCOUNTS LIMIT (MAX 5 / 24H)
 // ============================================================================
 const deviceSubaccountCreations = new Map<string, number[]>();
+let subaccountQuotasHydrated = false;
+
+function ensureSubaccountQuotasLoaded() {
+  if (subaccountQuotasHydrated) return;
+  subaccountQuotasHydrated = true;
+  const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
+  for (const item of readAllSplitJsonDir<number[]>(QUOTAS_SPLIT_DIR)) {
+    if (item.key.startsWith('subaccount::') && Array.isArray(item.value)) {
+      const owner = item.key.slice('subaccount::'.length);
+      const valid = item.value.filter((ts) => typeof ts === 'number' && !isNaN(ts) && ts > cutoff);
+      if (valid.length > 0) deviceSubaccountCreations.set(owner, valid);
+    }
+  }
+}
 
 function syncSubaccountQuotasToCloudflare(specificKey?: string): void {
-  if (!isCloudflareConfigured() || isTest) return;
   try {
     const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
     const keys = specificKey ? [specificKey] : Array.from(deviceSubaccountCreations.keys());
@@ -5785,6 +6218,12 @@ function syncSubaccountQuotasToCloudflare(specificKey?: string): void {
     for (const k of keys) {
       const valid = (deviceSubaccountCreations.get(k) || []).filter((ts) => ts > cutoff);
       const d1Key = `subaccount::${k}`;
+      if (valid.length > 0) {
+        writeSplitJsonFile(QUOTAS_SPLIT_DIR, d1Key, valid);
+      } else {
+        deleteSplitJsonFile(QUOTAS_SPLIT_DIR, d1Key);
+      }
+      if (!isCloudflareConfigured() || isTest) continue;
       if (cfg.d1DatabaseId) {
         ensureD1Table()
           .then(() =>
@@ -5806,6 +6245,7 @@ function syncSubaccountQuotasToCloudflare(specificKey?: string): void {
 }
 
 function canCreateSubAccount(req: express.Request, requestedCount: number = 1): boolean {
+  ensureSubaccountQuotasLoaded();
   const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
   if (req.headers['x-check-device-limit'] !== 'true' && isAuthorizedTest) return true;
   if (isAuthorizedTest && req.headers['x-fairshare-test'] === 'true' && req.headers['x-bypass-device-limit'] === 'true') return true;
@@ -5821,6 +6261,7 @@ function canCreateSubAccount(req: express.Request, requestedCount: number = 1): 
 }
 
 function recordSubAccountCreation(req: express.Request): void {
+  ensureSubaccountQuotasLoaded();
   const threat = extractThreatContext(req);
   const key = `${threat.ip}::${threat.deviceId}`;
   const now = Date.now();
@@ -5828,7 +6269,7 @@ function recordSubAccountCreation(req: express.Request): void {
   const history = (deviceSubaccountCreations.get(key) || []).filter((t) => now - t < windowMs);
   history.push(now);
   deviceSubaccountCreations.set(key, history);
-  syncSubaccountQuotasToCloudflare();
+  syncSubaccountQuotasToCloudflare(key);
 }
 
 // ============================================================================
@@ -5977,8 +6418,26 @@ export let lastServerRatesUpdated: number = Date.now();
 export const STALE_RATES_WARNING_AR = 'أسعار الصرف غير محدثة بسبب انقطاع الاتصال - يرجى المراجعة يدوياً أو تشغيل الواي فاي أو 4G';
 export const STALE_RATES_WARNING_EN = 'Exchange rates are outdated due to connection loss - please review manually or turn on Wi-Fi or 4G';
 
+let otpRateLimitsHydrated = false;
+
+function ensureOtpRateLimitsLoaded() {
+  if (otpRateLimitsHydrated) return;
+  otpRateLimitsHydrated = true;
+  const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
+  for (const item of readAllSplitJsonDir<number[]>(QUOTAS_SPLIT_DIR)) {
+    if (item.key.startsWith('otp::') && Array.isArray(item.value)) {
+      const owner = item.key.slice('otp::'.length);
+      const valid = item.value.filter((ts) => typeof ts === 'number' && !isNaN(ts) && ts > cutoff);
+      if (valid.length > 0) {
+        otpRateLimitHistory.set(owner, valid);
+        const latest = Math.max(...valid);
+        otpRateLimits.set(owner, latest);
+      }
+    }
+  }
+}
+
 function syncOtpRateLimitsToCloudflare(specificKeys?: string[]): void {
-  if (!isCloudflareConfigured() || isTest) return;
   try {
     const cutoff = Date.now() - TWENTY_FOUR_HOURS_MS;
     const keys = specificKeys && specificKeys.length > 0 ? specificKeys : Array.from(otpRateLimitHistory.keys());
@@ -5986,6 +6445,12 @@ function syncOtpRateLimitsToCloudflare(specificKeys?: string[]): void {
     for (const k of keys) {
       const valid = (otpRateLimitHistory.get(k) || []).filter((ts) => ts > cutoff);
       const d1Key = `otp::${k}`;
+      if (valid.length > 0) {
+        writeSplitJsonFile(QUOTAS_SPLIT_DIR, d1Key, valid);
+      } else {
+        deleteSplitJsonFile(QUOTAS_SPLIT_DIR, d1Key);
+      }
+      if (!isCloudflareConfigured() || isTest) continue;
       if (cfg.d1DatabaseId) {
         ensureD1Table()
           .then(() =>
@@ -6010,6 +6475,7 @@ function checkAndSetOtpRateLimit(
   identifiers: (string | undefined | null)[],
   cooldownSec = 60
 ): { allowed: boolean; remainingSec: number; reason?: 'COOLDOWN' | 'HOURLY_LIMIT' | 'DAILY_LIMIT'; errorAr?: string; errorEn?: string } {
+  ensureOtpRateLimitsLoaded();
   const now = Date.now();
   let maxRemaining = 0;
   let blockedReason: 'COOLDOWN' | 'HOURLY_LIMIT' | 'DAILY_LIMIT' = 'COOLDOWN';
@@ -6769,17 +7235,19 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   // Restore seed testUserA / testUserB credentials if changed in password tests
   try {
     const allUsers = getUsers();
-    let changed = false;
+    const changedUsers: ServerUser[] = [];
     for (const u of allUsers) {
       if (u.username && (u.username.startsWith('usera_') || u.username.startsWith('userb_'))) {
         if (u.passwordHash !== 'Password123!') {
           u.passwordHash = 'Password123!';
           u.passwordHistory = ['Password123!'];
-          changed = true;
+          changedUsers.push(u);
         }
       }
     }
-    if (changed) await saveUsers(allUsers);
+    if (changedUsers.length > 0) {
+      await Promise.all(changedUsers.map((u) => saveUserRecord(u)));
+    }
   } catch {}
 
   const ts = req.body?.timestamp ? String(req.body.timestamp) : '';
@@ -6992,16 +7460,9 @@ app.get(['/api/test/get-otp', '/test/get-otp'], async (req, res) => {
   if (!foundOtp && (email || canonEmail)) {
     let reg = pendingRegistrations.get(email) ||
               (canonEmail && pendingRegistrations.get(canonEmail)) ||
-              getStoredPendingRegistrations()[email] ||
-              (canonEmail && getStoredPendingRegistrations()[canonEmail]);
-    if (!reg) {
-      const stored = getStoredPendingRegistrations();
-      for (const [k, v] of Object.entries(stored)) {
-        if (areEmailsEqual(k, email) || (v?.userData?.email && areEmailsEqual(v.userData.email, email))) {
-          reg = v;
-          break;
-        }
-      }
+              (await getStoredPendingRegistrationByEmail(email));
+    if (!reg && canonEmail) {
+      reg = await getStoredPendingRegistrationByEmail(canonEmail);
     }
     if (reg?.otp) {
       foundOtp = reg.otp;
@@ -7755,7 +8216,7 @@ app.get(['/api/config/cloud-provider', '/config/cloud-provider'], (_req, res) =>
 });
 
 // Current User Profile Endpoint (Powered by Cloudflare KV persistence)
-app.get(['/api/auth/me', '/auth/me', '/api/auth/user', '/auth/user'], (req, res) => {
+app.get(['/api/auth/me', '/auth/me', '/api/auth/user', '/auth/user'], async (req, res) => {
   try {
     const userId = (req.query?.userId || req.headers['x-user-id'] || '').toString().trim().toLowerCase();
     const token = (req.headers['authorization'] || '').toString().replace(/^Bearer\s+/i, '').trim();
@@ -7774,6 +8235,7 @@ app.get(['/api/auth/me', '/auth/me', '/api/auth/user', '/auth/user'], (req, res)
         tokenUid = hasTsSuffix ? parts.slice(1, -1).join('_') : parts.slice(1).join('_');
       }
     }
+    await getUsersByKeys([userId, tokenUid, token].filter(Boolean));
     const users = getUsers();
     const matched = users.find((u) => {
       if (!u) return false;
@@ -8047,6 +8509,7 @@ async function updateUserEmailServerWideImpl(
   let cleanOld = String(options?.oldEmail || '').trim().toLowerCase();
   const cleanUser = String(options?.username || '').trim().toLowerCase().replace(/^@+/, '');
 
+  await getUsersByKeys([cleanUserId, cleanUser, cleanOld, cleanTargetNew, ...(options?.extraOldEmails || [])].filter(Boolean));
   let users = getUsers();
 
   // Guard: never purge an email that has ALREADY been legitimately claimed by a distinct active user!
@@ -8203,6 +8666,9 @@ async function updateUserEmailServerWideImpl(
   }
 
   await removeRetiredEmail(cleanTargetNew);
+  const deletedDuplicates: ServerUser[] = [];
+  const dirtyOtherUsers = new Map<string, ServerUser>();
+
   if (emailsToPurge.length > 0) {
     for (const oldE of emailsToPurge) {
       await removeRetiredEmail(oldE);
@@ -8217,9 +8683,10 @@ async function updateUserEmailServerWideImpl(
 
     users = users.filter((u) => {
       if (u === targetUser) return true;
-      if (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) return false;
-      if (cleanUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUser) return false;
+      if (cleanUserId && u.id && u.id.toLowerCase() === cleanUserId) { deletedDuplicates.push(u); return false; }
+      if (cleanUser && u.username && u.username.toLowerCase().replace(/^@+/, '') === cleanUser) { deletedDuplicates.push(u); return false; }
       if (u.email && isPurgedEmail(u.email)) {
+        deletedDuplicates.push(u);
         return false;
       }
       return true;
@@ -8228,20 +8695,28 @@ async function updateUserEmailServerWideImpl(
     for (const u of users) {
       if (u.name && isPurgedEmail(u.name)) {
         u.name = u.username || 'User';
+        if (u !== targetUser && u.id) dirtyOtherUsers.set(String(u.id).toLowerCase(), u);
       }
       if (u.username && isPurgedEmail(u.username)) {
         u.username = cleanTargetNew.split('@')[0];
+        if (u !== targetUser && u.id) dirtyOtherUsers.set(String(u.id).toLowerCase(), u);
       }
     }
   }
 
   for (const u of users) {
-    if (u && u !== targetUser && Array.isArray(u.previousEmails)) {
+    if (u && u !== targetUser && Array.isArray(u.previousEmails) && u.previousEmails.some((pe) => areEmailsEqual(pe, cleanTargetNew))) {
       u.previousEmails = u.previousEmails.filter((pe) => !areEmailsEqual(pe, cleanTargetNew));
+      if (u.id) dirtyOtherUsers.set(String(u.id).toLowerCase(), u);
     }
   }
 
-  await saveUsers(users);
+  if (deletedDuplicates.length > 0) {
+    await Promise.all(deletedDuplicates.map((du) => deleteUserRecord(du)));
+  }
+  if (dirtyOtherUsers.size > 0) {
+    await Promise.all(Array.from(dirtyOtherUsers.values()).map((u) => saveUserRecord(u)));
+  }
   if (targetUser) {
     await saveUserRecord(targetUser);
   }
@@ -8514,7 +8989,9 @@ async function checkCloudUserExists(
   const isEmailSelf = Boolean(cleanEmail && cleanExEmail && areEmailsEqual(cleanEmail, cleanExEmail));
   const isUserSelf = Boolean(cleanUser && cleanExUser && cleanUser === cleanExUser);
 
-  const ledgers = getLedgers();
+  const ledgers = (cleanExId || cleanExUser)
+    ? await getUserLedgers([cleanExId, cleanExUser].filter(Boolean))
+    : getLedgers();
   const myAccountsLedger = cleanExId
     ? (ledgers[`${cleanExId}_accounts_list`] || (cleanExUser ? ledgers[`${cleanExUser}_accounts_list`] : null))
     : (cleanExUser ? ledgers[`${cleanExUser}_accounts_list`] : null);
@@ -9953,7 +10430,6 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       matchedUser.deviceTrustRecords = matchedUser.deviceTrustRecords || {};
       const isNewDeviceSig = !matchedUser.knownDevices.includes(deviceSignature);
       const existingTrustRec = matchedUser.deviceTrustRecords[browserKey];
-      let userTrustUpdated = false;
 
       if (!existingTrustRec) {
         const isLegacyKnownDevice = !isNewDeviceSig && Object.keys(matchedUser.deviceTrustRecords).length === 0;
@@ -9965,15 +10441,12 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           browserFamily,
           isOriginDevice: isLegacyKnownDevice,
         };
-        userTrustUpdated = true;
       } else {
         existingTrustRec.lastSeenAt = now;
-        userTrustUpdated = true;
       }
 
       if (isNewDeviceSig) {
         matchedUser.knownDevices.push(deviceSignature);
-        userTrustUpdated = true;
         if (matchedUser.email && !isEmailRetired(matchedUser.email) && !isAuthorizedLiveTestBot(req)) {
           sendLoginSecurityAlertEmail(matchedUser.email, matchedUser.username, threat.ip, isAr).catch(() => {});
         }
@@ -10149,11 +10622,12 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       });
     }
 
-    const users = getUsers();
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase() : '';
-
     const cleanId = userId ? String(userId).trim() : '';
+
+    await getUsersByKeys([cleanId, cleanEmail, cleanUsername].filter(Boolean));
+    const users = getUsers();
     let matchedUsers = users.filter((u) =>
       (cleanId && (u.id === cleanId || u.username.toLowerCase() === cleanId.toLowerCase() || (u.email && areEmailsEqual(u.email, cleanId)))) ||
       (cleanEmail && u.email && areEmailsEqual(u.email, cleanEmail)) ||
@@ -10281,7 +10755,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     }
     // Sync credentials to _accounts_list if this was a sub-account
     try {
-      const ledgers = getLedgers();
+      const subSyncKeys = Array.from(new Set([cleanId, cleanUsername, ...matchedUsers.flatMap((mu) => [mu.id, (mu as any).parentUserId, mu.username].filter(Boolean))].map(String)));
+      const scopedSubLedgers = subSyncKeys.length > 0 ? await getUserLedgers(subSyncKeys) : {};
+      const ledgers = { ...getLedgers(), ...scopedSubLedgers };
       const dirtySubLedgers: Record<string, ServerLedgerEntry> = {};
       for (const [k, entry] of Object.entries(ledgers)) {
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
@@ -10404,12 +10880,16 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const users = getUsers();
-    let user = users.find((u) => u.email && areEmailsEqual(u.email, cleanEmail));
+    let user = await getUserRecord(cleanEmail);
+    if (!user) {
+      const users = getUsers();
+      user = users.find((u) => u.email && areEmailsEqual(u.email, cleanEmail));
+    }
 
     // Also look up in _accounts_list if created as a sub-account from accounts list
     if (!user) {
-      const ledgers = getLedgers();
+      const scopedLedgers = userId || cleanUsername ? await getUserLedgers([String(userId || ''), cleanUsername].filter(Boolean)) : {};
+      const ledgers = { ...getLedgers(), ...scopedLedgers };
       for (const [k, entry] of Object.entries(ledgers)) {
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
           const subAcc = entry.transactions.find((a: any) => a && a.email && areEmailsEqual(a.email, cleanEmail));
@@ -10428,15 +10908,6 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
             break;
           }
         }
-      }
-    }
-
-    // If not found in memory (e.g. fresh Vercel serverless container), check split Cloudflare storage
-    if (!user && isCloudflareConfigured()) {
-      try {
-        user = await getUserRecord(cleanEmail);
-      } catch (err) {
-        console.warn('[Cloudflare Split Password Reset User Lookup Warning]', err);
       }
     }
 
@@ -10688,26 +11159,10 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     const targetEmail = (cleanEmail || pending.email || '').toLowerCase();
+    await getUsersByKeys([userId, targetEmail, cleanUsername].filter(Boolean));
     const users = getUsers();
     let targetUserId = userId;
     const now = Date.now();
-
-    // If target user is not loaded in local memory, check split Cloudflare storage
-    const userInMemory = users.some(u =>
-      (userId && u.id === userId) ||
-      (targetEmail && u.email && areEmailsEqual(u.email, targetEmail)) ||
-      (cleanUsername && u.username && u.username.toLowerCase() === cleanUsername)
-    );
-    if (!userInMemory && isCloudflareConfigured()) {
-      try {
-        const found = await getUsersByKeys([userId, targetEmail, cleanUsername].filter(Boolean));
-        for (const f of found) {
-          if (!users.some((u) => u.id === f.id)) users.push(f);
-        }
-      } catch (err) {
-        console.warn('[Cloudflare Split User Lookup in Password Change Warning]', err);
-      }
-    }
 
     // Password History Protection: Prevent reusing any of the last 3 passwords
     for (const u of users) {
@@ -10778,7 +11233,9 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 
     // Sync credentials to _accounts_list if this was a sub-account
     try {
-      const ledgers = getLedgers();
+      const subKeys = Array.from(new Set([String(targetUserId || ''), cleanUsername, ...matchedTargetUsers.flatMap((mu) => [mu.id, (mu as any).parentUserId, mu.username].filter(Boolean))].filter(Boolean).map(String)));
+      const scopedSub = subKeys.length > 0 ? await getUserLedgers(subKeys) : {};
+      const ledgers = { ...getLedgers(), ...scopedSub };
       const dirtySubLedgers: Record<string, ServerLedgerEntry> = {};
       for (const [k, entry] of Object.entries(ledgers)) {
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
@@ -11502,35 +11959,10 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
       // Propagate avatarImage, avatarColor and name to affected ledgers and friend requests
       const userUName = sanitizeUsername(users[userIdx].username);
       if (userUName) {
+        const propKeys = Array.from(new Set([userUName, String(users[userIdx].id || '').toLowerCase()].filter(Boolean)));
+        let requests: FriendRequestRecord[] = [];
         try {
-          const ledgers = getLedgers();
-          const dirtyLedgers: Record<string, ServerLedgerEntry> = {};
-          for (const [lk, lEntry] of Object.entries(ledgers)) {
-            let entryDirty = false;
-            if (Array.isArray(lEntry?.contacts)) {
-              for (const c of lEntry.contacts) {
-                if (!c || c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) continue;
-                const cClean = sanitizeUsername(c?.username || extractLegacyOnlineFriendUsernameServer(c?.id) || c?.name);
-                const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
-                if (isMatch) {
-                  if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
-                  if (avatarColor) c.avatarColor = String(avatarColor);
-                  if (name) c.displayName = String(name).trim();
-                  entryDirty = true;
-                }
-              }
-            }
-            if (entryDirty) {
-              dirtyLedgers[lk] = lEntry;
-            }
-          }
-          if (Object.keys(dirtyLedgers).length > 0) {
-            await saveLedgerKeys(dirtyLedgers);
-          }
-        } catch {}
-
-        try {
-          const requests = getFriendRequests();
+          requests = await getUserFriendRequests(propKeys);
           const dirtyReqs: FriendRequestRecord[] = [];
           for (const r of requests) {
             let rDirty = false;
@@ -11553,6 +11985,41 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
           }
           if (dirtyReqs.length > 0) {
             await saveFriendRequestRecords(dirtyReqs);
+          }
+        } catch {}
+
+        try {
+          const peerKeys = new Set<string>(propKeys);
+          for (const r of requests) {
+            if (r?.senderUsername) peerKeys.add(sanitizeUsername(r.senderUsername));
+            if (r?.targetUsername) peerKeys.add(sanitizeUsername(r.targetUsername));
+            if (r?.senderId) peerKeys.add(String(r.senderId).trim().toLowerCase());
+            if (r?.targetUserId) peerKeys.add(String(r.targetUserId).trim().toLowerCase());
+          }
+          const scopedLedgers = await getUserLedgers(Array.from(peerKeys).filter(Boolean));
+          const ledgers = { ...getLedgers(), ...scopedLedgers };
+          const dirtyLedgers: Record<string, ServerLedgerEntry> = {};
+          for (const [lk, lEntry] of Object.entries(ledgers)) {
+            let entryDirty = false;
+            if (Array.isArray(lEntry?.contacts)) {
+              for (const c of lEntry.contacts) {
+                if (!c || c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-')) continue;
+                const cClean = sanitizeUsername(c?.username || extractLegacyOnlineFriendUsernameServer(c?.id) || c?.name);
+                const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
+                if (isMatch) {
+                  if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
+                  if (avatarColor) c.avatarColor = String(avatarColor);
+                  if (name) c.displayName = String(name).trim();
+                  entryDirty = true;
+                }
+              }
+            }
+            if (entryDirty) {
+              dirtyLedgers[lk] = lEntry;
+            }
+          }
+          if (Object.keys(dirtyLedgers).length > 0) {
+            await saveLedgerKeys(dirtyLedgers);
           }
         } catch {}
       }
@@ -11633,6 +12100,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       return res.status(400).json({ success: false, error: isAr ? 'المعرف أو البريد مطلوب' : 'Identifier required' });
     }
 
+    await getUsersByKeys([cleanId, cleanEmail, cleanUser].filter(Boolean));
     const users = getUsers();
     const targetUser = users.find((u) => {
       const uId = String(u.id || '').toLowerCase();
@@ -11656,7 +12124,8 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       }
     }
 
-    const ledgers = getLedgers();
+    const ledgers = await getUserLedgers([cleanId, cleanUser, targetUser.id, targetUser.username].filter(Boolean));
+    await getUserFriendRequests([cleanId, cleanUser, targetUser.id, targetUser.username].filter(Boolean));
     const clearance = inspectUserFinancialClearanceServer(ledgers, users, targetUser, cleanId, cleanUser);
     if (!clearance.canDelete) {
       return res.status(400).json({
@@ -11756,6 +12225,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       });
     }
 
+    await getUsersByKeys([cleanId, cleanEmail, cleanUser].filter(Boolean));
     const users = getUsers();
     const targetUser = users.find((u) => {
       const uId = String(u.id || '').toLowerCase();
@@ -11788,7 +12258,17 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       password === undefined &&
       otp === undefined;
 
-    const ledgers = getLedgers();
+    const delKeys = [cleanId, cleanUser, targetUid, targetUname].filter(Boolean);
+    const delUserReqs = delKeys.length > 0 ? await getUserFriendRequests(delKeys) : [];
+    const delLedgerKeys = new Set<string>(delKeys);
+    for (const r of delUserReqs) {
+      if (r?.senderUsername) delLedgerKeys.add(sanitizeUsername(r.senderUsername));
+      if (r?.targetUsername) delLedgerKeys.add(sanitizeUsername(r.targetUsername));
+      if (r?.senderId) delLedgerKeys.add(String(r.senderId).trim().toLowerCase());
+      if (r?.targetUserId) delLedgerKeys.add(String(r.targetUserId).trim().toLowerCase());
+    }
+    const scopedDelLedgers = delLedgerKeys.size > 0 ? await getUserLedgers(Array.from(delLedgerKeys)) : {};
+    const ledgers = { ...getLedgers(), ...scopedDelLedgers };
 
     // Enforce financial clearance & Password + Email OTP verification on real deletions (and verified test deletions)
     if (targetUser && !isTestEnvCleanup) {
@@ -12162,7 +12642,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
     // Purge friend_requests & friend_quotas involving the deleted account
     try {
-      const requests = getFriendRequests();
+      const requests = delUserReqs.length > 0 ? delUserReqs : getFriendRequests();
       const removedReqIds: string[] = [];
       const filteredReqs = requests.filter((r) => {
         if (!r) return false;
@@ -12196,7 +12676,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
     // Purge notifications belonging to the deleted user & scrub deleted username from counterparty notifications
     try {
-      const nStore = getNotificationsStore();
+      const nStore = await getUserNotificationsBucket(Array.from(delLedgerKeys));
       const dirtyNotifKeys = new Set<string>();
       for (const k of [...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames]) {
         if (nStore.itemsByUser[k] || nStore.deletedIdsByUser[k]) {
@@ -12483,12 +12963,14 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     clearSplitDir(PENDING_VERIF_SPLIT_DIR);
     clearSplitDir(PENDING_RESET_SPLIT_DIR);
     clearSplitDir(RETIRED_EMAILS_SPLIT_DIR);
-    await saveContactQuotas();
-    await saveFriendQuotas();
-    await saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
-    await saveUsers([]);
-    await saveLedgers({});
-    await saveFriendRequests([]);
+    if (!isCloudflareConfigured()) {
+      await saveContactQuotas();
+      await saveFriendQuotas();
+      await saveNotificationsStore({ itemsByUser: {}, deletedIdsByUser: {} });
+      await saveUsers([]);
+      await saveLedgers({});
+      await saveFriendRequests([]);
+    }
     clearNonTestAuxiliaryStoresOnDisk();
 
     if (isCloudflareConfigured()) {
@@ -14961,7 +15443,7 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
         }
 
         const scopedLedgers = await getUserLedgers([cleanId, cleanIdNoAt]);
-        const ledgers = { ...getLedgers(), ...scopedLedgers };
+        const ledgers = Object.keys(scopedLedgers).length > 0 ? scopedLedgers : getLedgers();
         for (const [key, entry] of Object.entries(ledgers)) {
           if (key.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
             for (const acc of entry.transactions) {
@@ -16321,6 +16803,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     );
 
     const ledgers = await getUserLedgers(bilateralLedgerKeys);
+    await pruneExpiredPendingRequestsForLedgers(ledgers);
     const ledgerBeforeSnap = snapshotLedgerEntries(ledgers);
     let hasActiveSettlementBetweenPeers = false;
     for (const entry of Object.values(ledgers)) {
@@ -16932,6 +17415,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
       for (const targetKey of targetKeys) {
         const targetEntry = ledgers[targetKey] || {
+          userId: targetUser?.id || tId,
+          username: cleanTargetUser,
           contacts: [],
           transactions: [],
           walletCash: typeof targetUser?.walletCash === 'number' ? targetUser.walletCash : 0,
@@ -16940,6 +17425,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           secondaryCurrency: targetUser?.secondaryCurrency || 'LBP',
           updatedAt: nowIso,
         };
+        if (!targetEntry.userId && (targetUser?.id || tId)) targetEntry.userId = targetUser?.id || tId;
+        if (!targetEntry.username && cleanTargetUser) targetEntry.username = cleanTargetUser;
 
         if (!Array.isArray(targetEntry.contacts)) targetEntry.contacts = [];
         if (!Array.isArray(targetEntry.transactions)) targetEntry.transactions = [];
@@ -17030,6 +17517,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       const nowIso = new Date().toISOString();
       for (const sKey of senderKeys) {
         const sEntry = ledgers[sKey] || {
+          userId: sender?.id || sId,
+          username: cleanSenderUser,
           contacts: [],
           transactions: [],
           walletCash: typeof sender?.walletCash === 'number' ? sender.walletCash : 0,
@@ -17038,6 +17527,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           secondaryCurrency: sender?.secondaryCurrency || 'LBP',
           updatedAt: nowIso,
         };
+        if (!sEntry.userId && (sender?.id || sId)) sEntry.userId = sender?.id || sId;
+        if (!sEntry.username && cleanSenderUser) sEntry.username = cleanSenderUser;
 
         if (!Array.isArray(sEntry.contacts)) sEntry.contacts = [];
         if (!Array.isArray(sEntry.transactions)) sEntry.transactions = [];
@@ -17203,13 +17694,31 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     }
 
     try {
-      await getUsersByKeys([cleanSender, cleanResponder].filter(Boolean));
+      const preLockKeys = new Set<string>([cleanSender, cleanResponder].filter(Boolean));
+      const hintTarget = req.body?.targetUsername ? sanitizeUsername(req.body.targetUsername) : '';
+      if (hintTarget) preLockKeys.add(hintTarget);
+      const localLedgersHint = ensureLedgersLoadedFromSplitDisk();
+      for (const [k, entry] of Object.entries(localLedgersHint)) {
+        if (!entry || !Array.isArray(entry.transactions)) continue;
+        for (const tx of entry.transactions) {
+          if (tx && (tx.id === cleanTxId || tx.originalTxId === cleanTxId || tx.id === `tx_mirror_${cleanTxId}`)) {
+            for (const rk of collectRelatedKeysFromEntryAndTx(k, entry, tx)) {
+              preLockKeys.add(rk);
+            }
+          }
+        }
+      }
+      await getUsersByKeys(Array.from(preLockKeys));
       const initialUsers = getUsers();
-      const initialSenderUser = initialUsers.find((u) => u.username.toLowerCase() === cleanSender);
-      const initialResponderUser = initialUsers.find((u) => u.username.toLowerCase() === cleanResponder);
-      const lockKeys = Array.from(
-        new Set([cleanSender, cleanResponder, initialSenderUser?.id, initialResponderUser?.id].filter(Boolean) as string[])
-      );
+      for (const u of initialUsers) {
+        const uLow = String(u.username || '').toLowerCase();
+        const uIdLow = String(u.id || '').toLowerCase();
+        if (preLockKeys.has(uLow) || preLockKeys.has(uIdLow)) {
+          if (u.id) preLockKeys.add(u.id);
+          if (u.username) preLockKeys.add(u.username.toLowerCase());
+        }
+      }
+      const lockKeys = Array.from(preLockKeys).filter(Boolean);
 
       return await withUserLocks(lockKeys, async () => {
         let ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys);
@@ -18415,7 +18924,9 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     const cleanActor = String(requestedBy || '').trim().toLowerCase().replace(/^@/, '');
     const cleanCounter = String(counterpartyUsername || '').trim().toLowerCase().replace(/^@/, '');
 
-    const ledgers = getLedgers();
+    return await withUserLocks([cleanActor, cleanCounter, cleanTxId].filter(Boolean), async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanActor, cleanCounter].filter(Boolean));
+    const beforeSnap = snapshotLedgerEntries(ledgers);
 
     // 1. Locate transaction to validate state and permissions
     let matchedTargetTx: any = null;
@@ -18655,7 +19166,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       }
     }
 
-    saveLedgers(ledgers);
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     // Push persistent in-app notification for Request debt extension ONLY (never for Direct transactions)
     const isDirectTxExt = Boolean(
@@ -18705,7 +19216,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               amount: extAmt,
               currency: extCurr,
             });
-      pushServerNotification(resolvedCounter, {
+      await pushServerNotification(resolvedCounter, {
         id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
         type: extType,
         title: extTitle,
@@ -18742,6 +19253,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           ? 'تم قبول واعتماد تمديد المهلة بنجاح'
           : 'تم رفض طلب تمديد المهلة',
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في تمديد المهلة' });
   }
@@ -18760,15 +19272,26 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     const cleanSender = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
     const cleanTarget = String(targetUsername).trim().toLowerCase().replace(/^@/, '');
 
+    if (cleanSender === cleanTarget) {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن إرسال تذكير سداد لنفس الحساب',
+      });
+    }
+
+    const cleanTxId = transactionId ? String(transactionId).trim() : '';
+    return await withUserLocks([cleanSender, cleanTarget, cleanTxId].filter(Boolean), async () => {
     let matchedTargetTx: any = null;
     let maxReminderCount = 0;
     let maxLastReminderSentAt = 0;
+    let scopedLedgers: Record<string, ServerLedgerEntry> = {};
+    let beforeSnap: Map<string, string> | null = null;
 
     // Transaction state guards if transactionId is provided
-    if (transactionId) {
-      const cleanTxId = String(transactionId).trim();
-      const ledgers = getLedgers();
-      for (const entry of Object.values(ledgers)) {
+    if (cleanTxId) {
+      scopedLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, cleanTarget].filter(Boolean));
+      beforeSnap = snapshotLedgerEntries(scopedLedgers);
+      for (const entry of Object.values(scopedLedgers)) {
         if (Array.isArray(entry.transactions)) {
           for (const tx of entry.transactions) {
             if (!tx || isServerSettlementTx(tx)) continue;
@@ -18816,7 +19339,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     // Rate-limiting cooldown (anti-spam protection: 24h between reminders, 30s during tests)
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
-    const canonicalCooldownId = matchedTargetTx?.originalTxId || matchedTargetTx?.id || (transactionId ? String(transactionId).trim() : '');
+    const canonicalCooldownId = matchedTargetTx?.originalTxId || matchedTargetTx?.id || cleanTxId;
     const cooldownKey = canonicalCooldownId ? String(canonicalCooldownId) : `${cleanSender}_to_${cleanTarget}`;
     const nowMs = Date.now();
     const cooldownMs = isAuthorizedTest ? 30000 : 24 * 60 * 60 * 1000; // Strictly once every 24 hours
@@ -18830,23 +19353,14 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       });
     }
 
-    if (cleanSender === cleanTarget) {
-      return res.status(400).json({
-        success: false,
-        error: 'لا يمكن إرسال تذكير سداد لنفس الحساب',
-      });
-    }
-
     reminderCooldownMap.set(cooldownKey, Date.now());
 
     // Update reminder count accurately (exactly +1) across all matching ledgers
-    if (transactionId) {
-      const cleanTxId = String(transactionId).trim();
+    if (cleanTxId) {
       const nowIso = new Date().toISOString();
       const nextCount = maxReminderCount + 1;
-      const ledgers = getLedgers();
       let mod = false;
-      for (const entry of Object.values(ledgers)) {
+      for (const entry of Object.values(scopedLedgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         for (const tx of entry.transactions) {
           if (!tx || isServerSettlementTx(tx)) continue;
@@ -18862,9 +19376,12 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
           }
         }
       }
-      if (mod) saveLedgers(ledgers);
+      if (mod && beforeSnap) {
+        await saveChangedLedgerKeys(scopedLedgers, beforeSnap);
+      }
     }
 
+    await getUsersByKeys([cleanSender, cleanTarget].filter(Boolean));
     const users = getUsers();
     const targetUser = users.find((u) => u.username.toLowerCase() === cleanTarget);
 
@@ -18872,7 +19389,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     if (targetUser && cleanTarget !== cleanSender) {
       const remAmt = Math.abs(Number(amount || matchedTargetTx?.remainingAmount || matchedTargetTx?.originalAmount || 0));
       const remCurr = currency || matchedTargetTx?.originalCurrency || 'USD';
-      pushServerNotification(cleanTarget, {
+      await pushServerNotification(cleanTarget, {
         id: `rem_${transactionId ? String(transactionId) : 'direct'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type: 'DEBT_REMINDER_RECEIVED',
         title: '🔔 تذكير بموعد سداد الدين',
@@ -18895,6 +19412,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       message: targetUser
         ? `تم إرسال التنبيه المهني بنجاح إلى @${cleanTarget}`
         : `المعرف @${cleanTarget} غير مسجل بالسيرفر لإرسال إشعار مباشر، يمكنك نسخ التنبيه وإرساله عبر واتساب`,
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message || 'خطأ في إرسال التنبيه' });
@@ -18972,7 +19490,9 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         });
       }
 
-      const ledgers = getLedgers();
+      return await withUserLocks([cleanSender, cleanTxId].filter(Boolean), async () => {
+      const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender]);
+      const beforeSnap = snapshotLedgerEntries(ledgers);
       let targetTx: any = null;
 
       for (const entry of Object.values(ledgers)) {
@@ -19198,12 +19718,20 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         }
       }
 
-      saveLedgers(ledgers);
+      await saveChangedLedgerKeys(ledgers, beforeSnap);
 
       // Update the existing pending notification in place AND reset read = false so recipient sees the change
       try {
-        const notifStore = getNotificationsStore();
-        let notifModified = false;
+        const targetNotifKeys = Array.from(new Set([
+          cleanSender,
+          targetTx?.senderUsername,
+          targetTx?.targetUsername,
+          targetTx?.contactName,
+          targetTx?.senderUserId,
+          targetTx?.targetUserId,
+        ].map((v) => String(v || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)));
+        const notifStore = await getUserNotificationsBucket(targetNotifKeys);
+        const dirtyNotifKeys = new Set<string>();
         const notifTargetCurr = String(newCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
         const displayAmt = newAmount !== undefined ? Number(newAmount) : Number(targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0));
         const reqKind = inferServerRequestKind(targetTx);
@@ -19220,7 +19748,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
           targetTx?.originalTxId ? `txpend_${targetTx.originalTxId}` : '',
         ].filter(Boolean));
 
-        for (const [, items] of Object.entries(notifStore.itemsByUser)) {
+        for (const [uk, items] of Object.entries(notifStore.itemsByUser)) {
           if (!Array.isArray(items)) continue;
           for (const item of items) {
             if (item && (matchIds.has(item.id) || (item.transactionId && (item.transactionId === cleanTxId || item.transactionId === targetTx?.id || item.transactionId === targetTx?.originalTxId)))) {
@@ -19236,13 +19764,13 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
                 item.read = false;
                 item.createdAt = new Date().toISOString();
                 item.timestamp = item.createdAt;
-                notifModified = true;
+                dirtyNotifKeys.add(uk);
               }
             }
           }
         }
-        if (notifModified) {
-          saveNotificationsStore(notifStore);
+        if (dirtyNotifKeys.size > 0) {
+          await saveNotificationsStore(notifStore, Array.from(dirtyNotifKeys));
         }
       } catch {}
 
@@ -19253,6 +19781,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         newAmount: newAmount !== undefined ? Number(newAmount) : targetTx.originalAmount,
         currency: targetCurr,
         message: 'تم تعديل المعاملة المعلقة بنجاح وتحديث السجلات لكلا الطرفين ✓',
+      });
       });
     } finally {
       activeEditingTransactions.delete(cleanTxId);
@@ -19270,7 +19799,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 });
 
 // 10b. DELETE DIRECT CASHFLOW (INCOME / EXPENSE) & STRICT BILATERAL DEBT DELETION IMMUNITY (403 FORBIDDEN ON DEBTS)
-app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/api/transactions/delete', '/transactions/delete'], (req, res) => {
+app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/api/transactions/delete', '/transactions/delete'], async (req, res) => {
   try {
     const { userId, accountId, username, transactionId, walletCash } = req.body || {};
     const cleanTxId = String(transactionId || '').trim();
@@ -19286,7 +19815,10 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       return res.status(400).json({ success: false, error: 'لا يمكن حذف هذه العوائد لأن رصيد المحفظة سيصبح سالباً بعجز نقدي' });
     }
 
-    const ledgers = getLedgers();
+    const delLockKeys = [cleanUid, cleanUsername, cleanAccId, cleanTxId].filter(Boolean);
+    return await withUserLocks(delLockKeys, async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
+    const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
     const callerUser = users.find(
       (u) =>
@@ -19426,7 +19958,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
       if (uIdx !== -1) {
         users[uIdx].walletCash = walletCash;
-        saveUsers(users);
+        await saveUserRecord(users[uIdx]);
       }
     }
 
@@ -19444,7 +19976,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
     }
 
-    saveLedgers(ledgers);
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     return res.json({
       success: true,
@@ -19452,13 +19984,14 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       walletCash: typeof walletCash === 'number' ? walletCash : undefined,
       message: 'تم حذف معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في حذف المعاملة' });
   }
 });
 
 // 10c. EDIT DIRECT CASHFLOW (INCOME / EXPENSE) IN ONLINE LEDGERS (STRICTLY BLOCKS DEBTS WITH 403)
-app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, res) => {
+app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (req, res) => {
   try {
     const { userId, accountId, username, transactionId, updates, walletCash, modId, modifiedAt } = req.body || {};
     const cleanTxId = String(transactionId || '').trim();
@@ -19481,7 +20014,9 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
       }
     }
 
-    const ledgers = getLedgers();
+    return await withUserLocks([cleanUid, cleanUsername, cleanAccId, cleanTxId].filter(Boolean), async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
+    const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
     const callerUser = users.find(
       (u) =>
@@ -19886,17 +20421,18 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], (req, r
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
       if (uIdx !== -1) {
         users[uIdx].walletCash = walletCash;
-        saveUsers(users);
+        await saveUserRecord(users[uIdx]);
       }
     }
 
-    saveLedgers(ledgers);
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     return res.json({
       success: true,
       updatedCount,
       walletCash: typeof walletCash === 'number' ? walletCash : undefined,
       message: 'تم تعديل معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في تعديل المعاملة' });
@@ -19947,7 +20483,9 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       });
     }
 
-    const ledgers = getLedgers();
+    return await withUserLocks([cleanActor, cleanCounter, cleanTxId].filter(Boolean), async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanActor, cleanCounter].filter(Boolean));
+    const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
     const actorUser = users.find((u) => u.username?.toLowerCase() === cleanActor);
 
@@ -20347,7 +20885,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             }
           }
 
-          saveLedgers(ledgers);
+          await saveChangedLedgerKeys(ledgers, beforeSnap);
 
           const effCounter =
             cleanCounter ||
@@ -20367,7 +20905,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               amount: normalizedNew,
               currency: baseCurr,
             });
-            pushServerNotification(effCounter, {
+            await pushServerNotification(effCounter, {
               id: `mod_direct_${cleanTxId}_${Date.now()}`,
               type: 'DEBT_MODIFICATION_ACCEPTED',
               title: accTitle,
@@ -20460,7 +20998,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           if (modified) entry.updatedAt = nowIso;
         }
 
-        saveLedgers(ledgers);
+        await saveChangedLedgerKeys(ledgers, beforeSnap);
 
         const effCounter =
           cleanCounter ||
@@ -20479,7 +21017,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             amount: normalizedNew,
             currency: baseCurr,
           });
-          pushServerNotification(effCounter, {
+          await pushServerNotification(effCounter, {
             id: `mod_req_${cleanTxId}`,
             type: 'DEBT_MODIFICATION_REQUESTED',
             title: notifTitle,
@@ -20771,9 +21309,10 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           if (modified) entry.updatedAt = nowIso;
         }
 
-        saveLedgers(ledgers);
+        await saveChangedLedgerKeys(ledgers, beforeSnap);
         if (usersWalletSynced) {
-          saveUsers(users);
+          const syncedUsers = [actorUser, requesterUser].filter((u): u is ServerUser => Boolean(u && u.id));
+          await Promise.all(syncedUsers.map((u) => saveUserRecord(u)));
         }
         if (requesterClean && requesterClean !== cleanActor) {
           const { title: accTitle, message: accMsg } = buildServerUnifiedNotification({
@@ -20783,7 +21322,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             amount: approvedNewAmt,
             currency: modCurr,
           });
-          pushServerNotification(requesterClean, {
+          await pushServerNotification(requesterClean, {
             id: `mod_acc_${cleanTxId}_${Date.now()}`,
             type: 'DEBT_MODIFICATION_ACCEPTED',
             title: accTitle,
@@ -20872,7 +21411,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           if (modified) entry.updatedAt = nowIso;
         }
 
-        saveLedgers(ledgers);
+        await saveChangedLedgerKeys(ledgers, beforeSnap);
         if (actionType === 'REJECT' && requesterClean && requesterClean !== cleanActor) {
           const rejAmt = Number(pendingMod.newAmount);
           const rejCurr = String(pendingMod.currency || baseCurr).toUpperCase();
@@ -20883,7 +21422,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             amount: rejAmt,
             currency: rejCurr,
           });
-          pushServerNotification(requesterClean, {
+          await pushServerNotification(requesterClean, {
             id: `mod_rej_${cleanTxId}_${Date.now()}`,
             type: 'DEBT_MODIFICATION_REJECTED',
             title: rejTitle,
@@ -20913,6 +21452,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     } finally {
       activeEditingTransactions.delete(cleanTxId);
     }
+    });
   } catch (err: any) {
     if (req.body?.transactionId) {
       activeEditingTransactions.delete(String(req.body.transactionId).trim());
@@ -21003,7 +21543,16 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
     }
 
-    const ledgers = getLedgers();
+    const prLockKeys = [
+      cleanPayer,
+      String(recipientUsername || '').trim().toLowerCase().replace(/^@+/, ''),
+      String(rawActorUsername || '').trim().toLowerCase().replace(/^@+/, ''),
+      String(rawCounterpartyUsername || '').trim().toLowerCase().replace(/^@+/, ''),
+      String(debtTransactionId).trim(),
+    ].filter(Boolean);
+    return await withUserLocks(prLockKeys, async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionId).trim(), prLockKeys);
+    const beforeSnap = snapshotLedgerEntries(ledgers);
     let debtTx: any = null;
 
     for (const entry of Object.values(ledgers)) {
@@ -21172,7 +21721,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       }
     }
 
-    saveLedgers(ledgers);
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     if (isCreditorWaiver) {
       const cleanWaiverActor = String(rawActorUsername || cleanPayer || '').trim().toLowerCase().replace(/^@+/, '');
@@ -21185,7 +21734,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       }
       const isDirectTxWaiver = Boolean(debtTx?.isDirectDebt || (debtTx?.isDirectCashflow && !debtTx?.isRequestCashflow));
       if (!isDirectTxWaiver && cleanWaiverActor && resolvedCounter && resolvedCounter !== cleanWaiverActor) {
-        pushServerNotification(resolvedCounter, {
+        await pushServerNotification(resolvedCounter, {
           id: `red_${debtTransactionId}_${Date.now()}`,
           type: 'DEBT_REDUCED',
           title: 'تم تخفيض مبلغ المعاملة',
@@ -21219,6 +21768,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
         ? 'تم سداد وتصفية كامل الدين بنجاح ✓'
         : `تم سداد دفعة جزئية بقيمة ${payAmt} ${activePaymentCurrency} بنجاح، والمتبقي ${newRemaining} ${baseDebtCurrency}`,
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة السداد' });
   }
@@ -21247,10 +21797,10 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     });
   }
 
-  const ledgers = getLedgers();
+  const preLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [payerUsername ? String(payerUsername) : ''].filter(Boolean));
   let targetTx: any = null;
 
-  for (const entry of Object.values(ledgers)) {
+  for (const entry of Object.values(preLedgers)) {
     if (!Array.isArray(entry.transactions)) continue;
     const found = entry.transactions.find((tx: any) =>
       tx.id === cleanTxId ||
@@ -21321,6 +21871,16 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
   await new Promise((resolve) => setTimeout(resolve, 40));
 
   try {
+    const settleLockKeys = Array.from(new Set([
+      cleanTxId,
+      payerUsername ? String(payerUsername) : '',
+      targetTx?.senderUsername ? String(targetTx.senderUsername) : '',
+      targetTx?.targetUsername ? String(targetTx.targetUsername) : '',
+    ].filter(Boolean)));
+
+    return await withUserLocks(settleLockKeys, async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLockKeys);
+    const beforeSnap = snapshotLedgerEntries(ledgers);
     const settleAmt = parsedNumAmount !== undefined && parsedNumAmount > 0 ? Math.min(parsedNumAmount, currentRemCheck) : currentRemCheck;
 
     const settleRepaymentRecord = {
@@ -21333,7 +21893,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     };
     const creditedEntries = new Set<any>();
     const users = getUsers();
-    let usersUpdated = false;
+    const dirtyCreditors = new Map<string, ServerUser>();
 
     // Apply settlement across all ledgers where this transaction exists
     for (const entry of Object.values(ledgers)) {
@@ -21367,7 +21927,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
               const ownerUser = users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase());
               if (ownerUser) {
                 ownerUser.walletCash = entry.walletCash;
-                usersUpdated = true;
+                dirtyCreditors.set(String(ownerUser.id).toLowerCase(), ownerUser);
               }
             }
           }
@@ -21380,8 +21940,10 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       }
     }
 
-    if (usersUpdated) saveUsers(users);
-    saveLedgers(ledgers);
+    if (dirtyCreditors.size > 0) {
+      await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u)));
+    }
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     return res.status(200).json({
       success: true,
@@ -21389,6 +21951,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       transactionId: cleanTxId,
       amountSettled: settleAmt,
       message: 'تمت تصفية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓',
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التصفية' });
@@ -21400,8 +21963,6 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
 });
 
 // 11c. MULTI-DEBT FIFO REPAYMENT (Cascades repayment across multiple debts: Oldest First)
-let multiDebtLockChain: Promise<any> = Promise.resolve();
-
 const isSameDebt = (a: any, b: any): boolean => {
   if (!a || !b) return false;
   if (a.id && b.id && a.id === b.id) return true;
@@ -21412,13 +21973,6 @@ const isSameDebt = (a: any, b: any): boolean => {
 };
 
 app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-debt'], async (req, res) => {
-  let unlock: () => void = () => {};
-  const prevLock = multiDebtLockChain;
-  multiDebtLockChain = new Promise<void>((resolve) => {
-    unlock = resolve;
-  });
-  await prevLock.catch(() => {});
-
   try {
     const { payerUsername, recipientUsername, paymentAmount, debtTransactionIds, paymentCurrency, currency } = req.body || {};
     const payAmt = Number(paymentAmount);
@@ -21431,8 +21985,22 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
 
     const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@/, '');
     const cleanRecipient = String(recipientUsername || '').trim().toLowerCase().replace(/^@/, '');
+    const multiLockKeys = Array.from(new Set([
+      cleanPayer,
+      cleanRecipient,
+      ...(Array.isArray(debtTransactionIds) ? debtTransactionIds.slice(0, 5).map((id: any) => String(id).trim()) : []),
+    ].filter(Boolean)));
 
-    const ledgers = getLedgers();
+    return await withUserLocks(multiLockKeys, async () => {
+    const userScopedKeys = [cleanPayer, cleanRecipient].filter(Boolean);
+    let ledgers = userScopedKeys.length > 0 ? await getUserLedgers(userScopedKeys) : {};
+    if (Object.keys(ledgers).length === 0 && Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0) {
+      ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionIds[0]), userScopedKeys);
+    } else if (Object.keys(ledgers).length === 0) {
+      ledgers = getLedgers();
+    }
+    const beforeSnap = snapshotLedgerEntries(ledgers);
+    await getUsersByKeys(userScopedKeys);
     const users = getUsers();
     const settledTxIds: string[] = [];
     const partiallySettledTxIds: string[] = [];
@@ -21473,7 +22041,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     const explicitPayCurr = (paymentCurrency || currency) ? String(paymentCurrency || currency).toUpperCase() : '';
     const poolCurrency = explicitPayCurr || String(candidates[0]?.originalCurrency || 'USD').toUpperCase();
     let remainingPool = roundServerCurrency(payAmt, poolCurrency);
-    let usersUpdated = false;
+    const dirtyCreditors = new Map<string, ServerUser>();
     const modifiedLedgers = new Set<any>();
 
     for (const debt of candidates) {
@@ -21571,7 +22139,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
                 const ownerUser = users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase());
                 if (ownerUser) {
                   ownerUser.walletCash = entry.walletCash;
-                  usersUpdated = true;
+                  dirtyCreditors.set(String(ownerUser.id).toLowerCase(), ownerUser);
                 }
               }
             }
@@ -21589,8 +22157,10 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       recalculateLedgerEntryContactsServer(entry, users);
     }
 
-    if (usersUpdated) saveUsers(users);
-    saveLedgers(ledgers);
+    if (dirtyCreditors.size > 0) {
+      await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u)));
+    }
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     return res.json({
       success: true,
@@ -21600,10 +22170,9 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       totalApplied: roundServerCurrency(payAmt - remainingPool, poolCurrency),
       message: `تم سداد ${settledTxIds.length} معاملة بالكامل و ${partiallySettledTxIds.length} معاملة جزئياً بنظام FIFO ✓`,
     });
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة السداد المتعدد' });
-  } finally {
-    unlock();
   }
 });
 
@@ -21626,7 +22195,15 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       return res.status(400).json({ success: false, error: 'لا يمكن إجراء مقاصة ذاتية على نفس الحساب' });
     }
 
-    const ledgers = getLedgers();
+    return await withUserLocks([cleanA, cleanB].filter(Boolean), async () => {
+    await getUsersByKeys([cleanA, cleanB]);
+    let ledgers = await getUserLedgers([cleanA, cleanB]);
+    if (Object.keys(ledgers).length === 0 && Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0) {
+      ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionIds[0]), [cleanA, cleanB]);
+    } else if (Object.keys(ledgers).length === 0) {
+      ledgers = getLedgers();
+    }
+    const beforeSnap = snapshotLedgerEntries(ledgers);
 
     // Gather unsettled debts involving both cleanA and cleanB
     const debtsAowesB: any[] = []; // A is debtor (needs to pay B)
@@ -21838,7 +22415,7 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       }
     }
 
-    saveLedgers(ledgers);
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     return res.json({
       success: true,
@@ -21850,6 +22427,7 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       currency: activeCurrency,
       settledDebtsCount: debtsAowesB.filter((d) => d.settled).length + debtsBowesA.filter((d) => d.settled).length,
       message: `تم إجراء المقاصة الآلية بنجاح: تم إسقاط ${offsetAmount} ${activeCurrency} متقابلة، والصافي المتبقي ${netBalance} ${activeCurrency} بذمة @${netDebtor} ✓`,
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة المقاصة' });
@@ -21908,7 +22486,10 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     // Credit value in account ledger currency C
     const creditedAmountInC = roundServerCurrency(payAmtB * rateBtoC, currC);
 
-    const ledgers = getLedgers();
+    const triLockKeys = [String(payerUsername || '').trim().toLowerCase().replace(/^@+/, ''), String(debtTransactionId).trim()].filter(Boolean);
+    return await withUserLocks(triLockKeys, async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionId).trim(), triLockKeys);
+    const beforeSnap = snapshotLedgerEntries(ledgers);
     let debtTx: any = null;
 
     for (const entry of Object.values(ledgers)) {
@@ -21997,7 +22578,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       if (modified) entry.updatedAt = new Date().toISOString();
     }
 
-    saveLedgers(ledgers);
+    await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     return res.json({
       success: true,
@@ -22013,6 +22594,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       isSettled,
       repaymentHistory: latestTriHistory,
       message: `تمت التصفية ثلاثية العملات بنجاح دون أي انحراف في أسعار الصرف ✓`,
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التصفية الثلاثية' });
@@ -22040,14 +22622,22 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       return res.status(413).json({ success: false, payloadTooLarge: true, error: 'تجاوز الحد الأقصى للمعاملات المسموح بدمجها' });
     }
 
-    const ledgers = getLedgers();
+    await getUsersByKeys([targetId]);
+    const preMergeUser = getUsers().find((u) => u.id === targetId || sanitizeUsername(u.username) === sanitizeUsername(targetId));
+    const mergeLockKeys = Array.from(new Set([targetId, preMergeUser?.id, preMergeUser?.username].filter(Boolean) as string[]));
+
+    return await withUserLocks(mergeLockKeys, async () => {
+    const ledgers = await getUserLedgers(mergeLockKeys);
+    await pruneExpiredPendingRequestsForLedgers(ledgers);
+    const mergeBeforeSnap = snapshotLedgerEntries(ledgers);
     const compositeKey = `${targetId}_${accountId || targetId}_${mode || 'ONLINE'}`;
     let userLedger = ledgers[compositeKey] || ledgers[targetId];
 
     if (!userLedger) {
       userLedger = {
         userId: targetId,
-        accountId: targetId,
+        accountId: accountId || targetId,
+        username: preMergeUser?.username,
         mode: 'ONLINE',
         contacts: [],
         transactions: [],
@@ -22059,6 +22649,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     }
 
     const mergeUserObj = getUsers().find((u) => u.id === targetId || sanitizeUsername(u.username) === sanitizeUsername(targetId));
+    await getUserFriendRequests(mergeLockKeys);
     const verifiedMergeFriends = getAcceptedFriendUsernamesSet(mergeUserObj?.username || targetId);
     const entryUnfriendedSet = new Set<string>(
       [
@@ -22353,7 +22944,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     userLedger.updatedAt = new Date().toISOString();
     ledgers[compositeKey] = userLedger;
     ledgers[targetId] = userLedger;
-    saveLedgers(ledgers);
+    await saveChangedLedgerKeys(ledgers, mergeBeforeSnap);
 
     if (newlyCreatedLocalMergeContacts.length > 0 && mergeContactQuotaKey) {
       recordContactCreationTimestamps(mergeContactQuotaKey, newlyCreatedLocalMergeContacts.length, Date.now());
@@ -22372,6 +22963,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         conflictsResolved,
       },
       message: `تم دمج النسخ الاحتياطية بذكاء: إضافة ${transactionsAdded} معاملة جديدة وتصفية ${conflictsResolved} تعارض بنجاح دون أي مسح للبيانات ✓`,
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في دمج النسخة الاحتياطية' });
@@ -22543,34 +23135,41 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
       }
 
       if (userId) {
-        const ledgers = getLedgers();
-        const lKey = `${userId}_${accountId || 'acc_current'}_ONLINE`;
-        const entry = ledgers[lKey] || { contacts: [], transactions: [], walletCash: 0, updatedAt: new Date().toISOString() };
-        const existingMap = new Map((entry.transactions || []).map((t: any) => [t.id, t]));
-        for (const t of allTxs) {
-          existingMap.set(t.id, t);
-        }
-        const mergedBatchTxs = Array.from(existingMap.values());
-        const isBatchTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
-        const bypassBatchCooldown = isBatchTest && req.headers['x-bypass-cooldown'] === 'true';
-        const enforceBatchLimits =
-          (!isBatchTest && !bypassBatchCooldown) ||
-          req.headers['x-check-active-limit'] === 'true' ||
-          req.headers['x-check-all-limits'] === 'true';
-        if (enforceBatchLimits) {
-          const isArBatch = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
-          const activeBCount = countActiveUnsettledTxsServer(mergedBatchTxs);
-          if (activeBCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
-            return res.status(429).json({
-              success: false,
-              activeLimitReached: true,
-              error: isArBatch ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
-            });
+        const cleanBatchUid = String(userId);
+        const batchResult = await withUserLocks([cleanBatchUid], async () => {
+          const ledgers = await getUserLedgers([cleanBatchUid]);
+          const lKey = `${cleanBatchUid}_${accountId || 'acc_current'}_ONLINE`;
+          const entry = ledgers[lKey] || { contacts: [], transactions: [], walletCash: 0, updatedAt: new Date().toISOString() };
+          const existingMap = new Map((entry.transactions || []).map((t: any) => [t.id, t]));
+          for (const t of allTxs) {
+            existingMap.set(t.id, t);
           }
+          const mergedBatchTxs = Array.from(existingMap.values());
+          const isBatchTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+          const bypassBatchCooldown = isBatchTest && req.headers['x-bypass-cooldown'] === 'true';
+          const enforceBatchLimits =
+            (!isBatchTest && !bypassBatchCooldown) ||
+            req.headers['x-check-active-limit'] === 'true' ||
+            req.headers['x-check-all-limits'] === 'true';
+          if (enforceBatchLimits) {
+            const isArBatch = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
+            const activeBCount = countActiveUnsettledTxsServer(mergedBatchTxs);
+            if (activeBCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
+              return { limited: true as const, isArBatch };
+            }
+          }
+          entry.transactions = mergedBatchTxs;
+          entry.updatedAt = new Date().toISOString();
+          await saveLedgerKeys({ [lKey]: entry });
+          return { limited: false as const };
+        });
+        if (batchResult.limited) {
+          return res.status(429).json({
+            success: false,
+            activeLimitReached: true,
+            error: batchResult.isArBatch ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
         }
-        entry.transactions = mergedBatchTxs;
-        ledgers[lKey] = entry;
-        saveLedgers(ledgers);
       }
 
       return res.json({
@@ -22617,7 +23216,7 @@ app.get(['/api/rates/status', '/rates/status'], (req, res) => {
 // -----------------------------------------------------------------------------
 // 11.E.5: MULTI-DEVICE ACTIVE SESSIONS ENDPOINT
 // -----------------------------------------------------------------------------
-app.get(['/api/auth/sessions', '/auth/sessions'], (req, res) => {
+app.get(['/api/auth/sessions', '/auth/sessions'], async (req, res) => {
   const authHeader = req.headers.authorization || req.query.token;
   if (!authHeader) {
     return res.status(401).json({ success: false, error: 'Authorization token required' });
@@ -22629,6 +23228,9 @@ app.get(['/api/auth/sessions', '/auth/sessions'], (req, res) => {
   const tokenUid = extractUserIdFromSessionToken(token);
   if (tokenUid && revokedDeletedUserIds.has(tokenUid)) {
     return res.status(401).json({ success: false, accountDeleted: true, error: 'Account deleted' });
+  }
+  if (tokenUid) {
+    await getUserRecord(tokenUid);
   }
   const users = getUsers();
   const user = users.find((u) => {
@@ -22653,7 +23255,7 @@ app.get(['/api/auth/sessions', '/auth/sessions'], (req, res) => {
 // -----------------------------------------------------------------------------
 // 11.F: EXPORT THROTTLING & ABUSE GUARD (15s Anti-Abuse Cooldown)
 // -----------------------------------------------------------------------------
-app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-data'], (req, res) => {
+app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-data'], async (req, res) => {
   try {
     const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
     const bypassCooldown = Boolean((req.headers['x-bypass-cooldown'] === 'true' || req.header('x-bypass-cooldown') === 'true' || req.query?.bypassCooldown === 'true') && isAuthorizedTest);
@@ -22674,7 +23276,7 @@ app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-da
       }
     }
 
-    const ledgers = getLedgers();
+    const ledgers = explicitUserId ? await getUserLedgers([String(explicitUserId)]) : {};
     const ledger =
       ledgers[String(userId)] ||
       ledgers[`${userId}_${userId}_ONLINE`] ||
@@ -22807,7 +23409,7 @@ app.post(['/api/sync/validate-backup', '/sync/validate-backup'], (req, res) => {
 });
 
 // 9b. TWO-FACTOR AUTHENTICATION (TOTP / Authenticator App - Optional & Unique Secret Guard)
-app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], (req, res) => {
+app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
@@ -22821,6 +23423,7 @@ app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], (req, res) => {
 
     const { userId, identifier } = req.body || {};
     const cleanId = String(userId || identifier || '').trim().toLowerCase();
+    if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
     const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId)));
 
@@ -22845,7 +23448,7 @@ app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], (req, res) => {
   }
 });
 
-app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/auth/2fa/verify'], (req, res) => {
+app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/auth/2fa/verify'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
@@ -22862,6 +23465,7 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
     let secret = req.body?.secret;
 
     const cleanId = String(userId || '').trim().toLowerCase();
+    if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
     const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
 
@@ -22884,7 +23488,7 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
 
     user.twoFactorEnabled = true;
     user.twoFactorSecret = String(secret).trim();
-    saveUsers(users);
+    await saveUserRecord(user);
 
     return res.json({
       success: true,
@@ -22896,7 +23500,7 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
   }
 });
 
-app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], (req, res) => {
+app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
@@ -22910,6 +23514,7 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], (req, res) => {
 
     const { userId, password, totpCode } = req.body || {};
     const cleanId = String(userId || '').trim().toLowerCase();
+    if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
     const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
 
@@ -22932,7 +23537,7 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], (req, res) => {
 
     user.twoFactorEnabled = false;
     user.twoFactorSecret = undefined;
-    saveUsers(users);
+    await saveUserRecord(user);
 
     return res.json({
       success: true,
@@ -22990,26 +23595,21 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
     const users = getUsers();
     let user = users.find((u) => (userId && u.id && u.id.toLowerCase() === userId.toLowerCase()));
 
-    // Fallback across ephemeral serverless instances: check Cloudflare KV
+    // Fallback across ephemeral serverless instances: check per-user split Cloudflare storage
     if (isCloudflareConfigured() && cleanUid && (!user || !user.passwordChangedAt)) {
       try {
-        const cfUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
-        if (Array.isArray(cfUsers)) {
-          const cfMatch = cfUsers.find((u) => u.id && u.id.toLowerCase() === cleanUid);
-          if (cfMatch) {
-            if (user) {
-              if (cfMatch.passwordChangedAt) user.passwordChangedAt = cfMatch.passwordChangedAt;
-              if (cfMatch.currentDeviceId) user.currentDeviceId = cfMatch.currentDeviceId;
-              if (cfMatch.emailVerified !== undefined) user.emailVerified = cfMatch.emailVerified;
-            } else {
-              user = cfMatch;
-              users.push(cfMatch);
-              saveUsers(users);
-            }
+        const cfMatch = await getUserRecord(userId || cleanUid);
+        if (cfMatch) {
+          if (user) {
+            if (cfMatch.passwordChangedAt) user.passwordChangedAt = cfMatch.passwordChangedAt;
+            if (cfMatch.currentDeviceId) user.currentDeviceId = cfMatch.currentDeviceId;
+            if (cfMatch.emailVerified !== undefined) user.emailVerified = cfMatch.emailVerified;
+          } else {
+            user = cfMatch;
           }
         }
       } catch (err) {
-        console.warn('[Cloudflare KV User Retrieval in Middleware Warning]', err);
+        console.warn('[Cloudflare Split User Retrieval in Middleware Warning]', err);
       }
     }
 
@@ -23027,9 +23627,8 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
       if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
         if (user.id) purgedUserIds.add(user.id.toLowerCase());
         if (user.email) purgedUserIds.add(user.email.toLowerCase());
-        cleanUpPurgedUser(user.id, user.email);
-        const kept = getUsers().filter((u) => u.id !== user.id);
-        saveUsers(kept);
+        await cleanUpPurgedUser(user.id, user.email);
+        await deleteUserRecord(user);
         return res.status(401).json({
           success: false,
           sessionRevoked: true,
@@ -23282,4 +23881,15 @@ export default function handler(req: any, res: any) {
   }
 }
 
-export { app };
+export {
+  app,
+  DATA_DIR,
+  USERS_FILE,
+  LEDGERS_FILE,
+  FRIEND_REQUESTS_FILE,
+  NOTIFICATIONS_FILE,
+  USERS_SPLIT_DIR,
+  LEDGERS_SPLIT_DIR,
+  NOTIFICATIONS_SPLIT_DIR,
+  FRIEND_REQUESTS_SPLIT_DIR,
+};

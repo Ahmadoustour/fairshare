@@ -517,6 +517,92 @@ export async function deleteOtpFromCloudflare(identifier: string): Promise<boole
   return deleteCloudflareKV(cleanKey);
 }
 
+export async function deleteCloudflareKVByPrefix(prefix: string): Promise<number> {
+  const cfg = getCloudflareConfig();
+  if (!cfg.apiToken || !cfg.accountId || (!cfg.kvNamespaceId && !cfg.d1DatabaseId)) {
+    return 0;
+  }
+
+  let deletedCount = 0;
+
+  if (cfg.kvNamespaceId) {
+    try {
+      let cursor: string | undefined = undefined;
+      const keysToDelete: string[] = [];
+      do {
+        const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/keys?prefix=${encodeURIComponent(prefix)}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${cfg.apiToken}`,
+          },
+        });
+        if (!res.ok) break;
+        const data = await res.json().catch(() => null);
+        const list = Array.isArray(data?.result) ? data.result : [];
+        for (const item of list) {
+          if (item?.name && typeof item.name === 'string') {
+            keysToDelete.push(item.name);
+          }
+        }
+        cursor = data?.result_info?.cursor || undefined;
+      } while (cursor);
+
+      for (let i = 0; i < keysToDelete.length; i += 10000) {
+        const chunk = keysToDelete.slice(i, i + 10000);
+        if (chunk.length === 0) continue;
+        let bulkOk = false;
+        try {
+          const bulkUrl = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/bulk`;
+          const bulkRes = await fetch(bulkUrl, {
+            method: 'DELETE',
+            headers: {
+              Authorization: `Bearer ${cfg.apiToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(chunk),
+          });
+          bulkOk = bulkRes.ok;
+        } catch {}
+
+        if (!bulkOk) {
+          await Promise.all(chunk.map((k) => deleteCloudflareKV(k).catch(() => false)));
+        }
+        deletedCount += chunk.length;
+      }
+    } catch (err) {
+      console.warn(`[Cloudflare KV] Error deleting prefix "${prefix}":`, err);
+    }
+  }
+
+  if (cfg.d1DatabaseId) {
+    try {
+      await ensureD1Table();
+      const escaped = prefix.replace(/[\\%_]/g, '\\$&');
+      await queryCloudflareD1(`DELETE FROM fairshare_kv WHERE key LIKE ? ESCAPE '\\';`, [`${escaped}%`]);
+    } catch {}
+  }
+
+  return deletedCount;
+}
+
+const CLOUDFLARE_SPLIT_KV_PREFIXES = [
+  'fairshare_ledger:',
+  'fairshare_user_ledger_keys:',
+  'fairshare_user:',
+  'fairshare_user_',
+  'fairshare_notif:',
+  'fairshare_freq:',
+  'fairshare_freq_idx:',
+  'fairshare_quota_',
+  'fairshare_preg:',
+  'fairshare_pverif:',
+  'fairshare_preset:',
+  'fairshare_retired:',
+  'fairshare_otp_',
+  'fairshare_resolved_lock_',
+];
+
 export async function clearCloudflareDatabase(): Promise<boolean> {
   const cfg = getCloudflareConfig();
   if (!cfg.apiToken || !cfg.accountId || (!cfg.kvNamespaceId && !cfg.d1DatabaseId)) {
@@ -541,13 +627,20 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
     if (cfg.kvNamespaceId) {
       await Promise.all([
         deleteCloudflareKV('fairshare_users').catch(() => false),
+        deleteCloudflareKV('fairshare_users_index').catch(() => false),
         deleteCloudflareKV('fairshare_ledgers').catch(() => false),
         deleteCloudflareKV('fairshare_notifications').catch(() => false),
         deleteCloudflareKV('fairshare_friend_requests').catch(() => false),
+        deleteCloudflareKV('fairshare_friend_requests_index').catch(() => false),
         deleteCloudflareKV('fairshare_contact_quotas').catch(() => false),
         deleteCloudflareKV('fairshare_friend_quotas').catch(() => false),
         deleteCloudflareKV('fairshare_pending_registrations').catch(() => false),
+        deleteCloudflareKV('fairshare_pending_verifications').catch(() => false),
+        deleteCloudflareKV('fairshare_pending_password_resets').catch(() => false),
         deleteCloudflareKV('fairshare_retired_emails').catch(() => false),
+        deleteCloudflareKV('fairshare_otp_rate_limits').catch(() => false),
+        deleteCloudflareKV('fairshare_subaccount_quotas').catch(() => false),
+        ...CLOUDFLARE_SPLIT_KV_PREFIXES.map((p) => deleteCloudflareKVByPrefix(p).catch(() => 0)),
       ]);
     }
     return true;

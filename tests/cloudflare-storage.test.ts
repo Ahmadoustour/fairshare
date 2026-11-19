@@ -1,13 +1,49 @@
+import fs from 'fs';
+import path from 'path';
 import request from 'supertest';
-import { app } from '../api/index.ts';
+import {
+  app,
+  DATA_DIR,
+  USERS_FILE,
+  LEDGERS_FILE,
+  USERS_SPLIT_DIR,
+  LEDGERS_SPLIT_DIR,
+  clearCloudflareDatabase,
+  migrateAllLegacyStorageToSplit,
+  withUserLocks,
+} from '../api/index.ts';
 import {
   getCloudflareConfig,
-  isCloudflareConfigured,
-  getCloudflareStatus,
   saveOtpToCloudflare,
   getOtpFromCloudflare,
   deleteOtpFromCloudflare,
 } from '../api/cloudflare.ts';
+
+async function registerVerifiedTestUser(username: string, email: string, password: string, name: string) {
+  const regRes = await request(app)
+    .post('/api/auth/register-init')
+    .send({ username, email, password, name });
+  expect(regRes.status).toBe(201);
+  const user = regRes.body.user;
+
+  const otpRes = await request(app)
+    .post('/api/auth/send-verify-email-otp')
+    .set('x-bypass-cooldown', 'true')
+    .send({ userId: user.id, email: user.email, username: user.username });
+  expect(otpRes.status).toBe(200);
+
+  const confirmRes = await request(app)
+    .post('/api/auth/confirm-verify-email-otp')
+    .send({ userId: user.id, email: user.email, otp: otpRes.body.code });
+  expect(confirmRes.status).toBe(200);
+
+  const loginRes = await request(app)
+    .post('/api/auth/login')
+    .set('x-bypass-cooldown', 'true')
+    .send({ identifier: username, password });
+  expect(loginRes.status).toBe(200);
+  return { user: loginRes.body.user, token: loginRes.body.token as string };
+}
 
 describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
   it('Cloud Provider Info endpoint confirms Cloudflare as primary cloud provider', async () => {
@@ -58,5 +94,450 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
     expect(cfg.apiToken).not.toMatch(/^\s+|\s+$/);
     expect(cfg.accountId).not.toMatch(/^\s+|\s+$/);
   });
+
+  it('1) Concurrent isolated writes create separate split files per user and per ledger without cross-overwrite', async () => {
+    const ts = Date.now();
+    const u1 = await registerVerifiedTestUser(
+      `split_iso_a_${ts}`,
+      `split.iso.a.${ts}@example.com`,
+      'Pass123!@#',
+      'Split User A'
+    );
+    const u2 = await registerVerifiedTestUser(
+      `split_iso_b_${ts}`,
+      `split.iso.b.${ts}@example.com`,
+      'Pass123!@#',
+      'Split User B'
+    );
+
+    const [syncA, syncB] = await Promise.all([
+      request(app)
+        .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u1.token}`)
+        .send({
+          userId: u1.user.id,
+          username: u1.user.username,
+          accountId: `acc_a_${ts}`,
+          walletCash: 250,
+          currency: 'USD',
+          contacts: [{ id: `lc_a_${ts}`, name: 'Local Contact A', netBalance: 40, currency: 'USD' }],
+          transactions: [
+            {
+              id: `tx_a_${ts}`,
+              contactId: `lc_a_${ts}`,
+              contactName: 'Local Contact A',
+              signedAmount: 40,
+              currency: 'USD',
+              status: 'CONFIRMED',
+              date: new Date().toISOString(),
+            },
+          ],
+        }),
+      request(app)
+        .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u2.token}`)
+        .send({
+          userId: u2.user.id,
+          username: u2.user.username,
+          accountId: `acc_b_${ts}`,
+          walletCash: 780,
+          currency: 'EUR',
+          contacts: [{ id: `lc_b_${ts}`, name: 'Local Contact B', netBalance: -95, currency: 'EUR' }],
+          transactions: [
+            {
+              id: `tx_b_${ts}`,
+              contactId: `lc_b_${ts}`,
+              contactName: 'Local Contact B',
+              signedAmount: -95,
+              currency: 'EUR',
+              status: 'CONFIRMED',
+              date: new Date().toISOString(),
+            },
+          ],
+        }),
+    ]);
+
+    expect(syncA.status).toBe(200);
+    expect(syncA.body.success).toBe(true);
+    expect(syncB.status).toBe(200);
+    expect(syncB.body.success).toBe(true);
+
+    const userSplitFiles = fs.readdirSync(USERS_SPLIT_DIR).filter((f) => f.endsWith('.json'));
+    expect(userSplitFiles.some((f) => f.includes(encodeURIComponent(u1.user.id)))).toBe(true);
+    expect(userSplitFiles.some((f) => f.includes(encodeURIComponent(u2.user.id)))).toBe(true);
+
+    const ledgerSplitFiles = fs.readdirSync(LEDGERS_SPLIT_DIR).filter((f) => f.endsWith('.json'));
+    const ledgerKeyA = `${u1.user.id}_acc_a_${ts}_ONLINE`;
+    const ledgerKeyB = `${u2.user.id}_acc_b_${ts}_ONLINE`;
+    expect(ledgerSplitFiles.some((f) => f.includes(encodeURIComponent(ledgerKeyA)))).toBe(true);
+    expect(ledgerSplitFiles.some((f) => f.includes(encodeURIComponent(ledgerKeyB)))).toBe(true);
+
+    const fileA = JSON.parse(
+      fs.readFileSync(path.join(LEDGERS_SPLIT_DIR, `${encodeURIComponent(ledgerKeyA)}.json`), 'utf-8')
+    );
+    const fileB = JSON.parse(
+      fs.readFileSync(path.join(LEDGERS_SPLIT_DIR, `${encodeURIComponent(ledgerKeyB)}.json`), 'utf-8')
+    );
+    expect(fileA.walletCash).toBe(250);
+    expect(fileA.contacts.some((c: any) => c.id === `lc_a_${ts}`)).toBe(true);
+    expect(fileA.contacts.some((c: any) => c.id === `lc_b_${ts}`)).toBe(false);
+    expect(fileB.walletCash).toBe(780);
+    expect(fileB.contacts.some((c: any) => c.id === `lc_b_${ts}`)).toBe(true);
+    expect(fileB.contacts.some((c: any) => c.id === `lc_a_${ts}`)).toBe(false);
+  });
+
+  it('2) Bilateral withUserLocks prevents deadlocks under inverted key ordering and parallel bilateral HTTP mutations', async () => {
+    const executionOrder: string[] = [];
+    let sharedCounter = 0;
+
+    // Reverse lock key orders concurrently: must sort canonically and never deadlock
+    await Promise.all([
+      withUserLocks(['peer_z', 'peer_a'], async () => {
+        const before = sharedCounter;
+        await new Promise((r) => setTimeout(r, 20));
+        sharedCounter = before + 1;
+        executionOrder.push('op1');
+      }),
+      withUserLocks(['peer_a', 'peer_z'], async () => {
+        const before = sharedCounter;
+        await new Promise((r) => setTimeout(r, 10));
+        sharedCounter = before + 1;
+        executionOrder.push('op2');
+      }),
+    ]);
+
+    expect(sharedCounter).toBe(2);
+    expect(executionOrder).toHaveLength(2);
+
+    const ts = Date.now();
+    const u1 = await registerVerifiedTestUser(
+      `bilat_a_${ts}`,
+      `bilat.a.${ts}@example.com`,
+      'Pass123!@#',
+      'Bilateral A'
+    );
+    const u2 = await registerVerifiedTestUser(
+      `bilat_b_${ts}`,
+      `bilat.b.${ts}@example.com`,
+      'Pass123!@#',
+      'Bilateral B'
+    );
+
+    const reqFriend = await request(app)
+      .post('/api/friends/send-request')
+      .send({
+        senderUsername: u1.user.username,
+        senderId: u1.user.id,
+        senderName: u1.user.name,
+        targetUsername: u2.user.username,
+      });
+    expect(reqFriend.status).toBe(200);
+
+    const listReqs = await request(app)
+      .get(`/api/friends/requests?username=${encodeURIComponent(u2.user.username)}&userId=${encodeURIComponent(u2.user.id)}`);
+    const pendingReq = (listReqs.body.incoming || []).find(
+      (r: any) => String(r.senderUsername || '').toLowerCase() === u1.user.username.toLowerCase()
+    );
+    expect(pendingReq).toBeDefined();
+
+    const acceptRes = await request(app)
+      .post('/api/friends/respond')
+      .send({
+        requestId: pendingReq.id,
+        action: 'ACCEPT',
+        username: u2.user.username,
+        userId: u2.user.id,
+      });
+    expect(acceptRes.status).toBe(200);
+
+    // Concurrent bilateral requests: unfriend racing sync/backup for same pair
+    const [unfriendRes, backupRes] = await Promise.all([
+      request(app)
+        .post('/api/friends/remove')
+        .send({
+          userId: u1.user.id,
+          username: u1.user.username,
+          friendUsername: u2.user.username,
+          friendUserId: u2.user.id,
+        }),
+      request(app)
+        .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u1.token}`)
+        .send({
+          userId: u1.user.id,
+          username: u1.user.username,
+          accountId: u1.user.id,
+          walletCash: 55,
+          currency: 'USD',
+          contacts: [],
+          transactions: [],
+        }),
+    ]);
+
+    expect([200, 409]).toContain(unfriendRes.status);
+    expect(backupRes.status).toBe(200);
+    expect(backupRes.body.success).toBe(true);
+  });
+
+  it('3) Lazy migration converts legacy disk & KV blobs into split entities and clearCloudflareDatabase removes all split prefixes', async () => {
+    const ts = Date.now();
+    const legacyUid = `legacy_uid_${ts}`;
+    const legacyUname = `legacy_user_${ts}`;
+    const legacyEmail = `legacy.${ts}@example.com`;
+    const legacyLedgerKey = `${legacyUid}_acc_legacy_${ts}_ONLINE`;
+
+    // 3A. Legacy disk files -> split files via migrateAllLegacyStorageToSplit()
+    const legacyUser = {
+      id: legacyUid,
+      username: legacyUname,
+      email: legacyEmail,
+      name: 'Legacy Migrated',
+      passwordHash: 'hash_abc',
+      emailVerified: true,
+      walletCash: 420,
+      currency: 'USD',
+      createdAt: new Date().toISOString(),
+    };
+    const legacyLedger = {
+      userId: legacyUid,
+      username: legacyUname,
+      accountId: `acc_legacy_${ts}`,
+      mode: 'ONLINE',
+      walletCash: 420,
+      currency: 'USD',
+      contacts: [
+        { id: `c_arch_${ts}`, name: 'Archived Friend', netBalance: 0, isArchived: true, currency: 'USD' },
+      ],
+      transactions: [
+        {
+          id: `tx_former_${ts}`,
+          contactId: `c_arch_${ts}`,
+          contactName: 'Archived Friend',
+          signedAmount: 35,
+          currency: 'USD',
+          status: 'CONFIRMED',
+          isFormerFriendTx: true,
+          date: new Date().toISOString(),
+        },
+      ],
+      updatedAt: new Date().toISOString(),
+    };
+
+    const prevUsersRaw = fs.existsSync(USERS_FILE) ? fs.readFileSync(USERS_FILE, 'utf-8') : null;
+    const prevLedgersRaw = fs.existsSync(LEDGERS_FILE) ? fs.readFileSync(LEDGERS_FILE, 'utf-8') : null;
+
+    // 3B. Mock Cloudflare KV fetch & env
+    const origEnv = {
+      TEST_CLOUDFLARE: process.env.TEST_CLOUDFLARE,
+      CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+      CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+      CLOUDFLARE_KV_NAMESPACE_ID: process.env.CLOUDFLARE_KV_NAMESPACE_ID,
+      CLOUDFLARE_D1_DATABASE_ID: process.env.CLOUDFLARE_D1_DATABASE_ID,
+    };
+    const origFetch = globalThis.fetch;
+    const mockKV = new Map<string, string>();
+    const kvWrites: string[] = [];
+
+    try {
+      if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(USERS_FILE, JSON.stringify([legacyUser], null, 2), 'utf-8');
+      fs.writeFileSync(LEDGERS_FILE, JSON.stringify({ [legacyLedgerKey]: legacyLedger }, null, 2), 'utf-8');
+
+      // Remove pre-existing split files for this synthetic user so migration from legacy disk runs fresh
+      const splitUserPath = path.join(USERS_SPLIT_DIR, `${encodeURIComponent(legacyUid)}.json`);
+      const splitLedgerPath = path.join(LEDGERS_SPLIT_DIR, `${encodeURIComponent(legacyLedgerKey)}.json`);
+      if (fs.existsSync(splitUserPath)) fs.unlinkSync(splitUserPath);
+      if (fs.existsSync(splitLedgerPath)) fs.unlinkSync(splitLedgerPath);
+
+      const kvUserId = `kv_uid_${ts}`;
+      const kvUsername = `kv_user_${ts}`;
+      const kvLedgerKey = `${kvUserId}_acc_kv_${ts}_ONLINE`;
+
+      mockKV.set(
+        'fairshare_users',
+        JSON.stringify([
+          {
+            id: kvUserId,
+            username: kvUsername,
+            email: `kv.${ts}@example.com`,
+            name: 'KV Legacy User',
+            passwordHash: 'kv_hash',
+            emailVerified: true,
+            walletCash: 90,
+            currency: 'USD',
+            createdAt: new Date().toISOString(),
+          },
+        ])
+      );
+      mockKV.set(
+        'fairshare_ledgers',
+        JSON.stringify({
+          [kvLedgerKey]: {
+            userId: kvUserId,
+            username: kvUsername,
+            accountId: `acc_kv_${ts}`,
+            mode: 'ONLINE',
+            walletCash: 90,
+            currency: 'USD',
+            contacts: [{ id: `c_kv_${ts}`, name: 'KV Contact', netBalance: 15, isArchived: true, currency: 'USD' }],
+            transactions: [
+              {
+                id: `tx_kv_${ts}`,
+                contactId: `c_kv_${ts}`,
+                contactName: 'KV Contact',
+                signedAmount: 15,
+                currency: 'USD',
+                status: 'CONFIRMED',
+                isFormerFriendTx: true,
+                date: new Date().toISOString(),
+              },
+            ],
+            updatedAt: new Date().toISOString(),
+          },
+        })
+      );
+      mockKV.set(
+        'fairshare_notifications',
+        JSON.stringify({
+          itemsByUser: {
+            [kvUsername]: [
+              {
+                id: `notif_kv_${ts}`,
+                type: 'SYSTEM',
+                title: 'KV Notice',
+                message: 'Split check',
+                createdAt: new Date().toISOString(),
+                read: false,
+              },
+            ],
+          },
+          deletedIdsByUser: {},
+        })
+      );
+      mockKV.set(
+        'fairshare_friend_requests',
+        JSON.stringify([
+          {
+            id: `freq_kv_${ts}`,
+            senderId: kvUserId,
+            senderUsername: kvUsername,
+            targetUsername: legacyUname,
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 86400000).toISOString(),
+            status: 'PENDING',
+          },
+        ])
+      );
+
+      process.env.TEST_CLOUDFLARE = '1';
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-acc-split-test';
+      process.env.CLOUDFLARE_API_TOKEN = 'cf-tok-split-test';
+      process.env.CLOUDFLARE_KV_NAMESPACE_ID = 'cf-kv-split-test';
+      delete process.env.CLOUDFLARE_D1_DATABASE_ID;
+
+      (globalThis as any).fetch = async (input: any, init?: any) => {
+        const urlStr = typeof input === 'string' ? input : String(input?.url || '');
+        const method = String(init?.method || 'GET').toUpperCase();
+
+        if (urlStr.includes('/storage/kv/namespaces/')) {
+          if (urlStr.includes('/keys')) {
+            const parsed = new URL(urlStr);
+            const prefix = parsed.searchParams.get('prefix') || '';
+            const matches = Array.from(mockKV.keys())
+              .filter((k) => k.startsWith(prefix))
+              .map((name) => ({ name }));
+            return new Response(JSON.stringify({ success: true, result: matches, result_info: {} }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+
+          if (urlStr.includes('/bulk') && method === 'DELETE') {
+            const keys = JSON.parse(String(init?.body || '[]'));
+            if (Array.isArray(keys)) {
+              for (const k of keys) mockKV.delete(k);
+            }
+            return new Response(JSON.stringify({ success: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+
+          const marker = '/values/';
+          const idx = urlStr.indexOf(marker);
+          if (idx !== -1) {
+            const key = decodeURIComponent(urlStr.slice(idx + marker.length).split('?')[0]);
+            if (method === 'GET') {
+              if (!mockKV.has(key)) {
+                return new Response('', { status: 404 });
+              }
+              return new Response(mockKV.get(key)!, { status: 200 });
+            }
+            if (method === 'PUT') {
+              kvWrites.push(key);
+              mockKV.set(key, String(init?.body ?? ''));
+              return new Response(JSON.stringify({ success: true }), { status: 200 });
+            }
+            if (method === 'DELETE') {
+              mockKV.delete(key);
+              return new Response(JSON.stringify({ success: true }), { status: 200 });
+            }
+          }
+        }
+
+        return new Response(JSON.stringify({ success: false }), { status: 404 });
+      };
+
+      const migResult = await migrateAllLegacyStorageToSplit();
+      expect(migResult.users).toBeGreaterThanOrEqual(1);
+      expect(migResult.ledgers).toBeGreaterThanOrEqual(1);
+
+      // Verify legacy disk data preserved in split files
+      expect(fs.existsSync(splitUserPath)).toBe(true);
+      expect(fs.existsSync(splitLedgerPath)).toBe(true);
+      const migratedDiskLedger = JSON.parse(fs.readFileSync(splitLedgerPath, 'utf-8'));
+      expect(migratedDiskLedger.walletCash).toBe(420);
+      expect(migratedDiskLedger.contacts[0].isArchived).toBe(true);
+      expect(migratedDiskLedger.transactions[0].isFormerFriendTx).toBe(true);
+
+      // Verify split KV keys were written (and NO monolithic fairshare_ledgers/fairshare_users PUTs)
+      expect(mockKV.has(`fairshare_user:${encodeURIComponent(kvUserId)}`)).toBe(true);
+      expect(mockKV.has(`fairshare_ledger:${encodeURIComponent(kvLedgerKey)}`)).toBe(true);
+      expect(mockKV.has(`fairshare_user_ledger_keys:${encodeURIComponent(kvUserId)}`)).toBe(true);
+      expect(mockKV.has(`fairshare_notif:${encodeURIComponent(kvUsername)}`)).toBe(true);
+      expect(mockKV.has(`fairshare_freq:${encodeURIComponent(`freq_kv_${ts}`)}`)).toBe(true);
+      expect(kvWrites).not.toContain('fairshare_users');
+      expect(kvWrites).not.toContain('fairshare_ledgers');
+
+      // Verify clearCloudflareDatabase() deletes both legacy keys AND all split prefix keys
+      const cleared = await clearCloudflareDatabase();
+      expect(cleared).toBe(true);
+      expect(mockKV.size).toBe(0);
+    } finally {
+      (globalThis as any).fetch = origFetch;
+      if (origEnv.TEST_CLOUDFLARE === undefined) delete process.env.TEST_CLOUDFLARE;
+      else process.env.TEST_CLOUDFLARE = origEnv.TEST_CLOUDFLARE;
+      if (origEnv.CLOUDFLARE_ACCOUNT_ID === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+      else process.env.CLOUDFLARE_ACCOUNT_ID = origEnv.CLOUDFLARE_ACCOUNT_ID;
+      if (origEnv.CLOUDFLARE_API_TOKEN === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+      else process.env.CLOUDFLARE_API_TOKEN = origEnv.CLOUDFLARE_API_TOKEN;
+      if (origEnv.CLOUDFLARE_KV_NAMESPACE_ID === undefined) delete process.env.CLOUDFLARE_KV_NAMESPACE_ID;
+      else process.env.CLOUDFLARE_KV_NAMESPACE_ID = origEnv.CLOUDFLARE_KV_NAMESPACE_ID;
+      if (origEnv.CLOUDFLARE_D1_DATABASE_ID === undefined) delete process.env.CLOUDFLARE_D1_DATABASE_ID;
+      else process.env.CLOUDFLARE_D1_DATABASE_ID = origEnv.CLOUDFLARE_D1_DATABASE_ID;
+
+      if (prevUsersRaw === null) {
+        if (fs.existsSync(USERS_FILE)) fs.unlinkSync(USERS_FILE);
+      } else {
+        fs.writeFileSync(USERS_FILE, prevUsersRaw, 'utf-8');
+      }
+      if (prevLedgersRaw === null) {
+        if (fs.existsSync(LEDGERS_FILE)) fs.unlinkSync(LEDGERS_FILE);
+      } else {
+        fs.writeFileSync(LEDGERS_FILE, prevLedgersRaw, 'utf-8');
+      }
+    }
+  });
 });
+
 
