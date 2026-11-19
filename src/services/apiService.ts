@@ -16,6 +16,8 @@ import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
 let handshakeFetchPromise: Promise<string | null> | null = null;
 
+export const PENDING_UNLOAD_BACKUP_KEY = 'fairshare_pending_unload_backup_v1';
+
 interface BackupLedgerParams {
   userId: string;
   accountId: string;
@@ -23,6 +25,8 @@ interface BackupLedgerParams {
   contacts: Contact[];
   transactions: Transaction[];
   walletCash: number;
+  hasManualBaseCash?: boolean;
+  preserveExistingAvatars?: boolean;
   deletedTransactionIds?: string[];
   deletedContactIds?: string[];
   currency?: CurrencyCode;
@@ -55,11 +59,190 @@ function getAuthHeadersSnapshot(): Record<string, string> {
   return headers;
 }
 
+export function savePendingUnloadBackup(queueKey: string, params: BackupLedgerParams): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem(PENDING_UNLOAD_BACKUP_KEY);
+    let map: Record<string, { params: BackupLedgerParams; savedAt: number }> = {};
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        map = parsed;
+      }
+    }
+    map[queueKey] = { params, savedAt: Date.now() };
+    localStorage.setItem(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function getPendingUnloadBackup(userId?: string, accountId?: string): BackupLedgerParams | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(PENDING_UNLOAD_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (userId && accountId) {
+      const directKey = `${userId}_${accountId}`;
+      if (parsed[directKey]?.params) return parsed[directKey].params as BackupLedgerParams;
+    }
+    const entries = Object.values(parsed) as Array<{ params?: BackupLedgerParams; savedAt?: number }>;
+    const matched = entries
+      .filter((e) => e?.params && (!userId || e.params.userId === userId) && (!accountId || e.params.accountId === accountId))
+      .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+    if (matched.length > 0 && matched[0].params) return matched[0].params;
+    if (parsed.userId && Array.isArray(parsed.contacts)) {
+      if ((!userId || parsed.userId === userId) && (!accountId || parsed.accountId === accountId)) {
+        return parsed as BackupLedgerParams;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingUnloadBackup(userId?: string, accountId?: string, onlyIfSavedAtOrBefore?: number): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!userId && !accountId && onlyIfSavedAtOrBefore === undefined) {
+      localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+      return;
+    }
+    const raw = localStorage.getItem(PENDING_UNLOAD_BACKUP_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+      return;
+    }
+    if (parsed.userId && Array.isArray(parsed.contacts)) {
+      if ((!userId || parsed.userId === userId) && (!accountId || parsed.accountId === accountId)) {
+        localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+      }
+      return;
+    }
+    const shouldClearEntry = (entry: any) => {
+      if (!entry) return true;
+      if (onlyIfSavedAtOrBefore !== undefined && typeof entry.savedAt === 'number') {
+        return entry.savedAt <= onlyIfSavedAtOrBefore;
+      }
+      return true;
+    };
+    const directKey = `${userId || 'anon'}_${accountId || 'acc'}`;
+    if (parsed[directKey] && shouldClearEntry(parsed[directKey])) {
+      delete parsed[directKey];
+    }
+    for (const k of Object.keys(parsed)) {
+      const entry = parsed[k];
+      const entryParams = entry?.params;
+      if (
+        entryParams &&
+        (!userId || entryParams.userId === userId) &&
+        (!accountId || entryParams.accountId === accountId) &&
+        shouldClearEntry(entry)
+      ) {
+        delete parsed[k];
+      }
+    }
+    if (Object.keys(parsed).length === 0) {
+      localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
+    } else {
+      localStorage.setItem(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(parsed));
+    }
+  } catch {}
+}
+
+function buildCompactUnloadFallback(params: BackupLedgerParams): BackupLedgerParams {
+  const compactContacts = (params.contacts || []).map((c) => {
+    if (!c || !c.avatarImage) return c;
+    const clone = { ...c };
+    delete clone.avatarImage;
+    return clone;
+  });
+  return {
+    ...params,
+    contacts: compactContacts,
+    preserveExistingAvatars: true,
+  };
+}
+
 export function flushPendingBackupsOnUnload(): void {
   if (pendingBackups.size === 0) return;
   const headers = getAuthHeadersSnapshot();
   for (const [queueKey, slot] of Array.from(pendingBackups.entries())) {
     pendingBackups.delete(queueKey);
+    const resolvers = [...slot.resolvers];
+    slot.resolvers.length = 0;
+    const settleAll = (res: SyncResponse) => {
+      for (const resolveFn of resolvers) {
+        try {
+          resolveFn(res);
+        } catch {}
+      }
+    };
+    try {
+      const fullBodyStr = JSON.stringify(slot.params);
+      const isUnderLimit = utf8ByteLength(fullBodyStr) <= 60 * 1024;
+      let bodyToSend = fullBodyStr;
+      let canKeepAlive = isUnderLimit;
+
+      if (!isUnderLimit) {
+        savePendingUnloadBackup(queueKey, slot.params);
+        const compactParams = buildCompactUnloadFallback(slot.params);
+        const compactBodyStr = JSON.stringify(compactParams);
+        bodyToSend = compactBodyStr;
+        canKeepAlive = utf8ByteLength(compactBodyStr) <= 60 * 1024;
+      }
+
+      const reqPromise = fetch('/api/sync/backup', {
+        method: 'POST',
+        headers,
+        body: bodyToSend,
+        ...(canKeepAlive ? { keepalive: true } : {}),
+      });
+
+      // Settle resolvers immediately with optimistic queued result if page stays alive (e.g. bfcache),
+      // while also updating clearPendingUnloadBackup once network completes.
+      settleAll({ success: true });
+
+      Promise.resolve(reqPromise)
+        .then(async (res: any) => {
+          if (res && typeof res.json === 'function') {
+            const data = await res.json().catch(() => null);
+            if (data?.success && isUnderLimit) {
+              clearPendingUnloadBackup(slot.params.userId, slot.params.accountId);
+            } else if (!data?.success && isUnderLimit) {
+              savePendingUnloadBackup(queueKey, slot.params);
+            }
+          }
+        })
+        .catch(() => {
+          if (isUnderLimit) {
+            savePendingUnloadBackup(queueKey, slot.params);
+          }
+        });
+    } catch {
+      savePendingUnloadBackup(queueKey, slot.params);
+      settleAll({ success: false, error: 'Unload flush failed' });
+    }
+  }
+}
+
+export function flushPendingBackupsNow(): void {
+  if (pendingBackups.size === 0) return;
+  const headers = getAuthHeadersSnapshot();
+  for (const [queueKey, slot] of Array.from(pendingBackups.entries())) {
+    pendingBackups.delete(queueKey);
+    const resolvers = [...slot.resolvers];
+    slot.resolvers.length = 0;
+    const settleAll = (res: SyncResponse) => {
+      for (const resolveFn of resolvers) {
+        try {
+          resolveFn(res);
+        } catch {}
+      }
+    };
     try {
       const bodyStr = JSON.stringify(slot.params);
       const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
@@ -68,8 +251,17 @@ export function flushPendingBackupsOnUnload(): void {
         headers,
         body: bodyStr,
         ...(canKeepAlive ? { keepalive: true } : {}),
-      }).catch(() => {});
-    } catch {}
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({ success: false }));
+          settleAll(data);
+        })
+        .catch(() => {
+          settleAll({ success: false, error: 'Flush failed' });
+        });
+    } catch {
+      settleAll({ success: false, error: 'Flush failed' });
+    }
   }
 }
 
@@ -603,6 +795,7 @@ export interface SyncResponse {
   contacts?: Contact[];
   transactions?: Transaction[];
   walletCash?: number;
+  hasManualBaseCash?: boolean;
   currency?: CurrencyCode;
   walletCurrency?: CurrencyCode;
   secondaryCurrency?: CurrencyCode;
@@ -1717,6 +1910,7 @@ export const apiService = {
     const queueKey = `${params.userId || 'anon'}_${params.accountId || 'acc'}`;
 
     const sendBackupRequest = async (payloadParams: BackupLedgerParams): Promise<SyncResponse> => {
+      const requestStartedAt = Date.now();
       const bodyStr = JSON.stringify(payloadParams);
       const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
       const attemptFetch = async (withKeepAlive: boolean): Promise<SyncResponse> => {
@@ -1738,6 +1932,9 @@ export const apiService = {
             sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
             forceLogout: Boolean(data?.forceLogout || data?.accountDeleted),
           };
+        }
+        if (data?.success && !payloadParams.preserveExistingAvatars) {
+          clearPendingUnloadBackup(payloadParams.userId, payloadParams.accountId, requestStartedAt);
         }
         return data;
       };
@@ -2034,10 +2231,12 @@ export const apiService = {
     modifiedAt?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/edit-pending', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch (err: any) {
@@ -2095,10 +2294,12 @@ export const apiService = {
     modifiedAt?: string;
   }): Promise<{ success: boolean; updatedCount?: number; message?: string; error?: string }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/edit-direct', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch (err: any) {
@@ -2141,10 +2342,12 @@ export const apiService = {
     error?: string;
   }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/modify-debt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch (err: any) {
@@ -2183,10 +2386,12 @@ export const apiService = {
     error?: string;
   }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/partial-repayment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch (err: any) {
@@ -2324,10 +2529,12 @@ export const apiService = {
     counterpartyUsername?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     try {
+      const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/extend-debt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
       return await res.json();
     } catch (err: any) {

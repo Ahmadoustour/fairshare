@@ -3207,6 +3207,7 @@ interface ServerLedgerEntry {
   contacts: any[];
   transactions: any[];
   walletCash: number;
+  hasManualBaseCash?: boolean;
   currency?: string;
   walletCurrency?: string;
   secondaryCurrency?: string;
@@ -13189,7 +13190,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    const { userId, accountId, contacts, transactions, walletCash, currency, walletCurrency, secondaryCurrency, deletedContactIds: rawDeletedContactIds } = req.body;
+    const { userId, accountId, contacts, transactions, walletCash, hasManualBaseCash, preserveExistingAvatars, currency, walletCurrency, secondaryCurrency, deletedContactIds: rawDeletedContactIds } = req.body;
     const deletedContactIds: string[] = Array.isArray(rawDeletedContactIds)
       ? rawDeletedContactIds.map((id: any) => String(id).trim().toLowerCase().replace(/^@+/, ''))
       : [];
@@ -13276,6 +13277,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const finalWalletCash = typeof walletCash === 'number'
       ? walletCash
       : (typeof existingSameMode?.walletCash === 'number' ? existingSameMode.walletCash : (typeof user?.walletCash === 'number' ? user.walletCash : 0));
+    const finalHasManualBaseCash =
+      typeof hasManualBaseCash === 'boolean'
+        ? hasManualBaseCash
+        : Boolean(existingSameMode?.hasManualBaseCash);
 
     const nowIso = new Date().toISOString();
     const parseIsoMsServer = (iso: any): number => {
@@ -13383,12 +13388,43 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           });
           if (existingIdx === -1) {
             serverExistingContacts.push(sc);
-          } else if (!scIsLocal && String(sc.id || '').startsWith('c-online-friend-') && !String(serverExistingContacts[existingIdx]?.id || '').startsWith('c-online-friend-')) {
+          } else {
+            const cur = serverExistingContacts[existingIdx];
+            const nextId = (!scIsLocal && String(sc.id || '').startsWith('c-online-friend-') && !String(cur?.id || '').startsWith('c-online-friend-'))
+              ? sc.id
+              : cur.id;
+            const curIsArch = Boolean(cur?.isArchived);
+            const scIsArch = Boolean(sc?.isArchived);
+            const curUnarchMs = parseIsoMsServer(cur?.unarchivedAt);
+            const curArchMs = parseIsoMsServer(cur?.archivedAt);
+            const scUnarchMs = parseIsoMsServer(sc?.unarchivedAt);
+            const scArchMs = parseIsoMsServer(sc?.archivedAt);
+            let mergedArch = curIsArch;
+            let mergedArchAt = cur?.archivedAt;
+            let mergedUnarchAt = cur?.unarchivedAt;
+            if (!curIsArch && curUnarchMs > 0 && scIsArch && curUnarchMs >= scArchMs) {
+              mergedArch = false;
+              mergedArchAt = undefined;
+              mergedUnarchAt = cur.unarchivedAt;
+            } else if (!scIsArch && scUnarchMs > 0 && curIsArch && scUnarchMs >= curArchMs) {
+              mergedArch = false;
+              mergedArchAt = undefined;
+              mergedUnarchAt = sc.unarchivedAt;
+            } else if (scIsArch && !curIsArch && scArchMs > (curUnarchMs || parseIsoMsServer(cur?.updatedAt))) {
+              mergedArch = true;
+              mergedArchAt = sc.archivedAt;
+              mergedUnarchAt = undefined;
+            }
             serverExistingContacts[existingIdx] = {
-              ...serverExistingContacts[existingIdx],
-              id: sc.id,
-              userId: serverExistingContacts[existingIdx].userId || sc.userId,
+              ...cur,
+              id: nextId,
+              userId: cur.userId || sc.userId,
+              avatarImage: cur.avatarImage || sc.avatarImage,
+              isArchived: mergedArch,
+              ...(mergedArch && mergedArchAt ? { archivedAt: mergedArchAt } : {}),
+              ...(!mergedArch && mergedUnarchAt ? { unarchivedAt: mergedUnarchAt } : {}),
             };
+            if (!mergedArch) delete serverExistingContacts[existingIdx].archivedAt;
           }
         }
       }
@@ -13966,6 +14002,16 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           }
           if (!clientMatch.avatarImage && sc.avatarImage) {
             clientMatch.avatarImage = sc.avatarImage;
+          } else if (preserveExistingAvatars && !clientMatch.avatarImage && !scIsLocal) {
+            const friendOwner = getUsers().find((u) => {
+              const uName = sanitizeUsername(u.username);
+              const uId = String(u.id || '').trim().toLowerCase();
+              const cmUid = String(clientMatch.userId || '').trim().toLowerCase();
+              return (cmUid && uId === cmUid) || (scUser && uName === scUser);
+            });
+            if (friendOwner?.avatarImage) {
+              clientMatch.avatarImage = friendOwner.avatarImage;
+            }
           }
           if (sc.customColorSet && !clientMatch.customColorSet && sc.avatarColor) {
             clientMatch.avatarColor = sc.avatarColor;
@@ -13973,22 +14019,47 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           }
           const cIsArch = Boolean(clientMatch.isArchived);
           const sIsArch = Boolean(sc.isArchived);
-          const cEvMs = cIsArch
-            ? Math.max(parseIsoMsServer(clientMatch.archivedAt), parseIsoMsServer(clientMatch.updatedAt))
-            : Math.max(parseIsoMsServer(clientMatch.unarchivedAt), parseIsoMsServer(clientMatch.updatedAt));
-          const sEvMs = sIsArch
-            ? Math.max(parseIsoMsServer(sc.archivedAt), parseIsoMsServer(sc.updatedAt))
-            : Math.max(parseIsoMsServer(sc.unarchivedAt), parseIsoMsServer(sc.updatedAt));
-          if (sEvMs > cEvMs) {
-            clientMatch.isArchived = sIsArch;
-            if (sIsArch) {
+          const cUnarchMs = parseIsoMsServer(clientMatch.unarchivedAt);
+          const cArchMs = parseIsoMsServer(clientMatch.archivedAt);
+          const sUnarchMs = parseIsoMsServer(sc.unarchivedAt);
+          const sArchMs = parseIsoMsServer(sc.archivedAt);
+
+          if (!cIsArch && cUnarchMs > 0 && sIsArch) {
+            // Explicit unarchive wins whenever unarchivedAt >= serverArchivedAt (ignore incidental sc.updatedAt)
+            if (cUnarchMs >= sArchMs) {
+              clientMatch.isArchived = false;
+              delete clientMatch.archivedAt;
+            } else {
+              clientMatch.isArchived = true;
               clientMatch.archivedAt = sc.archivedAt || clientMatch.archivedAt || nowIso;
               delete clientMatch.unarchivedAt;
-            } else {
-              delete clientMatch.archivedAt;
-              if (sc.unarchivedAt) clientMatch.unarchivedAt = sc.unarchivedAt;
+              if (sc.updatedAt) clientMatch.updatedAt = sc.updatedAt;
             }
-            if (sc.updatedAt) clientMatch.updatedAt = sc.updatedAt;
+          } else if (!sIsArch && sUnarchMs > 0 && cIsArch) {
+            if (sUnarchMs >= cArchMs) {
+              clientMatch.isArchived = false;
+              delete clientMatch.archivedAt;
+              clientMatch.unarchivedAt = sc.unarchivedAt;
+              if (sc.updatedAt) clientMatch.updatedAt = sc.updatedAt;
+            }
+          } else {
+            const cEvMs = cIsArch
+              ? (cArchMs || parseIsoMsServer(clientMatch.updatedAt))
+              : (cUnarchMs || parseIsoMsServer(clientMatch.updatedAt));
+            const sEvMs = sIsArch
+              ? (sArchMs || parseIsoMsServer(sc.updatedAt))
+              : (sUnarchMs || parseIsoMsServer(sc.updatedAt));
+            if (sEvMs > cEvMs) {
+              clientMatch.isArchived = sIsArch;
+              if (sIsArch) {
+                clientMatch.archivedAt = sc.archivedAt || clientMatch.archivedAt || nowIso;
+                delete clientMatch.unarchivedAt;
+              } else {
+                delete clientMatch.archivedAt;
+                if (sc.unarchivedAt) clientMatch.unarchivedAt = sc.unarchivedAt;
+              }
+              if (sc.updatedAt) clientMatch.updatedAt = sc.updatedAt;
+            }
           }
         }
       }
@@ -14023,6 +14094,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       contacts: mergedContacts,
       transactions: cleanMergedTransactions,
       walletCash: finalWalletCash,
+      hasManualBaseCash: finalHasManualBaseCash,
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,
       secondaryCurrency: finalSecondaryCurrency,
@@ -14103,6 +14175,14 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       accountId,
     ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
 
+    const mergedContactArchById = new Map<string, any>();
+    const mergedContactArchByName = new Map<string, any>();
+    for (const mc of mergedContacts) {
+      if (!mc) continue;
+      if (mc.id) mergedContactArchById.set(String(mc.id).toLowerCase(), mc);
+      if (mc.name) mergedContactArchByName.set(String(mc.name).toLowerCase().replace(/^@+/, ''), mc);
+    }
+
     for (const [key, lEntry] of Object.entries(ledgers)) {
       if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${currentMode}`)) continue;
       const keyLower = key.toLowerCase();
@@ -14111,9 +14191,26 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       );
       if (belongsToUser) {
         lEntry.walletCash = finalWalletCash;
+        lEntry.hasManualBaseCash = finalHasManualBaseCash;
         lEntry.currency = finalCurrency;
         lEntry.walletCurrency = finalWalletCurrency;
         lEntry.secondaryCurrency = finalSecondaryCurrency;
+        if (!isSpecificSubAccount && Array.isArray(lEntry.contacts)) {
+          lEntry.contacts = lEntry.contacts.map((ac: any) => {
+            if (!ac) return ac;
+            const mc = (ac.id && mergedContactArchById.get(String(ac.id).toLowerCase())) ||
+              (ac.name && mergedContactArchByName.get(String(ac.name).toLowerCase().replace(/^@+/, '')));
+            if (!mc) return ac;
+            const synced: any = {
+              ...ac,
+              isArchived: Boolean(mc.isArchived),
+              ...(mc.isArchived && mc.archivedAt ? { archivedAt: mc.archivedAt } : {}),
+              ...(!mc.isArchived && mc.unarchivedAt ? { unarchivedAt: mc.unarchivedAt } : {}),
+            };
+            if (!mc.isArchived) delete synced.archivedAt;
+            return synced;
+          });
+        }
         lEntry.updatedAt = nowIso;
         dirtyLedgerKeys.add(key);
       }
@@ -14145,6 +14242,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       success: true,
       message: 'تمت مزامنة المعاملات وجهات الاتصال والرصيد والعملة مع السيرفر بنجاح لحمايتها من الضياع',
       walletCash: finalWalletCash,
+      hasManualBaseCash: finalHasManualBaseCash,
       updatedAt: ledgers[ledgerKey].updatedAt,
     });
     });
@@ -14391,20 +14489,31 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                         : (String(prev.id || '').startsWith('c-online-friend-') ? prev.id : (contactObj.id || prev.id)))
                     : (contactObj.id || prev.id);
 
-                const prevExplicitArchMs = prev.isArchived
-                  ? Math.max(parseRestoreMs(prev.archivedAt), parseRestoreMs(prev.updatedAt))
-                  : Math.max(parseRestoreMs(prev.unarchivedAt), parseRestoreMs(prev.updatedAt));
-                const currExplicitArchMs = contactObj.isArchived
-                  ? Math.max(parseRestoreMs(contactObj.archivedAt), parseRestoreMs(contactObj.updatedAt))
-                  : Math.max(parseRestoreMs(contactObj.unarchivedAt), parseRestoreMs(contactObj.updatedAt));
+                const prevIsArch = Boolean(prev.isArchived);
+                const currIsArch = Boolean(contactObj.isArchived);
+                const prevUnarchMs = parseRestoreMs(prev.unarchivedAt);
+                const prevArchMs = parseRestoreMs(prev.archivedAt);
+                const currUnarchMs = parseRestoreMs(contactObj.unarchivedAt);
+                const currArchMs = parseRestoreMs(contactObj.archivedAt);
                 const prevLedgerMs = parseRestoreMs(prev._ledgerUpdatedAt);
 
                 let chosenArchContact: any;
-                if (currExplicitArchMs !== prevExplicitArchMs) {
-                  chosenArchContact = currExplicitArchMs > prevExplicitArchMs ? contactObj : prev;
+                if (!currIsArch && currUnarchMs > 0 && prevIsArch) {
+                  chosenArchContact = currUnarchMs >= prevArchMs ? contactObj : prev;
+                } else if (!prevIsArch && prevUnarchMs > 0 && currIsArch) {
+                  chosenArchContact = prevUnarchMs >= currArchMs ? prev : contactObj;
                 } else {
-                  // Equal explicit contact timestamps: newest ledger wins (since sorted oldest->newest, contactObj wins if cand >= prev)
-                  chosenArchContact = candUpdatedMs >= prevLedgerMs ? contactObj : prev;
+                  const prevExplicitArchMs = prevIsArch
+                    ? (prevArchMs || parseRestoreMs(prev.updatedAt))
+                    : (prevUnarchMs || parseRestoreMs(prev.updatedAt));
+                  const currExplicitArchMs = currIsArch
+                    ? (currArchMs || parseRestoreMs(contactObj.updatedAt))
+                    : (currUnarchMs || parseRestoreMs(contactObj.updatedAt));
+                  if (currExplicitArchMs !== prevExplicitArchMs) {
+                    chosenArchContact = currExplicitArchMs > prevExplicitArchMs ? contactObj : prev;
+                  } else {
+                    chosenArchContact = candUpdatedMs >= prevLedgerMs ? contactObj : prev;
+                  }
                 }
                 const finalArchived = Boolean(chosenArchContact?.isArchived);
                 const mergedContactObj: any = {
@@ -14746,6 +14855,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
     const user = matchedUser || usersList.find((u) => u.id === userId);
 
+    const finalHasManualBaseCash = Boolean(entry?.hasManualBaseCash);
     // Determine final wallet cash from user profile / ONLINE ledger
     let finalWalletCash = 0;
     {
@@ -14757,7 +14867,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       // Self-healing: if all contacts and transactions are deleted, orphan cash from deleted direct transactions is reconciled to 0!
       const activeContactsCount = Array.isArray(entry?.contacts) ? entry.contacts.length : 0;
       const activeTxsCount = Array.isArray(entry?.transactions) ? entry.transactions.length : 0;
-      if (activeContactsCount === 0 && activeTxsCount === 0 && (userDeletedTxIds.size > 0 || userDeletedContactKeys.size > 0)) {
+      if (activeContactsCount === 0 && activeTxsCount === 0 && (userDeletedTxIds.size > 0 || userDeletedContactKeys.size > 0) && !finalHasManualBaseCash) {
         finalWalletCash = 0;
       }
 
@@ -14880,6 +14990,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
         contacts: [],
         transactions: [],
         walletCash: finalWalletCash,
+        hasManualBaseCash: finalHasManualBaseCash,
         currency: finalCurrency,
         walletCurrency: finalWalletCurrency,
         secondaryCurrency: finalSecondaryCurrency,
@@ -15111,6 +15222,7 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       deletedContactIds: Array.from(userDeletedContactKeys),
       deletedTransactionIds: Array.from(userDeletedTxIds),
       walletCash: finalWalletCash,
+      hasManualBaseCash: finalHasManualBaseCash,
       currency: finalCurrency,
       walletCurrency: finalWalletCurrency,
       secondaryCurrency: finalSecondaryCurrency,
