@@ -100,4 +100,5 @@ jobs:
           curl -s http://localhost:3000/ > /dev/null 2>&1 || true
           node scripts/verify-e2e-browser.mjs
           node scripts/verify-all-12-reload-e2e.mjs
+          node scripts/verify-migrated-ui-e2e.mjs
 

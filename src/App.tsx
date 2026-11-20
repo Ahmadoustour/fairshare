@@ -1456,7 +1456,15 @@ export default function App() {
         const orphanContacts = storageService.getContacts('acc_current', 'ONLINE');
         const orphanTxs = storageService.getTransactions('acc_current', 'ONLINE');
         const orphanCash = storageService.getWalletCash('acc_current', 'ONLINE');
-        const orphanSettings = storageService.getSettings('acc_current', 'ONLINE');
+        const hasDedicatedOrphanSettings =
+          typeof localStorage !== 'undefined' &&
+          Boolean(
+            localStorage.getItem('fairshare_settings_acc_current_ONLINE') ||
+            localStorage.getItem('fairshare_settings_acc_main_ONLINE')
+          );
+        const orphanSettings = hasDedicatedOrphanSettings
+          ? storageService.getSettings('acc_current', 'ONLINE')
+          : null;
         const orphanDelContacts = storageService.getDeletedContactKeys('acc_current', 'ONLINE');
         const orphanDelTxs = storageService.getDeletedTransactionKeys('acc_current', 'ONLINE');
         const orphanArchived = storageService.getArchivedContactKeys('acc_current');
@@ -1465,7 +1473,7 @@ export default function App() {
           orphanContacts.length > 0 ||
           orphanTxs.length > 0 ||
           orphanCash > 0 ||
-          Boolean(orphanSettings.hasManualBaseCash);
+          Boolean(orphanSettings?.hasManualBaseCash);
 
         if (hasOrphanData) {
           const targetContacts = storageService.getContacts(authUser.id, 'ONLINE');
@@ -1507,7 +1515,7 @@ export default function App() {
             storageService.saveWalletCash(orphanCash, authUser.id, 'ONLINE');
           }
           const targetSettings = storageService.getSettings(authUser.id, 'ONLINE');
-          if (orphanSettings.hasManualBaseCash && !targetSettings.hasManualBaseCash) {
+          if (orphanSettings?.hasManualBaseCash && !targetSettings.hasManualBaseCash) {
             storageService.saveSettings(
               {
                 ...targetSettings,

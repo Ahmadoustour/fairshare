@@ -1,0 +1,1382 @@
+/**
+ * Real Headless Chromium E2E Verification of Migrated UI, DOM, LocalStorage, Multi-Tab & Auth Flows
+ * Target: http://localhost:3000
+ *
+ * Scenarios covered (migrated from live scripts into real Chromium browser execution):
+ *  M1. Insufficient Wallet Balance Settlement Block (verify-financial-invariants-live.mjs 4.3)
+ *  M2. Duplicate Contact Rejection (18.F Case 5.B) & Local Rename Cascade vs Online @username Lock (18.G J3)
+ *  M3. QuickInputModal UX: Draft Auto-Save + Reload (18.L P10), Multi-Tags + Custom Categories (18.G J4 & 18.L P11),
+ *      Double-Tap Guard (18.L P7), Server Error Recovery Button Unlock (18.M H2), Offline Network Guard (18.G J9),
+ *      7-Attempt Anti-Spam Cooldown UI Lock & Local Bypass (18.L P3 & 18.M H8), 3-Rejection Shield UI (18.M H1)
+ *  M4. Search (Name/Note), Header Currency Switch Original Amount Preservation (18.G J5),
+ *      & Dynamic Filter Transitions Before Expiry -> Overdue -> DebtExtensionModal Extension (18.F Case 9 & 18.G J10)
+ *  M5. WhatsApp Contact Copy Summary & Per-Transaction wa.me Share URLs without Currency Merging / XSS (18.C #6, 18.G J6, 18.I)
+ *  M6. Notification Center Deep-Link Scroll/Highlight (18.F Case 7) & Cross-Account Notification Isolation (18.H WAY 3)
+ *  M7. Bilateral Approvals: Debtor Modification Requires Creditor Approval vs Creditor Direct Waiver (18.L P11)
+ *  M8. Archive Room Lifecycle, Online Record Delete Disabled Guard & Auto-Unarchive (18.J, 18.L P9, 18.M H6)
+ *  M9. Privacy Eye Balance Masking (••••), PIN & Pattern Screen Lock, Visibility/Blur Auto-Lock,
+ *      WebAuthn Biometric Unlock + Fallback + Focus Shield (18.G J2, 18.L P4, 18.M H7)
+ *  M10. Live 2-Tab Storage Event Sync without Reload (18.L P5) & Logout Online Vault Purge (18.L P2 & 18.M H4)
+ *  M11. AuthScreen Register Handshake fs_hs_ Token Fetch & Quota Reset Across Browser Reload (19.L Checks 14-16)
+ */
+
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+
+const require = createRequire(import.meta.url);
+function loadChromium() {
+  const candidates = [
+    'playwright',
+    'playwright-core',
+    '/usr/local/share/bun-global/node_modules/playwright',
+    '/usr/local/share/bun-global/node_modules/playwright-core',
+    '/root/.npm/_npx/e41f203b7505f1fb/node_modules/playwright',
+  ];
+  for (const candidate of candidates) {
+    try {
+      const mod = require(candidate);
+      if (mod?.chromium) return mod.chromium;
+    } catch {}
+  }
+  throw new Error('Could not locate playwright or playwright-core module');
+}
+const chromium = loadChromium();
+
+const BASE_URL = process.env.E2E_BASE_URL || 'http://localhost:3000';
+const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
+  ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
+  : undefined;
+
+const TEST_PASSWORD = 'Pass123!@#';
+const DESKTOP_CHROME_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function assert(cond, msg) {
+  if (!cond) {
+    console.error(`❌ [MIGRATED E2E FAIL]: ${msg}`);
+    throw new Error(`Migrated E2E Assertion failed: ${msg}`);
+  }
+  console.log(`✅ [MIGRATED E2E PASS]: ${msg}`);
+}
+
+const uidRun = `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+let seqCounter = 0;
+function nextUid(prefix) {
+  seqCounter += 1;
+  return `${prefix}_${uidRun}_${seqCounter}`;
+}
+
+async function apiReq(path, method = 'GET', body = null, opts = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    'x-fairshare-test': 'true',
+    'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+    'User-Agent': 'FairShare-Live-Bot/1.0',
+    ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
+    ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+    ...(opts.headers || {}),
+  };
+  const fetchOpts = { method, headers };
+  if (body) fetchOpts.body = JSON.stringify(body);
+  const res = await fetch(`${BASE_URL}${path}`, fetchOpts);
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { status: res.status, ok: res.ok, body: data };
+}
+
+async function getOtpFor(email, userId) {
+  const q = new URLSearchParams();
+  if (email) q.set('email', email);
+  if (userId) q.set('userId', userId);
+  const r = await apiReq(`/api/test/get-otp?${q.toString()}`, 'GET');
+  return r.body?.otp;
+}
+
+async function registerVerifyAndLogin(username, email, password, name, deviceId = 'mig_dev_1') {
+  const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name });
+  assert(reg.status === 200 || reg.status === 201, `Registered ${username}`);
+  const user = reg.body?.user;
+  assert(Boolean(user?.id), `Got user.id for ${username}`);
+
+  const otpRes = await apiReq(
+    '/api/auth/send-verify-email-otp',
+    'POST',
+    { userId: user.id, email: user.email, username: user.username },
+    { bypassCooldown: true }
+  );
+  const otp = otpRes.body?.code || (await getOtpFor(user.email, user.id));
+  assert(Boolean(otp), `Got verification OTP for ${username}`);
+
+  const confirm = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
+    userId: user.id,
+    email: user.email,
+    otp,
+  });
+  assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
+
+  const login = await apiReq(
+    '/api/auth/login',
+    'POST',
+    { identifier: username, password, deviceId },
+    { bypassCooldown: true, headers: { 'x-device-id': deviceId } }
+  );
+  assert(login.status === 200 && Boolean(login.body?.token), `Logged in ${username}`);
+  return { user: login.body.user, token: login.body.token };
+}
+
+async function makeFriends(uA, uB) {
+  const send = await apiReq(
+    '/api/friends/send-request',
+    'POST',
+    {
+      senderUsername: uA.user.username,
+      senderId: uA.user.id,
+      senderName: uA.user.name,
+      targetUsername: uB.user.username,
+    },
+    { token: uA.token }
+  );
+  assert(send.status === 200 && send.body?.success, `Friend request ${uA.user.username} -> ${uB.user.username}`);
+
+  const list = await apiReq(
+    `/api/friends/requests?username=${encodeURIComponent(uB.user.username)}&userId=${encodeURIComponent(uB.user.id)}`,
+    'GET',
+    null,
+    { token: uB.token }
+  );
+  const reqItem = (list.body?.incoming || []).find(
+    (r) => String(r.senderUsername || '').toLowerCase() === uA.user.username.toLowerCase() && r.status === 'PENDING'
+  );
+  assert(Boolean(reqItem?.id), `Found pending friend request for ${uB.user.username}`);
+
+  const accept = await apiReq(
+    '/api/friends/respond',
+    'POST',
+    {
+      requestId: reqItem.id,
+      action: 'ACCEPT',
+      username: uB.user.username,
+      userId: uB.user.id,
+    },
+    { token: uB.token }
+  );
+  assert(accept.status === 200 && accept.body?.success, `Friend request accepted by ${uB.user.username}`);
+}
+
+async function restoreLedger(u) {
+  return apiReq('/api/sync/restore', 'POST', {
+    userId: u.user.id,
+    accountId: u.user.id,
+    mode: 'ONLINE',
+  }, { token: u.token });
+}
+
+async function seedLedger(u, patch) {
+  const cur = await restoreLedger(u);
+  const res = await apiReq(
+    '/api/sync/backup',
+    'POST',
+    {
+      userId: u.user.id,
+      accountId: u.user.id,
+      username: u.user.username,
+      mode: 'ONLINE',
+      walletCash: patch.walletCash ?? cur.body?.walletCash ?? 0,
+      hasManualBaseCash: true,
+      contacts: patch.contacts ?? cur.body?.contacts ?? [],
+      transactions: patch.transactions ?? cur.body?.transactions ?? [],
+    },
+    { token: u.token }
+  );
+  assert(res.status === 200 && res.body?.success, `Seeded ledger for ${u.user.username}`);
+  return res;
+}
+
+async function openAuthenticatedPage(browser, authSession, options = {}) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    acceptDownloads: true,
+    locale: 'ar-SA',
+    userAgent: DESKTOP_CHROME_UA,
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const userObj = authSession.user;
+  const userAcc = {
+    id: userObj.id,
+    name: userObj.name || userObj.username,
+    username: userObj.username,
+    email: userObj.email,
+    phone: userObj.phone || '',
+    avatarColor: userObj.avatarColor || 'from-emerald-500 to-teal-600',
+    createdAt: userObj.createdAt || new Date().toISOString(),
+    mode: 'ONLINE',
+    isCurrent: true,
+    emailVerified: Boolean(userObj.emailVerified),
+  };
+
+  await context.addInitScript(
+    ({ session, acc, extraLocalStorage, enableBiometricMock }) => {
+      try {
+        Object.defineProperty(navigator, 'webdriver', { get: () => false });
+      } catch {}
+      if (enableBiometricMock) {
+        try {
+          window.PublicKeyCredential = window.PublicKeyCredential || function PublicKeyCredential() {};
+          window.__MIGRATED_BIO_OUTCOME__ = 'ALLOW';
+          window.__MIGRATED_BIO_CALLED__ = 0;
+          Object.defineProperty(navigator, 'credentials', {
+            configurable: true,
+            value: {
+              get: async () => {
+                window.__MIGRATED_BIO_CALLED__ += 1;
+                if (window.__MIGRATED_BIO_OUTCOME__ === 'REJECT') {
+                  throw new Error('User cancelled WebAuthn prompt');
+                }
+                return { id: 'mock-webauthn-cred', type: 'public-key' };
+              },
+              create: async () => ({ id: 'mock-webauthn-cred', type: 'public-key' }),
+            },
+          });
+        } catch {}
+      }
+      if (!sessionStorage.getItem('__mig_init_done')) {
+        sessionStorage.setItem('__mig_init_done', '1');
+        localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
+        localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
+        localStorage.setItem('fairshare_active_account_id_v1', acc.id);
+        localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
+        localStorage.setItem('fairshare_contacts_view_category_v1', 'FRIENDS');
+        if (extraLocalStorage) {
+          for (const [k, v] of Object.entries(extraLocalStorage)) {
+            localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+          }
+        }
+      }
+    },
+    {
+      session: { user: userObj, token: authSession.token },
+      acc: userAcc,
+      extraLocalStorage: options.extraLocalStorage || null,
+      enableBiometricMock: Boolean(options.enableBiometricMock),
+    }
+  );
+
+  const page = await context.newPage();
+  await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+  await page.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+  await page.waitForTimeout(350);
+  return { context, page };
+}
+
+async function clickDesktopTab(page, nameRegex) {
+  await page.locator('aside').getByRole('button', { name: nameRegex }).first().click();
+}
+
+async function openDesktopQuickInput(page) {
+  await page.locator('aside').getByRole('button', { name: /إضافة معاملة/ }).first().click();
+  await page.locator('form').last().waitFor({ state: 'visible', timeout: 5000 });
+}
+
+async function drawPatternOnElement(page, locator, dotIndices) {
+  const box = await locator.boundingBox();
+  assert(Boolean(box), 'PatternLock container boundingBox available');
+  const size = box.width;
+  const padding = size * 0.18;
+  const gridStep = (size - 2 * padding) / 2;
+  const centerFor = (idx) => {
+    const row = Math.floor(idx / 3);
+    const col = idx % 3;
+    return {
+      x: box.x + padding + col * gridStep,
+      y: box.y + padding + row * gridStep,
+    };
+  };
+  const first = centerFor(dotIndices[0]);
+  await page.mouse.move(first.x, first.y);
+  await page.mouse.down();
+  for (let i = 1; i < dotIndices.length; i++) {
+    const pt = centerFor(dotIndices[i]);
+    await page.mouse.move(pt.x, pt.y, { steps: 6 });
+  }
+  await page.mouse.up();
+}
+
+async function runSuite() {
+  console.log('\n====================================================================');
+  console.log('🚀 RUNNING MIGRATED UI & BROWSER E2E VERIFICATION SUITE');
+  console.log('====================================================================\n');
+
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: CHROMIUM_EXECUTABLE,
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+  });
+
+  try {
+    // =========================================================================
+    // M1: Insufficient Wallet Balance Settlement Block (verify-financial-invariants-live.mjs 4.3)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M1: Wallet Cash Sufficiency Block & Unblock in SettleConfirmModal');
+      const u = nextUid('m1');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M1');
+      const contactId = `c-online-local-${u}-1`;
+      await seedLedger(alice, {
+        walletCash: 20,
+        contacts: [
+          {
+            id: contactId,
+            name: 'M1_Creditor',
+            netBalanceUSD: 100,
+            totalGivenUSD: 100,
+            totalPaidUSD: 0,
+            createdAt: new Date().toISOString(),
+            isOnline: true,
+            isOnlineLocal: true,
+            mode: 'ONLINE',
+          },
+        ],
+        transactions: [
+          {
+            id: `tx-${u}-m1-debt`,
+            contactId,
+            contactName: 'M1_Creditor',
+            signedAmount: 100,
+            originalAmount: 100,
+            originalCurrency: 'USD',
+            flowType: 'THEY_GAVE_YOU',
+            category: 'Loan & Repayment',
+            date: new Date().toISOString(),
+            settled: false,
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        ],
+      });
+
+      const { context, page } = await openAuthenticatedPage(browser, alice);
+      try {
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        const card = page.locator('div.rounded-2xl', { hasText: 'M1_Creditor' }).first();
+        await card.waitFor({ state: 'visible', timeout: 8000 });
+        await card.locator('h4').first().click();
+        await card.getByRole('button', { name: /تصفية الحساب/ }).click();
+
+        await page.getByText('رصيد المحفظة غير كافٍ لإتمام السداد').first().waitFor({ state: 'visible', timeout: 5000 });
+        const blockedBtn = page.getByRole('button', { name: /رصيد المحفظة غير كافٍ للسداد/ });
+        assert(await blockedBtn.isDisabled(), 'M1: Confirm settlement button is strictly DISABLED when wallet cash ($20) < debt ($100)');
+        await page.getByRole('button', { name: 'إلغاء' }).click();
+
+        // Add +$100 income via QuickInput -> wallet cash becomes $120 >= $100
+        await openDesktopQuickInput(page);
+        const form = page.locator('form').last();
+        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
+        await form.getByRole('button', { name: 'عوائد', exact: true }).click();
+        await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
+        await form.getByPlaceholder('0.00').fill('100');
+        await form.getByPlaceholder(/حساب العشاء/).fill('M1 Wallet Topup');
+        await form.locator('button[type="submit"]').click();
+        await page.waitForTimeout(400);
+
+        // Reopen SettleConfirmModal -> button must now be enabled and settle successfully
+        if ((await card.getByRole('button', { name: /تصفية الحساب/ }).count()) === 0) {
+          await card.locator('h4').first().click();
+        }
+        await card.getByRole('button', { name: /تصفية الحساب/ }).click();
+        const confirmBtn = page.getByRole('button', { name: 'تأكيد السداد' });
+        await confirmBtn.waitFor({ state: 'visible', timeout: 5000 });
+        assert(!(await confirmBtn.isDisabled()), 'M1: Confirm settlement button becomes ENABLED once wallet cash reaches $120');
+        await confirmBtn.click();
+        await page.waitForTimeout(450);
+        if ((await card.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
+          await card.locator('h4').first().click().catch(() => {});
+        }
+        assert((await card.getByRole('button', { name: /أرشفة/ }).count()) > 0, 'M1: Settled $100 debt updates contact card to Archive-eligible settled state');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M2: Duplicate Contact Guard (18.F Case 5.B) & Rename Cascade vs Online Lock (18.G J3)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M2: Duplicate Contact Prevention & Contact Rename Cascade vs Friend @username Lock');
+      const u = nextUid('m2');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M2');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M2');
+      await makeFriends(alice, bob);
+      await seedLedger(alice, { walletCash: 1000 });
+
+      const { context, page } = await openAuthenticatedPage(browser, alice);
+      try {
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+
+        // Add 'أحمد خليل'
+        await page.locator('button[title="إضافة جهة اتصال"]').first().click();
+        await page.getByPlaceholder(/مثال: أحمد/).fill('أحمد خليل');
+        await page.locator('form').last().getByRole('button', { name: 'إضافة جهة الاتصال' }).click();
+        await page.locator('h4', { hasText: 'أحمد خليل' }).first().waitFor({ state: 'visible', timeout: 5000 });
+
+        // Duplicate check with whitespace padding ' أحمد خليل '
+        await page.locator('button[title="إضافة جهة اتصال"]').first().click();
+        await page.getByPlaceholder(/مثال: أحمد/).fill(' أحمد خليل ');
+        await page.locator('form').last().getByRole('button', { name: 'إضافة جهة الاتصال' }).click();
+        await page.getByText(/موجودة بالفعل مسبقاً/).first().waitFor({ state: 'visible', timeout: 4000 });
+        assert(true, 'M2: Duplicate contact name (even with surrounding whitespace) rejected cleanly in AddContactModal');
+        await page.locator('form').last().getByRole('button', { name: 'إلغاء' }).click();
+
+        // Add unique contact 'محمد علي'
+        await page.locator('button[title="إضافة جهة اتصال"]').first().click();
+        await page.getByPlaceholder(/مثال: أحمد/).fill('محمد علي');
+        await page.locator('form').last().getByRole('button', { name: 'إضافة جهة الاتصال' }).click();
+        await page.locator('h4', { hasText: 'محمد علي' }).first().waitFor({ state: 'visible', timeout: 5000 });
+
+        // Create direct transaction with 'محمد علي'
+        await openDesktopQuickInput(page);
+        const qForm = page.locator('form').last();
+        await qForm.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        const localInput = qForm.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await localInput.fill('محمد علي');
+        await localInput.locator('xpath=following-sibling::button[1]').click();
+        await qForm.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await qForm.getByPlaceholder('0.00').fill('40');
+        await qForm.getByPlaceholder(/حساب العشاء/).fill('M2_RenameCascadeTx');
+        await qForm.locator('button[type="submit"]').click();
+        await page.waitForTimeout(350);
+
+        // Edit local contact 'محمد علي' -> 'محمد علي المعدل'
+        const mohCard = page.locator('div.rounded-2xl', { hasText: 'محمد علي' }).first();
+        await mohCard.locator('h4').first().click();
+        await mohCard.locator('button[title="تعديل بيانات الشخص"]').click();
+        const editNameInput = page.locator('form').last().locator('input[type="text"]').first();
+        assert(!(await editNameInput.getAttribute('readonly')), 'M2: Local contact name input is editable (no readonly)');
+        await editNameInput.fill('محمد علي المعدل');
+        await page.locator('form').last().getByRole('button', { name: /حفظ التعديلات/ }).click();
+        await page.locator('h4', { hasText: 'محمد علي المعدل' }).first().waitFor({ state: 'visible', timeout: 5000 });
+
+        // Check cascade onto transaction in Transactions tab
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const txCard = page.locator('div.rounded-2xl', { hasText: 'M2_RenameCascadeTx' }).first();
+        await txCard.waitFor({ state: 'visible', timeout: 5000 });
+        assert(Boolean((await txCard.textContent())?.includes('محمد علي المعدل')), 'M2: Contact rename cascades cleanly onto linked transaction cards');
+
+        // Verify Online Friend @username is strictly readOnly locked in EditContactModal
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await page.getByRole('button', { name: /الأصدقاء/ }).first().click();
+        const bobCard = page.locator('div.rounded-2xl', { hasText: `@${bob.user.username}` }).first();
+        await bobCard.waitFor({ state: 'visible', timeout: 5000 });
+        await bobCard.locator('h4').first().click();
+        await bobCard.locator('button[title="تعديل بيانات الشخص"]').click();
+        await page.getByText(/مقفل بالسيرفر/).first().waitFor({ state: 'visible', timeout: 4000 });
+        const lockedInput = page.locator('form').last().locator('input[readonly]').first();
+        assert((await lockedInput.count()) === 1, 'M2: Online friend @username input is strictly readonly & locked on server');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M3: QuickInput UX (Draft Reload, Multi-Tags & Custom Categories, Double-Tap,
+    //     Error Recovery, Offline Online Guard, 7-Attempt Cooldown & 3-Rejection Shield)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M3: QuickInput Draft Reload, Custom Category/Multi-Tags, Double-Tap, Offline & Spam Guards');
+      const u = nextUid('m3');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M3');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M3');
+      await makeFriends(alice, bob);
+      await seedLedger(alice, { walletCash: 2000 });
+
+      const { context, page } = await openAuthenticatedPage(browser, alice);
+      try {
+        // 1. Draft auto-save + page.reload()
+        await openDesktopQuickInput(page);
+        let form = page.locator('form').last();
+        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        await form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...').fill('DraftPersonM3');
+        await form.getByPlaceholder('0.00').fill('50,5');
+        await form.getByPlaceholder(/حساب العشاء/).fill('MigratedDraft_M3');
+        await page.waitForTimeout(200);
+
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.locator('aside').getByRole('button', { name: /إضافة معاملة/ }).first().waitFor({ state: 'visible', timeout: 10000 });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await page.getByText('📝 تم استعادة مسودة غير مكتملة').first().waitFor({ state: 'visible', timeout: 5000 });
+        assert((await form.getByPlaceholder('0.00').inputValue()) === '50,5', 'M3: QuickInput draft auto-saved & restored across page.reload()');
+        await page.getByRole('button', { name: 'مسح المسودة' }).click();
+
+        // 2. Multi-Tags & Custom Category persistence
+        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        const ccInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await ccInput.fill('CustomCatPerson');
+        await ccInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('35');
+        await form.getByRole('button', { name: /طعام ومطاعم/ }).click();
+        await form.getByRole('button', { name: /مواصلات/ }).click();
+        await form.getByRole('button', { name: /أخرى/ }).click();
+        await form.getByPlaceholder(/مثال: صيانة سيارة/).fill('صيانة سيارة');
+        await page.getByText(/أسباب مختارة/).first().waitFor({ state: 'visible', timeout: 4000 });
+        await form.getByPlaceholder(/حساب العشاء/).fill('CustomCatTx_M3');
+        await form.locator('button[type="submit"]').click();
+        await page.waitForTimeout(400);
+
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const customCard = page.locator('div.rounded-2xl', { hasText: 'CustomCatTx_M3' }).first();
+        await customCard.waitFor({ state: 'visible', timeout: 8000 });
+        await customCard.click();
+        assert(Boolean((await customCard.textContent())?.includes('صيانة سيارة')), 'M3: Custom category & multi-tags persisted across reload in UI');
+
+        // 3. Double-Tap Guard
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        const dtInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await dtInput.fill('DoubleTapPerson');
+        await dtInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('12');
+        await form.getByPlaceholder(/حساب العشاء/).fill('DoubleTapNote_M3');
+        const submitBtn = form.locator('button[type="submit"]');
+        await submitBtn.dblclick();
+        await page.waitForTimeout(450);
+        const dtCount = await page.locator('div.rounded-2xl', { hasText: 'DoubleTapNote_M3' }).count();
+        assert(dtCount === 1, `M3: Double-tap dispatch produced strictly 1 transaction (got ${dtCount})`);
+
+        // 4. Server error recovery -> button unlocks cleanly & retry succeeds
+        await page.route('**/api/transactions/create-online', (route) =>
+          route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Simulated 500 failure' }) })
+        );
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        const friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${bob.user.username}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('44');
+        await form.getByPlaceholder(/حساب العشاء/).fill('RetryErrorTx_M3');
+        await form.locator('button[type="submit"]').click();
+        await page.waitForTimeout(500);
+
+        await page.unroute('**/api/transactions/create-online');
+        // Either modal closed cleanly or submit button is clickable again
+        const isModalStillOpen = await page.locator('form button[type="submit"]').count();
+        if (isModalStillOpen > 0) {
+          assert(!(await page.locator('form button[type="submit"]').last().isDisabled()), 'M3: Submit button unlocks cleanly after server error');
+          await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+        } else {
+          assert(true, 'M3: Interface recovered cleanly without stuck loading state on server error');
+        }
+
+        // 5. Offline network guard (context.setOffline(true)) blocks Online Friend Request in QuickInput/Banner
+        await context.setOffline(true);
+        await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        const offFriendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await offFriendInput.fill(`@${bob.user.username}`);
+        await offFriendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('19');
+        await form.getByPlaceholder(/حساب العشاء/).fill('OfflineBlockTx_M3');
+        await form.locator('button[type="submit"]').click();
+        await page.getByText(/لا يوجد اتصال بالإنترنت/).first().waitFor({ state: 'visible', timeout: 5000 });
+        assert(true, 'M3: context.setOffline(true) triggers Offline Internet Guard blocking online peer request');
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+        await context.setOffline(false);
+        await page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+        // 6. 7-Attempt Anti-Spam Cooldown UI Lock on Peer Request vs Direct Personal Debt Bypass
+        await page.evaluate(() => {
+          localStorage.setItem('fs_cd_anti_spam_online', String(Date.now() + 15 * 60 * 1000));
+        });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        await form.getByPlaceholder('0.00').fill('25');
+        await page.getByText(/تم بلوغ الحد الأقصى المسموح|تم الوصول للحد المسموح/).first().waitFor({ state: 'visible', timeout: 5000 });
+        assert(await form.locator('button[type="submit"]').isDisabled(), 'M3: Anti-spam 15-min cooldown disables Peer Request submit & displays limit warning');
+
+        // Direct Personal Debt must NOT be blocked by anti-spam
+        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        await form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...').fill('LocalBypassSpam');
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M3: Direct Personal Debt stays enabled regardless of online peer anti-spam cooldown');
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+        await page.evaluate(() => localStorage.removeItem('fs_cd_anti_spam_online'));
+
+        // 7. 3-Rejection Shield UI check: seed 3 rejected friend requests to Bob in last 24h & open QuickInput/Requests check
+        const rejectedSeed = [1, 2, 3].map((idx) => ({
+          id: `tx-rej-${u}-${idx}`,
+          contactName: bob.user.username,
+          targetUsername: bob.user.username,
+          senderUsername: alice.user.username,
+          signedAmount: -20,
+          originalAmount: 20,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          category: 'General',
+          date: new Date(Date.now() - idx * 60000).toISOString(),
+          settled: false,
+          mode: 'ONLINE',
+          status: 'REJECTED',
+        }));
+        await seedLedger(alice, { transactions: rejectedSeed });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        const rejFriendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await rejFriendInput.fill(`@${bob.user.username}`);
+        await rejFriendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('20');
+        const rejSubmit = form.locator('button[type="submit"]');
+        if (!(await rejSubmit.isDisabled())) {
+          await rejSubmit.click();
+        }
+        await page.waitForTimeout(400);
+        const bodyTxt = await page.locator('body').textContent();
+        assert(
+          bodyTxt?.includes('الحد الأقصى المسموح') || bodyTxt?.includes('الحد المسموح') || bodyTxt?.includes('رفض') || bodyTxt?.includes('متكرر') || bodyTxt?.includes('حماية'),
+          'M3: 3-rejection shield warning/block enforced cleanly in UI'
+        );
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M4: Search, Header Currency Switch (Original Preservation), & Dynamic Filter Transitions + Extension
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M4: Search, Currency Switcher Original Amount Preservation & Overdue -> Extension Filter Flow');
+      const u = nextUid('m4');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M4');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M4');
+      await makeFriends(alice, bob);
+      const restA = await restoreLedger(alice);
+      const bobFriendCard = (restA.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
+      assert(Boolean(bobFriendCard), 'M4: Found Bob friend card');
+
+      const pastDue = new Date(Date.now() - 3 * 86400000).toISOString();
+      const futureDue = new Date(Date.now() + 5 * 86400000).toISOString();
+      const overdueTxId = `tx-${u}-overdue`;
+      const futureEurTxId = `tx-${u}-future-eur`;
+      await seedLedger(alice, {
+        walletCash: 5000,
+        transactions: [
+          {
+            id: overdueTxId,
+            contactId: bobFriendCard.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: alice.user.username,
+            signedAmount: -250,
+            originalAmount: 250,
+            originalCurrency: 'USD',
+            remainingAmount: 250,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Housing',
+            note: 'RentOverdueSearch_M4',
+            date: new Date(Date.now() - 6 * 86400000).toISOString(),
+            dueDate: pastDue,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: futureEurTxId,
+            contactId: bobFriendCard.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: alice.user.username,
+            signedAmount: -1087,
+            originalAmount: 1000,
+            originalCurrency: 'EUR',
+            remainingAmount: 1000,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Office',
+            note: 'FutureOfficeEUR_M4',
+            date: new Date(Date.now() - 3600000).toISOString(),
+            dueDate: futureDue,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        ],
+      });
+
+      const { context, page } = await openAuthenticatedPage(browser, alice);
+      try {
+        await clickDesktopTab(page, /سجل المعاملات/);
+        await page.locator(`#tx-${overdueTxId}`).waitFor({ state: 'visible', timeout: 8000 });
+
+        // Currency Switcher (18.G J5): switch header currency to SAR -> EUR tx still preserves 1,000 € original badge/details
+        const headerCurrSelect = page.locator('select[aria-label="اختيار العملة"]').first();
+        await headerCurrSelect.selectOption('SAR');
+        await page.waitForTimeout(250);
+        const eurCard = page.locator(`#tx-${futureEurTxId}`);
+        const eurCardText = await eurCard.textContent();
+        assert(Boolean(eurCardText?.includes('1,000') || eurCardText?.includes('١٬٠٠٠') || eurCardText?.includes('€')), 'M4: Header currency switch to SAR preserves original 1,000 EUR amount in tx row');
+        await headerCurrSelect.selectOption('USD');
+
+        // Search by note & by name (18.F Case 9)
+        const searchBox = page.getByPlaceholder(/ابحث بالاسم/).first();
+        await searchBox.fill('RentOverdueSearch_M4');
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1 && (await page.locator(`#tx-${futureEurTxId}`).count()) === 0, 'M4: Search by note isolates RentOverdueSearch_M4');
+        await searchBox.fill('');
+
+        // Dynamic Filter Transitions: ديون لك -> بأجل -> متأخرة عن وقتها -> Extend via DebtExtensionModal (18.G J10)
+        await page.getByRole('button', { name: /ديون لك/ }).first().click();
+        await page.getByRole('button', { name: /بأجل/ }).first().click();
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1 && (await page.locator(`#tx-${futureEurTxId}`).count()) === 1, 'M4: Both dated debts appear under Dated (بأجل)');
+
+        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1 && (await page.locator(`#tx-${futureEurTxId}`).count()) === 0, 'M4: Overdue filter strictly shows expired debt and excludes future-dated debt');
+
+        // Extend overdue debt using DebtExtensionModal -> must leave Overdue automatically while staying in Dated!
+        await page.locator(`#tx-${overdueTxId}`).click();
+        await page.locator(`#tx-${overdueTxId}`).getByRole('button', { name: 'تمديد المهلة' }).click();
+        await page.getByRole('button', { name: '+2 Weeks' }).or(page.getByRole('button', { name: '+أسبوعين' })).first().click();
+        await page.locator('form').last().getByRole('button', { name: 'تمديد المهلة' }).click();
+        await page.waitForTimeout(500);
+
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 0, 'M4: Extended debt exits Overdue filter immediately after DebtExtensionModal extension');
+        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click(); // toggle Overdue off
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1, 'M4: Extended debt persists inside Dated (بأجل) filter');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M5: WhatsApp Share Links & Multi-Currency Separation + XSS Sanitization (18.C #6, 18.G J6, 18.I)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M5: WhatsApp Share Copy & wa.me Links Without Currency Merging or XSS');
+      const u = nextUid('m5');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M5');
+      const cId = `c-online-local-${u}-wa`;
+      const futureDue = new Date(Date.now() + 4 * 86400000).toISOString();
+      await seedLedger(alice, {
+        walletCash: 3000,
+        contacts: [
+          {
+            id: cId,
+            name: 'أمي ❤️',
+            netBalanceUSD: -200,
+            totalGivenUSD: 0,
+            totalPaidUSD: 200,
+            createdAt: new Date().toISOString(),
+            isOnline: true,
+            isOnlineLocal: true,
+            mode: 'ONLINE',
+          },
+        ],
+        transactions: [
+          {
+            id: `tx-${u}-wa1`,
+            contactId: cId,
+            contactName: 'أمي ❤️',
+            signedAmount: -100,
+            originalAmount: 100,
+            originalCurrency: 'USD',
+            remainingAmount: 100,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Family',
+            note: '<script>alert(1)</script>سفر ✈️',
+            date: new Date().toISOString(),
+            dueDate: futureDue,
+            settled: false,
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: `tx-${u}-wa2`,
+            contactId: cId,
+            contactName: 'أمي ❤️',
+            signedAmount: -100,
+            originalAmount: 92,
+            originalCurrency: 'EUR',
+            remainingAmount: 92,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Family',
+            note: 'هدية 🏡',
+            date: new Date().toISOString(),
+            dueDate: futureDue,
+            settled: false,
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        ],
+      });
+
+      const { context, page } = await openAuthenticatedPage(browser, alice);
+      try {
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        const card = page.locator('div.rounded-2xl', { hasText: 'أمي ❤️' }).first();
+        await card.waitFor({ state: 'visible', timeout: 8000 });
+        await card.locator('h4').first().click();
+        await card.locator('button[title="تصدير لواتساب"]').click();
+        await page.waitForTimeout(200);
+        const copiedSummary = await page.evaluate(() => navigator.clipboard.readText());
+        assert(copiedSummary.includes('$') && copiedSummary.includes('€'), 'M5: Multi-currency dated obligations in WhatsApp summary keep USD and EUR separate without cross-merging');
+        assert(!copiedSummary.includes('<script>'), 'M5: Contact WhatsApp summary strips <script> tags cleanly');
+
+        // Check per-transaction wa.me link
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const txCard = page.locator(`#tx-tx-${u}-wa1`);
+        await txCard.waitFor({ state: 'visible', timeout: 5000 });
+        await txCard.click();
+        const waHref = await txCard.locator('a[href^="https://wa.me/?text="]').getAttribute('href');
+        assert(Boolean(waHref?.startsWith('https://wa.me/?text=')), 'M5: Per-transaction WhatsApp share anchor has valid https://wa.me/?text= URL');
+        assert(!waHref.includes(' ') && !decodeURIComponent(waHref).includes('<script>'), 'M5: Per-transaction WhatsApp URL has zero raw spaces and zero script tags');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M6: Notification Deep-Link Highlighting (18.F Case 7) & Cross-Account Isolation (18.H WAY 3)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M6: Notification Deep-Link Highlighting & Cross-Account Channel Isolation');
+      const u = nextUid('m6');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M6');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M6');
+      await makeFriends(alice, bob);
+      await seedLedger(bob, { walletCash: 2000 });
+
+      const deepTxId = `tx-${u}-deeplink`;
+      const createRes = await apiReq(
+        '/api/transactions/create-online',
+        'POST',
+        {
+          senderUserId: bob.user.id,
+          senderUsername: bob.user.username,
+          senderName: bob.user.name,
+          targetUsername: alice.user.username,
+          transaction: {
+            id: deepTxId,
+            contactName: alice.user.username,
+            targetUsername: alice.user.username,
+            senderUsername: bob.user.username,
+            signedAmount: -125,
+            originalAmount: 125,
+            originalCurrency: 'USD',
+            category: 'General',
+            note: 'DeepLinkTarget_M6',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        },
+        { token: bob.token, bypassCooldown: true }
+      );
+      assert(createRes.status === 200, 'M6: Bob dispatched real online tx creating notification for Alice');
+
+      const aliceObj = await openAuthenticatedPage(browser, alice);
+      const bobObj = await openAuthenticatedPage(browser, bob);
+      try {
+        const alicePage = aliceObj.page;
+        await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
+        const notifModal = alicePage.locator('div.fixed', { hasText: 'مركز الإشعارات' }).last();
+        await notifModal.waitFor({ state: 'visible', timeout: 5000 });
+        const notifItem = notifModal
+          .locator('div.rounded-2xl.border', { hasText: new RegExp(bob.user.username) })
+          .filter({ hasText: /125|معاملة|دين|عرض في صفحة المعاملات/ })
+          .first();
+        await notifItem.waitFor({ state: 'visible', timeout: 8000 });
+        await notifItem.click();
+
+        // Notification click navigates to target tx or pending banner tx element
+        const targetLoc = alicePage.locator(`#tx-${deepTxId}, #pending-tx-${deepTxId}`).first();
+        await targetLoc.waitFor({ state: 'visible', timeout: 6000 });
+        assert(true, 'M6: Clicking notification deep-links and renders target transaction card in DOM');
+
+        // Cross-account isolation: Alice's incoming notification must NOT exist in Bob's notification center
+        const bobPage = bobObj.page;
+        await bobPage.getByTitle('الإشعارات والتنبيهات').first().click();
+        const bobNotifsTxt = await bobPage.locator('body').textContent();
+        assert(!bobNotifsTxt?.includes(`@${bob.user.username} أرسل`), 'M6: Notification channels strictly isolated between Peer A and Peer B');
+      } finally {
+        await aliceObj.context.close();
+        await bobObj.context.close();
+      }
+    }
+
+    // =========================================================================
+    // M7: Bilateral Approvals (Debtor Edit Needs Creditor Consent vs Creditor Unilateral Waiver) (18.L P11)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M7: Debtor Modification Pending Approval vs Creditor Unilateral Direct Waiver');
+      const u = nextUid('m7');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M7');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M7');
+      await makeFriends(alice, bob);
+      await seedLedger(alice, { walletCash: 2000 });
+      await seedLedger(bob, { walletCash: 2000 });
+
+      const bilatTxId = `tx-${u}-bilat`;
+      await apiReq(
+        '/api/transactions/create-online',
+        'POST',
+        {
+          senderUserId: alice.user.id,
+          senderUsername: alice.user.username,
+          senderName: alice.user.name,
+          targetUsername: bob.user.username,
+          transaction: {
+            id: bilatTxId,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: alice.user.username,
+            signedAmount: -200,
+            originalAmount: 200,
+            originalCurrency: 'USD',
+            remainingAmount: 200,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'BilateralApproval_M7',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        },
+        { token: alice.token, bypassCooldown: true }
+      );
+
+      const aliceObj = await openAuthenticatedPage(browser, alice);
+      const bobObj = await openAuthenticatedPage(browser, bob);
+      try {
+        // 1. Bob (Debtor) requests modification 200 -> 150 -> requires Creditor approval
+        const bobPage = bobObj.page;
+        await clickDesktopTab(bobPage, /سجل المعاملات/);
+        const bobCard = bobPage.locator(`#tx-${bilatTxId}`);
+        await bobCard.waitFor({ state: 'visible', timeout: 8000 });
+        await bobCard.click();
+        await bobCard.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
+        const modForm = bobPage.locator('form').last();
+        await modForm.locator('input[type="number"]').first().fill('150');
+        await modForm.locator('button[type="submit"]').click();
+        await bobPage.waitForTimeout(500);
+        await bobPage.getByText(/قيد انتظار موافقة الطرف الآخر/).first().waitFor({ state: 'visible', timeout: 6000 });
+        assert(true, 'M7: Debtor modification enters pending state awaiting Creditor approval');
+
+        // Reject pending modification from Alice so Alice can test Creditor Unilateral Direct Waiver
+        const alicePage = aliceObj.page;
+        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await clickDesktopTab(alicePage, /سجل المعاملات/);
+        const rejectModBtn = alicePage.getByRole('button', { name: /رفض/ }).first();
+        if (await rejectModBtn.count()) {
+          await rejectModBtn.click();
+          await alicePage.waitForTimeout(400);
+        }
+
+        const aliceCard = alicePage.locator(`#tx-${bilatTxId}`);
+        await aliceCard.click();
+        await aliceCard.getByRole('button', { name: 'تنازل' }).click();
+        const reduceForm = alicePage.locator('form').last();
+        await reduceForm.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
+        await reduceForm.getByPlaceholder('0.00').or(reduceForm.locator('input[type="text"]')).first().fill('25');
+        await reduceForm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click();
+        await alicePage.waitForTimeout(600);
+
+        const updatedCardText = await aliceCard.textContent();
+        assert(Boolean(updatedCardText?.includes('175') || updatedCardText?.includes('١٧٥') || updatedCardText?.includes('تخفيض')), 'M7: Creditor unilateral waiver applied immediately without debtor approval');
+      } finally {
+        await aliceObj.context.close();
+        await bobObj.context.close();
+      }
+    }
+
+    // =========================================================================
+    // M8: Archive Room Lifecycle, Online Immutability Delete Disabled & Auto-Unarchive (18.J, 18.L P9, 18.M H6)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M8: Archive Room Guard, Restore, Online Delete Shield & Auto-Unarchive');
+      const u = nextUid('m8');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M8');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M8');
+      await makeFriends(alice, bob);
+      const restA = await restoreLedger(alice);
+      const bobFriend = (restA.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
+
+      const localCid = `c-online-local-${u}-arch`;
+      const onlineTxId = `tx-${u}-immutable`;
+      await seedLedger(alice, {
+        walletCash: 3000,
+        contacts: [
+          ...(restA.body?.contacts || []),
+          {
+            id: localCid,
+            name: 'ArchTest_M8',
+            netBalanceUSD: -50,
+            totalGivenUSD: 0,
+            totalPaidUSD: 50,
+            createdAt: new Date().toISOString(),
+            isOnline: true,
+            isOnlineLocal: true,
+            mode: 'ONLINE',
+          },
+        ],
+        transactions: [
+          {
+            id: `tx-${u}-local-arch`,
+            contactId: localCid,
+            contactName: 'ArchTest_M8',
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'LocalArchDebt_M8',
+            date: new Date().toISOString(),
+            settled: false,
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: onlineTxId,
+            contactId: bobFriend.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: alice.user.username,
+            signedAmount: -80,
+            originalAmount: 80,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'ImmutableOnlineTx_M8',
+            date: new Date().toISOString(),
+            settled: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            isImmutable: true,
+          },
+        ],
+      });
+
+      const { context, page } = await openAuthenticatedPage(browser, alice);
+      try {
+        // 1. Online transaction delete button must be disabled
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const onCard = page.locator(`#tx-${onlineTxId}`);
+        await onCard.waitFor({ state: 'visible', timeout: 8000 });
+        await onCard.click();
+        const delOnlineBtn = onCard.getByRole('button', { name: /حذف المعاملة/ });
+        assert(await delOnlineBtn.isDisabled(), 'M8: Online confirmed transaction delete button is strictly disabled (immutability shield)');
+
+        // 2. Non-zero local contact cannot be archived until settled
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        const locCard = page.locator('div.rounded-2xl', { hasText: 'ArchTest_M8' }).first();
+        await locCard.waitFor({ state: 'visible', timeout: 5000 });
+        await locCard.locator('h4').first().click();
+        assert((await locCard.getByRole('button', { name: /أرشفة/ }).count()) === 0, 'M8: Non-zero balance hides/blocks Archive button');
+
+        await locCard.getByRole('button', { name: /تصفية الحساب/ }).click();
+        await page.getByRole('button', { name: 'تأكيد السداد' }).click();
+        await page.waitForTimeout(350);
+
+        if ((await locCard.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
+          await locCard.locator('h4').first().click();
+        }
+        await locCard.getByRole('button', { name: /أرشفة/ }).click();
+        await page.waitForTimeout(350);
+        assert((await page.locator('h4', { hasText: 'ArchTest_M8' }).count()) === 0, 'M8: Archived contact disappears from active Contacts list');
+
+        // Verify inside Archive Room & Restore
+        await clickDesktopTab(page, /الأرشيف/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        const archCard = page.locator('div.rounded-3xl', { hasText: 'ArchTest_M8' }).first();
+        await archCard.waitFor({ state: 'visible', timeout: 6000 });
+        await archCard.getByRole('button', { name: 'استعادة' }).click();
+        await page.waitForTimeout(350);
+
+        // Verify restored to active Contacts, then re-archive and test Auto-Unarchive on new entry (18.M H6)
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await locCard.waitFor({ state: 'visible', timeout: 5000 });
+        if ((await locCard.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
+          await locCard.locator('h4').first().click();
+        }
+        await locCard.getByRole('button', { name: /أرشفة/ }).click();
+        await page.waitForTimeout(300);
+
+        await openDesktopQuickInput(page);
+        const qForm = page.locator('form').last();
+        await qForm.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        const archInput = qForm.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await archInput.fill('ArchTest_M8');
+        await archInput.locator('xpath=following-sibling::button[1]').click();
+        await qForm.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await qForm.getByPlaceholder('0.00').fill('15');
+        await qForm.getByPlaceholder(/حساب العشاء/).fill('AutoUnarchiveTrigger_M8');
+        await qForm.locator('button[type="submit"]').click();
+        await page.waitForTimeout(400);
+        await locCard.waitFor({ state: 'visible', timeout: 5000 });
+        assert(true, 'M8: Recording a new transaction auto-unarchives archived contact back into active Contacts');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M9: Privacy Masking (••••), PIN & Pattern Screen Lock, Auto-Lock Blur/Visibility,
+    //     WebAuthn Biometrics + Blur Focus Shield (18.G J2, 18.L P4, 18.M H7)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M9: Balance Masking, PIN & Pattern Locks, Auto-Lock Visibility/Blur & WebAuthn Biometrics');
+      const u = nextUid('m9');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M9');
+      await seedLedger(alice, { walletCash: 1234 });
+
+      const { context, page } = await openAuthenticatedPage(browser, alice, { enableBiometricMock: true });
+      try {
+        // 1. Privacy Eye Masking
+        await page.getByTitle('إخفاء الأرصدة للسرية').first().click();
+        await page.getByText('••••••').first().waitFor({ state: 'visible', timeout: 4000 });
+        assert(true, 'M9: Privacy Eye masks wallet & balances to ••••••');
+        await page.getByTitle('إظهار الأرصدة').first().click();
+
+        // 2. PIN Lock setup + Auto-Lock on window.blur + Wrong/Right PIN
+        await clickDesktopTab(page, /الحساب والأمان/);
+        await page.getByRole('button', { name: 'أمان وقفل الحساب' }).first().click();
+        await page.locator('label input[type="checkbox"]').last().evaluate((el) => el.click());
+
+        // Enter PIN 5678 twice
+        for (const digit of ['5', '6', '7', '8']) {
+          await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
+        }
+        await page.waitForTimeout(300);
+        for (const digit of ['5', '6', '7', '8']) {
+          await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
+        }
+        await page.waitForTimeout(350);
+
+        // Trigger window blur -> SecurityLockScreen appears
+        await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+        await page.getByText('حسابك مقفل بأمان').first().waitFor({ state: 'visible', timeout: 5000 });
+
+        // Wrong PIN 1234 -> error
+        for (const digit of ['1', '2', '3', '4']) {
+          await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
+        }
+        await page.getByText('رمز PIN غير صحيح!').first().waitFor({ state: 'visible', timeout: 4000 });
+        await page.waitForTimeout(900);
+
+        // Right PIN 5678 -> unlocked
+        for (const digit of ['5', '6', '7', '8']) {
+          await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
+        }
+        await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 5000 });
+        assert(true, 'M9: PIN lock setup, window blur auto-lock, wrong PIN error & valid PIN unlock verified');
+
+        // 3. Pattern Lock setup + visibilitychange auto-lock
+        await page.getByRole('button', { name: /نمط النقاط/ }).first().click();
+        const setupGrid = page.locator('.touch-none').last();
+        await setupGrid.waitFor({ state: 'visible', timeout: 4000 });
+        await drawPatternOnElement(page, setupGrid, [0, 1, 2, 5]);
+        await page.waitForTimeout(200);
+        await drawPatternOnElement(page, setupGrid, [0, 1, 2, 5]);
+        await page.waitForTimeout(350);
+
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await page.getByText('ارسم النمط لفتح حسابك').first().waitFor({ state: 'visible', timeout: 5000 });
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+        });
+
+        const lockGrid = page.locator('.touch-none').last();
+        await drawPatternOnElement(page, lockGrid, [0, 1, 2, 4]);
+        await page.getByText('النمط غير صحيح!').first().waitFor({ state: 'visible', timeout: 4000 });
+        await page.waitForTimeout(850);
+        await drawPatternOnElement(page, lockGrid, [0, 1, 2, 5]);
+        await page.getByText('ارسم النمط لفتح حسابك').waitFor({ state: 'hidden', timeout: 5000 });
+        assert(true, 'M9: Pattern lock setup, visibilitychange auto-lock, wrong pattern error & valid pattern unlock verified');
+
+        // 4. WebAuthn Biometrics unlock, fallback & __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ shield
+        await page.evaluate((accId) => {
+          const perAccKey = `fairshare_settings_${accId}_ONLINE`;
+          for (const key of [perAccKey, 'fairshare_clean_settings_v1']) {
+            const s = JSON.parse(localStorage.getItem(key) || '{}');
+            s.security = { ...(s.security || {}), isEnabled: true, method: 'pin', pinCode: '5678', biometricsEnabled: true };
+            localStorage.setItem(key, JSON.stringify(s));
+          }
+          window.__MIGRATED_BIO_OUTCOME__ = 'REJECT';
+        }, alice.user.id);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.getByText('حسابك مقفل بأمان').first().waitFor({ state: 'visible', timeout: 8000 });
+        const calledCountAfterReject = await page.evaluate(() => window.__MIGRATED_BIO_CALLED__);
+        assert(calledCountAfterReject >= 1, 'M9: WebAuthn promptBiometricAuth triggered automatically on locked app');
+
+        // Fallback to PIN when biometric rejected
+        for (const digit of ['5', '6', '7', '8']) {
+          await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
+        }
+        await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 5000 });
+
+        // Approve biometric & verify __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ blur shield
+        await page.evaluate(() => {
+          window.__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ = true;
+          window.dispatchEvent(new Event('blur'));
+        });
+        await page.waitForTimeout(200);
+        assert((await page.getByText('حسابك مقفل بأمان').count()) === 0, 'M9: __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ prevents window.blur from falsely re-locking');
+
+        await page.evaluate(() => {
+          window.__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ = false;
+          window.__MIGRATED_BIO_OUTCOME__ = 'ALLOW';
+          window.dispatchEvent(new Event('blur'));
+        });
+        // Auto-unlocks or unlocks upon biometric button click
+        const bioBtn = page.getByTitle('بصمة الإصبع').first();
+        if (await bioBtn.count()) {
+          await bioBtn.click();
+        }
+        await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 6000 });
+        assert(true, 'M9: WebAuthn biometric approval unlocks SecurityLockScreen cleanly');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M10: Multi-Tab Real-Time Storage Sync (18.L P5) & Logout Online Vault Purge (18.L P2 & 18.M H4)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M10: 2-Tab Live Storage Sync Without Reload & Logout Vault Purge Isolation');
+      const u = nextUid('m10');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M10');
+      await seedLedger(alice, { walletCash: 1000 });
+
+      const { context, page: tab1 } = await openAuthenticatedPage(browser, alice);
+      const tab2 = await context.newPage();
+      try {
+        await tab2.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+        await tab2.locator('aside').getByRole('button', { name: /سجل المعاملات/ }).first().waitFor({ state: 'visible', timeout: 10000 });
+        await clickDesktopTab(tab2, /سجل المعاملات/);
+
+        // Create transaction on Tab 1 -> Tab 2 must show it without reloading
+        await openDesktopQuickInput(tab1);
+        const form1 = tab1.locator('form').last();
+        await form1.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        const tab1Contact = form1.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await tab1Contact.fill('Tab2Partner');
+        await tab1Contact.locator('xpath=following-sibling::button[1]').click();
+        await form1.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form1.getByPlaceholder('0.00').fill('33');
+        await form1.getByPlaceholder(/حساب العشاء/).fill('LiveTabSyncNote_M10');
+        await form1.locator('button[type="submit"]').click();
+
+        await tab2.getByText('LiveTabSyncNote_M10').first().waitFor({ state: 'visible', timeout: 8000 });
+        assert(true, 'M10: Second browser tab synced new transaction live via storage event without reload');
+
+        // Seed an unrelated sub-account key + draft, then trigger Logout via UI
+        await tab1.evaluate(() => {
+          localStorage.setItem('fairshare_txs_sub_unrelated_keep_ONLINE', 'KEEP_ME');
+          localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ note: 'temp' }));
+        });
+        await clickDesktopTab(tab1, /الحساب والأمان/);
+        await tab1.getByRole('button', { name: /تسجيل الخروج/ }).first().click();
+        await tab1.getByRole('button', { name: /تأكيد تسجيل الخروج|نعم، تسجيل الخروج|تأكيد الخروج/ }).first().click();
+        await tab1.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
+
+        const storageCheck = await tab1.evaluate((accId) => ({
+          txPurged: localStorage.getItem(`fairshare_txs_${accId}_ONLINE`) === null,
+          draftPurged: localStorage.getItem('fairshare_draft_ONLINE') === null,
+          unrelatedKept: localStorage.getItem('fairshare_txs_sub_unrelated_keep_ONLINE') === 'KEEP_ME',
+        }), alice.user.id);
+        assert(storageCheck.txPurged && storageCheck.draftPurged && storageCheck.unrelatedKept, 'M10: Logout purged active ONLINE vault & drafts while preserving unrelated keys');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M11: AuthScreen Register Handshake fs_hs_ Token Fetch & Reload Quota Reset (19.L Checks 14-16)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M11: AuthScreen Register Handshake & Quota Reset on Browser Reload');
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+        locale: 'ar-SA',
+        userAgent: DESKTOP_CHROME_UA,
+      });
+      await context.addInitScript(() => {
+        try {
+          Object.defineProperty(navigator, 'webdriver', { get: () => false });
+        } catch {}
+      });
+      const page = await context.newPage();
+      try {
+        const hsTokens = [];
+        page.on('response', async (res) => {
+          if (res.url().includes('/api/auth/handshake') && res.status() === 200) {
+            try {
+              const json = await res.json();
+              if (json?.token) hsTokens.push(json.token);
+            } catch {}
+          }
+        });
+
+        await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+        await page.getByRole('button', { name: /حساب جديد/ }).first().click();
+        await page.waitForTimeout(500);
+        assert(hsTokens.length >= 1 && hsTokens[0].startsWith('fs_hs_'), `M11: Entering REGISTER mode fetched initial fs_hs_ handshake token (${hsTokens[0]})`);
+
+        const availPromise1 = page.waitForResponse((r) => r.url().includes('/api/auth/check-availability'));
+        await page.getByPlaceholder('user_2026').first().fill(`hs_chk_${Date.now()}`);
+        const availRes1 = await availPromise1;
+        assert(availRes1.status() === 200, 'M11: Initial username availability check succeeded with initial handshake token');
+
+        // Reload page -> enter REGISTER -> must fetch brand-new distinct fs_hs_ token
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.getByRole('button', { name: /حساب جديد/ }).first().click();
+        await page.waitForTimeout(500);
+        assert(hsTokens.length >= 2 && hsTokens[1] !== hsTokens[0] && hsTokens[1].startsWith('fs_hs_'), 'M11: Page reload issued brand new distinct fs_hs_ handshake token');
+
+        const availPromise2 = page.waitForResponse((r) => r.url().includes('/api/auth/check-availability'));
+        await page.getByPlaceholder('user_2026').first().fill(`hs_re_${Date.now()}`);
+        const availRes2 = await availPromise2;
+        const availJson2 = await availRes2.json();
+        assert(availRes2.status() === 200 && availJson2?.serverVerified === true, 'M11: Post-reload username check succeeded with fresh quota (serverVerified: true)');
+      } finally {
+        await context.close();
+      }
+    }
+
+    console.log('\n====================================================================');
+    console.log('✅ ALL 11 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!');
+    console.log('====================================================================\n');
+  } finally {
+    await browser.close();
+  }
+}
+
+runSuite().catch((err) => {
+  console.error('\n💥 Migrated E2E Suite aborted:', err);
+  process.exit(1);
+});

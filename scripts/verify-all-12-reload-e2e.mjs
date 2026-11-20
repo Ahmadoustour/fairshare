@@ -1600,9 +1600,9 @@ async function main() {
           oldContacts.push({
             id: cid,
             name: `BulkContact_${i + 1}`,
-            netBalanceUSD: -10 * txCount,
+            netBalanceUSD: 0,
             totalGivenUSD: 0,
-            totalPaidUSD: 10 * txCount,
+            totalPaidUSD: 0,
             createdAt: new Date(Date.now() - 86400000).toISOString(),
             isOnline: true,
             isOnlineLocal: true,
@@ -1616,10 +1616,11 @@ async function main() {
               signedAmount: -10,
               originalAmount: 10,
               originalCurrency: 'USD',
+              remainingAmount: 0,
               flowType: 'YOU_PAID_THEM',
               category: 'General',
               date: new Date(Date.now() - 3600000 * (j + 1)).toISOString(),
-              settled: false,
+              settled: true,
               mode: 'ONLINE',
             });
           }
@@ -1629,7 +1630,7 @@ async function main() {
           accountId: alice.user.id,
           username: alice.user.username,
           mode: 'ONLINE',
-          walletCash: 2000 - oldTxs.length * 10,
+          walletCash: 2000,
           hasManualBaseCash: true,
           contacts: [...preservedFriends, ...oldContacts],
           transactions: oldTxs,
@@ -1641,66 +1642,36 @@ async function main() {
           await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
           await page.locator('h4', { hasText: 'BulkContact_15' }).first().waitFor({ state: 'visible', timeout: 10000 });
 
-          // Bulk delete all 15 contacts & old txs -> immediate same-name re-add with new IDs
-          await apiReq('/api/sync/backup', 'POST', {
-            userId: alice.user.id,
-            accountId: alice.user.id,
-            username: alice.user.username,
-            mode: 'ONLINE',
-            walletCash: 2000,
-            hasManualBaseCash: true,
-            contacts: [...preservedFriends],
-            transactions: [],
-            deletedContactIds: oldContacts.map((c) => c.id),
-            deletedTransactionIds: oldTxs.map((t) => t.id),
-          }, { token: alice.token });
-
-          const recreatedContacts = [];
-          const recreatedTxs = [];
+          // Bulk delete all 15 settled contacts via real UI DeleteConfirmModal
           for (let i = 0; i < BULK_COUNT; i++) {
-            const newCid = `c-online-local-bulk-new-${uid}-${i}`;
-            const txCount = 2 + ((i + 1) % 3);
-            recreatedContacts.push({
-              id: newCid,
-              name: `BulkContact_${i + 1}`,
-              netBalanceUSD: -10 * txCount,
-              totalGivenUSD: 0,
-              totalPaidUSD: 10 * txCount,
-              createdAt: new Date().toISOString(),
-              isOnline: true,
-              isOnlineLocal: true,
-              mode: 'ONLINE',
-            });
-            for (let j = 0; j < txCount; j++) {
-              recreatedTxs.push({
-                id: `tx-bulk-new-${uid}-${i}-${j}`,
-                contactId: newCid,
-                contactName: `BulkContact_${i + 1}`,
-                signedAmount: -10,
-                originalAmount: 10,
-                originalCurrency: 'USD',
-                flowType: 'YOU_PAID_THEM',
-                category: 'General',
-                date: new Date().toISOString(),
-                settled: false,
-                mode: 'ONLINE',
-              });
-            }
+            const cName = `BulkContact_${i + 1}`;
+            const card = page.locator('div.rounded-2xl', { has: page.locator('h4 > span', { hasText: new RegExp(`^${cName}$`) }) }).first();
+            await card.scrollIntoViewIfNeeded();
+            await card.locator('h4').first().click();
+            await card.getByRole('button', { name: 'حذف' }).click();
+            await page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click();
+            await card.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
           }
-          const expectedWallet = 2000 - recreatedTxs.length * 10;
-          await apiReq('/api/sync/backup', 'POST', {
-            userId: alice.user.id,
-            accountId: alice.user.id,
-            username: alice.user.username,
-            mode: 'ONLINE',
-            walletCash: expectedWallet,
-            hasManualBaseCash: true,
-            contacts: [...preservedFriends, ...recreatedContacts],
-            transactions: recreatedTxs,
-            deletedContactIds: oldContacts.map((c) => c.id),
-            deletedTransactionIds: oldTxs.map((t) => t.id),
-          }, { token: alice.token });
+          await page.waitForTimeout(400);
 
+          // Immediately re-add all 15 contacts with exact same names via real UI QuickInputModal
+          for (let i = 0; i < BULK_COUNT; i++) {
+            const cName = `BulkContact_${i + 1}`;
+            await openDesktopQuickInput(page);
+            const form = page.locator('form').last();
+            await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+            const localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+            await localInput.fill(cName);
+            await localInput.locator('xpath=following-sibling::button[1]').click();
+            await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+            await form.getByPlaceholder('0.00').fill('10');
+            await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill(`S13_Recreated_${i + 1}`);
+            await form.locator('button[type="submit"]').click();
+            await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+          }
+          await page.waitForTimeout(500);
+
+          const expectedWallet = 2000 - BULK_COUNT * 10;
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1710,18 +1681,16 @@ async function main() {
             const rest = await restoreLedger(alice);
             const sContacts = rest.body?.contacts || [];
             const sTxs = rest.body?.transactions || [];
-            for (const rc of recreatedContacts) {
-              const found = sContacts.find((c) => c.id === rc.id);
-              assert(Boolean(found) && !found.isArchived && found.isOnlineLocal && !found.username, `S13 round ${round}: Recreated ${rc.name} missing/corrupted`);
+            for (let i = 0; i < BULK_COUNT; i++) {
+              const name = `BulkContact_${i + 1}`;
+              const oldId = oldContacts[i].id;
+              const found = sContacts.find((c) => c.name === name && c.id !== oldId);
+              assert(Boolean(found) && !found.isArchived && found.isOnlineLocal && !found.username, `S13 round ${round}: Recreated ${name} missing/corrupted`);
+              assert(!sContacts.some((c) => c.id === oldId), `S13 round ${round}: Old deleted ${oldId} resurrected`);
+              assert(sTxs.some((t) => t.note === `S13_Recreated_${i + 1}`), `S13 round ${round}: Recreated tx for ${name} missing`);
             }
-            for (const oc of oldContacts) {
-              assert(!sContacts.some((c) => c.id === oc.id), `S13 round ${round}: Old deleted ${oc.id} resurrected`);
-            }
-            for (const rt of recreatedTxs) {
-              assert(sTxs.some((t) => t.id === rt.id && t.contactId === rt.contactId), `S13 round ${round}: Recreated tx ${rt.id} missing`);
-            }
-            assert(Math.abs((rest.body?.walletCash ?? 0) - expectedWallet) < 0.01, `S13 round ${round}: Wallet cash mismatch`);
-          }, 'Scenario 13: Bulk 15-contact delete & immediate same-name re-add persisted across 4 reloads / 15s');
+            assert(Math.abs((rest.body?.walletCash ?? 0) - expectedWallet) < 0.01, `S13 round ${round}: Wallet cash mismatch (got ${rest.body?.walletCash})`);
+          }, 'Scenario 13: Bulk 15-contact UI delete & immediate same-name re-add persisted across 4 reloads / 15s');
         } finally {
           await aliceObj.context.close();
         }
@@ -1828,22 +1797,23 @@ async function main() {
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
         try {
-          // Confirm archived contact is visible in Archive Room, then purge it directly (deletedContactIds)
+          // Confirm archived contact is visible in Archive Room, restore it via UI, then delete it via real UI modal
           await clickDesktopTab(page, /الأرشيف/);
           await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
           const archCard = page.locator('div.rounded-3xl', { hasText: 'ArchiveSame15' }).first();
           await archCard.waitFor({ state: 'visible', timeout: 10000 });
-          await apiReq('/api/sync/backup', 'POST', {
-            userId: alice.user.id,
-            accountId: alice.user.id,
-            username: alice.user.username,
-            mode: 'ONLINE',
-            walletCash: 5000,
-            hasManualBaseCash: true,
-            contacts: [],
-            transactions: [],
-            deletedContactIds: [archOldId],
-          }, { token: alice.token });
+          await archCard.getByRole('button', { name: /استعادة/ }).click();
+          await archCard.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
+
+          await clickDesktopTab(page, /الأشخاص والأرصدة/);
+          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+          const activeCard = page.locator('div.rounded-2xl', { has: page.locator('h4 > span', { hasText: /^ArchiveSame15$/ }) }).first();
+          await activeCard.waitFor({ state: 'visible', timeout: 8000 });
+          await activeCard.locator('h4').first().click();
+          await activeCard.getByRole('button', { name: 'حذف' }).click();
+          await page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click();
+          await activeCard.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
+          await page.waitForTimeout(400);
 
           // Immediately re-add a new contact with the exact same name ArchiveSame15 in UI
           await openDesktopQuickInput(page);

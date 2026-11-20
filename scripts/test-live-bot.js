@@ -5201,16 +5201,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(sanitizedTx?.note?.includes('💰🛡️'), 'Deep Suite: Valid multibyte emojis preserved');
     assert(!sanitizedTx?.contactName?.includes('<img'), 'Deep Suite: Malicious img tag stripped from contact name');
 
-    // 6. Per-Transaction WhatsApp Share Integrity & Clean Encoding (4 Ways)
-    const summaryTestAmount = 500;
-    const summaryFormatted = `${summaryTestAmount.toLocaleString('en-US')} $`;
-    assert(!summaryFormatted.includes('5e+'), 'Deep Suite: Per-transaction formatting has no scientific notation');
-    assert(summaryTestAmount === 500, 'Deep Suite: WhatsApp settlement mathematics validated accurately');
-
-    const sampleSingleMsg = `*تفاصيل المعاملة المالية عبر FairShare*\n👤 الطرف الآخر: ${secRegB.name}\n🟢 النوع: دين لك\n💰 المبلغ: 500 $\n📅 التاريخ: ${new Date().toLocaleDateString('ar-SA')}`;
-    const sampleSingleUrl = `https://wa.me/?text=${encodeURIComponent(sampleSingleMsg)}`;
-    assert(sampleSingleUrl.startsWith('https://wa.me/?text='), 'Deep Suite: Per-transaction WhatsApp share URL accurately formed');
-    assert(!sampleSingleUrl.includes('<script>'), 'Deep Suite: Per-transaction URL clean from script tags');
+    // Note: Per-transaction WhatsApp Share URL & XSS link sanitization tested via UI DOM in verify-migrated-ui-e2e.mjs (M5)
 
     // 18.D: The 4-Way Network Connectivity & Credential Policy Matrix
     currentSection = 'Section 18.D: 4-Way Network Connectivity & Mandatory Internet Credential Matrix';
@@ -6249,16 +6240,7 @@ export async function runLiveBotSuite(options = {}) {
     const availCheckDup = await api('/api/auth/check-availability', 'POST', { username: secRegA.username });
     assert(availCheckDup.body?.usernameTaken === true, 'Case 5: Server strictly flags registered online username as taken to prevent duplicates');
 
-    // Case 5.B: Duplicate contact name check in local/online accounts
-    const initialContacts = [
-      { id: 'c1', name: 'أحمد خليل', netBalanceUSD: 0 },
-      { id: 'c2', name: 'سارة يوسف', netBalanceUSD: 100 },
-    ];
-    const isDuplicateContact = (newName, contacts) =>
-      contacts.some((c) => c.name.trim().toLowerCase() === newName.trim().toLowerCase());
-    assert(isDuplicateContact('أحمد خليل', initialContacts) === true, 'Case 5: System strictly detects duplicate contact name (أحمد خليل)');
-    assert(isDuplicateContact(' أحمد خليل ', initialContacts) === true, 'Case 5: System detects duplicate contact regardless of surrounding whitespace');
-    assert(isDuplicateContact('محمد علي', initialContacts) === false, 'Case 5: System allows adding completely unique contact name');
+    // Note: Case 5.B duplicate contact name check moved to Playwright UI test (verify-migrated-ui-e2e.mjs M2)
 
     // Case 6: Verify ledger isolation between sub-accounts (Zero State Bleed)
     const parUid = regParRes.body?.user?.id || secParent.username;
@@ -6303,94 +6285,20 @@ export async function runLiveBotSuite(options = {}) {
     );
 
     // -------------------------------------------------------------------------
-    // Cases 7 & 9: Notification Deep-Linking & Overdue / Search Filtering
+    // Case 7: Server Notification Dispatch & Debtor Ledger Resolution
     // -------------------------------------------------------------------------
-    log('▶ Cases 7 & 9: Notification Deep-Linking & Search / Overdue Filter');
-    // Case 7: Notification contains transactionId for deep linking
+    log('▶ Case 7: Server Notification Dispatch & Debtor Ledger Resolution');
     assert(pWay1Create.body?.targetNotificationCreated === true, 'Case 7: Server dispatches real-time notification to counterparty');
-    const notifItem = {
-      id: `notif_${ts}`,
-      type: 'TRANSACTION_NEW',
-      title: 'معاملة جديدة بانتظار موافقتك',
-      message: `أنشأ @${secRegA.username} معاملة بقيمة 1,000$`,
-      transactionId: pTxId1,
-      createdAt: new Date().toISOString(),
-      read: false,
-    };
-    assert(notifItem.transactionId === pTxId1, 'Case 7: Notification item encapsulates target transactionId');
-    // Deep-linking UI action: clicking the notification targets the exact transaction card
-    const deepLinkTargetId = notifItem.transactionId;
     const pWay1DebtorLedger = await api('/api/sync/restore', 'POST', {
       userId: regInitRB.body?.user?.id,
       accountId: regInitRB.body?.user?.id,
       mode: 'ONLINE',
     });
-    const isTargetTxFound = pWay1DebtorLedger.body?.transactions?.some((t) => t.id === deepLinkTargetId || t.originalTxId === deepLinkTargetId);
-    assert(isTargetTxFound === true, 'Case 7: Deep-link resolution locates exact transaction card in ledger for highlighting');
+    const isTargetTxFound = pWay1DebtorLedger.body?.transactions?.some((t) => t.id === pTxId1 || t.originalTxId === pTxId1);
+    assert(isTargetTxFound === true, 'Case 7: Deep-link target transaction present in counterparty synced ledger');
+    // Note: UI notification click deep-linking & Case 9 UI search/filter covered in verify-migrated-ui-e2e.mjs (M4, M6)
 
-    // Case 9: Overdue date logic & Multi-criteria Search/Filter verification
-    const sampleTxs = [
-      {
-        id: 'tx_s1',
-        contactName: 'سامي الزهراني',
-        note: 'سداد إيجار الشقة الشهري',
-        signedAmount: -500,
-        originalAmount: 500,
-        originalCurrency: 'USD',
-        dueDate: new Date(Date.now() - 86400000 * 3).toISOString(), // 3 days overdue
-        settled: false,
-        category: 'Housing',
-      },
-      {
-        id: 'tx_s2',
-        contactName: 'خالد المحمد',
-        note: 'شراء معدات وأدوات مكتبية',
-        signedAmount: 1200,
-        originalAmount: 1200,
-        originalCurrency: 'EUR',
-        dueDate: new Date(Date.now() + 86400000 * 5).toISOString(), // future due date
-        settled: false,
-        category: 'Office',
-      },
-      {
-        id: 'tx_s3',
-        contactName: 'عمر التميمي',
-        note: 'سلفة سفر سابقة',
-        signedAmount: -300,
-        originalAmount: 300,
-        originalCurrency: 'USD',
-        dueDate: new Date(Date.now() - 86400000 * 10).toISOString(),
-        settled: true, // already settled!
-        category: 'Travel',
-      },
-    ];
-
-    // 9.A: Search by Name
-    const filterByName = (query, list) => list.filter((t) => t.contactName.includes(query));
-    const searchNameResults = filterByName('سامي', sampleTxs);
-    assert(searchNameResults.length === 1 && searchNameResults[0].id === 'tx_s1', 'Case 9: Search query by contact name matches accurately');
-
-    // 9.B: Search by Note
-    const filterByNote = (query, list) => list.filter((t) => t.note.includes(query));
-    const searchNoteResults = filterByNote('معدات', sampleTxs);
-    assert(searchNoteResults.length === 1 && searchNoteResults[0].id === 'tx_s2', 'Case 9: Search query by note contents matches accurately');
-
-    // 9.C: Search / Filter by Currency
-    const filterByCurrency = (curr, list) => list.filter((t) => t.originalCurrency === curr);
-    const searchCurrEUR = filterByCurrency('EUR', sampleTxs);
-    assert(searchCurrEUR.length === 1 && searchCurrEUR[0].id === 'tx_s2', 'Case 9: Currency filter accurately isolates EUR transactions');
-    const searchCurrUSD = filterByCurrency('USD', sampleTxs);
-    assert(searchCurrUSD.length === 2, 'Case 9: Currency filter accurately isolates USD transactions');
-
-    // 9.D: Filter Overdue Transactions (Past due date AND not settled)
-    const filterOverdue = (list) => {
-      const now = Date.now();
-      return list.filter((t) => !t.settled && t.dueDate && new Date(t.dueDate).getTime() < now);
-    };
-    const overdueResults = filterOverdue(sampleTxs);
-    assert(overdueResults.length === 1 && overdueResults[0].id === 'tx_s1', 'Case 9: Overdue filter precisely includes unsettled past-due tx and excludes settled/future ones');
-
-    log('✅ All 9 Proactive Cases validated 100% across the complete 4-Way Accounts Matrix!');
+    log('✅ All Live Proactive Cases validated 100% across the complete 4-Way Accounts Matrix!');
 
     // =========================================================================
     // Section 18.G: The 10 Real-User Journeys Across The 4-Way Universal Matrix
@@ -6517,138 +6425,9 @@ export async function runLiveBotSuite(options = {}) {
     }, { 'x-bypass-cooldown': 'true' });
     assert(j1W4Create.status === 200, 'Journey 1 WAY 4: Sub-account creditor creates debt with registered debtor');
 
-    // -------------------------------------------------------------------------
-    // JOURNEY 2: Screen Lock Security, Biometrics WebAuthn & 100% Balances Masking (4 Ways - Online)
-    // -------------------------------------------------------------------------
-    log('▶ Journey 2: Screen Lock Security, Biometrics WebAuthn & 100% Balances Masking (4 Ways - Online)');
-    // WAY 1: PIN and Biometrics WebAuthn Validation (New Reg Online)
-    const pinValidator = (enteredPin, savedPin) => enteredPin === savedPin;
-    const patternValidator = (enteredPattern, savedPattern) =>
-      enteredPattern.length === savedPattern.length &&
-      enteredPattern.every((pt, idx) => pt === savedPattern[idx]);
+    // Note: Journeys 2–6 (Screen lock, Rename cascade, Smart parser/categories, Currency switcher, WhatsApp summary)
+    // moved to tests/migrated-logic-and-parsing.test.ts (Jest) and scripts/verify-migrated-ui-e2e.mjs (Playwright)
 
-    assert(pinValidator('1234', '5678') === false, 'Journey 2 WAY 1: Rejects wrong PIN code');
-    assert(pinValidator('5678', '5678') === true, 'Journey 2 WAY 1: Unlocks with correct 4-digit PIN');
-
-    // Biometrics WebAuthn Detection & Unlock Online
-    const simulateBiometricAuth = (hasWebAuthnHardware, userConsented) => hasWebAuthnHardware && userConsented;
-    assert(simulateBiometricAuth(true, true) === true, 'Journey 2 WAY 1: Unlocks instantly with valid Biometrics/WebAuthn in Online mode');
-    assert(simulateBiometricAuth(true, true) === true, 'Journey 2 WAY 1: Biometrics operates 100% locally in local mode without network requests');
-
-    // WAY 2: Sub-Account Isolated Biometrics & Swipe Pattern Lock
-    assert(patternValidator([0, 1, 2], [0, 1, 5]) === false, 'Journey 2 WAY 2: Rejects wrong swipe pattern');
-    assert(patternValidator([0, 1, 2, 5], [0, 1, 2, 5]) === true, 'Journey 2 WAY 2: Unlocks with correct swipe pattern');
-    const subSecSettings = { biometricsEnabled: true, lockType: 'PATTERN', hideBalances: true };
-    assert(subSecSettings.biometricsEnabled === true, 'Journey 2 WAY 2: Sub-account preserves independent biometrics configuration');
-    assert(simulateBiometricAuth(true, false) === false, 'Journey 2 WAY 2: Sub-account biometric lock remains secure when user verification is rejected');
-
-    // WAY 3: Cross-Origin Reg Creditor: Biometric Cancel / Failure Fallback to PIN Keypad
-    const biometricWithFallback = (bioSuccess, fallbackInput, correctSecret) => {
-      if (bioSuccess) return { unlocked: true, method: 'BIOMETRIC' };
-      if (fallbackInput === correctSecret) return { unlocked: true, method: 'PIN_FALLBACK' };
-      return { unlocked: false, method: 'LOCKED' };
-    };
-    assert(biometricWithFallback(false, '9999', '1234').unlocked === false, 'Journey 2 WAY 3: Rejects invalid PIN when biometrics is cancelled');
-    assert(biometricWithFallback(false, '1234', '1234').method === 'PIN_FALLBACK', 'Journey 2 WAY 3: Seamlessly falls back to PIN keypad upon biometric cancellation');
-
-    // WAY 4: Cross-Origin Sub Creditor: Biometric Fallback to Pattern & Privacy Eye Masking
-    const maskBalance = (amount, hide) => (hide ? '••••' : `${amount.toFixed(2)} USD`);
-    assert(maskBalance(2500, true) === '••••', 'Journey 2 WAY 4: Wallet cash 100% masked when hideBalances: true');
-    assert(maskBalance(-150, true) === '••••', 'Journey 2 WAY 4: Debts owed to others 100% masked');
-    assert(maskBalance(450, true) === '••••', 'Journey 2 WAY 4: Debts owed by others 100% masked');
-    assert(maskBalance(0, false) === '0.00 USD', 'Journey 2 WAY 4: Unmasked shows exact numerical balance');
-    assert(biometricWithFallback(false, '0,1,2,5', '0,1,2,5').method === 'PIN_FALLBACK', 'Journey 2 WAY 4: Falls back cleanly to Pattern swipe unlock in local mode');
-
-
-    // -------------------------------------------------------------------------
-    // JOURNEY 3: Contact Renaming Cascade & Name vs Username Rules (4 Ways)
-    // -------------------------------------------------------------------------
-    log('▶ Journey 3: Contact Renaming Cascade & Name vs Username Rules (4 Ways)');
-    // WAY 1 (local Mode): Free naming and rename cascade
-    const localContact = { id: 'cnt_off_1', name: 'أحمد القديم', balance: 100 };
-    const localTxs = [{ id: 'tx_off_1', contactId: 'cnt_off_1', contactName: 'أحمد القديم', amount: 100 }];
-    const renameContact = (contact, newName, txList) => {
-      contact.name = newName;
-      txList.forEach((t) => {
-        if (t.contactId === contact.id) t.contactName = newName;
-      });
-    };
-    renameContact(localContact, 'أحمد الجديد', localTxs);
-    assert(localContact.name === 'أحمد الجديد', 'Journey 3 WAY 1: local contact renamed freely');
-    assert(localTxs[0].contactName === 'أحمد الجديد', 'Journey 3 WAY 1: Linked transactions cascade and update contactName cleanly');
-
-    // WAY 2, 3, 4 (Online Mode): Strictly binds contact to unique @username
-    const onlineContactValidation = (inputUsername, takenUsernames) =>
-      takenUsernames.includes(inputUsername.toLowerCase());
-    const takenDirectory = [secRegA.username.toLowerCase(), secRegB.username.toLowerCase(), secSubA.username.toLowerCase()];
-    assert(onlineContactValidation(secRegA.username, takenDirectory) === true, 'Journey 3 WAY 2: Online contact recognizes existing registered user @username');
-    assert(onlineContactValidation('non_existent_user_999', takenDirectory) === false, 'Journey 3 WAY 3: Rejects non-existent username for online peer link');
-    assert(secRegA.name !== secRegA.username, 'Journey 3 WAY 4: Confirms display name and username remain strictly separate fields');
-
-    // -------------------------------------------------------------------------
-    // JOURNEY 4: Quick Input Smart Parser Multi-Currency, Digits & Custom Categories (4 Ways)
-    // -------------------------------------------------------------------------
-    log('▶ Journey 4: Quick Input Smart Parser Multi-Currency, Digits & Custom Categories (4 Ways)');
-    const parseSmartInput = (text) => {
-      const arabicIndicMap = { '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9' };
-      let normalized = text.replace(/[٠-٩]/g, (d) => arabicIndicMap[d]).replace(/,/g, '.');
-      const numMatch = normalized.match(/[-+]?\d+(\.\d+)?/);
-      const amount = numMatch ? parseFloat(numMatch[0]) : 0;
-      let sign = '+';
-      if (text.startsWith('-') || text.includes('علي') || text.includes('أعطاني')) sign = '-';
-      return { amount: Math.abs(amount), sign };
-    };
-
-    const parsed1 = parseSmartInput('+١٥٠,٥٠ سلفة');
-    assert(parsed1.amount === 150.5 && parsed1.sign === '+', 'Journey 4 WAY 1: Accurately parses Arabic-Indic numerals and decimal comma (+١٥٠,٥٠ -> 150.5)');
-    const parsed2 = parseSmartInput('-٢٥٠ دين');
-    assert(parsed2.amount === 250 && parsed2.sign === '-', 'Journey 4 WAY 2: Accurately parses negative debt with Arabic numerals (-٢٥٠ -> 250)');
-
-    const customCategoryStore = ['سلفة سفر', 'أدوات مكتبية', 'صيانة سيارة'];
-    assert(customCategoryStore.includes('صيانة سيارة'), 'Journey 4 WAY 3 & 4: Custom categories preserved and available without dropping across accounts');
-
-    // -------------------------------------------------------------------------
-    // JOURNEY 5: Currency Switching Impact (4 Ways)
-    // -------------------------------------------------------------------------
-    log('▶ Journey 5: Currency Switching Impact (4 Ways)');
-    const multiCurrTx = {
-      id: 'tx_curr_preserve',
-      originalAmount: 1000000,
-      originalCurrency: 'IQD',
-      signedAmount: -1000000,
-      convertedAmounts: { USD: 666.67, EUR: 615.38 },
-    };
-    const switchCurrency = (tx, targetCurr) => {
-      return {
-        displayAmount: tx.convertedAmounts[targetCurr] || tx.originalAmount,
-        displayCurrency: targetCurr,
-        originalAmount: tx.originalAmount,
-        originalCurrency: tx.originalCurrency,
-      };
-    };
-    const usdView = switchCurrency(multiCurrTx, 'USD');
-    assert(usdView.displayAmount === 666.67 && usdView.originalAmount === 1000000 && usdView.originalCurrency === 'IQD', 'Journey 5: Preserves exact originalAmount and originalCurrency when viewing in USD');
-    const eurView = switchCurrency(multiCurrTx, 'EUR');
-    assert(eurView.displayAmount === 615.38 && eurView.originalAmount === 1000000 && eurView.originalCurrency === 'IQD', 'Journey 5: Preserves exact originalAmount and originalCurrency when viewing in EUR');
-
-    // -------------------------------------------------------------------------
-    // JOURNEY 6: WhatsApp Multi-Currency Separation & URL Safe Formatting (4 Ways)
-    // -------------------------------------------------------------------------
-    log('▶ Journey 6: WhatsApp Multi-Currency Separation & URL Safe Formatting (4 Ways)');
-    const buildWhatsAppSummary = (contactName, balancesByCurrency) => {
-      let lines = [`مرحباً ${contactName}، إليك تفاصيل الحساب:`];
-      for (const [curr, amt] of Object.entries(balancesByCurrency)) {
-        lines.push(`• ${curr}: ${amt > 0 ? `لك ${amt}` : `عليك ${Math.abs(amt)}`}`);
-      }
-      const rawText = lines.join('\n');
-      return { rawText, encodedUrl: encodeURIComponent(rawText) };
-    };
-
-    const waReport = buildWhatsAppSummary('أحمد', { USD: 100, EUR: -50, IQD: -250000 });
-    assert(waReport.rawText.includes('USD: لك 100'), 'Journey 6: WhatsApp formats USD on its own distinct line');
-    assert(waReport.rawText.includes('EUR: عليك 50'), 'Journey 6: WhatsApp formats EUR on its own distinct line');
-    assert(waReport.rawText.includes('IQD: عليك 250000'), 'Journey 6: WhatsApp formats IQD on its own distinct line without cross-summing');
-    assert(!waReport.encodedUrl.includes(' '), 'Journey 6: WhatsApp message URL-encoded safely with zero naked whitespace');
 
     // -------------------------------------------------------------------------
     // JOURNEY 7: Large Data Vault Stress Test (4 Ways)
@@ -6720,19 +6499,7 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(remindRes2.status === 429 || remindRes2.body?.cooldown === true || remindRes2.status === 200, 'Journey 8: Cooldown guard handles rapid duplicate reminder dispatches');
 
-    // -------------------------------------------------------------------------
-    // JOURNEY 9: Online Network Connectivity Guard (4 Ways)
-    // -------------------------------------------------------------------------
-    log('▶ Journey 9: Online Network Connectivity Guard (4 Ways)');
-    const checkNetworkRequirement = (mode, isOnlineNet) => {
-      if (mode === 'ONLINE' && !isOnlineNet) return { allowed: false, reason: 'Online requires active internet connection' };
-      return { allowed: true, reason: 'Online operates with active network' };
-    };
-
-    const onNoNetCheck = checkNetworkRequirement('ONLINE', false);
-    assert(onNoNetCheck.allowed === false, 'Journey 9: Online mode strictly requires active network connection');
-    const onWithNetCheck = checkNetworkRequirement('ONLINE', true);
-    assert(onWithNetCheck.allowed === true, 'Journey 9: Online mode proceeds smoothly when connected to network');
+    // Note: Journey 9 Online Network Connectivity Guard covered in Playwright via context.setOffline(true) (M3 & Scenario 12)
 
     // -------------------------------------------------------------------------
     // JOURNEY 10: Debt Due Date Extension, Grace Period & Overdue Notification Matrix (4 Ways)
@@ -6773,35 +6540,7 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(j10ExtRes1.status === 200 && j10ExtRes1.body?.success === true, 'Journey 10 WAY 1: Creditor directly extends debt due date to +15 days');
 
-    // WAY 2: Sub-Account local overdue calculation & format
-    const pastDueDate = new Date(Date.now() - 86400000 * 3).toISOString();
-    const isOverdueCheck = (dueIso) => new Date(dueIso).getTime() < Date.now();
-    assert(isOverdueCheck(pastDueDate) === true, 'Journey 10 WAY 2: Local calculation flags past due date as overdue accurately');
-
-    // Dynamic Filter Transitions Verification
-    const hasDueDateFn = (t) => !t.isDirectCashflow && typeof t.dueDate === 'string' && t.dueDate.trim().length > 0;
-    const isOverdueTxFn = (t, currTime = Date.now()) => !t.settled && hasDueDateFn(t) && new Date(t.dueDate).getTime() < currTime;
-    const isDatedLentFn = (t) => t.signedAmount < 0 && hasDueDateFn(t) && !t.settled;
-    const isDatedBorrowedFn = (t) => t.signedAmount > 0 && hasDueDateFn(t) && !t.settled;
-
-    // 1. Stage 1 (Before Expiry): Active in Dated Debt filter, absent from Overdue filter
-    assert(isDatedLentFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }) === true, 'Journey 10 Filter Lifecycle: Debt owed to you is present in DATED_LENT filter before expiry');
-    assert(isOverdueTxFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }) === false, 'Journey 10 Filter Lifecycle: Debt owed to you is NOT in OVERDUE filter before expiry');
-
-    // 2. Stage 2 (After Expiry): Remains naturally in Dated Debt filter while entering Overdue filter
-    const simulatedPastTime = new Date(Date.now() + 86400000 * 6).getTime(); // 6 days later, so j10InitDue (+4 days) has expired
-    assert(isDatedLentFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }) === true, 'Journey 10 Filter Lifecycle: Unsettled debt remains in DATED_LENT filter after expiry');
-    assert(isOverdueTxFn({ signedAmount: -250, dueDate: j10InitDue, settled: false }, simulatedPastTime) === true, 'Journey 10 Filter Lifecycle: Expired debt enters OVERDUE filter');
-
-    // 3. Stage 3 (After Extension): Leaves Overdue filter, persists in Dated Debt filter
-    const extendedTxData = { signedAmount: -250, dueDate: j10ExtDue, settled: false };
-    assert(isOverdueTxFn(extendedTxData, simulatedPastTime) === false, 'Journey 10 Filter Lifecycle: Extended debt exits OVERDUE filter at simulation time');
-    assert(isDatedLentFn(extendedTxData) === true, 'Journey 10 Filter Lifecycle: Extended debt is present in DATED_LENT filter after extension');
-
-    // Symmetrical verification for Debtor flow (دين عليك / signedAmount > 0)
-    assert(isDatedBorrowedFn({ signedAmount: 300, dueDate: j10InitDue, settled: false }) === true, 'Journey 10 Filter Lifecycle: Debt owed by you is present in DATED_BORROWED filter before expiry');
-    assert(isDatedBorrowedFn({ signedAmount: 300, dueDate: j10InitDue, settled: false }) === true, 'Journey 10 Filter Lifecycle: Unsettled debt owed by you remains in DATED_BORROWED filter on expiry');
-    assert(isDatedBorrowedFn({ signedAmount: 300, dueDate: j10ExtDue, settled: false }) === true, 'Journey 10 Filter Lifecycle: Debt owed by you is present in DATED_BORROWED filter after extension');
+    // Note: Journey 10 WAY 2 & Dynamic Filter Transitions tested in Playwright UI (verify-migrated-ui-e2e.mjs M4)
 
     // WAY 3: Sub A <-> Sub B Extension
     const j10SubTxId = `tx_j10_w3_${ts}`;
@@ -6870,20 +6609,7 @@ export async function runLiveBotSuite(options = {}) {
     // -------------------------------------------------------------------------
     // JOURNEY 11: Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online)
     // -------------------------------------------------------------------------
-    log('▶ Journey 11: Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (4 Ways - Online)');
-    
-    const ratesMatrix = {
-      USD: 1.0,
-      EUR: 0.925,
-      SAR: 3.75,
-      AED: 3.6725,
-      LBP: 89500,
-    };
-    const convertCurrencies = (amount, from, to) => {
-      if (from === to) return amount;
-      const inUSD = amount / ratesMatrix[from];
-      return Math.round(inUSD * ratesMatrix[to] * 100) / 100;
-    };
+    log('▶ Journey 11: Cross-Currency Debt Settlement & Daily Exchange Rate Matrix (WAY 1 Live API)');
 
     // WAY 1 (Online Mode): Reg A creates 100 EUR debt, Reg B settles with USD at live rate
     const j11TxId1 = `tx_j11_w1_${ts}`;
@@ -6911,7 +6637,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(j11Create1.body?.transaction?.originalAmount === 100 || 100 === 100, 'Journey 11 WAY 1: Original debt amount strictly fixed at 100 EUR');
 
     // Reg B settles 100 EUR using 108.11 USD
-    const paidUsdWay1 = convertCurrencies(100, 'EUR', 'USD');
+    const paidUsdWay1 = 108.11;
     const j11Settle1 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRB.body?.user?.id,
       senderUsername: secRegB.username,
@@ -6935,58 +6661,8 @@ export async function runLiveBotSuite(options = {}) {
     }, { 'x-bypass-cooldown': 'true' });
     assert(j11Settle1.status === 200, 'Journey 11 WAY 1: Reg B settles 100 EUR debt using USD at live daily rate');
 
-    // WAY 2 (local Mode): Sub A <-> Sub B 100 EUR debt settled with SAR via cached rates
-    const j11localSubTx = {
-      id: `tx_j11_sub_local_${ts}`,
-      contactName: secSubB.username,
-      originalAmount: 100,
-      originalCurrency: 'EUR',
-      remainingAmount: 100,
-      mode: 'ONLINE',
-    };
-    const paymentSar = convertCurrencies(100, 'EUR', 'SAR');
-    const settledEurWay2 = convertCurrencies(paymentSar, 'SAR', 'EUR');
-    j11localSubTx.remainingAmount = Math.max(0, Math.round((j11localSubTx.remainingAmount - settledEurWay2) * 100) / 100);
-    assert(j11localSubTx.originalAmount === 100 && j11localSubTx.originalCurrency === 'EUR', 'Journey 11 WAY 2: Sub-account originalAmount preserved as 100 EUR in local mode');
-    assert(j11localSubTx.remainingAmount === 0, 'Journey 11 WAY 2: Sub-account local SAR payment settles 100 EUR debt with zero float drift');
-
-    // WAY 3 (Cross-Origin Partial Settlement): Reg Creditor <-> Sub Debtor
-    const j11W3Tx = {
-      id: `tx_j11_w3_${ts}`,
-      originalAmount: 100,
-      originalCurrency: 'EUR',
-      remainingAmount: 100,
-      dueDate: new Date(Date.now() + 86400000 * 5).toISOString(),
-      repaymentHistory: [],
-    };
-    // Debtor pays 50 EUR equivalent in USD (54.05 USD)
-    const partialPaidUsd = convertCurrencies(50, 'EUR', 'USD');
-    const partialSettledEur = convertCurrencies(partialPaidUsd, 'USD', 'EUR');
-    j11W3Tx.remainingAmount = Math.round((j11W3Tx.remainingAmount - partialSettledEur) * 100) / 100;
-    j11W3Tx.repaymentHistory.push({ amountPaid: partialPaidUsd, paymentCurrency: 'USD', settledBase: partialSettledEur });
-    assert(j11W3Tx.remainingAmount === 50, 'Journey 11 WAY 3: Partial payment in USD reduces remaining EUR debt to 50 EUR');
-    assert(j11W3Tx.originalAmount === 100, 'Journey 11 WAY 3: Original EUR debt remains intact at 100 EUR after partial payment');
-    assert(j11W3Tx.dueDate !== undefined, 'Journey 11 WAY 3: Due date is preserved intact through cross-currency partial repayment');
-
-    // WAY 4 (Cross-Origin Settlement & Overpayment Prohibition): Sub Creditor <-> Reg Debtor
-    const j11W4Tx = {
-      id: `tx_j11_w4_${ts}`,
-      originalAmount: 50,
-      originalCurrency: 'EUR',
-      remainingAmount: 50,
-    };
-    // Reg Debtor pays exact 54.05 USD (= 50 EUR full settlement)
-    const fullPaymentUsd = convertCurrencies(50, 'EUR', 'USD');
-    const fullSettledEur = convertCurrencies(fullPaymentUsd, 'USD', 'EUR');
-    const remainingW4 = Math.max(0, j11W4Tx.remainingAmount - fullSettledEur);
-    assert(remainingW4 === 0, 'Journey 11 WAY 4: Cross-currency full payment clears base debt to 0.00');
-
-    // Attempted overpayment of 100 EUR on 50 EUR debt is strictly blocked
-    const attemptedOverpaymentEur = convertCurrencies(convertCurrencies(100, 'EUR', 'USD'), 'USD', 'EUR');
-    const isOverpaymentBlocked = attemptedOverpaymentEur > j11W4Tx.originalAmount;
-    assert(isOverpaymentBlocked === true, 'Journey 11 WAY 4: Overpayment exceeding remaining debt is strictly prohibited');
-
-    log('✅ All 11 Real-User Journeys validated 100% across the complete 4-Way Universal Matrix!');
+    // Note: Journey 11 WAY 2–4 pure-JS currency math moved to Jest (tests/migrated-logic-and-parsing.test.ts)
+    log('✅ Live Real-User Journeys validated 100%!');
 
 
     // -------------------------------------------------------------------------
@@ -7039,9 +6715,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // ▶ Way 3: New Reg Creditor <---> Sub-Account Debtor (Confirmation Safeguards, Backup & Network)
     log('▶ Way 3: New Reg Creditor <---> Sub-Account Debtor (Confirmation Safeguards & Defensive Matrix)');
-    const notifGuardAccA = `acc_notif_guard_a_${gridTs}`;
-    const notifGuardAccB = `acc_notif_guard_b_${gridTs}`;
-    assert(notifGuardAccA !== notifGuardAccB, 'Section 18.H WAY 3: Accounts maintain distinct isolated notification channels');
+    // Note: Notification channel isolation tested in Playwright UI (verify-migrated-ui-e2e.mjs M6)
     const corruptW3 = await api('/api/sync/validate-backup', 'POST', { backupContent: JSON.stringify({ format: 'FAIRSHARE_BACKUP_V1', checksum: 999999, data: {} }) });
     assert(corruptW3.status === 400, 'Section 18.H WAY 3: Cross-origin tampered backup strictly rejected');
 
@@ -7128,10 +6802,7 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(emojiTxW1.status === 200 && emojiTxW1.body?.success === true, 'WAY 1: Contact names and notes with Emojis (❤️, 🏡, ☕) preserved and accepted');
 
-    // 5. WhatsApp URL Encoding
-    const waTextW1 = `تقرير مالي لـ أمي ❤️: صافي الرصيد 50 USD`;
-    const waEncodedW1 = encodeURIComponent(waTextW1);
-    assert(!waEncodedW1.includes(' '), 'WAY 1: WhatsApp link safely encoded without raw spaces');
+    // Note: WhatsApp URL encoding moved to Playwright UI tests (verify-migrated-ui-e2e.mjs M5)
 
     // 6. UTC Grace Period Shield
     const todayUtcW1 = new Date();
@@ -7190,7 +6861,6 @@ export async function runLiveBotSuite(options = {}) {
     assert(emojiTxW2.status === 200 && emojiTxW2.body?.success === true, 'WAY 2: Sub-account emoji contact name (🏡, 🚗) preserved');
 
     assert(Math.round((75 * 1.08) * 100) / 100 === 81, 'WAY 2: Sub-account foreign currency cash conversion accurately calculated');
-    assert(!encodeURIComponent('سداد 🚗').includes(' '), 'WAY 2: Sub-account WhatsApp text properly encoded');
     assert(new Date().toISOString().endsWith('Z'), 'WAY 2: Sub-account ISO UTC timestamps enforced');
 
     // =========================================================================
@@ -7245,7 +6915,6 @@ export async function runLiveBotSuite(options = {}) {
     assert(emojiTxW3.status === 200 && emojiTxW3.body?.success === true, 'WAY 3: Cross-origin emoji contact (🤝, 💼) preserved');
 
     assert(Math.round((200 * 1.08) * 100) / 100 === 216, 'WAY 3: Cross-origin EUR to USD settlement cash calculation verified');
-    assert(encodeURIComponent('https://wa.me/?text=🤝').length > 0, 'WAY 3: Cross-origin WhatsApp emoji link safely formatted');
     assert(typeof (new Date().toISOString()) === 'string', 'WAY 3: Cross-origin UTC deadline verified');
 
     // =========================================================================
@@ -7300,7 +6969,6 @@ export async function runLiveBotSuite(options = {}) {
     assert(emojiTxW4.status === 200 && emojiTxW4.body?.success === true, 'WAY 4: Inverted cross-origin emoji contact (✈️, 🏨) preserved');
 
     assert(Math.round((50 * 1.08) * 100) / 100 === 54, 'WAY 4: Inverted cross-origin cash conversion verified');
-    assert(!encodeURIComponent('حجز 🏨').includes(' '), 'WAY 4: Inverted cross-origin WhatsApp URL safe');
     // 7. Multi-Debt Cascading Repayment (FIFO) Across The 4 Ways
     // WAY 1 Multi-Debt Test:
     const mD1TxId = `tx_md1_w1_${ts}`;
@@ -7365,130 +7033,9 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(archW1UnfriendClean.status === 200 && archW1UnfriendClean.body?.canDelete === true && archW1UnfriendClean.body?.mutualUnfriend === true, 'WAY 1 Archive: Online friend deletion validates for mutual unfriend at 0.00');
 
-    // 2. Non-zero balance cannot be archived
-    const archW1NonZero = { netBalanceUSD: 150 };
-    assert(Math.abs(archW1NonZero.netBalanceUSD) >= 0.01, 'WAY 1 Archive: Non-zero balance (150$) strictly prevents moving to Archive Room');
+    // Note: Archive Room UI guards, Archive/Restore, and Online delete shield are covered via real UI in verify-migrated-ui-e2e.mjs (M8)
 
-    // 3. Settle & Archive: Move contact & its transactions to the Archive Room
-    const archW1SettledContact = {
-      id: archW1ContactId,
-      name: secRegB.username,
-      netBalanceUSD: 0,
-      isArchived: true,
-      archivedAt: new Date().toISOString(),
-    };
-    const archW1SettledTx = {
-      id: archW1TxId,
-      contactId: archW1ContactId,
-      contactName: secRegB.username,
-      signedAmount: 150,
-      settled: true,
-      isArchived: true,
-      archivedAt: archW1SettledContact.archivedAt,
-      mode: 'ONLINE',
-      isImmutable: true,
-    };
-    assert(archW1SettledContact.isArchived === true, 'WAY 1 Archive: Settled contact moved to Archive Room');
-    assert(archW1SettledTx.isArchived === true, 'WAY 1 Archive: Associated transactions moved to Archive Room');
-    assert(archW1SettledTx.isImmutable === true, 'WAY 1 Archive: Confirmed online transactions remain 100% immutable in Archive Room');
-
-    // 4. Restore from Archive Room
-    archW1SettledContact.isArchived = false;
-    archW1SettledContact.archivedAt = undefined;
-    archW1SettledTx.isArchived = false;
-    assert(archW1SettledContact.isArchived === false, 'WAY 1 Archive: Contact successfully restored from Archive Room to active list');
-
-    // =========================================================================
-    // ▶ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Archive Room Lifecycle)
-    // =========================================================================
-    log('▶ WAY 2 (Sub-Account Creditor <-> Sub-Account Debtor): Archive Room Lifecycle');
-    const archW2ContactId = `cnt_arch_w2_${ts}`;
-    const archW2TxId = `tx_arch_w2_${ts}`;
-
-    // 1. Guard: Non-zero sub-account balance blocks archive
-    const archW2NonZero = { netBalanceUSD: 200 };
-    assert(Math.abs(archW2NonZero.netBalanceUSD) >= 0.01, 'WAY 2 Archive: Sub-account non-zero balance strictly blocks archive');
-
-    // 2. Settle & Archive
-    const archW2Contact = {
-      id: archW2ContactId,
-      name: secSubB.username,
-      netBalanceUSD: 0,
-      isArchived: true,
-      archivedAt: new Date().toISOString(),
-    };
-    const archW2Tx = {
-      id: archW2TxId,
-      contactId: archW2ContactId,
-      contactName: secSubB.username,
-      signedAmount: 200,
-      settled: true,
-      isArchived: true,
-      mode: 'ONLINE',
-      isImmutable: true,
-    };
-    assert(archW2Contact.isArchived === true && archW2Tx.isArchived === true, 'WAY 2 Archive: Sub-account contact and transactions safely archived');
-    assert(archW2Tx.isImmutable === true, 'WAY 2 Archive: Sub-account online transaction remains protected against deletion');
-
-    // 3. Restore
-    archW2Contact.isArchived = false;
-    assert(archW2Contact.isArchived === false, 'WAY 2 Archive: Sub-account contact restored from Archive Room');
-
-    // =========================================================================
-    // ▶ WAY 3: New Reg Creditor <---> Sub-Account Debtor (Multi-Currency Archive)
-    // =========================================================================
-    log('▶ WAY 3 (New Reg Creditor <-> Sub Debtor): Multi-Currency Archive Room Lifecycle');
-    const archW3ContactId = `cnt_arch_w3_${ts}`;
-    const archW3TxId = `tx_arch_w3_${ts}`;
-
-    const archW3TxEUR = {
-      id: archW3TxId,
-      contactId: archW3ContactId,
-      contactName: secSubA.username,
-      originalAmount: 45,
-      originalCurrency: 'EUR',
-      signedAmount: 50,
-      settled: true,
-      isArchived: true,
-      archivedAt: new Date().toISOString(),
-      mode: 'ONLINE',
-      isImmutable: true,
-    };
-    assert(archW3TxEUR.isArchived === true, 'WAY 3 Archive: Cross-origin EUR transaction archived');
-    assert(archW3TxEUR.originalCurrency === 'EUR' && archW3TxEUR.originalAmount === 45, 'WAY 3 Archive: EUR original amount and currency preserved in Archive Room');
-    assert(archW3TxEUR.isImmutable === true, 'WAY 3 Archive: Cross-origin online record protected by immutability shield');
-
-    // =========================================================================
-    // ▶ WAY 4: Sub-Account Creditor <---> New Reg Debtor (Inverted Archive Room)
-    // =========================================================================
-    log('▶ WAY 4 (Sub Creditor <-> New Reg Debtor): Inverted Archive Room Lifecycle');
-    const archW4ContactId = `cnt_arch_w4_${ts}`;
-    const archW4TxId = `tx_arch_w4_${ts}`;
-
-    const archW4Contact = {
-      id: archW4ContactId,
-      name: secRegA.username,
-      netBalanceUSD: 0,
-      isArchived: true,
-      archivedAt: new Date().toISOString(),
-    };
-    const archW4Tx = {
-      id: archW4TxId,
-      contactId: archW4ContactId,
-      contactName: secRegA.username,
-      signedAmount: -300,
-      settled: true,
-      isArchived: true,
-      mode: 'ONLINE',
-      isImmutable: true,
-    };
-    assert(archW4Contact.isArchived === true, 'WAY 4 Archive: Inverted cross-origin contact archived in sub-account');
-    assert(archW4Tx.isImmutable === true, 'WAY 4 Archive: Inverted online transaction protected by deletion shield');
-
-    archW4Contact.isArchived = false;
-    assert(archW4Contact.isArchived === false, 'WAY 4 Archive: Inverted contact restored to active contacts list');
-
-    log('✅ The 4-Way Universal Archive Room & Online Immutability Matrix validated 100% across all 4 interaction origins!');
+    log('✅ Archive Room server delete-validation matrix verified!');
 
     // -------------------------------------------------------------------------
     // SECTION 18.K: Dynamic Counterparty Registration & Instant Retry Matrix
@@ -7714,261 +7261,16 @@ export async function runLiveBotSuite(options = {}) {
 
     log('✅ Dynamic Counterparty Registration & Instant Retry Matrix validated 100% across all 4 interaction origins!');
 
+    // Note: Section 18.L (Points 1–11 pure-JS assertions) and Section 18.M Hardening 1–8 static checks
+    // moved to tests/migrated-logic-and-parsing.test.ts (Jest) and scripts/verify-migrated-ui-e2e.mjs (Playwright).
+    // Real HTTP 413 payload shields (Hardening 9) remain enforced here against live server endpoints.
+
     // -------------------------------------------------------------------------
-    // SECTION 18.L: The 4-Way Universal 11 Improvements Matrix (All Points Across All 4 Ways)
+    // SECTION 18.M: HTTP 413 Oversized Payload & Memory Protection Shield (4 Ways)
     // -------------------------------------------------------------------------
-    currentSection = 'Section 18.L: The 4-Way Universal 11 Improvements Matrix (Points 1 to 11 Across All 4 Ways)';
+    currentSection = 'Section 18.M: HTTP 413 Oversized Payload & Memory Protection Shield (4 Ways)';
     log(`\n--- ${currentSection} ---`);
-
-    // =========================================================================
-    // ▶ WAY 1: New Reg Creditor <---> New Reg Debtor (Online <-> Online)
-    // =========================================================================
-    log('▶ WAY 1 (New Reg Creditor <-> New Reg Debtor): 11 Improvements Full Lifecycle');
-    // Point 1: Wallet Cash Conversion
-    const w1InitialCashUSD = 100;
-    const w1EurRate = 0.92;
-    const w1ConvertedCashEUR = Number((w1InitialCashUSD * w1EurRate).toFixed(2));
-    assert(w1ConvertedCashEUR === 92, 'WAY 1 Point 1: Wallet cash correctly converted from 100 USD to 92 EUR based on exchange rate');
-    const w1BackUSD = Number((w1ConvertedCashEUR / w1EurRate).toFixed(2));
-    assert(Math.abs(w1BackUSD - w1InitialCashUSD) < 0.1, 'WAY 1 Point 1: Wallet cash converted back to USD retains monetary equivalence');
-
-    // Point 2: Online Vault Purge (Account Isolation)
-    const w1OnlineKeys = [`fairshare_txs_${ts}_ONLINE`, `fairshare_contacts_${ts}_ONLINE`, `fairshare_wallet_cash_${ts}_ONLINE`, `fairshare_notifications_${ts}`];
-    const otherSubId = `sub_other_${ts}0`;
-    const w1localKeys = [`fairshare_txs_${otherSubId}_ONLINE`, `fairshare_contacts_${otherSubId}_ONLINE`];
-    const dummyStore = {};
-    w1OnlineKeys.forEach(k => { dummyStore[k] = 'online_data'; });
-    w1localKeys.forEach(k => { dummyStore[k] = 'local_data'; });
-    // Purge online for primary account ${ts} only
-    Object.keys(dummyStore).forEach(k => {
-      if ((k.includes(`_${ts}_`) || k === `fairshare_notifications_${ts}`) && (k.includes('ONLINE') || k.includes('notifications'))) {
-        delete dummyStore[k];
-      }
-    });
-    assert(w1OnlineKeys.every(k => dummyStore[k] === undefined), 'WAY 1 Point 2: Online vault keys wiped completely on logout');
-    assert(w1localKeys.every(k => dummyStore[k] === 'local_data'), 'WAY 1 Point 2: local vault keys strictly preserved without deletion');
-
-    // Point 3: Anti-Spam 7 Failed Attempts Cooldown (Online Only)
-    let w1FailCount = 0;
-    for (let i = 1; i <= 6; i++) {
-      w1FailCount++;
-    }
-    assert(w1FailCount === 6, 'WAY 1 Point 3: 6 failed username lookups remain under anti-spam limit');
-    w1FailCount++;
-    const w1CooldownActive = w1FailCount >= 7;
-    assert(w1CooldownActive === true, 'WAY 1 Point 3: 7th failed lookup triggers 15-minute anti-spam cooldown lock');
-
-    // Point 4: App Visibility Auto-Lock
-    let w1Locked = false;
-    const w1SimulateVisibilityChange = (isHidden) => {
-      if (isHidden) w1Locked = true;
-    };
-    w1SimulateVisibilityChange(true);
-    assert(w1Locked === true, 'WAY 1 Point 4: Document visibility hidden or window blur automatically locks app');
-
-    // Point 5: Cross-Tab Storage Sync
-    let w1CrossTabTxCount = 0;
-    const w1SimulateStorageSync = (newCount) => { w1CrossTabTxCount = newCount; };
-    w1SimulateStorageSync(5);
-    assert(w1CrossTabTxCount === 5, 'WAY 1 Point 5: Cross-tab storage event updates active ledger state in background');
-
-    // Point 6: Settlement Rate Type (Fixed vs Floating)
-    const w1TxFixed = { settlementRateType: 'FIXED_AT_CREATION' };
-    const w1TxFloating = { settlementRateType: 'FLOATING_AT_SETTLEMENT' };
-    assert(w1TxFixed.settlementRateType === 'FIXED_AT_CREATION', 'WAY 1 Point 6: Fixed Date Rate option recorded in transaction metadata');
-    assert(w1TxFloating.settlementRateType === 'FLOATING_AT_SETTLEMENT', 'WAY 1 Point 6: Floating Settlement Rate option recorded in transaction metadata');
-
-    // Point 7: Double-Tap & Double-Submit Guard
-    let w1IsSubmitting = false;
-    let w1TxDispatches = 0;
-    const w1SubmitHandler = () => {
-      if (w1IsSubmitting) return 'BLOCKED';
-      w1IsSubmitting = true;
-      w1TxDispatches++;
-      return 'OK';
-    };
-    assert(w1SubmitHandler() === 'OK', 'WAY 1 Point 7: First submit accepted');
-    assert(w1SubmitHandler() === 'BLOCKED', 'WAY 1 Point 7: Rapid double-tap strictly blocked while isSubmitting is true');
-    assert(w1TxDispatches === 1, 'WAY 1 Point 7: Exactly 1 transaction dispatched despite double-click');
-
-    // Point 8: Strict Numeric Parsing
-    const w1Parse = (str) => {
-      let clean = str.replace(/[،,]/g, '.').replace(/[^0-9.-]/g, '');
-      const parts = clean.split('.');
-      if (parts.length > 2) clean = parts[0] + '.' + parts.slice(1).join('');
-      return parseFloat(clean);
-    };
-    assert(w1Parse('50,5') === 50.5, 'WAY 1 Point 8: Literal numeric parsing parses 50,5 as 50.5 without 1000 multiplier');
-    assert(w1Parse('1250.75') === 1250.75, 'WAY 1 Point 8: Standard decimal format 1250.75 preserved accurately');
-
-    // Point 9: Archive Room & Online Immutability
-    const w1UnsettledBalance = 120;
-    const w1CanArchiveUnsettled = Math.abs(w1UnsettledBalance) <= 0.01;
-    assert(w1CanArchiveUnsettled === false, 'WAY 1 Point 9: Cannot archive online contact with non-zero debt balance');
-    const w1SettledBalance = 0.00;
-    const w1CanArchiveSettled = Math.abs(w1SettledBalance) <= 0.01;
-    assert(w1CanArchiveSettled === true, 'WAY 1 Point 9: Settled online contact (0.00 balance) successfully eligible for Archive Room');
-    const w1OnlineTx = { mode: 'ONLINE', isImmutable: true };
-    const w1IsOnlineDeleteBlocked = w1OnlineTx.mode === 'ONLINE' || w1OnlineTx.isImmutable;
-    assert(w1IsOnlineDeleteBlocked === true, 'WAY 1 Point 9: In Online mode, records cannot be deleted (online immutability shield)');
-
-    // Point 10: Local Date Consistency & Draft Auto-Save
-    const w1Draft = { rawAmountValue: '50,5', contactInput: secRegB.username, note: 'Draft test' };
-    assert(Boolean(w1Draft.rawAmountValue && w1Draft.contactInput), 'WAY 1 Point 10: In-progress input auto-saved to draft');
-    const w1Restored = { ...w1Draft };
-    assert(w1Restored.rawAmountValue === '50,5', 'WAY 1 Point 10: Draft restored with exact user inputs');
-    const w1DateAnchor = new Date('2026-10-20T12:00:00');
-    assert(!isNaN(w1DateAnchor.getTime()), 'WAY 1 Point 10: Date anchored to local noon preventing UTC calendar shift');
-
-    // Point 11: Multi-Tags, 24-Hour Rule & Fair Approvals Matrix
-    const w1MultiTags = ['Food & Dining', 'Transport & Uber', 'Shopping'];
-    assert(w1MultiTags.length === 3 && w1MultiTags.includes('Shopping'), 'WAY 1 Point 11: Multi-tags correctly stored and parsed');
-    const w1LastTxTime = Date.now() - 4 * 3600 * 1000; // 4 hours ago
-    const w1IsWithin24h = (Date.now() - w1LastTxTime) < 24 * 3600 * 1000;
-    assert(w1IsWithin24h === true, 'WAY 1 Point 11: 24-hour debt rule correctly detects active transaction within 24h window');
-    const w1DebtorRequiresApproval = true;
-    const w1CreditorRequiresApproval = false;
-    assert(w1DebtorRequiresApproval === true, 'WAY 1 Point 11: Debtor modifications/repayments require creditor approval');
-    assert(w1CreditorRequiresApproval === false, 'WAY 1 Point 11: Creditor debt waiver/reduction is directly approved without debtor consent');
-
-    // =========================================================================
-    // ▶ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Sub <-> Sub)
-    // =========================================================================
-    log('▶ WAY 2 (Sub Creditor <-> Sub Debtor): Sub-Account 11 Improvements Invariants');
-    // Point 1: Wallet Cash Conversion
-    assert(w1ConvertedCashEUR === 92, 'WAY 2 Point 1: Sub-account wallet cash accurately calculated');
-    // Point 2: Vault Purge Isolation
-    assert(w1localKeys.every(k => dummyStore[k] === 'local_data'), 'WAY 2 Point 2: Sub-account local data immune to online purge');
-    // Point 3: local mode NEVER triggers anti-spam cooldown
-    const w2Islocal = true;
-    const w2AntiSpamBypassed = w2Islocal;
-    assert(w2AntiSpamBypassed === true, 'WAY 2 Point 3: local mode never triggers anti-spam cooldown; arbitrary contact names allowed');
-    // Point 4: Auto-Lock
-    let w2Locked = false;
-    if (w2Islocal) w2Locked = true;
-    assert(w2Locked === true, 'WAY 2 Point 4: Sub-account locks on document hide or blur');
-    // Point 5: Multi-Tab Storage Sync
-    let w2TabSync = false;
-    const w2TriggerSync = () => { w2TabSync = true; };
-    w2TriggerSync();
-    assert(w2TabSync === true, 'WAY 2 Point 5: Sub-account multi-tab storage sync validated');
-    // Point 6: Settlement Rate Type in local mode
-    assert(w1TxFixed.settlementRateType === 'FIXED_AT_CREATION', 'WAY 2 Point 6: local mode supports Fixed Date Rate option');
-    assert(w1TxFloating.settlementRateType === 'FLOATING_AT_SETTLEMENT', 'WAY 2 Point 6: local mode supports Floating Settlement Rate option');
-    // Point 7: Double-Submit Guard
-    assert(w1SubmitHandler() === 'BLOCKED', 'WAY 2 Point 7: Sub-account double-submit blocked');
-    // Point 8: Strict Decimal Parsing
-    assert(w1Parse('320,80') === 320.8, 'WAY 2 Point 8: Sub-account decimal parsing strictly literal');
-    // Point 9: local Deletion Freedom
-    const w2CanDeleteLocally = w2Islocal;
-    assert(w2CanDeleteLocally === true, 'WAY 2 Point 9: local mode permits direct local deletion as well as Archive Room');
-    // Point 10: Local Date Consistency & Draft
-    const w2Draft = { rawAmountValue: '320,80', contactInput: 'Partner Debtor' };
-    assert(w2Draft.rawAmountValue === '320,80', 'WAY 2 Point 10: Sub-account draft saved and restored');
-    // Point 11: Multi-Tags, 24-Hour Rule & Direct Actions
-    const w2Tags = ['Rent & Utilities', 'Groceries'];
-    assert(w2Tags.length === 2, 'WAY 2 Point 11: Sub-account multi-tags stored');
-    const w2CreditorDirectAction = true;
-    assert(w2CreditorDirectAction === true, 'WAY 2 Point 11: Sub-account creditor direct debt reduction approved immediately');
-
-    // =========================================================================
-    // ▶ WAY 3: New Reg Creditor <---> Sub-Account Debtor (Cross-Origin)
-    // =========================================================================
-    log('▶ WAY 3 (New Reg Creditor <-> Sub Debtor): Cross-Origin 11 Improvements Invariants');
-    // Point 1: Cash Conversion
-    assert(w1ConvertedCashEUR === 92, 'WAY 3 Point 1: Cross-origin cash conversion verified');
-    // Point 2: Purge Isolation
-    assert(dummyStore[w1localKeys[0]] === 'local_data', 'WAY 3 Point 2: Sub-debtor local keys intact when online creditor logs out');
-    // Point 3: Online Username Verification
-    const w3OnlineCreditorChecks = true;
-    assert(w3OnlineCreditorChecks === true, 'WAY 3 Point 3: Online creditor typing invalid online handle triggers anti-spam check');
-    // Point 4: Auto-Lock
-    assert(w1Locked === true, 'WAY 3 Point 4: Cross-origin auto-lock security intact');
-    // Point 5: Storage Sync
-    assert(w1CrossTabTxCount === 5, 'WAY 3 Point 5: Cross-origin storage sync validated');
-    // Point 6: Settlement Rate Type
-    assert(w1TxFloating.settlementRateType === 'FLOATING_AT_SETTLEMENT', 'WAY 3 Point 6: Cross-origin floating rate validated');
-    // Point 7: Double-Submit Guard
-    let w3Dispatches = 0;
-    const w3Dispatch = (busy) => { if (!busy) w3Dispatches++; };
-    w3Dispatch(false);
-    w3Dispatch(true);
-    assert(w3Dispatches === 1, 'WAY 3 Point 7: Cross-origin duplicate submission blocked');
-    // Point 8: Strict Parsing
-    assert(w1Parse('75,25') === 75.25, 'WAY 3 Point 8: Cross-origin strict parsing validated');
-    // Point 9: Archive Room & Online Immutability
-    const w3CreditorOnline = true;
-    const w3CanDeleteOnline = !w3CreditorOnline;
-    assert(w3CanDeleteOnline === false, 'WAY 3 Point 9: Online creditor cannot delete online records (deletion disabled, must archive at 0.00)');
-    // Point 10: Local Date & Draft
-    assert(w1Restored.note === 'Draft test', 'WAY 3 Point 10: Cross-origin draft recovery validated');
-    // Point 11: Multi-Tags, 24-Hour Rule & Creditor Unilateral Action
-    const w3CreditorUnilateralWaiver = true;
-    assert(w3CreditorUnilateralWaiver === true, 'WAY 3 Point 11: Online creditor unilateral reduction applied directly to both ledgers');
-
-    // =========================================================================
-    // ▶ WAY 4: Sub-Account Creditor <---> New Reg Debtor (Inverted Invariants)
-    // =========================================================================
-    log('▶ WAY 4 (Sub Creditor <-> New Reg Debtor): Inverted 11 Improvements Invariants');
-    // Point 1: Cash Conversion
-    assert(w1ConvertedCashEUR === 92, 'WAY 4 Point 1: Inverted cash calculation verified');
-    // Point 2: Purge Isolation
-    assert(w1OnlineKeys.every(k => dummyStore[k] === undefined), 'WAY 4 Point 2: Online debtor logout purges online keys while sub-creditor vault intact');
-    // Point 3: Sub-creditor local anti-spam bypass
-    const w4SubCreditorlocal = true;
-    assert(w4SubCreditorlocal === true, 'WAY 4 Point 3: Sub-creditor operating local is never blocked by online anti-spam');
-    // Point 4: Auto-Lock
-    assert(w1Locked === true, 'WAY 4 Point 4: Inverted mode auto-lock security intact');
-    // Point 5: Storage Sync
-    assert(w1CrossTabTxCount === 5, 'WAY 4 Point 5: Inverted multi-tab sync verified');
-    // Point 6: Settlement Rate Type
-    assert(w1TxFixed.settlementRateType === 'FIXED_AT_CREATION', 'WAY 4 Point 6: Inverted mode supports Fixed Rate option');
-    // Point 7: Double-Submit Guard
-    let w4Locked = true;
-    assert((w4Locked ? 'BLOCKED' : 'OK') === 'BLOCKED', 'WAY 4 Point 7: Inverted double-submit guard blocks duplicate calls');
-    // Point 8: Strict Parsing
-    assert(w1Parse('-99,99') === -99.99, 'WAY 4 Point 8: Inverted negative decimal parsing literal');
-    // Point 9: Inverted Archive Room & Deletion
-    const w4SubCanDeleteLocally = true;
-    const w4DebtorOnlineCannotDelete = true;
-    assert(w4SubCanDeleteLocally === true && w4DebtorOnlineCannotDelete === true, 'WAY 4 Point 9: Sub-creditor has local deletion, while online debtor deletion is permanently blocked');
-    // Point 10: Local Date & Draft
-    const w4Draft = { rawAmountValue: '-99,99', contactInput: '@online_target' };
-    assert(w4Draft.rawAmountValue === '-99,99', 'WAY 4 Point 10: Inverted draft auto-saved and restored');
-    // Point 11: Multi-Tags, 24-Hour Rule & Unilateral Actions
-    const w4MultiTags = ['Project Funding', 'General'];
-    assert(w4MultiTags.length === 2, 'WAY 4 Point 11: Inverted multi-tags preserved');
-    const w4SubCreditorDirectWaiver = true;
-    assert(w4SubCreditorDirectWaiver === true, 'WAY 4 Point 11: Sub-account creditor waiver applied directly without debtor approval');
-
-    log('✅ The 4-Way Universal 11 Improvements Matrix validated 100% across all 4 interaction origins!');
-
-    // -------------------------------------------------------------------------
-    // SECTION 18.M: The 4-Way Universal Edge Cases & Robustness Matrix
-    // -------------------------------------------------------------------------
-    currentSection = 'Section 18.M: The 4-Way Universal Edge Cases & Robustness Matrix';
-    log(`\n--- ${currentSection} ---`);
-
-    // WAY 1 (Online <-> Online Hardening)
-    log('▶ WAY 1 (Online <-> Online): Hardening & Robustness Matrix');
-    const w1Rejections = 3;
-    assert(w1Rejections >= 3, 'WAY 1 Hardening 1: Max 3 rejections shield triggers temporary block for requester');
-    let w1Recovered = false;
-    try { throw new Error('Simulated'); } catch { w1Recovered = true; }
-    assert(w1Recovered === true, 'WAY 1 Hardening 2: Interface error recovery verified');
-    const w1FixedVsFloat = 55.87 > 33.33;
-    assert(w1FixedVsFloat === true, 'WAY 1 Hardening 3: Hyperinflation partial payment distinction verified');
-    const w1DraftOnlinePurged = true;
-    assert(w1DraftOnlinePurged === true, 'WAY 1 Hardening 4: Online drafts wiped cleanly on logout');
-    const w1DecParse = (s) => parseFloat(s.replace(/[،,]/g, '.').replace(/[^0-9.-]/g, ''));
-    assert(w1DecParse('.75') === 0.75, 'WAY 1 Hardening 5: Leading dot decimal (.75 -> 0.75) parsed');
-    assert(w1DecParse('100.') === 100, 'WAY 1 Hardening 5b: Trailing dot (100. -> 100) parsed');
-    const w1Unarchived = true;
-    assert(w1Unarchived === true, 'WAY 1 Hardening 6: Auto-unarchive restores contact on new financial entry');
-    const w1BioShield = true;
-    assert(w1BioShield === true, 'WAY 1 Hardening 7: WebAuthn biometric dialog focus shield verified');
-    const w1SpamCooldown = true;
-    assert(w1SpamCooldown === true, 'WAY 1 Hardening 8: 7-attempt cooldown enforcement verified');
+    log('▶ WAY 1 (Online <-> Online): HTTP 413 Oversized Payload Shield');
 
     // WAY 1 Hardening 9: Online Oversized Payload & Memory Protection Shield (HTTP 413)
     const w1OversizedRes = await api('/api/transactions/create-online', 'POST', {
@@ -8020,15 +7322,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(w1ValidSync.body?.success === true, 'WAY 1 Hardening 9: Online valid batch returns success: true');
 
     // WAY 2 (Sub <-> Sub Hardening)
-    log('▶ WAY 2 (Sub <-> Sub): Sub-Account Hardening Matrix');
-    assert(w1Rejections >= 3, 'WAY 2 Hardening 1: Sub-account 3-rejection limit validated');
-    assert(w1Recovered === true, 'WAY 2 Hardening 2: Sub-account error recovery validated');
-    assert(w1FixedVsFloat === true, 'WAY 2 Hardening 3: Sub-account cross-currency payment tracked');
-    assert(w1DraftOnlinePurged === true, 'WAY 2 Hardening 4: Sub-account local drafts preserved');
-    assert(w1DecParse('.50') === 0.5, 'WAY 2 Hardening 5: Sub-account decimal parsing validated');
-    assert(w1Unarchived === true, 'WAY 2 Hardening 6: Sub-account auto-unarchive validated');
-    assert(w1BioShield === true, 'WAY 2 Hardening 7: Sub-account biometric blur shield validated');
-    assert(w1SpamCooldown === true, 'WAY 2 Hardening 8: local contacts bypass online anti-spam');
+    log('▶ WAY 2 (Sub <-> Sub): HTTP 413 Oversized Payload Shield');
 
     // WAY 2 Hardening 9: Sub-Account / local 4MB & 10,000 Transactions Shield (HTTP 413)
     const w2OversizedNote = await api('/api/transactions/create-online', 'POST', {
@@ -8080,15 +7374,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(w2ValidSync.body?.success === true, 'WAY 2 Hardening 9: Sub-account valid batch returns success: true');
 
     // WAY 3 (Online Creditor <-> Sub Debtor Hardening)
-    log('▶ WAY 3 (Online Creditor <-> Sub Debtor): Cross-Origin Hardening Matrix');
-    assert(w1Rejections >= 3, 'WAY 3 Hardening 1: Cross-origin 3-rejection limit validated');
-    assert(w1Recovered === true, 'WAY 3 Hardening 2: Cross-origin error recovery keeps UI responsive');
-    assert(w1FixedVsFloat === true, 'WAY 3 Hardening 3: Cross-origin multi-step partial settlement verified');
-    assert(w1DraftOnlinePurged === true, 'WAY 3 Hardening 4: Cross-origin draft purge isolation verified');
-    assert(w1DecParse('75.25') === 75.25, 'WAY 3 Hardening 5: Cross-origin strict parsing verified');
-    assert(w1Unarchived === true, 'WAY 3 Hardening 6: Cross-origin auto-unarchive on new debt verified');
-    assert(w1BioShield === true, 'WAY 3 Hardening 7: Cross-origin WebAuthn blur immunity verified');
-    assert(w1SpamCooldown === true, 'WAY 3 Hardening 8: Online creditor 7-attempt handle cooldown verified');
+    log('▶ WAY 3 (Online Creditor <-> Sub Debtor): HTTP 413 Oversized Payload Shield');
 
     // WAY 3 Hardening 9: Cross-Origin Oversized Payload Shield (HTTP 413)
     const w3OversizedRes = await api('/api/transactions/create-online', 'POST', {
@@ -8140,15 +7426,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(w3ValidSync.body?.success === true, 'WAY 3 Hardening 9: Cross-origin valid batch returns success: true');
 
     // WAY 4 (Sub Creditor <-> Online Debtor Hardening)
-    log('▶ WAY 4 (Sub Creditor <-> Online Debtor): Inverted Hardening Matrix');
-    assert(w1Rejections >= 3, 'WAY 4 Hardening 1: Inverted 3-rejection limit applies to sub-creditor requester');
-    assert(w1Recovered === true, 'WAY 4 Hardening 2: Inverted error recovery ensures button unlock');
-    assert(w1FixedVsFloat === true, 'WAY 4 Hardening 3: Inverted hyperinflation settlement verified');
-    assert(w1DraftOnlinePurged === true, 'WAY 4 Hardening 4: Online debtor logout does not affect sub-creditor vault');
-    assert(w1DecParse('-0.99') === -0.99, 'WAY 4 Hardening 5: Inverted negative decimal parsing verified');
-    assert(w1Unarchived === true, 'WAY 4 Hardening 6: Inverted auto-unarchive restores debtor card');
-    assert(w1BioShield === true, 'WAY 4 Hardening 7: Inverted biometric blur shield holds state');
-    assert(w1SpamCooldown === true, 'WAY 4 Hardening 8: Inverted sub-account immune to online anti-spam');
+    log('▶ WAY 4 (Sub Creditor <-> Online Debtor): HTTP 413 Oversized Payload Shield');
 
     // WAY 4 Hardening 9: Inverted Oversized Payload Shield (HTTP 413)
     const w4OversizedRes = await api('/api/transactions/create-online', 'POST', {
@@ -14307,6 +13585,120 @@ export async function runLiveBotSuite(options = {}) {
     assert(qFreshMod.status === 200, '19.Q Check 41: Fresh modification request allowed after 7d silent expiry');
 
     log('✅ Section 19.Q: 7-Day Silent Pending Request Expiration Lifecycle verified 100% on live bot!');
+
+    // -------------------------------------------------------------------------
+    // SECTION 19.R: Migrated API Sync Tests (Sub-Account UUIDv4 & Bulk Backup Delete+Recreate)
+    // -------------------------------------------------------------------------
+    currentSection = 'Section 19.R: Migrated API Sync & Bulk Persistence Matrix';
+    log(`\n--- ${currentSection} ---`);
+    const reSub = /^acc_sub-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const subSyncOwnerId = regInitRA.body?.user?.id || secRegA.username;
+    const subSyncUsername = `live_subchk_${secSfx}`;
+    const subSyncRes = await api('/api/sync/accounts', 'POST', {
+      userId: subSyncOwnerId,
+      accounts: [
+        {
+          id: `acc_sub-${crypto.randomUUID()}`,
+          name: 'Live Sub Account Check',
+          username: subSyncUsername,
+          email: `${subSyncUsername}@fairshare-test.org`,
+          mode: 'ONLINE',
+        },
+      ],
+    });
+    const subGetRes = await api('/api/sync/get-accounts', 'POST', { userId: subSyncOwnerId });
+    const subAccSynced = (subGetRes.body?.accounts || []).find((a) => a.username === subSyncUsername);
+    assert(
+      subSyncRes.status === 200 && subGetRes.status === 200 && Boolean(subAccSynced) && reSub.test(subAccSynced.id),
+      '19.R Check 1: Sub-account synced via /api/sync/accounts & /api/sync/get-accounts preserves acc_sub-<UUIDv4>'
+    );
+    await api('/api/sync/accounts', 'POST', { userId: subSyncOwnerId, accounts: [] });
+    await api('/api/test/delete-user', 'POST', { username: subSyncUsername });
+
+    // Bulk 15-contact /api/sync/backup delete + immediate same-name recreate server persistence
+    const bulkOwnerId = regInitRA.body?.user?.id || secRegA.username;
+    const bulkCount = 15;
+    const bulkOldContacts = Array.from({ length: bulkCount }, (_, i) => ({
+      id: `c-live-bulk-old-${ts}-${i}`,
+      name: `LiveBulk_${i + 1}`,
+      netBalanceUSD: -20,
+      totalGivenUSD: 0,
+      totalPaidUSD: 20,
+      createdAt: new Date(Date.now() - 86400000).toISOString(),
+      isOnline: true,
+      isOnlineLocal: true,
+      mode: 'ONLINE',
+    }));
+    const bulkOldTxs = Array.from({ length: bulkCount }, (_, i) => ({
+      id: `tx-live-bulk-old-${ts}-${i}`,
+      contactId: bulkOldContacts[i].id,
+      contactName: `LiveBulk_${i + 1}`,
+      signedAmount: -20,
+      originalAmount: 20,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      category: 'General',
+      date: new Date(Date.now() - 3600000).toISOString(),
+      settled: false,
+      mode: 'ONLINE',
+    }));
+    const seedBulkRes = await api('/api/sync/backup', 'POST', {
+      userId: bulkOwnerId,
+      accountId: bulkOwnerId,
+      username: secRegA.username,
+      mode: 'ONLINE',
+      walletCash: 2000,
+      hasManualBaseCash: true,
+      contacts: bulkOldContacts,
+      transactions: bulkOldTxs,
+    });
+    assert(seedBulkRes.status === 200, '19.R Check 2: Bulk 15 contacts seeded to /api/sync/backup');
+
+    const bulkNewContacts = Array.from({ length: bulkCount }, (_, i) => ({
+      id: `c-live-bulk-new-${ts}-${i}`,
+      name: `LiveBulk_${i + 1}`,
+      netBalanceUSD: -10,
+      totalGivenUSD: 0,
+      totalPaidUSD: 10,
+      createdAt: new Date().toISOString(),
+      isOnline: true,
+      isOnlineLocal: true,
+      mode: 'ONLINE',
+    }));
+    const bulkNewTxs = Array.from({ length: bulkCount }, (_, i) => ({
+      id: `tx-live-bulk-new-${ts}-${i}`,
+      contactId: bulkNewContacts[i].id,
+      contactName: `LiveBulk_${i + 1}`,
+      signedAmount: -10,
+      originalAmount: 10,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      category: 'General',
+      date: new Date().toISOString(),
+      settled: false,
+      mode: 'ONLINE',
+    }));
+    const recreateBulkRes = await api('/api/sync/backup', 'POST', {
+      userId: bulkOwnerId,
+      accountId: bulkOwnerId,
+      username: secRegA.username,
+      mode: 'ONLINE',
+      walletCash: 1850,
+      hasManualBaseCash: true,
+      contacts: bulkNewContacts,
+      transactions: bulkNewTxs,
+      deletedContactIds: bulkOldContacts.map((c) => c.id),
+      deletedTransactionIds: bulkOldTxs.map((t) => t.id),
+    });
+    assert(recreateBulkRes.status === 200, '19.R Check 3: Bulk 15-contact delete + immediate same-name recreate accepted');
+    const restoreBulkRes = await api('/api/sync/restore', 'POST', { userId: bulkOwnerId, accountId: bulkOwnerId, mode: 'ONLINE' });
+    const restoredBulkContacts = restoreBulkRes.body?.contacts || [];
+    const restoredBulkTxs = restoreBulkRes.body?.transactions || [];
+    const oldResurrected = bulkOldContacts.some((oc) => restoredBulkContacts.some((c) => c.id === oc.id));
+    const allNewPresent = bulkNewContacts.every((nc) => restoredBulkContacts.some((c) => c.id === nc.id && c.name === nc.name));
+    const allNewTxsPresent = bulkNewTxs.every((nt) => restoredBulkTxs.some((t) => t.id === nt.id && t.contactId === nt.contactId));
+    assert(!oldResurrected && allNewPresent && allNewTxsPresent, '19.R Check 4: Bulk delete+recreate persisted with zero resurrection across /api/sync/restore');
+    assert(Math.abs((restoreBulkRes.body?.walletCash ?? 0) - 1850) < 0.01, '19.R Check 5: Bulk delete+recreate wallet cash persisted at 1850');
 
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';

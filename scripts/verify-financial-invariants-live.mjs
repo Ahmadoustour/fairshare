@@ -252,12 +252,7 @@ async function runLiveVerification() {
   assert(bContactInA?.netBalanceUSD === -100, 'User A sees correct balance (-100 USD "دين لك" - They owe you)');
   assert(aContactInB?.netBalanceUSD === 100, 'User B sees correct balance (+100 USD "دين عليك" - You owe them)');
 
-  // 4. Test Sufficiency on Repayment: User B repays debt
-  console.log('\n--- Sub-test 4.3: Repayment and Sufficiency Enforcement ---');
-  // If User B had spent the $100 and only had $20 cash, can B settle $100?
-  // Let's simulate User B having insufficient funds ($20 < $100)
-  const isSettleAllowedWith20 = 20 >= 100;
-  assert(isSettleAllowedWith20 === false, 'Sufficiency Guard BLOCKS settling $100 debt when user only has $20 in wallet');
+  // Note: Insufficient wallet cash blocking UI in SettleConfirmModal is covered by verify-migrated-ui-e2e.mjs (Scenario M1)
 
   // Now User B has $100 cash and settles the $100 debt to User A
   console.log('\n--- Sub-test 4.4: User B settles the full $100 debt to User A ---');

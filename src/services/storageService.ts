@@ -1095,9 +1095,12 @@ export const storageService = {
 
     safeLocalStorageSet(modeKey, cashStr);
 
-    // Keep standard alias keys in lockstep
-    safeLocalStorageSet(`fairshare_wallet_cash_acc_current_ONLINE`, cashStr);
-    safeLocalStorageSet(`fairshare_wallet_cash_acc_main_ONLINE`, cashStr);
+    // Keep standard alias keys in lockstep only for guest/default alias accounts
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+    if (isAlias) {
+      safeLocalStorageSet(`fairshare_wallet_cash_acc_current_ONLINE`, cashStr);
+      safeLocalStorageSet(`fairshare_wallet_cash_acc_main_ONLINE`, cashStr);
+    }
 
     try {
       const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
