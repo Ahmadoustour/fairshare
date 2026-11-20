@@ -511,6 +511,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       nowMs,
     });
   }, [
+    isOpen,
     activeSyncMode,
     entryMode,
     onlineDebtType,

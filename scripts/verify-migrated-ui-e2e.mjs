@@ -1662,7 +1662,7 @@ async function runSuite() {
         const getNetVal = async () => parseNumText(await netCard.locator('span.text-2xl').first().textContent());
         const getYouOweVal = async () => parseNumText(await netCard.locator('div', { hasText: 'عليك (أخذت منهم):' }).last().textContent());
         const getOwedToYouVal = async () => parseNumText(await netCard.locator('div', { hasText: 'لك (أعطيتهم):' }).last().textContent());
-        const getNetWorthVal = async () => parseNumText(await netCard.locator('div', { hasText: 'صافي الثروة الفعلي' }).last().textContent());
+        const getNetWorthVal = async () => parseNumText(await netCard.locator('div', { hasText: 'صافي أموالك بعد تصفية الديون والمصاريف' }).last().textContent());
 
         assert(Math.abs((await getWalletVal()) - 1000) < 0.01, 'M12 Initial: Wallet cash starts at $1,000');
 
@@ -1774,40 +1774,45 @@ async function runSuite() {
         // Verify all 6 Term Badges in Transactions tab and Settle Dated Expense ($40) & Dated Income ($80) via UI
         await clickDesktopTab(page, /سجل المعاملات/);
         const expectedNotesAndBadges = [
-          ['M12_Case1_Debt_Undated', 'دين لك من دون أجل'],
-          ['M12_Case2_Debt_Dated', 'دين عليك بأجل'],
-          ['M12_Case3_Exp_Undated', 'مصاريف من دون أجل'],
-          ['M12_Case4_Exp_Dated', 'مصاريف بأجل'],
-          ['M12_Case5_Inc_Undated', 'عوائد من دون أجل'],
-          ['M12_Case6_Inc_Dated', 'عوائد بأجل'],
+          ['M12_Case1_Debt_Undated', 'دين مباشر لك من دون أجل'],
+          ['M12_Case2_Debt_Dated', 'دين مباشر عليك بأجل'],
+          ['M12_Case3_Exp_Undated', 'مصروف مباشر من دون أجل'],
+          ['M12_Case4_Exp_Dated', 'مصروف مباشر بأجل'],
+          ['M12_Case5_Inc_Undated', 'عائد مباشر من دون أجل'],
+          ['M12_Case6_Inc_Dated', 'عائد مباشر بأجل'],
         ];
         for (const [noteKey, badgeTxt] of expectedNotesAndBadges) {
-          const row = page.locator('div.rounded-2xl', { hasText: noteKey }).first();
+          const row = page.locator('[id^="tx-"]', { hasText: noteKey }).first();
           await row.waitFor({ state: 'visible', timeout: 6000 });
           const rowText = await row.textContent();
           assert(Boolean(rowText?.includes(badgeTxt)), `M12 Term Badge "${badgeTxt}" rendered for ${noteKey}`);
         }
 
         // Settle Case 4 Dated Expense ($40) via UI -> wallet drops $1,010 -> $970
-        const expRow = page.locator('div.rounded-2xl', { hasText: 'M12_Case4_Exp_Dated' }).first();
+        const expRow = page.locator('[id^="tx-"]', { hasText: 'M12_Case4_Exp_Dated' }).first();
         await expRow.click();
         await expRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        const expSettleModal = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
+        await expSettleModal.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
         await triggerAndWaitApi(page, '/api/sync/backup', () =>
-          page.locator('[role="dialog"]').last().getByRole('button', { name: 'تأكيد السداد' }).click()
+          expSettleModal.getByRole('button', { name: 'تأكيد السداد' }).click()
         );
         await page.waitForTimeout(250);
 
         // Settle Case 6 Dated Income ($80) via UI -> wallet rises $970 -> $1,050
-        const incRow = page.locator('div.rounded-2xl', { hasText: 'M12_Case6_Inc_Dated' }).first();
+        const incRow = page.locator('[id^="tx-"]', { hasText: 'M12_Case6_Inc_Dated' }).first();
         await incRow.click();
         await incRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        const incSettleModal = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
+        await incSettleModal.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
         await triggerAndWaitApi(page, '/api/sync/backup', () =>
-          page.locator('[role="dialog"]').last().getByRole('button', { name: 'تأكيد السداد' }).click()
+          incSettleModal.getByRole('button', { name: 'تأكيد السداد' }).click()
         );
         await page.waitForTimeout(250);
 
         // Reload page and confirm final persisted Header math
         await page.reload({ waitUntil: 'domcontentloaded' });
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 8000 });
         assert(Math.abs((await getWalletVal()) - 1050) < 0.01, 'M12 Post-Settle & Reload: Wallet cash persists at $1,050 ($1,010 - $40 + $80)');
         assert(Math.abs((await getNetVal()) - (-50)) < 0.01, 'M12 Post-Settle & Reload: Net Debt Position persists at -$50');
@@ -1818,10 +1823,10 @@ async function runSuite() {
 
     // =========================================================================
     // M13: Foreign Currency EUR->USD Live Conversion & Settlement Cash Increment +
-    //      UTC Grace Period Shield (Migrated from test-live-bot.js Section 18.I)
+    //      UTC Grace Period Shield across Reg & Sub-Account (18.I)
     // =========================================================================
     {
-      console.log('\n▶ Scenario M13: EUR->USD Live FX Settlement Cash Increment & UTC Grace Period Shield (18.I)');
+      console.log('\n▶ Scenario M13: EUR->USD Live FX Settlement Cash Increment & UTC Grace Period Shield (18.I - Reg & Sub-Account)');
       const u = nextUid('m13');
       const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M13');
       const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M13');
@@ -1830,12 +1835,55 @@ async function runSuite() {
       const bobCard = (restA.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
       assert(Boolean(bobCard), 'M13: Found Bob friend card');
 
+      const subAccId = `acc_sub_${u}`;
+      const subUsername = `${u}_sub`;
+      const subEmail = `${subUsername}@fairshare-test.org`;
+      const syncSubRes = await apiReq(
+        '/api/sync/accounts',
+        'POST',
+        {
+          userId: alice.user.id,
+          accounts: [
+            { id: alice.user.id, name: alice.user.name, username: alice.user.username, email: alice.user.email, mode: 'ONLINE' },
+            { id: subAccId, name: 'SubAccount M13', username: subUsername, email: subEmail, mode: 'ONLINE' },
+          ],
+        },
+        { token: alice.token }
+      );
+      assert(syncSubRes.status === 200, 'M13: Sub-account synced on server');
+      const subOtpRes = await apiReq(
+        '/api/auth/send-verify-email-otp',
+        'POST',
+        { userId: subAccId, email: subEmail, username: subUsername },
+        { bypassCooldown: true }
+      );
+      const subOtp = subOtpRes.body?.code || (await getOtpFor(subEmail, subAccId));
+      assert(Boolean(subOtp), 'M13: Got verification OTP for Sub-account');
+      const subVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
+        userId: subAccId,
+        email: subEmail,
+        otp: subOtp,
+      });
+      assert(subVerify.status === 200 && subVerify.body?.success, 'M13: Verified email for Sub-account');
+
+      const subAuth = {
+        user: { id: subAccId, name: 'SubAccount M13', username: subUsername, email: subEmail, emailVerified: true },
+        token: alice.token,
+      };
+      await makeFriends(subAuth, bob);
+      const restSub = await restoreLedger(subAuth);
+      const bobCardSub = (restSub.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
+      assert(Boolean(bobCardSub), 'M13: Found Bob friend card on Sub-account');
+
       const nowD = new Date();
       const todayEndUtcIso = new Date(Date.UTC(nowD.getUTCFullYear(), nowD.getUTCMonth(), nowD.getUTCDate(), 23, 59, 59, 999)).toISOString();
       const yesterdayUtcIso = new Date(Date.now() - 2 * 86400000).toISOString();
       const eurDebtId = `tx-${u}-eur`;
       const graceDebtId = `tx-${u}-grace`;
       const overdueDebtId = `tx-${u}-past`;
+      const subEurDebtId = `tx-${u}-sub-eur`;
+      const subGraceDebtId = `tx-${u}-sub-grace`;
+      const subOverdueDebtId = `tx-${u}-sub-past`;
 
       await seedLedger(alice, {
         walletCash: 1000,
@@ -1899,6 +1947,68 @@ async function runSuite() {
         ],
       });
 
+      await seedLedger(subAuth, {
+        walletCash: 1000,
+        transactions: [
+          {
+            id: subEurDebtId,
+            contactId: bobCardSub.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: subUsername,
+            signedAmount: -108.7,
+            originalAmount: 100,
+            originalCurrency: 'EUR',
+            remainingAmount: 100,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Travel',
+            note: 'M13_Sub_EUR_Settled_Cash_Inc',
+            date: new Date(Date.now() - 3600000).toISOString(),
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: subGraceDebtId,
+            contactId: bobCardSub.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: subUsername,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            remainingAmount: 50,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_Sub_UTC_Today_Grace_Shield',
+            date: new Date(Date.now() - 3600000).toISOString(),
+            dueDate: todayEndUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: subOverdueDebtId,
+            contactId: bobCardSub.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: subUsername,
+            signedAmount: -30,
+            originalAmount: 30,
+            originalCurrency: 'USD',
+            remainingAmount: 30,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_Sub_UTC_Yesterday_Overdue',
+            date: new Date(Date.now() - 4 * 86400000).toISOString(),
+            dueDate: yesterdayUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        ],
+      });
+
       const parseNumText = (txt) => {
         const s = String(txt || '')
           .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -1910,45 +2020,105 @@ async function runSuite() {
       const { context, page } = await openAuthenticatedPage(browser, alice, {
         extraLocalStorage: {
           fairshare_rates_last_updated_v1: String(Date.now()),
+          fairshare_user_accounts_v1: [
+            { id: alice.user.id, name: alice.user.name, username: alice.user.username, email: alice.user.email, mode: 'ONLINE', isCurrent: true, emailVerified: true },
+            { id: subAccId, name: 'SubAccount M13', username: subUsername, email: subEmail, mode: 'ONLINE', isCurrent: false, emailVerified: true },
+          ],
         },
       });
       try {
-        // 1. Live FX Preview EUR -> USD inside QuickInputModal (verify 100 EUR > $100 USD)
+        // 1. Live FX Preview EUR -> USD inside QuickInputModal (Reg Account - WAY 1)
         await openDesktopQuickInput(page);
-        const qForm = page.locator('form').last();
+        let qForm = page.locator('form').last();
         await qForm.locator('select[title="عملة الحركة:"]').selectOption('EUR');
         await qForm.getByPlaceholder('0.00').fill('100');
-        const fxUsdEl = qForm.locator('strong', { hasText: /\$\d+/ }).first();
+        let fxUsdEl = qForm.locator('strong', { hasText: /\$\d+/ }).first();
         await fxUsdEl.waitFor({ state: 'visible', timeout: 5000 });
         const fxUsdVal = parseNumText(await fxUsdEl.textContent());
-        assert(fxUsdVal > 100, `M13 FX Preview: 100 EUR converts live in QuickInput UI to >$100 USD ($${fxUsdVal})`);
+        assert(fxUsdVal > 100, `M13 FX Preview (Reg): 100 EUR converts live in QuickInput UI to >$100 USD ($${fxUsdVal})`);
         await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
-        // 2. UTC Grace Period Shield in Transactions UI
+        // 2. UTC Grace Period Shield in Transactions UI (Reg Account)
         await clickDesktopTab(page, /سجل المعاملات/);
         await page.locator(`#tx-${graceDebtId}`).waitFor({ state: 'visible', timeout: 8000 });
+        await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /بأجل/ }).click();
         await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
         await page.waitForTimeout(200);
-        assert((await page.locator(`#tx-${overdueDebtId}`).count()) === 1, 'M13 UTC Shield: Past-yesterday debt appears in Overdue filter');
-        assert((await page.locator(`#tx-${graceDebtId}`).count()) === 0, 'M13 UTC Shield: Debt due TODAY 23:59:59Z is NOT marked Overdue (grace period intact)');
-        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
+        assert((await page.locator(`#tx-${overdueDebtId}`).count()) === 1, 'M13 UTC Shield (Reg): Past-yesterday debt appears in Overdue filter');
+        assert((await page.locator(`#tx-${graceDebtId}`).count()) === 0, 'M13 UTC Shield (Reg): Debt due TODAY 23:59:59Z is NOT marked Overdue (grace period intact)');
+        await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /الكل/ }).click();
+        await page.waitForTimeout(150);
 
         // 3. Settle €100 debt via UI and confirm Alice's USD wallet cash increments by FX-converted USD (> $100)
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
         const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
+        await walletCard.waitFor({ state: 'visible', timeout: 5000 });
         const cashBefore = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        await clickDesktopTab(page, /سجل المعاملات/);
         const eurRow = page.locator(`#tx-${eurDebtId}`);
         await eurRow.click();
         await eurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
-        const settleDialog = page.locator('[role="dialog"]').last();
+        let settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
         await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
         await triggerAndWaitApi(page, '/api/sync/backup', () =>
           settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
         );
         await page.waitForTimeout(350);
 
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await walletCard.waitFor({ state: 'visible', timeout: 5000 });
         const cashAfter = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
         const cashDelta = Math.round((cashAfter - cashBefore) * 100) / 100;
-        assert(cashDelta > 100 && Math.abs(cashDelta - fxUsdVal) < 2, `M13 EUR->USD Settlement: Alice USD wallet incremented by FX equivalent +$${cashDelta} (expected ~$${fxUsdVal})`);
+        assert(cashDelta > 100 && Math.abs(cashDelta - fxUsdVal) < 2, `M13 EUR->USD Settlement (Reg): Alice USD wallet incremented by FX equivalent +$${cashDelta} (expected ~$${fxUsdVal})`);
+
+        // 4. Switch to Sub-Account in UI & verify FX Conversion + UTC Grace Period + Settlement Cash Increment (WAY 2/3/4)
+        await clickDesktopTab(page, /الحساب والأمان/);
+        await page.getByRole('button', { name: /الحسابات/ }).first().click();
+        const subCard = page.locator('div.rounded-2xl.border', { hasText: `@${subUsername}` }).first();
+        await subCard.waitFor({ state: 'visible', timeout: 6000 });
+        await triggerAndWaitApi(page, '/api/sync/restore', () => subCard.getByRole('button', { name: 'تبديل' }).click());
+        await page.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, subAccId, { timeout: 10000 });
+        await page.waitForTimeout(300);
+
+        await openDesktopQuickInput(page);
+        qForm = page.locator('form').last();
+        await qForm.locator('select[title="عملة الحركة:"]').selectOption('EUR');
+        await qForm.getByPlaceholder('0.00').fill('100');
+        fxUsdEl = qForm.locator('strong', { hasText: /\$\d+/ }).first();
+        await fxUsdEl.waitFor({ state: 'visible', timeout: 5000 });
+        const subFxUsdVal = parseNumText(await fxUsdEl.textContent());
+        assert(subFxUsdVal > 100, `M13 FX Preview (Sub-Account): 100 EUR converts live in QuickInput UI to >$100 USD ($${subFxUsdVal})`);
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+
+        await clickDesktopTab(page, /سجل المعاملات/);
+        await page.locator(`#tx-${subGraceDebtId}`).waitFor({ state: 'visible', timeout: 8000 });
+        await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /بأجل/ }).click();
+        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${subOverdueDebtId}`).count()) === 1, 'M13 UTC Shield (Sub-Account): Past-yesterday debt appears in Overdue filter');
+        assert((await page.locator(`#tx-${subGraceDebtId}`).count()) === 0, 'M13 UTC Shield (Sub-Account): Debt due TODAY 23:59:59Z is NOT marked Overdue');
+        await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /الكل/ }).click();
+        await page.waitForTimeout(150);
+
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await walletCard.waitFor({ state: 'visible', timeout: 5000 });
+        const subCashBefore = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const subEurRow = page.locator(`#tx-${subEurDebtId}`);
+        await subEurRow.click();
+        await subEurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
+        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
+        await page.waitForTimeout(350);
+
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await walletCard.waitFor({ state: 'visible', timeout: 5000 });
+        const subCashAfter = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const subCashDelta = Math.round((subCashAfter - subCashBefore) * 100) / 100;
+        assert(subCashDelta > 100 && Math.abs(subCashDelta - subFxUsdVal) < 2, `M13 EUR->USD Settlement (Sub-Account): Sub-Account USD wallet incremented by FX equivalent +$${subCashDelta} (expected ~$${subFxUsdVal})`);
       } finally {
         await context.close();
       }
@@ -1964,9 +2134,11 @@ async function runSuite() {
       const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M14');
       const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M14');
       await makeFriends(alice, bob);
+      await seedLedger(alice, { walletCash: 500 });
 
       const subAccId = `acc_sub_${u}`;
       const subUsername = `${u}_sub`;
+      const subEmail = `${subUsername}@fairshare-test.org`;
       const syncSubRes = await apiReq(
         '/api/sync/accounts',
         'POST',
@@ -1974,23 +2146,45 @@ async function runSuite() {
           userId: alice.user.id,
           accounts: [
             { id: alice.user.id, name: alice.user.name, username: alice.user.username, email: alice.user.email, mode: 'ONLINE' },
-            { id: subAccId, name: 'SubAccount M14', username: subUsername, email: `${subUsername}@fairshare-test.org`, mode: 'ONLINE' },
+            { id: subAccId, name: 'SubAccount M14', username: subUsername, email: subEmail, mode: 'ONLINE' },
           ],
         },
         { token: alice.token }
       );
       assert(syncSubRes.status === 200, 'M14: Sub-account synced on server');
 
+      const subOtpRes = await apiReq(
+        '/api/auth/send-verify-email-otp',
+        'POST',
+        { userId: subAccId, email: subEmail, username: subUsername },
+        { bypassCooldown: true }
+      );
+      const subOtp = subOtpRes.body?.code || (await getOtpFor(subEmail, subAccId));
+      assert(Boolean(subOtp), 'M14: Got verification OTP for Sub-account');
+      const subVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
+        userId: subAccId,
+        email: subEmail,
+        otp: subOtp,
+      });
+      assert(subVerify.status === 200 && subVerify.body?.success, 'M14: Verified email for Sub-account');
+
+      const subAuth = {
+        user: { id: subAccId, name: 'SubAccount M14', username: subUsername, email: subEmail, emailVerified: true },
+        token: alice.token,
+      };
+      await makeFriends(subAuth, bob);
+      await seedLedger(subAuth, { walletCash: 500 });
+
       const { context, page } = await openAuthenticatedPage(browser, alice, {
         extraLocalStorage: {
           fairshare_user_accounts_v1: [
             { id: alice.user.id, name: alice.user.name, username: alice.user.username, email: alice.user.email, mode: 'ONLINE', isCurrent: true, emailVerified: true },
-            { id: subAccId, name: 'SubAccount M14', username: subUsername, email: `${subUsername}@fairshare-test.org`, mode: 'ONLINE', isCurrent: false, emailVerified: true },
+            { id: subAccId, name: 'SubAccount M14', username: subUsername, email: subEmail, mode: 'ONLINE', isCurrent: false, emailVerified: true },
           ],
         },
       });
       try {
-        // WAY 1/3 (Reg Account): Attempt counter 1/7 remains unlocked, 7/7 locks UI across reload, reset unlocks & submits
+        // WAY 1/3 (Reg Account): Attempt counter 1/7 remains unlocked, 7/7 locks UI across reload, reset unlocks & submits Friend Request
         await page.evaluate(() => {
           localStorage.setItem('fs_fail_user_online', '1');
           localStorage.removeItem('fs_cd_anti_spam_online');
@@ -2035,13 +2229,28 @@ async function runSuite() {
         await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
         assert(true, 'M14 Reg Reset & Retry: Online transaction submitted cleanly after counter reset');
 
-        // WAY 2/4 (Switch to Sub-Account in UI & verify 7/7 lock -> reset & submit)
+        // WAY 2/4 (Switch to Sub-Account in UI & verify 1/7 -> 7/7 lock -> reset & Friend Request submit)
         await clickDesktopTab(page, /الحساب والأمان/);
         await page.getByRole('button', { name: /الحسابات/ }).first().click();
-        const subCard = page.locator('div.rounded-2xl', { hasText: 'SubAccount M14' }).first();
+        const subCard = page.locator('div.rounded-2xl.border', { hasText: `@${subUsername}` }).first();
         await subCard.waitFor({ state: 'visible', timeout: 6000 });
-        await subCard.getByRole('button', { name: 'تبديل' }).click();
+        await triggerAndWaitApi(page, '/api/sync/restore', () => subCard.getByRole('button', { name: 'تبديل' }).click());
+        await page.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, subAccId, { timeout: 10000 });
         await page.waitForTimeout(300);
+
+        await page.evaluate(() => {
+          localStorage.setItem('fs_fail_user_online', '1');
+          localStorage.removeItem('fs_cd_anti_spam_online');
+        });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${bob.user.username}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByPlaceholder('0.00').fill('30');
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Sub-Account 1/7: Peer Debt Submit remains ENABLED below 7 failed attempts');
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
         await page.evaluate(() => {
           localStorage.setItem('fs_fail_user_online', '7');
@@ -2061,17 +2270,16 @@ async function runSuite() {
         });
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
-        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
-        const subCInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
-        await subCInput.fill('M14_Sub_Peer');
-        await subCInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${bob.user.username}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
         await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('30');
         await form.getByPlaceholder(/حساب العشاء/).fill('M14_Sub_Reset_Retry');
-        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Sub-Account Reset (0/7): Counter reset immediately restores submission capability');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(300);
-        assert(true, 'M14 Sub-Account Reset & Retry verified cleanly in browser UI');
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Sub-Account Reset (0/7): Counter reset immediately restores Peer Debt submission capability');
+        const subTxRes = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
+        assert(subTxRes.status() === 200, 'M14 Sub-Account Reset & Retry: Online Friend Request transaction submitted cleanly to server (HTTP 200)');
       } finally {
         await context.close();
       }
