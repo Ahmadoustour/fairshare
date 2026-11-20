@@ -269,10 +269,23 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
   );
 
   const page = await context.newPage();
+  const initRestorePromise = page
+    .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 })
+    .catch(() => null);
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
   await page.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
-  await page.waitForTimeout(350);
+  await initRestorePromise;
   return { context, page };
+}
+
+async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
+  const expectedStatuses = opts.statuses || [200, 201];
+  const respPromise = page.waitForResponse(
+    (r) => r.url().includes(urlPart) && (opts.anyStatus || expectedStatuses.includes(r.status())),
+    { timeout: opts.timeout || 15000 }
+  );
+  await triggerFn();
+  return respPromise;
 }
 
 async function clickDesktopTab(page, nameRegex) {
@@ -412,8 +425,9 @@ async function runSuite() {
         await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
         await form.getByPlaceholder('0.00').fill('100');
         await form.getByPlaceholder(/حساب العشاء/).fill('M1 Wallet Topup');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(400);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          form.locator('button[type="submit"]').click()
+        );
 
         // Reopen SettleConfirmModal -> button must now be enabled and settle successfully
         if ((await card.getByRole('button', { name: /تصفية الحساب/ }).count()) === 0) {
@@ -423,11 +437,11 @@ async function runSuite() {
         const confirmBtn = page.getByRole('button', { name: 'تأكيد السداد' });
         await confirmBtn.waitFor({ state: 'visible', timeout: 5000 });
         assert(!(await confirmBtn.isDisabled()), 'M1: Confirm settlement button becomes ENABLED once wallet cash reaches $120');
-        await confirmBtn.click();
-        await page.waitForTimeout(450);
+        await triggerAndWaitApi(page, '/api/sync/backup', () => confirmBtn.click());
         if ((await card.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
           await card.locator('h4').first().click().catch(() => {});
         }
+        await card.getByRole('button', { name: /أرشفة/ }).first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
         assert((await card.getByRole('button', { name: /أرشفة/ }).count()) > 0, 'M1: Settled $100 debt updates contact card to Archive-eligible settled state');
       } finally {
         await context.close();
@@ -479,8 +493,9 @@ async function runSuite() {
         await qForm.getByRole('button', { name: 'دين لك', exact: true }).click();
         await qForm.getByPlaceholder('0.00').fill('40');
         await qForm.getByPlaceholder(/حساب العشاء/).fill('M2_RenameCascadeTx');
-        await qForm.locator('button[type="submit"]').click();
-        await page.waitForTimeout(350);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          qForm.locator('button[type="submit"]').click()
+        );
 
         // Edit local contact 'محمد علي' -> 'محمد علي المعدل'
         const mohCard = page.locator('div.rounded-2xl', { hasText: 'محمد علي' }).first();
@@ -534,7 +549,7 @@ async function runSuite() {
         await form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...').fill('DraftPersonM3');
         await form.getByPlaceholder('0.00').fill('50,5');
         await form.getByPlaceholder(/حساب العشاء/).fill('MigratedDraft_M3');
-        await page.waitForTimeout(200);
+        await page.waitForFunction(() => (localStorage.getItem('fairshare_draft_ONLINE') || '').includes('MigratedDraft_M3'), null, { timeout: 5000 });
 
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.locator('aside').getByRole('button', { name: /إضافة معاملة/ }).first().waitFor({ state: 'visible', timeout: 10000 });
@@ -557,7 +572,7 @@ async function runSuite() {
         await form.getByPlaceholder(/مثال: صيانة سيارة/).fill('صيانة سيارة');
         await page.getByText(/أسباب مختارة/).first().waitFor({ state: 'visible', timeout: 4000 });
         await form.getByPlaceholder(/حساب العشاء/).fill('CustomCatTx_M3');
-        await page.waitForTimeout(250);
+        await page.waitForFunction(() => (localStorage.getItem('fairshare_draft_ONLINE') || '').includes('CustomCatTx_M3'), null, { timeout: 5000 });
 
         // Reload BEFORE submitting to confirm custom category & multi-tags restore cleanly inside QuickInputModal
         await page.reload({ waitUntil: 'domcontentloaded' });
@@ -569,8 +584,9 @@ async function runSuite() {
         assert((await restoredCustomInput.inputValue()) === 'صيانة سيارة', 'M3: Custom category text ("صيانة سيارة") restored inside QuickInputModal after reload');
         await page.getByText(/أسباب مختارة/).first().waitFor({ state: 'visible', timeout: 4000 });
 
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(400);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          form.locator('button[type="submit"]').click()
+        );
 
         await page.reload({ waitUntil: 'domcontentloaded' });
         await clickDesktopTab(page, /سجل المعاملات/);
@@ -590,8 +606,7 @@ async function runSuite() {
         await form.getByPlaceholder('0.00').fill('12');
         await form.getByPlaceholder(/حساب العشاء/).fill('DoubleTapNote_M3');
         const submitBtn = form.locator('button[type="submit"]');
-        await submitBtn.dblclick();
-        await page.waitForTimeout(450);
+        await triggerAndWaitApi(page, '/api/sync/backup', () => submitBtn.dblclick());
         const dtCount = await page.locator('div.rounded-2xl', { hasText: 'DoubleTapNote_M3' }).count();
         assert(dtCount === 1, `M3: Double-tap dispatch produced strictly 1 transaction (got ${dtCount})`);
 
@@ -608,14 +623,14 @@ async function runSuite() {
         await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('44');
         await form.getByPlaceholder(/حساب العشاء/).fill('RetryErrorTx_M3');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(500);
+        await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click(), { anyStatus: true });
+        await page.waitForTimeout(150);
 
         await page.unroute('**/api/transactions/create-online');
         const isModalStillOpen = await page.locator('form button[type="submit"]').count();
         if (isModalStillOpen > 0) {
           assert(!(await page.locator('form button[type="submit"]').last().isDisabled()), 'M3: Submit button unlocks cleanly after server error');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
         } else {
           await openDesktopQuickInput(page);
           form = page.locator('form').last();
@@ -626,9 +641,8 @@ async function runSuite() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('44');
           await form.getByPlaceholder(/حساب العشاء/).fill('RetryErrorTx_M3');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
         }
-        await page.waitForTimeout(600);
         const retryRest = await restoreLedger(alice);
         assert(
           (retryRest.body?.transactions || []).some((t) => t.note === 'RetryErrorTx_M3'),
@@ -909,11 +923,13 @@ async function runSuite() {
         await page.locator(`#tx-${borrowedOverdueTxId}`).click();
         await page.locator(`#tx-${borrowedOverdueTxId}`).getByRole('button', { name: 'تمديد المهلة' }).click();
         await page.getByRole('button', { name: '+2 Weeks' }).or(page.getByRole('button', { name: '+أسبوعين' })).first().click();
-        await page.locator('form').last().getByRole('button', { name: 'تمديد المهلة' }).click();
-        await page.waitForTimeout(500);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          page.locator('form').last().getByRole('button', { name: 'تمديد المهلة' }).click()
+        ).catch(() => {});
+        await page.locator(`#tx-${borrowedOverdueTxId}`).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
         assert((await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 0, 'M4: Extended borrowed debt exits Overdue filter immediately');
         await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
-        await page.waitForTimeout(200);
+        await page.locator(`#tx-${borrowedOverdueTxId}`).waitFor({ state: 'visible', timeout: 5000 });
         assert((await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 1, 'M4: Extended borrowed debt persists inside DATED_BORROWED (ديون عليك + بأجل) filter');
       } finally {
         await context.close();
@@ -1204,8 +1220,12 @@ async function runSuite() {
         await negBtn.waitFor({ state: 'visible', timeout: 5000 });
         const modForm = negBtn.locator('xpath=ancestor::form[1]');
         await modForm.locator('input[type="number"]').first().fill('150');
-        await negBtn.click();
-        await bobPage.waitForTimeout(800);
+        await triggerAndWaitApi(bobPage, '/api/transactions/modify-debt', () => negBtn.click());
+        await bobPage
+          .getByText(/قيد انتظار موافقة الطرف الآخر|بانتظار موافقته|أرسلته وبانتظار/)
+          .first()
+          .waitFor({ state: 'visible', timeout: 8000 })
+          .catch(() => {});
         const bobPendingVisible = await bobPage
           .getByText(/قيد انتظار موافقة الطرف الآخر|بانتظار موافقته|أرسلته وبانتظار/)
           .first()
@@ -1221,12 +1241,14 @@ async function runSuite() {
 
         // Reject pending modification from Alice so Alice can test Creditor Unilateral Direct Waiver
         const alicePage = aliceObj.page;
-        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await triggerAndWaitApi(alicePage, '/api/sync/restore', () =>
+          alicePage.reload({ waitUntil: 'domcontentloaded' })
+        );
         await clickDesktopTab(alicePage, /سجل المعاملات/);
         const rejectModBtn = alicePage.getByRole('button', { name: /رفض/ }).first();
+        await rejectModBtn.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
         if (await rejectModBtn.count()) {
-          await rejectModBtn.click();
-          await alicePage.waitForTimeout(400);
+          await triggerAndWaitApi(alicePage, '/api/transactions/modify-debt', () => rejectModBtn.click());
         }
 
         const aliceCard = alicePage.locator(`#tx-${bilatTxId}`);
@@ -1235,8 +1257,9 @@ async function runSuite() {
         const reduceForm = alicePage.locator('form').last();
         await reduceForm.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
         await reduceForm.getByPlaceholder('0.00').or(reduceForm.locator('input[type="text"]')).first().fill('25');
-        await reduceForm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click();
-        await alicePage.waitForTimeout(600);
+        await triggerAndWaitApi(alicePage, '/api/transactions/partial-repayment', () =>
+          reduceForm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click()
+        );
 
         const updatedCardText = await aliceCard.textContent();
         assert(Boolean(updatedCardText?.includes('175') || updatedCardText?.includes('١٧٥') || updatedCardText?.includes('تخفيض')), 'M7: Creditor unilateral waiver applied immediately without debtor approval');
@@ -1333,14 +1356,17 @@ async function runSuite() {
         assert((await locCard.getByRole('button', { name: /أرشفة/ }).count()) === 0, 'M8: Non-zero balance hides/blocks Archive button');
 
         await locCard.getByRole('button', { name: /تصفية الحساب/ }).click();
-        await page.getByRole('button', { name: 'تأكيد السداد' }).click();
-        await page.waitForTimeout(350);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          page.getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
 
         if ((await locCard.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
           await locCard.locator('h4').first().click();
         }
-        await locCard.getByRole('button', { name: /أرشفة/ }).click();
-        await page.waitForTimeout(350);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          locCard.getByRole('button', { name: /أرشفة/ }).click()
+        );
+        await locCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
         assert((await page.locator('h4', { hasText: 'ArchTest_M8' }).count()) === 0, 'M8: Archived contact disappears from active Contacts list');
 
         // Verify inside Archive Room & Restore
@@ -1348,8 +1374,10 @@ async function runSuite() {
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
         const archCard = page.locator('div.rounded-3xl', { hasText: 'ArchTest_M8' }).first();
         await archCard.waitFor({ state: 'visible', timeout: 6000 });
-        await archCard.getByRole('button', { name: 'استعادة' }).click();
-        await page.waitForTimeout(350);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          archCard.getByRole('button', { name: 'استعادة' }).click()
+        );
+        await archCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
         // Verify restored to active Contacts, then re-archive and test Auto-Unarchive on new entry (18.M H6)
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1358,8 +1386,9 @@ async function runSuite() {
         if ((await locCard.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
           await locCard.locator('h4').first().click();
         }
-        await locCard.getByRole('button', { name: /أرشفة/ }).click();
-        await page.waitForTimeout(300);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          locCard.getByRole('button', { name: /أرشفة/ }).click()
+        );
 
         await openDesktopQuickInput(page);
         const qForm = page.locator('form').last();
@@ -1370,8 +1399,9 @@ async function runSuite() {
         await qForm.getByRole('button', { name: 'دين لك', exact: true }).click();
         await qForm.getByPlaceholder('0.00').fill('15');
         await qForm.getByPlaceholder(/حساب العشاء/).fill('AutoUnarchiveTrigger_M8');
-        await qForm.locator('button[type="submit"]').click();
-        await page.waitForTimeout(400);
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          qForm.locator('button[type="submit"]').click()
+        );
         await locCard.waitFor({ state: 'visible', timeout: 5000 });
         assert(true, 'M8: Recording a new transaction auto-unarchives archived contact back into active Contacts');
       } finally {
@@ -1469,7 +1499,7 @@ async function runSuite() {
         }, alice.user.id);
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.getByText('حسابك مقفل بأمان').first().waitFor({ state: 'visible', timeout: 8000 });
-        await page.waitForTimeout(250);
+        await page.waitForFunction(() => Number(window.__MIGRATED_BIO_CALLED__ || 0) >= 1, null, { timeout: 5000 });
         const calledCountAfterReject = await page.evaluate(() => window.__MIGRATED_BIO_CALLED__);
         assert(calledCountAfterReject >= 1, 'M9: WebAuthn promptBiometricAuth triggered automatically on locked app');
 
@@ -1580,8 +1610,10 @@ async function runSuite() {
         });
 
         await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
-        await page.getByRole('button', { name: /حساب جديد/ }).first().click();
-        await page.waitForTimeout(500);
+        await triggerAndWaitApi(page, '/api/auth/handshake', () =>
+          page.getByRole('button', { name: /حساب جديد/ }).first().click()
+        );
+        await page.waitForTimeout(50);
         assert(hsTokens.length >= 1 && hsTokens[0].startsWith('fs_hs_'), `M11: Entering REGISTER mode fetched initial fs_hs_ handshake token (${hsTokens[0]})`);
 
         const availPromise1 = page.waitForResponse((r) => r.url().includes('/api/auth/check-availability'));
@@ -1591,8 +1623,10 @@ async function runSuite() {
 
         // Reload page -> enter REGISTER -> must fetch brand-new distinct fs_hs_ token
         await page.reload({ waitUntil: 'domcontentloaded' });
-        await page.getByRole('button', { name: /حساب جديد/ }).first().click();
-        await page.waitForTimeout(500);
+        await triggerAndWaitApi(page, '/api/auth/handshake', () =>
+          page.getByRole('button', { name: /حساب جديد/ }).first().click()
+        );
+        await page.waitForTimeout(50);
         assert(hsTokens.length >= 2 && hsTokens[1] !== hsTokens[0] && hsTokens[1].startsWith('fs_hs_'), 'M11: Page reload issued brand new distinct fs_hs_ handshake token');
 
         const availPromise2 = page.waitForResponse((r) => r.url().includes('/api/auth/check-availability'));

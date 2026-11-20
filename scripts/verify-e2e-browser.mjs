@@ -254,9 +254,23 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
   );
 
   const page = await context.newPage();
+  const initRestorePromise = page
+    .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 })
+    .catch(() => null);
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
   await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+  await initRestorePromise;
   return { context, page };
+}
+
+async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
+  const expectedStatuses = opts.statuses || [200, 201];
+  const respPromise = page.waitForResponse(
+    (r) => r.url().includes(urlPart) && (opts.anyStatus || expectedStatuses.includes(r.status())),
+    { timeout: opts.timeout || 15000 }
+  );
+  await triggerFn();
+  return respPromise;
 }
 
 async function clearPageLedgerCache(page) {
@@ -632,10 +646,11 @@ async function main() {
     await alicePage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
     await alicePage.getByTitle('إضافة جهة اتصال').first().click();
     await alicePage.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').fill(bob.user.username);
-    await alicePage.locator('form button[type="submit"]').click();
+    await triggerAndWaitApi(alicePage, '/api/sync/backup', () =>
+      alicePage.locator('form button[type="submit"]').click()
+    );
     await alicePage.getByText(bob.user.username, { exact: true }).first().waitFor({ state: 'visible', timeout: 8000 });
 
-    await alicePage.waitForTimeout(800);
     const restoreAfterLocalUi = await restoreLedger(alice);
     const uiLocalBob = (restoreAfterLocalUi.body?.contacts || []).find(
       (c) => c.isOnlineLocal && String(c.name || '').toLowerCase() === bob.user.username.toLowerCase()
@@ -710,8 +725,9 @@ async function main() {
     await qiForm.getByPlaceholder('0.00').fill('25');
     await qiForm.getByRole('button', { name: '+أسبوع' }).click();
     await qiForm.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('UI Debt Dinner Split');
-    await qiForm.locator('button[type="submit"]').click();
-    await alicePage.waitForTimeout(1000);
+    await triggerAndWaitApi(alicePage, '/api/transactions/create-online', () =>
+      qiForm.locator('button[type="submit"]').click()
+    );
 
     const restAfterUiDebtA = await restoreLedger(alice);
     const uiDebtTx = (restAfterUiDebtA.body?.transactions || []).find((t) => t.note === 'UI Debt Dinner Split');
@@ -749,8 +765,9 @@ async function main() {
     const bobVerifyModal = bobPage.locator('div.fixed.inset-0').last();
     await bobVerifyModal.locator('input[type="checkbox"]').waitFor({ state: 'visible', timeout: 5000 });
     await bobVerifyModal.locator('input[type="checkbox"]').check();
-    await bobVerifyModal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click();
-    await bobPage.waitForTimeout(1000);
+    await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
+      bobVerifyModal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click()
+    );
 
     // Spec 1 Check B: With USD balance != 0.00 on Alice, Unfriend MUST be hidden!
     await alicePage.bringToFront();
@@ -771,8 +788,9 @@ async function main() {
     await bobPage.getByText(`@${alice.user.username}`).first().click();
     await bobPage.getByRole('button', { name: /طلب تصفية الحساب/ }).first().click();
     await bobPage.getByRole('button', { name: 'طلب تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
-    await bobPage.getByRole('button', { name: 'طلب تأكيد السداد' }).click();
-    await bobPage.waitForTimeout(1000);
+    await triggerAndWaitApi(bobPage, '/api/transactions/create-online', () =>
+      bobPage.getByRole('button', { name: 'طلب تأكيد السداد' }).click()
+    );
 
     const restAfterUiSettleB = await restoreLedger(bob);
     const uiSettleTxB = (restAfterUiSettleB.body?.transactions || []).find((t) => RE_TX_SETTLE.test(t.id));
@@ -796,8 +814,9 @@ async function main() {
     const aliceVerifyModal = alicePage.locator('div.fixed.inset-0').last();
     await aliceVerifyModal.locator('input[type="checkbox"]').waitFor({ state: 'visible', timeout: 5000 });
     await aliceVerifyModal.locator('input[type="checkbox"]').check();
-    await aliceVerifyModal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click();
-    await alicePage.waitForTimeout(1000);
+    await triggerAndWaitApi(alicePage, '/api/transactions/respond-online', () =>
+      aliceVerifyModal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click()
+    );
 
     // Spec 7 (UI DebtReductionModal -> tx-waiver-<UUIDv4>): Alice gives Bob $20 USD, Bob accepts, Alice waives full in UI!
     const waiverBaseTxId = `tx-${crypto.randomUUID()}`;
@@ -845,8 +864,9 @@ async function main() {
     await alicePage.getByText('UI Waiver Target Debt').first().click();
     await alicePage.getByRole('button', { name: 'تنازل', exact: true }).first().click();
     await alicePage.getByRole('button', { name: 'تأكيد التنازل الكامل' }).waitFor({ state: 'visible', timeout: 5000 });
-    await alicePage.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click();
-    await alicePage.waitForTimeout(1000);
+    await triggerAndWaitApi(alicePage, '/api/transactions/partial-repayment', () =>
+      alicePage.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click()
+    );
 
     const restAfterWaiver = await restoreLedger(alice);
     const uiWaiverTx = (restAfterWaiver.body?.transactions || []).find((t) => RE_TX_WAIVER.test(t.id));
@@ -1309,8 +1329,9 @@ async function main() {
     await alicePage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
     await alicePage.getByText(bob.user.username, { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 });
     await alicePage.getByText(bob.user.username, { exact: true }).first().click();
-    await alicePage.getByRole('button', { name: 'أرشفة' }).first().click();
-    await alicePage.waitForTimeout(1000);
+    await triggerAndWaitApi(alicePage, '/api/sync/backup', () =>
+      alicePage.getByRole('button', { name: 'أرشفة' }).first().click()
+    );
     const restAfterLocalArch = await restoreLedger(alice);
     const serverArchivedLocal = (restAfterLocalArch.body?.contacts || []).find((c) => c.id === uiLocalBob.id);
     assert(
@@ -1449,8 +1470,10 @@ async function main() {
     );
 
     // 3.1 Direct Restore: Click Restore immediately
-    await bobArchRestoreCard.getByRole('button', { name: 'استعادة' }).click();
-    await alicePage.waitForTimeout(800);
+    await triggerAndWaitApi(alicePage, '/api/sync/backup', () =>
+      bobArchRestoreCard.getByRole('button', { name: 'استعادة' }).click()
+    );
+    await alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
     assert(
       (await alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).count()) === 0,
       'Spec 3.1: Direct Restore removes Bob from Archive Friends tab'
@@ -1532,8 +1555,10 @@ async function main() {
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(alicePage, /الأرشيف/);
     await alicePage.locator('button', { hasText: 'الأصدقاء' }).filter({ hasText: /\d+/ }).first().click();
-    await alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click();
-    await alicePage.waitForTimeout(800);
+    await alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 10000 });
+    await triggerAndWaitApi(alicePage, '/api/sync/backup', () =>
+      alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click()
+    );
 
     await verifyMultiReload15s(alicePage, async () => {
       await alicePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
@@ -1620,8 +1645,9 @@ async function main() {
     await alicePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
     await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 10000 });
     await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().click();
-    await alicePage.getByRole('button', { name: 'أرشفة' }).first().click();
-    await alicePage.waitForTimeout(800);
+    await triggerAndWaitApi(alicePage, '/api/sync/backup', () =>
+      alicePage.getByRole('button', { name: 'أرشفة' }).first().click()
+    );
 
     await verifyMultiReload15s(alicePage, async () => {
       await alicePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
@@ -1641,8 +1667,9 @@ async function main() {
       );
     }, 'Spec 3.3: Merge on Archive verified across 4 reloads / 15s');
     const bobArchToRestore = alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first();
-    await bobArchToRestore.getByRole('button', { name: 'استعادة' }).click();
-    await alicePage.waitForTimeout(600);
+    await triggerAndWaitApi(alicePage, '/api/sync/backup', () =>
+      bobArchToRestore.getByRole('button', { name: 'استعادة' }).click()
+    );
 
     // 3.4 Different userId with EXACT SAME @username Isolation (old dave userId vs new dave2 userId)
     await apiReq('/api/test/delete-user', 'POST', { userId: dave.user.id, username: dave.user.username });
@@ -1813,7 +1840,11 @@ async function main() {
     // Counterparty Charlie UI
     const charliePageObj = await openAuthenticatedPage(browser, charlie);
     const charliePage = charliePageObj.page;
-    await charliePage.waitForTimeout(800);
+    await charliePage.waitForFunction(
+      (aliceHandle) => !Array.from(document.querySelectorAll('h3, h4, span')).some((el) => el.textContent?.trim() === aliceHandle),
+      `@${alice.user.username}`,
+      { timeout: 10000 }
+    );
     assert(
       (await charliePage.locator('h3, h4, span').filter({ hasText: new RegExp(`^@${alice.user.username}$`) }).count()) === 0,
       'Spec 5: Deleted peer removed from Charlie active Friends list'

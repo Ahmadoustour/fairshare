@@ -323,6 +323,19 @@ export default function App() {
     return promise.finally(() => {
       inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
       mutationCooldownUntilRef.current = Date.now() + cooldownMs;
+      if (
+        inFlightMutationsRef.current === 0 &&
+        initialRestoreCompletedRef.current &&
+        pendingPostRestoreSyncRef.current
+      ) {
+        pendingPostRestoreSyncRef.current = false;
+        syncCurrentLedgerRef.current(
+          contactsRef.current,
+          transactionsRef.current,
+          currentWalletCashRef.current,
+          settingsRef.current
+        );
+      }
     });
   };
 
@@ -2123,6 +2136,19 @@ export default function App() {
         }
       }).catch(() => {}).finally(() => {
         initialRestoreCompletedRef.current = true;
+        if (
+          pendingPostRestoreSyncRef.current &&
+          activeAccountIdRef.current === currentAcc.id &&
+          inFlightMutationsRef.current === 0
+        ) {
+          pendingPostRestoreSyncRef.current = false;
+          syncCurrentLedgerRef.current(
+            contactsRef.current,
+            transactionsRef.current,
+            currentWalletCashRef.current,
+            settingsRef.current
+          );
+        }
       });
 
       apiService.validateSession().then((valRes) => {
@@ -2508,6 +2534,19 @@ export default function App() {
         }
       }).catch(() => {}).finally(() => {
         initialRestoreCompletedRef.current = true;
+        if (
+          pendingPostRestoreSyncRef.current &&
+          activeAccountIdRef.current === acc.id &&
+          inFlightMutationsRef.current === 0
+        ) {
+          pendingPostRestoreSyncRef.current = false;
+          syncCurrentLedgerRef.current(
+            contactsRef.current,
+            transactionsRef.current,
+            currentWalletCashRef.current,
+            settingsRef.current
+          );
+        }
       });
     }
   };
@@ -5914,14 +5953,16 @@ export default function App() {
     syncCurrentLedger(contactsRef.current, transactionsRef.current, roundedCash, newSettings);
 
     if (authUser && activeAccount.mode === 'ONLINE') {
-      apiService.syncWalletCash({
-        userId: authUser.id,
-        walletCash: roundedCash,
-        currency: newSettings.currency,
-        walletCurrency: newSettings.walletCurrency,
-        secondaryCurrency: newSettings.secondaryCurrency,
-        mode: activeAccount.mode,
-      });
+      runTrackedMutation(async () => {
+        await apiService.syncWalletCash({
+          userId: authUser.id,
+          walletCash: roundedCash,
+          currency: newSettings.currency,
+          walletCurrency: newSettings.walletCurrency,
+          secondaryCurrency: newSettings.secondaryCurrency,
+          mode: activeAccount.mode,
+        });
+      }, 4000).catch(() => {});
     }
 
     showToast(
@@ -5969,14 +6010,16 @@ export default function App() {
     syncCurrentLedger(contactsRef.current, transactionsRef.current, roundedCash, newSettings);
 
     if (authUser && activeAccount.mode === 'ONLINE') {
-      apiService.syncWalletCash({
-        userId: authUser.id,
-        walletCash: roundedCash,
-        currency: newSettings.currency,
-        walletCurrency: newSettings.walletCurrency,
-        secondaryCurrency: newSettings.secondaryCurrency,
-        mode: activeAccount.mode,
-      });
+      runTrackedMutation(async () => {
+        await apiService.syncWalletCash({
+          userId: authUser.id,
+          walletCash: roundedCash,
+          currency: newSettings.currency,
+          walletCurrency: newSettings.walletCurrency,
+          secondaryCurrency: newSettings.secondaryCurrency,
+          mode: activeAccount.mode,
+        });
+      }, 4000).catch(() => {});
     }
 
     showToast(
@@ -5987,6 +6030,7 @@ export default function App() {
   };
 
   const handleSecondaryCurrencyChange = (newSec: CurrencyCode) => {
+    mutationCooldownUntilRef.current = Date.now() + 3000;
     const newSettings = { ...settingsRef.current, secondaryCurrency: newSec };
     settingsRef.current = newSettings;
     setSettings(newSettings);
@@ -9514,7 +9558,13 @@ export default function App() {
     );
   };
 
-  const handleUpdateAccount = (id: string, updates: Partial<UserAccount>) => {
+  const handleUpdateAccount = (
+    id: string,
+    updates: Partial<UserAccount>,
+    options?: { skipServerProfileSync?: boolean }
+  ) => {
+    const prevActiveId = activeAccountIdRef.current;
+    const isAlreadyActiveAccount = prevActiveId === id;
     const existingAccounts = storageService.getAccounts();
     const target = existingAccounts.find((a) => a.id === id);
 
@@ -9564,25 +9614,25 @@ export default function App() {
       finalUpdates.emailVerified = Boolean(updates.emailVerified);
     }
 
+    mutationCooldownUntilRef.current = Date.now() + 3000;
     const updated = storageService.updateAccount(id, finalUpdates);
     activeAccountRef.current = updated;
+    activeAccountIdRef.current = updated.id;
     setActiveAccount(updated);
     const updatedAccountsList = storageService.getAccounts();
     setAccounts(updatedAccountsList);
-    syncUserAccounts(updatedAccountsList, id);
-    flushPendingBackupsNow();
-    loadAccountLedger(updated);
 
-    if (authUser && authUser.id === id) {
+    const currentAuth = authUserRef.current || authUser;
+    if (currentAuth && currentAuth.id === id) {
       const updatedAuth: AuthUser = {
-        ...authUser,
+        ...currentAuth,
         name: updated.name,
-        username: updated.username || authUser.username,
-        email: updated.email || authUser.email,
-        phone: updated.phone ?? authUser.phone,
-        age: updated.age ?? authUser.age,
-        avatarColor: updated.avatarColor || authUser.avatarColor,
-        avatarImage: updated.avatarImage !== undefined ? updated.avatarImage : authUser.avatarImage,
+        username: updated.username || currentAuth.username,
+        email: updated.email || currentAuth.email,
+        phone: updated.phone ?? currentAuth.phone,
+        age: updated.age ?? currentAuth.age,
+        avatarColor: updated.avatarColor || currentAuth.avatarColor,
+        avatarImage: updated.avatarImage !== undefined ? updated.avatarImage : currentAuth.avatarImage,
         emailVerified: Boolean(updated.emailVerified),
       };
       authUserRef.current = updatedAuth;
@@ -9603,17 +9653,25 @@ export default function App() {
         updates.avatarImage !== undefined ||
         updates.username !== undefined;
 
-      if (hasProfileFieldUpdates) {
-        apiService.updateProfile({
-          userId: authUser.id,
-          name: updatedAuth.name,
-          username: updatedAuth.username,
-          phone: updatedAuth.phone,
-          age: updatedAuth.age,
-          avatarColor: updatedAuth.avatarColor,
-          avatarImage: updatedAuth.avatarImage,
-        }).catch(() => {});
+      if (hasProfileFieldUpdates && !options?.skipServerProfileSync) {
+        runTrackedMutation(async () => {
+          await apiService.updateProfile({
+            userId: currentAuth.id,
+            name: updatedAuth.name,
+            username: updatedAuth.username,
+            phone: updatedAuth.phone,
+            age: updatedAuth.age,
+            avatarColor: updatedAuth.avatarColor,
+            avatarImage: updatedAuth.avatarImage,
+          });
+        }, 2500).catch(() => {});
       }
+    }
+
+    syncUserAccounts(updatedAccountsList, id);
+    if (!isAlreadyActiveAccount) {
+      flushPendingBackupsNow();
+      loadAccountLedger(updated);
     }
 
     showToast(
@@ -10828,6 +10886,7 @@ export default function App() {
                   ...u,
                   emailVerified: isVerified,
                 };
+                authUserRef.current = cleanU;
                 setAuthUser(cleanU);
                 setActiveAccount((prev) => {
                   if (prev.id === cleanU.id) {

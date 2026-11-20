@@ -57,7 +57,7 @@ interface AccountSecurityViewProps {
   onUpdateAuthUser?: (updated: AuthUser) => void;
   accounts: UserAccount[];
   activeAccount: UserAccount;
-  onUpdateAccount: (id: string, updates: Partial<UserAccount>) => void;
+  onUpdateAccount: (id: string, updates: Partial<UserAccount>, options?: { skipServerProfileSync?: boolean }) => void;
   onSwitchAccount: (id: string) => void;
   onOpenAddAccount?: (mode?: 'LOGIN' | 'REGISTER') => void;
   onDeleteAccount: (
@@ -447,13 +447,17 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     // 2. Update active local sub-account
-    onUpdateAccount(activeAccount.id, {
-      name: trimmedName,
-      phone: cleanPhone,
-      age: parsedAge,
-      avatarColor,
-      avatarImage,
-    });
+    onUpdateAccount(
+      activeAccount.id,
+      {
+        name: trimmedName,
+        phone: cleanPhone,
+        age: parsedAge,
+        avatarColor,
+        avatarImage,
+      },
+      { skipServerProfileSync: Boolean(authUser) }
+    );
 
     setIsEditingProfile(false);
     onShowToast(isArabic ? 'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓' : 'Profile updated successfully ✓');
@@ -537,9 +541,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
         // 2. Only upon server confirmation, update active state and session
         setAvatarImage(compressed);
-        onUpdateAccount(activeAccount.id, {
-          avatarImage: compressed,
-        });
+        onUpdateAccount(
+          activeAccount.id,
+          {
+            avatarImage: compressed,
+          },
+          { skipServerProfileSync: true }
+        );
 
         if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
           onUpdateAuthUser(res.user);
@@ -600,9 +608,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       }
 
       setAvatarImage(undefined);
-      onUpdateAccount(activeAccount.id, {
-        avatarImage: undefined,
-      });
+      onUpdateAccount(
+        activeAccount.id,
+        {
+          avatarImage: undefined,
+        },
+        { skipServerProfileSync: true }
+      );
 
       if (res.user && onUpdateAuthUser && authUser?.id === activeAccount.id) {
         onUpdateAuthUser(res.user);

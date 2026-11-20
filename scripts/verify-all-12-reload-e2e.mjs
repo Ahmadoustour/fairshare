@@ -40,7 +40,7 @@ const DESKTOP_CHROME_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const RELOAD_WINDOW_MS = Number(process.env.E2E_RELOAD_WINDOW_MS || 15000);
-const CONCURRENCY = Math.max(1, Number(process.env.E2E_CONCURRENCY || 8));
+const CONCURRENCY = Math.max(1, Number(process.env.E2E_CONCURRENCY || (process.env.CI ? 3 : 4)));
 
 const collectedErrors = [];
 
@@ -249,9 +249,23 @@ async function openAuthenticatedPage(browser, authSession, label) {
 
   const page = await context.newPage();
   const errorState = trackPageErrors(page, label);
+  const initRestorePromise = page
+    .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 })
+    .catch(() => null);
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
   await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+  await initRestorePromise;
   return { context, page, errorState };
+}
+
+async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
+  const expectedStatuses = opts.statuses || [200, 201];
+  const respPromise = page.waitForResponse(
+    (r) => r.url().includes(urlPart) && (opts.anyStatus || expectedStatuses.includes(r.status())),
+    { timeout: opts.timeout || 15000 }
+  );
+  await triggerFn();
+  return respPromise;
 }
 
 async function clickDesktopTab(page, nameRegex) {
@@ -448,7 +462,9 @@ async function main() {
           await form.getByPlaceholder('0.00').fill('25');
           await form.getByRole('button', { name: '+أسبوع' }).click();
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S1_Friend_Debt');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/create-online', () =>
+            form.locator('button[type="submit"]').click()
+          );
           await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
           await verifyMultiReload15s(page, async (round) => {
@@ -485,7 +501,9 @@ async function main() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('30');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S1_Local_Debt');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
           await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
           await verifyMultiReload15s(page, async (round) => {
@@ -527,13 +545,17 @@ async function main() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('25');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S2a_Cancel_Pending');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/create-online', () =>
+            form.locator('button[type="submit"]').click()
+          );
           await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
           await clickDesktopTab(page, /سجل المعاملات/);
           const banner = page.locator('section[aria-label="طلبات المعاملات المعلقة"]');
           await banner.getByText('S2a_Cancel_Pending').first().waitFor({ state: 'visible', timeout: 10000 });
-          await banner.getByRole('button', { name: /إلغاء وسحب الطلب/ }).first().click();
+          await triggerAndWaitApi(page, '/api/transactions/respond-online', () =>
+            banner.getByRole('button', { name: /إلغاء وسحب الطلب/ }).first().click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -570,10 +592,14 @@ async function main() {
           await bobPage.getByText(`@${alice.user.username}`).first().waitFor({ state: 'visible', timeout: 15000 });
           await bobPage.getByText(`@${alice.user.username}`).first().click();
           await bobPage.getByRole('button', { name: /طلب تصفية الحساب/ }).first().click();
-          await bobPage.getByRole('button', { name: 'طلب تأكيد السداد' }).click();
+          await triggerAndWaitApi(bobPage, '/api/transactions/create-online', () =>
+            bobPage.getByRole('button', { name: 'طلب تأكيد السداد' }).click()
+          );
           await clickDesktopTab(bobPage, /سجل المعاملات/);
           await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء وسحب طلب السداد/ }).first().waitFor({ state: 'visible', timeout: 8000 });
-          await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء وسحب طلب السداد/ }).first().click();
+          await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
+            bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء وسحب طلب السداد/ }).first().click()
+          );
 
           await verifyMultiReload15s(bobPage, async (round) => {
             await waitForAuthenticatedShell(bobPage);
@@ -613,9 +639,13 @@ async function main() {
           await card.getByRole('button', { name: /طلب تعديل المعاملة/ }).click();
           const negModal = page.locator('div.fixed.inset-0').last();
           await negModal.locator('input[type="number"]').fill('80');
-          await negModal.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/modify-debt', () =>
+            negModal.locator('button[type="submit"]').click()
+          );
           await page.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /سحب وإلغاء طلب التعديل/ }).first().waitFor({ state: 'visible', timeout: 8000 });
-          await page.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /سحب وإلغاء طلب التعديل/ }).first().click();
+          await triggerAndWaitApi(page, '/api/transactions/modify-debt', () =>
+            page.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /سحب وإلغاء طلب التعديل/ }).first().click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -658,7 +688,9 @@ async function main() {
           await cardB.getByRole('button', { name: /طلب تمديد المهلة/ }).click();
           const extModal = bobPage.locator('div.fixed.inset-0').last();
           await extModal.getByRole('button', { name: '+أسبوع', exact: true }).click();
-          await extModal.getByRole('button', { name: /طلب تمديد المهلة/ }).click();
+          await triggerAndWaitApi(bobPage, '/api/transactions/extend-debt', () =>
+            extModal.getByRole('button', { name: /طلب تمديد المهلة/ }).click()
+          );
 
           await verifyMultiReload15s(bobPage, async (round) => {
             await waitForAuthenticatedShell(bobPage);
@@ -679,8 +711,9 @@ async function main() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('15');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S2_409_Race');
-          await form.locator('button[type="submit"]').click();
-          await alicePage.waitForTimeout(600);
+          await triggerAndWaitApi(alicePage, '/api/transactions/create-online', () =>
+            form.locator('button[type="submit"]').click()
+          );
 
           const restRace = await restoreLedger(alice);
           const raceTx = (restRace.body?.transactions || []).find((t) => t.note === 'S2_409_Race');
@@ -697,7 +730,12 @@ async function main() {
           await clickDesktopTab(alicePage, /سجل المعاملات/);
           const bannerRace = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"]').locator('div', { hasText: 'S2_409_Race' }).first();
           if ((await bannerRace.count()) > 0) {
-            await alicePage.locator(`#pending-tx-${raceTx.id}`).getByRole('button', { name: /إلغاء وسحب الطلب/ }).click();
+            await triggerAndWaitApi(
+              alicePage,
+              '/api/transactions/respond-online',
+              () => alicePage.locator(`#pending-tx-${raceTx.id}`).getByRole('button', { name: /إلغاء وسحب الطلب/ }).click(),
+              { anyStatus: true }
+            ).catch(() => {});
           }
 
           await verifyMultiReload15s(alicePage, async (round) => {
@@ -706,12 +744,15 @@ async function main() {
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S2_409_Race');
             assert(tx?.status === 'CONFIRMED', `S2d-2 round ${round}: Race tx lost CONFIRMED status`);
           }, 'Scenario 2d-2: 409 Conflict resolved & CONFIRMED tx intact across 4 reloads / 15s');
+          await alicePage.waitForTimeout(200);
           aliceObj.errorState.allowExpectedNetworkErrors = false;
 
           await clickDesktopTab(alicePage, /سجل المعاملات/);
           const extBannerA = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"]');
           if ((await extBannerA.getByRole('button', { name: /رفض التمديد/ }).count()) > 0) {
-            await extBannerA.getByRole('button', { name: /رفض التمديد/ }).first().click();
+            await triggerAndWaitApi(alicePage, '/api/transactions/extend-debt', () =>
+              extBannerA.getByRole('button', { name: /رفض التمديد/ }).first().click()
+            );
           }
           await verifyMultiReload15s(alicePage, async (round) => {
             await waitForAuthenticatedShell(alicePage);
@@ -749,7 +790,9 @@ async function main() {
           await card1.getByRole('button', { name: 'تأكيد السداد' }).click();
           let modal = page.locator('div.fixed.inset-0').last();
           await modal.locator('input[type="number"], input[inputmode="decimal"]').first().fill('40');
-          await modal.getByRole('button', { name: 'تأكيد السداد' }).click();
+          await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
+            modal.getByRole('button', { name: 'تأكيد السداد' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -764,7 +807,9 @@ async function main() {
           await card2.click();
           await card2.getByRole('button', { name: 'تأكيد السداد' }).click();
           modal = page.locator('div.fixed.inset-0').last();
-          await modal.getByRole('button', { name: 'تأكيد السداد' }).click();
+          await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
+            modal.getByRole('button', { name: 'تأكيد السداد' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -802,7 +847,9 @@ async function main() {
           await bobCard.waitFor({ state: 'visible', timeout: 10000 });
           await bobCard.click();
           await bobCard.getByRole('button', { name: 'تصفية المقاصة' }).click();
-          await page.locator('div.fixed.inset-0').last().getByRole('button', { name: /إجراء المقاصة/ }).click();
+          await triggerAndWaitApi(page, '/api/debts/netting', () =>
+            page.locator('div.fixed.inset-0').last().getByRole('button', { name: /إجراء المقاصة/ }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -817,7 +864,9 @@ async function main() {
           const remCard = page.locator('div.rounded-2xl', { hasText: 'S3_Net_A_70' }).first();
           await remCard.waitFor({ state: 'visible', timeout: 10000 });
           await remCard.click();
-          await remCard.getByRole('button', { name: 'تذكير', exact: true }).click();
+          await triggerAndWaitApi(page, '/api/transactions/send-debt-reminder', () =>
+            remCard.getByRole('button', { name: 'تذكير', exact: true }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -855,8 +904,9 @@ async function main() {
           await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
           await form.getByPlaceholder('0.00').fill('18');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S5_CrossDevice_Del');
-          await form.locator('button[type="submit"]').click();
-          await page1.waitForTimeout(800);
+          await triggerAndWaitApi(page1, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
 
           await page2.getByText('S5_CrossDevice_Del').first().waitFor({ state: 'visible', timeout: 25000 });
 
@@ -864,7 +914,9 @@ async function main() {
           const delCard = page1.locator('div.rounded-2xl', { hasText: 'S5_CrossDevice_Del' }).first();
           await delCard.click();
           await delCard.getByRole('button', { name: /حذف المعاملة/ }).click();
-          await page1.getByRole('button', { name: /نعم، احذفها نهائي/ }).click();
+          await triggerAndWaitApi(page1, '/api/transactions/delete-direct', () =>
+            page1.getByRole('button', { name: /نعم، احذفها نهائي/ }).click()
+          );
 
           // Live drop on Device 2 without reload + 4 reloads across 15s on Device 1 simultaneously
           await Promise.all([
@@ -911,7 +963,9 @@ async function main() {
           const redModal = page.locator('div.fixed.inset-0').last();
           await redModal.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
           await redModal.locator('input[type="text"], input[type="number"]').first().fill('15');
-          await redModal.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
+            redModal.locator('button[type="submit"]').click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -948,8 +1002,9 @@ async function main() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('30');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S6_Local_Lend');
-          await form.locator('button[type="submit"]').click();
-          await page.waitForTimeout(300);
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
 
           await clickDesktopTab(page, /سجل المعاملات/);
           const card1 = page.locator('div.rounded-2xl', { hasText: 'S6_Local_Lend' }).first();
@@ -959,7 +1014,9 @@ async function main() {
           let editModal = page.locator('div.fixed.inset-0').last();
           await editModal.locator('input[inputmode="decimal"]').fill('45');
           await editModal.locator('input[type="text"]').last().fill('S6_Edited_Local');
-          await editModal.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/edit-direct', () =>
+            editModal.locator('button[type="submit"]').click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -978,8 +1035,9 @@ async function main() {
           await form.getByRole('button', { name: 'دين عليك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('20');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S6_Direct_Owe');
-          await form.locator('button[type="submit"]').click();
-          await page.waitForTimeout(300);
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
 
           await clickDesktopTab(page, /سجل المعاملات/);
           const card2 = page.locator('div.rounded-2xl', { hasText: 'S6_Direct_Owe' }).first();
@@ -989,7 +1047,9 @@ async function main() {
           editModal = page.locator('div.fixed.inset-0').last();
           await editModal.locator('input[inputmode="decimal"]').fill('35');
           await editModal.locator('input[type="text"]').last().fill('S6_Edited_Owe');
-          await editModal.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/transactions/edit-direct', () =>
+            editModal.locator('button[type="submit"]').click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1022,7 +1082,9 @@ async function main() {
           await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
           await form.getByPlaceholder('0.00').fill('250');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S7_Wallet_Inflow');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1047,13 +1109,17 @@ async function main() {
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
         try {
-          await page.locator('select[aria-label="اختيار العملة"]').selectOption('EUR');
+          await triggerAndWaitApi(page, '/api/sync/wallet-cash', () =>
+            page.locator('select[aria-label="اختيار العملة"]').selectOption('EUR')
+          );
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             assert((await page.locator('select[aria-label="اختيار العملة"]').inputValue()) === 'EUR', `S7b-1 round ${round}: EUR reverted`);
           }, 'Scenario 7b-1: Currency EUR persisted across 4 reloads / 15s');
 
-          await page.locator('select[aria-label="اختيار العملة"]').selectOption('USD');
+          await triggerAndWaitApi(page, '/api/sync/wallet-cash', () =>
+            page.locator('select[aria-label="اختيار العملة"]').selectOption('USD')
+          );
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             assert((await page.locator('select[aria-label="اختيار العملة"]').inputValue()) === 'USD', `S7b-2 round ${round}: USD reverted`);
@@ -1085,7 +1151,9 @@ async function main() {
           await waiveCard.waitFor({ state: 'visible', timeout: 10000 });
           await waiveCard.click();
           await waiveCard.getByRole('button', { name: 'تنازل', exact: true }).click();
-          await page.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click();
+          await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
+            page.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1143,7 +1211,9 @@ async function main() {
           const heavyCard = page.locator('div.rounded-2xl').filter({ has: page.locator('h4', { hasText: 'HeavyAvatarPeer' }) }).first();
           await heavyCard.waitFor({ state: 'visible', timeout: 10000 });
           await heavyCard.click();
-          await heavyCard.getByRole('button', { name: 'أرشفة' }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            heavyCard.getByRole('button', { name: 'أرشفة' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1156,7 +1226,9 @@ async function main() {
           }, 'Scenario 8a: >60KB avatar contact archived intact across 4 reloads / 15s');
 
           const archCard = page.locator('div.rounded-3xl', { hasText: 'HeavyAvatarPeer' }).first();
-          await archCard.getByRole('button', { name: 'استعادة' }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            archCard.getByRole('button', { name: 'استعادة' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1192,7 +1264,9 @@ async function main() {
           const bobCard = page.locator('div.rounded-2xl').filter({ has: page.locator('h4', { hasText: `@${bob.user.username}` }) }).first();
           await bobCard.waitFor({ state: 'visible', timeout: 10000 });
           await bobCard.click();
-          await bobCard.getByRole('button', { name: 'أرشفة' }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            bobCard.getByRole('button', { name: 'أرشفة' }).click()
+          );
 
           await verifyMultiReload15s(page, async () => {
             await waitForAuthenticatedShell(page);
@@ -1201,7 +1275,9 @@ async function main() {
             await page.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 10000 });
           }, 'Scenario 8c-1: Friend archived intact across 4 reloads / 15s');
 
-          await page.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            page.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click()
+          );
 
           await verifyMultiReload15s(page, async () => {
             await waitForAuthenticatedShell(page);
@@ -1254,7 +1330,9 @@ async function main() {
           await card.waitFor({ state: 'visible', timeout: 10000 });
           await card.click();
           await card.getByRole('button', { name: 'حذف' }).click();
-          await page.locator('div.fixed.inset-0').last().getByRole('button', { name: /حذف نهائياً|نعم|تأكيد الحذف|حذف/ }).last().click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            page.locator('div.fixed.inset-0').last().getByRole('button', { name: /حذف نهائياً|نعم|تأكيد الحذف|حذف/ }).last().click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1289,7 +1367,9 @@ async function main() {
           await card.waitFor({ state: 'visible', timeout: 10000 });
           await card.click();
           await card.getByRole('button', { name: 'إلغاء الصداقة' }).click();
-          await page.locator('div.fixed.inset-0').last().getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click();
+          await triggerAndWaitApi(page, '/api/friends/remove', () =>
+            page.locator('div.fixed.inset-0').last().getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1351,7 +1431,9 @@ async function main() {
           await modal.getByRole('button', { name: /إزالة الصورة واستخدام اللون/ }).click();
           await modal.locator('input[type="tel"]').fill('');
           await modal.locator('input[placeholder*="صديق، زميل عمل"]').fill('');
-          await modal.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            modal.locator('button[type="submit"]').click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1404,7 +1486,9 @@ async function main() {
           const modal = page.locator('div.fixed.inset-0').last();
           await modal.locator('input[type="tel"]').fill('');
           await modal.locator('input[placeholder*="صديق، زميل عمل"]').fill('');
-          await modal.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            modal.locator('button[type="submit"]').click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1438,7 +1522,10 @@ async function main() {
           await page.getByRole('button', { name: 'تعديل البيانات' }).click();
           await page.locator('input[maxlength="50"]').fill('Alice Updated R12');
           await page.locator('input[type="tel"]').fill('+96176555444');
-          await page.getByRole('button', { name: 'حفظ التغييرات' }).click();
+          await triggerAndWaitApi(page, '/api/auth/update-profile', () =>
+            page.getByRole('button', { name: 'حفظ التغييرات' }).click()
+          );
+          await page.getByRole('button', { name: 'تعديل البيانات' }).waitFor({ state: 'visible', timeout: 8000 });
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /الحساب والأمان/);
@@ -1454,8 +1541,11 @@ async function main() {
           await swModal.getByPlaceholder('أدخل اسمك أو بريدك...').fill(charlie.user.username);
           await swModal.getByPlaceholder('••••••••').fill(TEST_PASSWORD);
           await solveAntiBotChallenge(page, swModal);
-          await swModal.locator('form button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/auth/login', () =>
+            swModal.locator('form button[type="submit"]').click()
+          );
           await swModal.waitFor({ state: 'hidden', timeout: 12000 });
+          await page.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, charlie.user.id, { timeout: 10000 });
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             assert((await page.evaluate(() => localStorage.getItem('fairshare_active_account_id_v1'))) === charlie.user.id, `S11b-1 round ${round}: Active account reverted`);
@@ -1481,7 +1571,9 @@ async function main() {
           await page.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
           const delOtp = await getOtpFor(charlie.user.email, charlie.user.id);
           await page.getByPlaceholder('أدخل رمز OTP المكون من 6 أرقام').fill(delOtp);
-          await page.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
+          await triggerAndWaitApi(page, '/api/auth/delete-account', () =>
+            page.getByRole('button', { name: 'حذف الحساب نهائياً' }).click()
+          );
           await page.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1507,7 +1599,9 @@ async function main() {
           await page.getByPlaceholder('أدخل اسمك أو بريدك...').fill(alice.user.username);
           await page.getByPlaceholder('••••••••').fill(TEST_PASSWORD);
           await solveAntiBotChallenge(page);
-          await page.locator('form button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/sync/restore', () =>
+            page.locator('form button[type="submit"]').click()
+          );
           await waitForAuthenticatedShell(page);
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1555,8 +1649,10 @@ async function main() {
 
           await page.unroute('**/api/sync/**');
           await aliceObj.context.setOffline(false);
-          await page.evaluate(() => window.dispatchEvent(new Event('online')));
-          await page.waitForFunction(() => !localStorage.getItem('fairshare_pending_unload_backup_v1'), null, { timeout: 15000 }).catch(() => {});
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            page.evaluate(() => window.dispatchEvent(new Event('online')))
+          ).catch(() => {});
+          await page.waitForFunction(() => !localStorage.getItem('fairshare_pending_unload_backup_v1'), null, { timeout: 15000 });
           await page.waitForTimeout(500);
           aliceObj.errorState.allowExpectedNetworkErrors = false;
 
@@ -1649,10 +1745,11 @@ async function main() {
             await card.scrollIntoViewIfNeeded();
             await card.locator('h4').first().click();
             await card.getByRole('button', { name: 'حذف' }).click();
-            await page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click();
+            await triggerAndWaitApi(page, '/api/sync/backup', () =>
+              page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click()
+            );
             await card.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
           }
-          await page.waitForTimeout(400);
 
           // Immediately re-add all 15 contacts with exact same names:
           // - First 12 via QuickInputModal with direct debt (respects server 13 tx/min anti-spam guard)
@@ -1670,17 +1767,20 @@ async function main() {
               await form.getByRole('button', { name: 'دين لك', exact: true }).click();
               await form.getByPlaceholder('0.00').fill('10');
               await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill(`S13_Recreated_${i + 1}`);
-              await form.locator('button[type="submit"]').click();
+              await triggerAndWaitApi(page, '/api/sync/backup', () =>
+                form.locator('button[type="submit"]').click()
+              );
               await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
             } else {
               await page.locator('button[title="إضافة جهة اتصال"]').first().click();
               const form = page.locator('form').last();
               await form.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').fill(cName);
-              await form.locator('button[type="submit"]').click();
+              await triggerAndWaitApi(page, '/api/sync/backup', () =>
+                form.locator('button[type="submit"]').click()
+              );
               await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
             }
           }
-          await page.waitForTimeout(500);
 
           const expectedWallet = 2000 - BULK_TX_COUNT * 10;
           await verifyMultiReload15s(page, async (round) => {
@@ -1733,8 +1833,9 @@ async function main() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('55');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S14_Direct_Recreate');
-          await form.locator('button[type="submit"]').click();
-          await page.waitForTimeout(400);
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
 
           // 2. Delete direct debt in UI -> verify contact balance zeroed & cash restored
           await clickDesktopTab(page, /سجل المعاملات/);
@@ -1742,8 +1843,9 @@ async function main() {
           await delCard.waitFor({ state: 'visible', timeout: 10000 });
           await delCard.click();
           await delCard.getByRole('button', { name: /إلغاء وحذف|حذف المعاملة/ }).click();
-          await page.getByRole('button', { name: /نعم، احذفها نهائي/ }).click();
-          await page.waitForTimeout(400);
+          await triggerAndWaitApi(page, '/api/transactions/delete-direct', () =>
+            page.getByRole('button', { name: /نعم، احذفها نهائي/ }).click()
+          );
 
           // 3. Immediately recreate identical direct debt in UI -> verify 4 reloads / 15s
           await openDesktopQuickInput(page);
@@ -1755,7 +1857,9 @@ async function main() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('55');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S14_Direct_Recreate');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
           await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
           await verifyMultiReload15s(page, async (round) => {
@@ -1815,7 +1919,9 @@ async function main() {
           await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
           const archCard = page.locator('div.rounded-3xl', { hasText: 'ArchiveSame15' }).first();
           await archCard.waitFor({ state: 'visible', timeout: 10000 });
-          await archCard.getByRole('button', { name: /استعادة/ }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            archCard.getByRole('button', { name: /استعادة/ }).click()
+          );
           await archCard.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
 
           await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1824,9 +1930,10 @@ async function main() {
           await activeCard.waitFor({ state: 'visible', timeout: 8000 });
           await activeCard.locator('h4').first().click();
           await activeCard.getByRole('button', { name: 'حذف' }).click();
-          await page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click()
+          );
           await activeCard.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
-          await page.waitForTimeout(400);
 
           // Immediately re-add a new contact with the exact same name ArchiveSame15 in UI
           await openDesktopQuickInput(page);
@@ -1838,7 +1945,9 @@ async function main() {
           await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('15');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S15_Fresh_SameName');
-          await form.locator('button[type="submit"]').click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            form.locator('button[type="submit"]').click()
+          );
           await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
           await verifyMultiReload15s(page, async (round) => {
@@ -1919,7 +2028,9 @@ async function main() {
           const friendCard = page.locator('div.rounded-2xl').filter({ has: page.locator('h4', { hasText: `@${bob.user.username}` }) }).first();
           await friendCard.waitFor({ state: 'visible', timeout: 10000 });
           await friendCard.click();
-          await friendCard.getByRole('button', { name: 'أرشفة' }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            friendCard.getByRole('button', { name: 'أرشفة' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1937,15 +2048,18 @@ async function main() {
           // Restore Friend @bob, then 16B: Reverse archive -> archive local same-name bob -> Friend @bob stays active in FRIENDS!
           await clickDesktopTab(page, /الأرشيف/);
           await page.getByRole('button', { name: /الأصدقاء/ }).first().click();
-          await page.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click();
-          await page.waitForTimeout(400);
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            page.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click()
+          );
 
           await clickDesktopTab(page, /الأشخاص والأرصدة/);
           await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
           const localSameCard = page.locator('div.rounded-2xl').filter({ has: page.locator('h4', { hasText: bob.user.username }) }).first();
           await localSameCard.waitFor({ state: 'visible', timeout: 10000 });
           await localSameCard.click();
-          await localSameCard.getByRole('button', { name: 'أرشفة' }).click();
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
+            localSameCard.getByRole('button', { name: 'أرشفة' }).click()
+          );
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
