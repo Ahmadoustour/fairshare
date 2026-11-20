@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vite/
+
+# Environment & logs
+.env
+.env.local
+.env.*.local
+*.log
+
+# OS metadata
+.DS_Store
+
+# Runtime / test-generated split server-data files
+server-data/users/
+server-data/ledgers/
+server-data/notifications/
+server-data/friend_requests/
+server-data/quotas/
+server-data/pending_registrations/
+server-data/pending_email_verifications/
+server-data/pending_password_resets/
+server-data/retired_emails/

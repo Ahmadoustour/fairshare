@@ -67,12 +67,33 @@ const RE_TX_MIRROR = new RegExp(`^tx_mirror_${UUID_V4_RE_BODY}$`, 'i');
 const RE_TX_SETTLE = new RegExp(`^tx-settle-${UUID_V4_RE_BODY}$`, 'i');
 const RE_TX_WAIVER = new RegExp(`^tx-waiver-${UUID_V4_RE_BODY}$`, 'i');
 
+const RELOAD_WINDOW_MS = Number(process.env.E2E_RELOAD_WINDOW_MS || 15000);
+
 function assert(cond, msg) {
   if (!cond) {
     console.error(`❌ [E2E FAIL]: ${msg}`);
     throw new Error(`E2E Assertion failed: ${msg}`);
   }
   console.log(`✅ [E2E PASS]: ${msg}`);
+}
+
+async function verifyMultiReload15s(page, verifyFn, label, totalMs = RELOAD_WINDOW_MS) {
+  const startedAt = Date.now();
+  const checkpointsMs = [
+    0,
+    Math.round(totalMs / 3),
+    Math.round((totalMs * 2) / 3),
+    totalMs,
+  ];
+  for (let idx = 0; idx < checkpointsMs.length; idx++) {
+    const remaining = checkpointsMs[idx] - (Date.now() - startedAt);
+    if (remaining > 0) await page.waitForTimeout(remaining);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await verifyFn(idx + 1);
+  }
+  const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
+  assert(Date.now() - startedAt >= totalMs - 250, `${label}: elapsed ${elapsedSec}s < ${totalMs / 1000}s`);
+  console.log(`✅ [E2E PASS]: ${label} [4 reloads across ${elapsedSec}s]`);
 }
 
 async function apiReq(path, method = 'GET', body = null, opts = {}) {
@@ -304,6 +325,183 @@ async function main() {
 
   try {
     const suffix = String(Date.now()).slice(-6);
+
+    // Run Section 6 (Multi-Account Switcher) concurrently with Sections 1-5 + 7
+    const section6Promise = (async () => {
+      const accOld = await registerVerifyAndLogin(`e2e_sw_old_${suffix}`, `e2e_sw_old_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Old', 'dev_sw_1');
+      const accMid = await registerVerifyAndLogin(`e2e_sw_mid_${suffix}`, `e2e_sw_mid_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Mid', 'dev_sw_2');
+      const accNew = await registerVerifyAndLogin(`e2e_sw_new_${suffix}`, `e2e_sw_new_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc New', 'dev_sw_3');
+      const accRem = await registerVerifyAndLogin(`e2e_sw_rem_${suffix}`, `e2e_sw_rem_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Rem', 'dev_sw_4');
+
+      async function seedUniqueContact(acc, uniqueName) {
+        await apiReq('/api/sync/backup', 'POST', {
+          userId: acc.user.id,
+          accountId: acc.user.id,
+          username: acc.user.username,
+          mode: 'ONLINE',
+          walletCash: 100,
+          contacts: [
+            {
+              id: `c-online-local-${crypto.randomUUID()}`,
+              name: uniqueName,
+              isOnline: true,
+              isOnlineLocal: true,
+              mode: 'ONLINE',
+              createdAt: new Date().toISOString(),
+              netBalanceUSD: 0,
+              totalGivenUSD: 0,
+              totalPaidUSD: 0,
+            },
+          ],
+          transactions: [],
+        }, { token: acc.token });
+      }
+      await seedUniqueContact(accOld, `UniqueData_Old_${suffix}`);
+      await seedUniqueContact(accMid, `UniqueData_Mid_${suffix}`);
+      await seedUniqueContact(accNew, `UniqueData_New_${suffix}`);
+      await seedUniqueContact(accRem, `UniqueData_Rem_${suffix}`);
+
+      const toLocalAcc = (u, isCurrent) => ({
+        id: u.user.id,
+        name: u.user.name,
+        username: u.user.username,
+        email: u.user.email,
+        phone: '',
+        avatarColor: 'from-emerald-500 to-teal-600',
+        createdAt: u.user.createdAt || new Date().toISOString(),
+        mode: 'ONLINE',
+        isCurrent,
+        emailVerified: true,
+      });
+
+      const swContext = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+        locale: 'ar-SA',
+        userAgent: DESKTOP_CHROME_UA,
+      });
+      try {
+        await swContext.addInitScript(
+          ({ session, list, activeId }) => {
+            try {
+              Object.defineProperty(navigator, 'webdriver', { get: () => false });
+            } catch {}
+            if (!sessionStorage.getItem('__sw_seeded')) {
+              sessionStorage.setItem('__sw_seeded', '1');
+              localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
+              localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(list));
+              localStorage.setItem('fairshare_active_account_id_v1', activeId);
+              localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
+            }
+          },
+          {
+            session: { user: accOld.user, token: accOld.token },
+            list: [toLocalAcc(accOld, true)],
+            activeId: accOld.user.id,
+          }
+        );
+        const swPage = await swContext.newPage();
+        await swPage.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+        await swPage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+        await clickDesktopTab(swPage, /الحساب والأمان/);
+        await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
+
+        async function addAccountViaUi(targetAcc) {
+          await swPage.getByRole('button', { name: 'تسجيل الدخول' }).first().click();
+          const modal = swPage.locator('div.fixed.inset-0').last();
+          await modal.getByPlaceholder('أدخل اسمك أو بريدك...').fill(targetAcc.user.username);
+          await modal.getByPlaceholder('••••••••').fill('Pass123!@#');
+          await solveAntiBotChallenge(swPage, modal);
+          await modal.locator('form button[type="submit"]').click();
+          await modal.waitFor({ state: 'hidden', timeout: 12000 });
+          await clickDesktopTab(swPage, /الحساب والأمان/);
+          await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
+          await swPage.locator('div.rounded-2xl.border', { hasText: `@${targetAcc.user.username}` }).first().waitFor({ state: 'visible', timeout: 10000 });
+        }
+        await addAccountViaUi(accMid);
+        await addAccountViaUi(accNew);
+        await addAccountViaUi(accRem);
+
+        const noParentLink = await swPage.evaluate(() => {
+          const raw = localStorage.getItem('fairshare_user_accounts_v1');
+          const arr = raw ? JSON.parse(raw) : [];
+          return arr.length === 4 && arr.every((a) => !a.parentUserId);
+        });
+        assert(noParentLink, 'Spec 6: All 4 accounts added via UI switcher have zero parentUserId dependency');
+
+        const midRow = swPage.locator('div.rounded-2xl.border', { hasText: `@${accMid.user.username}` }).first();
+        await midRow.getByRole('button', { name: 'تبديل' }).click();
+        await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accMid.user.id, { timeout: 10000 });
+        await verifyMultiReload15s(swPage, async () => {
+          await swPage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+          await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
+          await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+          await swPage.getByText(`UniqueData_Mid_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
+          assert((await swPage.getByText(`UniqueData_Old_${suffix}`).count()) === 0, 'Spec 6: Switched account accMid isolates & shows only accMid data');
+        }, 'Spec 6: Switched account accMid isolated across 4 reloads / 15s');
+
+        await clickDesktopTab(swPage, /الحساب والأمان/);
+        await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
+
+        async function deleteAccountRowInUI(targetAcc) {
+          const row = swPage.locator('div.rounded-2xl.border', { hasText: `@${targetAcc.user.username}` }).first();
+          await row.getByTitle('حذف الحساب').click();
+          await swPage.getByText('✓ الحساب مصفّى بالكامل (0.00 بكل العملات و0 طلبات معلقة)').waitFor({ state: 'visible', timeout: 8000 });
+          await swPage.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill('Pass123!@#');
+          await swPage.getByRole('button', { name: 'إرسال رمز التحقق' }).click();
+          await swPage.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
+          const otpCode = await getOtpFor(targetAcc.user.email, targetAcc.user.id);
+          assert(Boolean(otpCode && otpCode.length === 6), `Got OTP for ${targetAcc.user.username}`);
+          await swPage.getByPlaceholder('أدخل رمز OTP المكون من 6 أرقام').fill(otpCode);
+          await swPage.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
+        }
+
+        await deleteAccountRowInUI(accNew);
+        await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
+        assert((await swPage.evaluate(() => localStorage.getItem('fairshare_active_account_id_v1'))) === accMid.user.id, 'Spec 6a: Deleting non-active account leaves active account untouched');
+        const oldCheckAfterNewDel = await restoreLedger(accOld);
+        const midCheckAfterNewDel = await restoreLedger(accMid);
+        const remCheckAfterNewDel = await restoreLedger(accRem);
+        assert(
+          (oldCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Old_${suffix}`) &&
+          (midCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Mid_${suffix}`) &&
+          (remCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Rem_${suffix}`),
+          'Spec 6a: All remaining saved accounts server data untouched when non-active accNew deleted'
+        );
+
+        await deleteAccountRowInUI(accMid);
+        await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
+        await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accOld.user.id, { timeout: 10000 });
+        await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
+        await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await swPage.getByText(`UniqueData_Old_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
+        const remCheckAfterMidDel = await restoreLedger(accRem);
+        assert(
+          (remCheckAfterMidDel.body?.contacts || []).some((c) => c.name === `UniqueData_Rem_${suffix}`),
+          'Spec 6b: Uninvolved remaining account accRem server data remains untouched when active middle accMid is deleted'
+        );
+        console.log('✅ [E2E PASS]: Spec 6b: Deleting active middle account auto-switched to immediately older (accOld) & hydrated real server data');
+
+        await clickDesktopTab(swPage, /الحساب والأمان/);
+        await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
+        await deleteAccountRowInUI(accOld);
+        await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
+        await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accRem.user.id, { timeout: 10000 });
+        await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
+        await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await swPage.getByText(`UniqueData_Rem_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
+        console.log('✅ [E2E PASS]: Spec 6c: Deleting active oldest account auto-switched to remaining (accRem) & hydrated real server data');
+
+        await clickDesktopTab(swPage, /الحساب والأمان/);
+        await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
+        await deleteAccountRowInUI(accRem);
+        await swPage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
+        const sessionCleared = await swPage.evaluate(() => !localStorage.getItem('fairshare_auth_session_v1'));
+        assert(sessionCleared, 'Spec 6d: Deleting final remaining account exits cleanly to AuthScreen & clears session');
+      } finally {
+        await swContext.close();
+      }
+    })();
+
     const alice = await registerVerifyAndLogin(`e2e_alice_${suffix}`, `e2e_alice_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Alice E2E', 'dev_alice_1');
     const aliceDevice2 = await apiReq(
       '/api/auth/login',
@@ -1228,9 +1426,11 @@ async function main() {
       (await bobArchBeforeReload.getByRole('button', { name: /حذف|تعديل|تمديد|تذكير/ }).count()) === 0,
       'Spec 2: Bob Archive Friends tab automatically displays Alice as Former Friend (read-only) with ZERO Restore before reload'
     );
-    await bobPage.reload({ waitUntil: 'domcontentloaded' });
-    await clickDesktopTab(bobPage, /الأرشيف/);
-    await bobPage.getByText('صديق سابق • مؤرشف ومقفل').first().waitFor({ state: 'visible', timeout: 10000 });
+    await verifyMultiReload15s(bobPage, async () => {
+      await bobPage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      await clickDesktopTab(bobPage, /الأرشيف/);
+      await bobPage.getByText('صديق سابق • مؤرشف ومقفل').first().waitFor({ state: 'visible', timeout: 10000 });
+    }, 'Spec 2: Bob Archive Former Friend persisted across 4 reloads / 15s');
     await bobPageObj.context.close();
 
     // -----------------------------------------------------------------------
@@ -1281,11 +1481,12 @@ async function main() {
       return { iNew, iOld };
     });
     assert(orderCheckDirect.iNew !== -1 && orderCheckDirect.iOld !== -1 && orderCheckDirect.iNew < orderCheckDirect.iOld, 'Spec 3.1: Direct Restore preserves exact original dates & chronological order (newer before older)');
-    await alicePage.reload({ waitUntil: 'domcontentloaded' });
-    await clickDesktopTab(alicePage, /سجل المعاملات/);
-    await alicePage.getByText('Historical Newer USD').first().waitFor({ state: 'visible', timeout: 8000 });
-    await alicePage.getByText('Historical Older EUR').first().waitFor({ state: 'visible', timeout: 8000 });
-    console.log('✅ [E2E PASS]: Spec 3.1: Direct Restore persisted across page reload');
+    await verifyMultiReload15s(alicePage, async () => {
+      await alicePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      await clickDesktopTab(alicePage, /سجل المعاملات/);
+      await alicePage.getByText('Historical Newer USD').first().waitFor({ state: 'visible', timeout: 8000 });
+      await alicePage.getByText('Historical Older EUR').first().waitFor({ state: 'visible', timeout: 8000 });
+    }, 'Spec 3.1: Direct Restore persisted across 4 reloads / 15s');
 
     // 3.2 Merge on Restore: Unfriend Bob -> Re-friend Bob -> Create NEW tx on active card BEFORE Restore -> Click Restore!
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
@@ -1348,30 +1549,32 @@ async function main() {
     await alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click();
     await alicePage.waitForTimeout(800);
 
-    await alicePage.reload({ waitUntil: 'domcontentloaded' });
-    await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
-    await alicePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
-    const bobActiveCardsAfterMergeRestore = alicePage
-      .locator('div.rounded-2xl')
-      .filter({ has: alicePage.locator('h4', { hasText: `@${bob.user.username}` }) });
-    await bobActiveCardsAfterMergeRestore.first().waitFor({ state: 'visible', timeout: 15000 });
-    assert((await bobActiveCardsAfterMergeRestore.count()) === 1, 'Spec 3.2: Merge on Restore produces exactly ONE active card for Bob');
-    await bobActiveCardsAfterMergeRestore.first().locator('h4').first().click();
-    const mergedActiveCardText = await bobActiveCardsAfterMergeRestore.first().textContent();
-    assert(
-      Boolean(mergedActiveCardText?.includes('MergeOnRestore Active Tx')),
-      'Spec 3.2: Single active Bob card displays latest active tx'
-    );
-    await clickDesktopTab(alicePage, /سجل المعاملات/);
-    await alicePage.getByText('MergeOnRestore Active Tx').first().waitFor({ state: 'visible', timeout: 8000 });
-    await alicePage.getByText('Historical Newer USD').first().waitFor({ state: 'visible', timeout: 8000 });
-    await alicePage.getByText('Historical Older EUR').first().waitFor({ state: 'visible', timeout: 8000 });
-    assert(
-      (await alicePage.getByText('MergeOnRestore Active Tx').count()) === 1 &&
-      (await alicePage.getByText('Historical Newer USD').count()) === 1 &&
-      (await alicePage.getByText('Historical Older EUR').count()) === 1,
-      'Spec 3.2: Merged active & restored txs appear together in Transaction Log with ZERO duplicates'
-    );
+    await verifyMultiReload15s(alicePage, async () => {
+      await alicePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
+      await alicePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
+      const bobActiveCardsAfterMergeRestore = alicePage
+        .locator('div.rounded-2xl')
+        .filter({ has: alicePage.locator('h4', { hasText: `@${bob.user.username}` }) });
+      await bobActiveCardsAfterMergeRestore.first().waitFor({ state: 'visible', timeout: 15000 });
+      assert((await bobActiveCardsAfterMergeRestore.count()) === 1, 'Spec 3.2: Merge on Restore produces exactly ONE active card for Bob');
+      await bobActiveCardsAfterMergeRestore.first().locator('h4').first().click();
+      const mergedActiveCardText = await bobActiveCardsAfterMergeRestore.first().textContent();
+      assert(
+        Boolean(mergedActiveCardText?.includes('MergeOnRestore Active Tx')),
+        'Spec 3.2: Single active Bob card displays latest active tx'
+      );
+      await clickDesktopTab(alicePage, /سجل المعاملات/);
+      await alicePage.getByText('MergeOnRestore Active Tx').first().waitFor({ state: 'visible', timeout: 8000 });
+      await alicePage.getByText('Historical Newer USD').first().waitFor({ state: 'visible', timeout: 8000 });
+      await alicePage.getByText('Historical Older EUR').first().waitFor({ state: 'visible', timeout: 8000 });
+      assert(
+        (await alicePage.getByText('MergeOnRestore Active Tx').count()) === 1 &&
+        (await alicePage.getByText('Historical Newer USD').count()) === 1 &&
+        (await alicePage.getByText('Historical Older EUR').count()) === 1,
+        'Spec 3.2: Merged active & restored txs appear together in Transaction Log with ZERO duplicates'
+      );
+    }, 'Spec 3.2: Merge on Restore verified across 4 reloads / 15s');
 
     // 3.3 Merge on Archive WITHOUT clicking Restore
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
@@ -1434,23 +1637,25 @@ async function main() {
     await alicePage.getByRole('button', { name: 'أرشفة' }).first().click();
     await alicePage.waitForTimeout(800);
 
-    await alicePage.reload({ waitUntil: 'domcontentloaded' });
-    await clickDesktopTab(alicePage, /الأرشيف/);
-    const archFriendsCountBadge = await alicePage.locator('button', { hasText: 'الأصدقاء' }).filter({ hasText: /\d+/ }).first().textContent();
-    await alicePage.locator('button', { hasText: 'الأصدقاء' }).filter({ hasText: /\d+/ }).first().click();
-    const bobArchCardsMerged = alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` });
-    assert((await bobArchCardsMerged.count()) === 1, 'Spec 3.3: Merge on Archive (without Restore) keeps exactly ONE Archive card for Bob');
-    assert(Boolean(archFriendsCountBadge?.includes('2')), `Spec 3.3: Archived Friends counter is exact (2 = Bob + Dave, got "${archFriendsCountBadge}")`);
-    await bobArchCardsMerged.first().locator('button').last().click();
-    const bobArchText = await bobArchCardsMerged.first().textContent();
-    assert(
-      Boolean(bobArchText?.includes('MergeOnArchive New Tx')) &&
-      Boolean(bobArchText?.includes('MergeOnRestore Active Tx')) &&
-      Boolean(bobArchText?.includes('Historical Newer USD')),
-      'Spec 3.3: Single merged Archive card contains both old & new txs cleanly'
-    );
-    // Restore merged Bob card back to active so Alice's account has active Bob card before Section 3.4 & Deletion
-    await bobArchCardsMerged.first().getByRole('button', { name: 'استعادة' }).click();
+    await verifyMultiReload15s(alicePage, async () => {
+      await alicePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      await clickDesktopTab(alicePage, /الأرشيف/);
+      const archFriendsCountBadge = await alicePage.locator('button', { hasText: 'الأصدقاء' }).filter({ hasText: /\d+/ }).first().textContent();
+      await alicePage.locator('button', { hasText: 'الأصدقاء' }).filter({ hasText: /\d+/ }).first().click();
+      const bobArchCardsMerged = alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` });
+      assert((await bobArchCardsMerged.count()) === 1, 'Spec 3.3: Merge on Archive (without Restore) keeps exactly ONE Archive card for Bob');
+      assert(Boolean(archFriendsCountBadge?.includes('2')), `Spec 3.3: Archived Friends counter is exact (2 = Bob + Dave, got "${archFriendsCountBadge}")`);
+      await bobArchCardsMerged.first().locator('button').last().click();
+      const bobArchText = await bobArchCardsMerged.first().textContent();
+      assert(
+        Boolean(bobArchText?.includes('MergeOnArchive New Tx')) &&
+        Boolean(bobArchText?.includes('MergeOnRestore Active Tx')) &&
+        Boolean(bobArchText?.includes('Historical Newer USD')),
+        'Spec 3.3: Single merged Archive card contains both old & new txs cleanly'
+      );
+    }, 'Spec 3.3: Merge on Archive verified across 4 reloads / 15s');
+    const bobArchToRestore = alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first();
+    await bobArchToRestore.getByRole('button', { name: 'استعادة' }).click();
     await alicePage.waitForTimeout(600);
 
     // 3.4 Different userId with EXACT SAME @username Isolation (old dave userId vs new dave2 userId)
@@ -1654,201 +1859,32 @@ async function main() {
     const aliceRecycled = await registerVerifyAndLogin(alice.user.username, alice.user.email, 'RecycledPass123!', 'Alice Recycled', 'dev_alice_rereg');
     assert(aliceRecycled.user.id !== alice.user.id, 'Spec 5: Re-registered account with recycled username has new userId');
     await makeFriends(aliceRecycled, charlie);
-    await charliePage.reload({ waitUntil: 'domcontentloaded' });
-    await clickDesktopTab(charliePage, /الأشخاص والأرصدة/);
-    const charlieRecycledCard = charliePage.locator('div.rounded-2xl').filter({
-      has: charliePage.locator('h4', { hasText: `@${alice.user.username}` }),
-    }).first();
-    await charlieRecycledCard.waitFor({ state: 'visible', timeout: 10000 });
-    await charlieRecycledCard.click();
-    await charliePage.waitForTimeout(250);
-    const charlieRecycledCardText = (await charlieRecycledCard.textContent()) || '';
-    assert(
-      !charlieRecycledCardText.includes('Shared dinner before delete') &&
-      !charlieRecycledCardText.includes('Archived peer record'),
-      'Spec 5: Recycled @username active card starts completely fresh without old deleted user transactions'
-    );
-    await clickDesktopTab(charliePage, /الأرشيف/);
-    const isolatedDelCard = charliePage.locator('div.rounded-3xl', { hasText: 'الحساب محذوف • مؤرشف ومقفل' }).first();
-    await isolatedDelCard.waitFor({ state: 'visible', timeout: 8000 });
-    assert((await isolatedDelCard.getByRole('button', { name: 'استعادة' }).count()) === 0, 'Spec 5: Deleted snapshot isolated cleanly from new account with same @username');
+    await verifyMultiReload15s(charliePage, async () => {
+      await charliePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      await clickDesktopTab(charliePage, /الأشخاص والأرصدة/);
+      const charlieRecycledCard = charliePage.locator('div.rounded-2xl').filter({
+        has: charliePage.locator('h4', { hasText: `@${alice.user.username}` }),
+      }).first();
+      await charlieRecycledCard.waitFor({ state: 'visible', timeout: 10000 });
+      await charlieRecycledCard.click();
+      await charliePage.waitForTimeout(250);
+      const charlieRecycledCardText = (await charlieRecycledCard.textContent()) || '';
+      assert(
+        !charlieRecycledCardText.includes('Shared dinner before delete') &&
+        !charlieRecycledCardText.includes('Archived peer record'),
+        'Spec 5: Recycled @username active card starts completely fresh without old deleted user transactions'
+      );
+      await clickDesktopTab(charliePage, /الأرشيف/);
+      const isolatedDelCard = charliePage.locator('div.rounded-3xl', { hasText: 'الحساب محذوف • مؤرشف ومقفل' }).first();
+      await isolatedDelCard.waitFor({ state: 'visible', timeout: 8000 });
+      assert((await isolatedDelCard.getByRole('button', { name: 'استعادة' }).count()) === 0, 'Spec 5: Deleted snapshot isolated cleanly from new account with same @username');
+    }, 'Spec 5: Recycled username isolation verified across 4 reloads / 15s');
     await charliePageObj.context.close();
 
     // -----------------------------------------------------------------------
-    // SPEC 6: Multi-Account Switcher (Real UI Sign-In via AntiBotChallenge, Isolation & Auto-Switch
-    //         for Middle -> Older AND Oldest -> Remaining with Server Data Hydration Verification)
+    // SPEC 6: Multi-Account Switcher (Running concurrently in section6Promise!)
     // -----------------------------------------------------------------------
-    const accOld = await registerVerifyAndLogin(`e2e_sw_old_${suffix}`, `e2e_sw_old_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Old', 'dev_sw_1');
-    const accMid = await registerVerifyAndLogin(`e2e_sw_mid_${suffix}`, `e2e_sw_mid_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Mid', 'dev_sw_2');
-    const accNew = await registerVerifyAndLogin(`e2e_sw_new_${suffix}`, `e2e_sw_new_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc New', 'dev_sw_3');
-    const accRem = await registerVerifyAndLogin(`e2e_sw_rem_${suffix}`, `e2e_sw_rem_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Rem', 'dev_sw_4');
-
-    // Seed unique server contact on each account so we verify real server hydration on every auto-switch!
-    async function seedUniqueContact(acc, uniqueName) {
-      await apiReq('/api/sync/backup', 'POST', {
-        userId: acc.user.id,
-        accountId: acc.user.id,
-        username: acc.user.username,
-        mode: 'ONLINE',
-        walletCash: 100,
-        contacts: [
-          {
-            id: `c-online-local-${crypto.randomUUID()}`,
-            name: uniqueName,
-            isOnline: true,
-            isOnlineLocal: true,
-            mode: 'ONLINE',
-            createdAt: new Date().toISOString(),
-            netBalanceUSD: 0,
-            totalGivenUSD: 0,
-            totalPaidUSD: 0,
-          },
-        ],
-        transactions: [],
-      }, { token: acc.token });
-    }
-    await seedUniqueContact(accOld, `UniqueData_Old_${suffix}`);
-    await seedUniqueContact(accMid, `UniqueData_Mid_${suffix}`);
-    await seedUniqueContact(accNew, `UniqueData_New_${suffix}`);
-    await seedUniqueContact(accRem, `UniqueData_Rem_${suffix}`);
-
-    const toLocalAcc = (u, isCurrent) => ({
-      id: u.user.id,
-      name: u.user.name,
-      username: u.user.username,
-      email: u.user.email,
-      phone: '',
-      avatarColor: 'from-emerald-500 to-teal-600',
-      createdAt: u.user.createdAt || new Date().toISOString(),
-      mode: 'ONLINE',
-      isCurrent,
-      emailVerified: true,
-    });
-
-    const swContext = await browser.newContext({
-      viewport: { width: 1280, height: 900 },
-      locale: 'ar-SA',
-      userAgent: DESKTOP_CHROME_UA,
-    });
-    await swContext.addInitScript(
-      ({ session, list, activeId }) => {
-        try {
-          Object.defineProperty(navigator, 'webdriver', { get: () => false });
-        } catch {}
-        localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
-        localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(list));
-        localStorage.setItem('fairshare_active_account_id_v1', activeId);
-        localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
-      },
-      {
-        session: { user: accOld.user, token: accOld.token },
-        list: [toLocalAcc(accOld, true)],
-        activeId: accOld.user.id,
-      }
-    );
-    const swPage = await swContext.newPage();
-    await swPage.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
-    await swPage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
-    await clickDesktopTab(swPage, /الحساب والأمان/);
-    await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
-
-    // Add accMid & accNew cleanly through REAL UI Switcher Sign-In Modal + AntiBotChallenge!
-    async function addAccountViaUi(targetAcc) {
-      await swPage.getByRole('button', { name: 'تسجيل الدخول' }).first().click();
-      const modal = swPage.locator('div.fixed.inset-0').last();
-      await modal.getByPlaceholder('أدخل اسمك أو بريدك...').fill(targetAcc.user.username);
-      await modal.getByPlaceholder('••••••••').fill('Pass123!@#');
-      await solveAntiBotChallenge(swPage, modal);
-      await modal.locator('form button[type="submit"]').click();
-      await modal.waitFor({ state: 'hidden', timeout: 12000 });
-      await clickDesktopTab(swPage, /الحساب والأمان/);
-      await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
-      await swPage.locator('div.rounded-2xl.border', { hasText: `@${targetAcc.user.username}` }).first().waitFor({ state: 'visible', timeout: 10000 });
-    }
-    await addAccountViaUi(accMid);
-    await addAccountViaUi(accNew);
-    await addAccountViaUi(accRem);
-
-    // Verify ZERO parentUserId link across saved accounts in localStorage
-    const noParentLink = await swPage.evaluate(() => {
-      const raw = localStorage.getItem('fairshare_user_accounts_v1');
-      const arr = raw ? JSON.parse(raw) : [];
-      return arr.length === 4 && arr.every((a) => !a.parentUserId);
-    });
-    assert(noParentLink, 'Spec 6: All 4 accounts added via UI switcher have zero parentUserId dependency');
-
-    // Switch to accMid via Switcher UI & confirm accMid's server contact hydrates
-    const midRow = swPage.locator('div.rounded-2xl.border', { hasText: `@${accMid.user.username}` }).first();
-    await midRow.getByRole('button', { name: 'تبديل' }).click();
-    await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accMid.user.id, { timeout: 10000 });
-    await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
-    await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-    await swPage.getByText(`UniqueData_Mid_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
-    assert((await swPage.getByText(`UniqueData_Old_${suffix}`).count()) === 0, 'Spec 6: Switched account accMid isolates & shows only accMid data');
-
-    await clickDesktopTab(swPage, /الحساب والأمان/);
-    await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
-
-    async function deleteAccountRowInUI(targetAcc) {
-      const row = swPage.locator('div.rounded-2xl.border', { hasText: `@${targetAcc.user.username}` }).first();
-      await row.getByTitle('حذف الحساب').click();
-      await swPage.getByText('✓ الحساب مصفّى بالكامل (0.00 بكل العملات و0 طلبات معلقة)').waitFor({ state: 'visible', timeout: 8000 });
-      await swPage.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill('Pass123!@#');
-      await swPage.getByRole('button', { name: 'إرسال رمز التحقق' }).click();
-      await swPage.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
-      const otpCode = await getOtpFor(targetAcc.user.email, targetAcc.user.id);
-      assert(Boolean(otpCode && otpCode.length === 6), `Got OTP for ${targetAcc.user.username}`);
-      await swPage.getByPlaceholder('أدخل رمز OTP المكون من 6 أرقام').fill(otpCode);
-      await swPage.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
-    }
-
-    // 6a. Delete non-active accNew while accMid is active -> stays on accMid with accMid data, accOld untouched
-    await deleteAccountRowInUI(accNew);
-    await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
-    assert((await swPage.evaluate(() => localStorage.getItem('fairshare_active_account_id_v1'))) === accMid.user.id, 'Spec 6a: Deleting non-active account leaves active account untouched');
-    const oldCheckAfterNewDel = await restoreLedger(accOld);
-    const midCheckAfterNewDel = await restoreLedger(accMid);
-    const remCheckAfterNewDel = await restoreLedger(accRem);
-    assert(
-      (oldCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Old_${suffix}`) &&
-      (midCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Mid_${suffix}`) &&
-      (remCheckAfterNewDel.body?.contacts || []).some((c) => c.name === `UniqueData_Rem_${suffix}`),
-      'Spec 6a: All remaining saved accounts server data untouched when non-active accNew deleted'
-    );
-
-    // 6b. Delete active middle accMid -> auto-switches to immediately older accOld AND hydrates accOld server data!
-    await deleteAccountRowInUI(accMid);
-    await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
-    await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accOld.user.id, { timeout: 10000 });
-    await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
-    await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-    await swPage.getByText(`UniqueData_Old_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
-    const remCheckAfterMidDel = await restoreLedger(accRem);
-    assert(
-      (remCheckAfterMidDel.body?.contacts || []).some((c) => c.name === `UniqueData_Rem_${suffix}`),
-      'Spec 6b: Uninvolved remaining account accRem server data remains untouched when active middle accMid is deleted'
-    );
-    console.log('✅ [E2E PASS]: Spec 6b: Deleting active middle account auto-switched to immediately older (accOld) & hydrated real server data');
-
-    // 6c. Delete active oldest accOld while remaining accRem exists -> auto-switches to remaining accRem & hydrates accRem server data!
-    await clickDesktopTab(swPage, /الحساب والأمان/);
-    await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
-    await deleteAccountRowInUI(accOld);
-    await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
-    await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accRem.user.id, { timeout: 10000 });
-    await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
-    await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-    await swPage.getByText(`UniqueData_Rem_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
-    console.log('✅ [E2E PASS]: Spec 6c: Deleting active oldest account auto-switched to remaining (accRem) & hydrated real server data');
-
-    // 6d. Delete final remaining accRem -> exits cleanly to AuthScreen with cleared active session
-    await clickDesktopTab(swPage, /الحساب والأمان/);
-    await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
-    await deleteAccountRowInUI(accRem);
-    await swPage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
-    const sessionCleared = await swPage.evaluate(() => !localStorage.getItem('fairshare_auth_session_v1'));
-    assert(sessionCleared, 'Spec 6d: Deleting final remaining account exits cleanly to AuthScreen & clears session');
-    await swContext.close();
+    await section6Promise;
 
     // -----------------------------------------------------------------------
     // TEST #24: Silent 75/24h Local Contact Limit in Browser UI
