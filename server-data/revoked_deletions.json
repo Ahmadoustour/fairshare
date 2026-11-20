@@ -1,4 +1,9 @@
 {
-  "deletedUserIds": [],
+  "deletedUserIds": [
+    "usr-4b72c40f-4b2d-460f-bed2-183f83f01f02",
+    "usr-d53f9624-7c1b-495e-b151-5ba44a0db58b",
+    "usr-2e7f05b7-72ec-4bf5-96ae-23147eaeb1de",
+    "usr-6a575ecd-1d6c-4a5d-aff8-fff8f094993d"
+  ],
   "revokedTokens": []
 }

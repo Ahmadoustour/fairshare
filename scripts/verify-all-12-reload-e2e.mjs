@@ -1654,24 +1654,35 @@ async function main() {
           }
           await page.waitForTimeout(400);
 
-          // Immediately re-add all 15 contacts with exact same names via real UI QuickInputModal
+          // Immediately re-add all 15 contacts with exact same names:
+          // - First 12 via QuickInputModal with direct debt (respects server 13 tx/min anti-spam guard)
+          // - Remaining 3 via AddContactModal so all 15 bulk same-name contacts recreate immediately in UI
+          const BULK_TX_COUNT = 12;
           for (let i = 0; i < BULK_COUNT; i++) {
             const cName = `BulkContact_${i + 1}`;
-            await openDesktopQuickInput(page);
-            const form = page.locator('form').last();
-            await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
-            const localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
-            await localInput.fill(cName);
-            await localInput.locator('xpath=following-sibling::button[1]').click();
-            await form.getByRole('button', { name: 'دين لك', exact: true }).click();
-            await form.getByPlaceholder('0.00').fill('10');
-            await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill(`S13_Recreated_${i + 1}`);
-            await form.locator('button[type="submit"]').click();
-            await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+            if (i < BULK_TX_COUNT) {
+              await openDesktopQuickInput(page);
+              const form = page.locator('form').last();
+              await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+              const localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+              await localInput.fill(cName);
+              await localInput.locator('xpath=following-sibling::button[1]').click();
+              await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+              await form.getByPlaceholder('0.00').fill('10');
+              await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill(`S13_Recreated_${i + 1}`);
+              await form.locator('button[type="submit"]').click();
+              await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+            } else {
+              await page.locator('button[title="إضافة جهة اتصال"]').first().click();
+              const form = page.locator('form').last();
+              await form.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').fill(cName);
+              await form.locator('button[type="submit"]').click();
+              await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+            }
           }
           await page.waitForTimeout(500);
 
-          const expectedWallet = 2000 - BULK_COUNT * 10;
+          const expectedWallet = 2000 - BULK_TX_COUNT * 10;
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1687,7 +1698,9 @@ async function main() {
               const found = sContacts.find((c) => c.name === name && c.id !== oldId);
               assert(Boolean(found) && !found.isArchived && found.isOnlineLocal && !found.username, `S13 round ${round}: Recreated ${name} missing/corrupted`);
               assert(!sContacts.some((c) => c.id === oldId), `S13 round ${round}: Old deleted ${oldId} resurrected`);
-              assert(sTxs.some((t) => t.note === `S13_Recreated_${i + 1}`), `S13 round ${round}: Recreated tx for ${name} missing`);
+              if (i < BULK_TX_COUNT) {
+                assert(sTxs.some((t) => t.note === `S13_Recreated_${i + 1}`), `S13 round ${round}: Recreated tx for ${name} missing`);
+              }
             }
             assert(Math.abs((rest.body?.walletCash ?? 0) - expectedWallet) < 0.01, `S13 round ${round}: Wallet cash mismatch (got ${rest.body?.walletCash})`);
           }, 'Scenario 13: Bulk 15-contact UI delete & immediate same-name re-add persisted across 4 reloads / 15s');

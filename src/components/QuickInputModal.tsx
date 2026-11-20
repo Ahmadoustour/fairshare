@@ -185,11 +185,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       prevIsOpenRef.current = false;
+      lastSubmitTimeRef.current = 0;
       setShowDropdown(false);
       return;
     }
     if (prevIsOpenRef.current) return;
     prevIsOpenRef.current = true;
+    lastSubmitTimeRef.current = 0;
 
     const draftKey = `fairshare_draft_${activeSyncMode || 'GLOBAL'}`;
     let draftFound = false;

@@ -289,7 +289,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       storageService.saveWalletCash(0, accId, mode);
       expect(storageService.getWalletCash(accId, mode)).toBe(0);
 
-      // Also verify fallback keys stay in sync with 0
+      // Guest alias keys remain isolated from real account IDs
       expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
       expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
 
@@ -300,8 +300,8 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       storageService.saveWalletCash(updatedCash, accId, mode);
 
       expect(storageService.getWalletCash(accId, mode)).toBe(100);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(100);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(100);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
 
       // 3. Delete Income transaction: cash delta is reversed (+100 -> -100)
       const oldIncomeDelta = 100;
@@ -311,8 +311,17 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
       storageService.saveWalletCash(postDeleteCash, accId, mode);
 
-      // 4. Verify all account aliases and fallback keys are 0, completely preventing oscillation back to 100
+      // 4. Verify account cash and alias keys are all 0, preventing oscillation back to 100
       expect(storageService.getWalletCash(accId, mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
+
+      // 5. Verify guest alias keys ('acc_current' and 'acc_main') stay in lockstep with each other
+      storageService.saveWalletCash(100, 'acc_current', mode);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(100);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(100);
+      expect(storageService.getWalletCash(accId, mode)).toBe(0);
+      storageService.saveWalletCash(0, 'acc_current', mode);
       expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
       expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
     });
@@ -332,8 +341,8 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       storageService.saveWalletCash(updatedCash, accId, mode);
 
       expect(storageService.getWalletCash(accId, mode)).toBe(60);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(60);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(60);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
 
       // 3. Delete Expense transaction: cash delta is reversed (-40 -> +40)
       const oldExpenseDelta = -40;
@@ -343,10 +352,10 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
       storageService.saveWalletCash(postDeleteCash, accId, mode);
 
-      // 4. Verify all account aliases and fallback keys are 100, completely stable
+      // 4. Verify account cash is restored to 100 cleanly while guest aliases stay isolated
       expect(storageService.getWalletCash(accId, mode)).toBe(100);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(100);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(100);
+      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
+      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
     });
 
     it('prevents deficit when trying to delete income whose funds have already been spent', () => {
