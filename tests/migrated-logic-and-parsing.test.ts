@@ -7,6 +7,7 @@ import {
   getTransactionAmountInCurrency,
   roundCurrencyAmount,
 } from '../src/utils/currencyRates';
+import { CooldownStorage } from '../src/utils/cooldown';
 import { CurrencyCode, Transaction } from '../src/types';
 type SettlementRateType = NonNullable<Transaction['settlementRateType']>;
 
@@ -163,6 +164,29 @@ describe('Migrated Unit Logic: Smart Decimal/Arabic Parsing & Cross-Currency Set
       expect(Math.max(0, debtPrincipal - floatingCreditUsd)).toBe(50);
       expect(fixedCreditUsd).toBeGreaterThan(floatingCreditUsd);
       expect(fixedCreditUsd).not.toBe(floatingCreditUsd);
+    });
+  });
+
+  describe('4. Anti-Spam 7-Attempt 15-Minute Cooldown Threshold (18.L P3)', () => {
+    it('activates 15-minute (900s) cooldown strictly on the 7th failed username attempt and resets cleanly', () => {
+      const scope = 'online';
+      for (let i = 1; i <= 6; i++) {
+        const count = CooldownStorage.recordFailedUsernameAttempt(scope);
+        expect(count).toBe(i);
+        expect(CooldownStorage.isAntiSpamCooldownActive(scope)).toBe(false);
+      }
+
+      const seventh = CooldownStorage.recordFailedUsernameAttempt(scope);
+      expect(seventh).toBe(7);
+      expect(CooldownStorage.getFailedUsernameAttempts(scope)).toBe(7);
+      expect(CooldownStorage.isAntiSpamCooldownActive(scope)).toBe(true);
+      const remaining = CooldownStorage.getAntiSpamCooldownRemaining(scope);
+      expect(remaining).toBeGreaterThan(880);
+      expect(remaining).toBeLessThanOrEqual(900);
+
+      CooldownStorage.resetFailedUsernameAttempts(scope);
+      expect(CooldownStorage.getFailedUsernameAttempts(scope)).toBe(0);
+      expect(CooldownStorage.isAntiSpamCooldownActive(scope)).toBe(false);
     });
   });
 });

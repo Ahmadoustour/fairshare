@@ -226,14 +226,17 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
       if (enableBiometricMock) {
         try {
           window.PublicKeyCredential = window.PublicKeyCredential || function PublicKeyCredential() {};
-          window.__MIGRATED_BIO_OUTCOME__ = 'ALLOW';
+          if (!localStorage.getItem('__mig_bio_outcome')) {
+            localStorage.setItem('__mig_bio_outcome', 'ALLOW');
+          }
           window.__MIGRATED_BIO_CALLED__ = 0;
           Object.defineProperty(navigator, 'credentials', {
             configurable: true,
             value: {
               get: async () => {
                 window.__MIGRATED_BIO_CALLED__ += 1;
-                if (window.__MIGRATED_BIO_OUTCOME__ === 'REJECT') {
+                const outcome = window.__MIGRATED_BIO_OUTCOME__ || localStorage.getItem('__mig_bio_outcome') || 'ALLOW';
+                if (outcome === 'REJECT') {
                   throw new Error('User cancelled WebAuthn prompt');
                 }
                 return { id: 'mock-webauthn-cred', type: 'public-key' };
@@ -673,8 +676,24 @@ async function runSuite() {
       const futureDue = new Date(Date.now() + 5 * 86400000).toISOString();
       const overdueTxId = `tx-${u}-overdue`;
       const futureEurTxId = `tx-${u}-future-eur`;
+      const searchLocalCid = `c-online-local-${u}-search`;
+      const searchLocalTxId = `tx-${u}-local-search`;
       await seedLedger(alice, {
         walletCash: 5000,
+        contacts: [
+          ...(restA.body?.contacts || []),
+          {
+            id: searchLocalCid,
+            name: 'SearchByNameTarget_M4',
+            netBalanceUSD: -60,
+            totalGivenUSD: 0,
+            totalPaidUSD: 60,
+            createdAt: new Date().toISOString(),
+            isOnline: true,
+            isOnlineLocal: true,
+            mode: 'ONLINE',
+          },
+        ],
         transactions: [
           {
             id: overdueTxId,
@@ -714,6 +733,23 @@ async function runSuite() {
             mode: 'ONLINE',
             status: 'CONFIRMED',
           },
+          {
+            id: searchLocalTxId,
+            contactId: searchLocalCid,
+            contactName: 'SearchByNameTarget_M4',
+            signedAmount: -60,
+            originalAmount: 60,
+            originalCurrency: 'USD',
+            remainingAmount: 60,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'LocalSearchNote_M4',
+            date: new Date(Date.now() - 7200000).toISOString(),
+            settled: false,
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
         ],
       });
 
@@ -731,11 +767,29 @@ async function runSuite() {
         assert(Boolean(eurCardText?.includes('1,000') || eurCardText?.includes('١٬٠٠٠') || eurCardText?.includes('€')), 'M4: Header currency switch to SAR preserves original 1,000 EUR amount in tx row');
         await headerCurrSelect.selectOption('USD');
 
-        // Search by note & by name (18.F Case 9)
+        // Search by note & by contact name (18.F Case 9)
         const searchBox = page.getByPlaceholder(/ابحث بالاسم/).first();
         await searchBox.fill('RentOverdueSearch_M4');
         await page.waitForTimeout(200);
         assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1 && (await page.locator(`#tx-${futureEurTxId}`).count()) === 0, 'M4: Search by note isolates RentOverdueSearch_M4');
+
+        await searchBox.fill('SearchByNameTarget_M4');
+        await page.waitForTimeout(200);
+        assert(
+          (await page.locator(`#tx-${searchLocalTxId}`).count()) === 1 &&
+          (await page.locator(`#tx-${overdueTxId}`).count()) === 0 &&
+          (await page.locator(`#tx-${futureEurTxId}`).count()) === 0,
+          'M4: Search by contact name isolates SearchByNameTarget_M4 and hides Bob transactions'
+        );
+
+        await searchBox.fill(bob.user.username);
+        await page.waitForTimeout(200);
+        assert(
+          (await page.locator(`#tx-${overdueTxId}`).count()) === 1 &&
+          (await page.locator(`#tx-${futureEurTxId}`).count()) === 1 &&
+          (await page.locator(`#tx-${searchLocalTxId}`).count()) === 0,
+          'M4: Search by @username isolates Bob transactions and hides local contact transaction'
+        );
         await searchBox.fill('');
 
         // Dynamic Filter Transitions: ديون لك -> بأجل -> متأخرة عن وقتها -> Extend via DebtExtensionModal (18.G J10)
@@ -837,7 +891,26 @@ async function runSuite() {
         await card.locator('button[title="تصدير لواتساب"]').click();
         await page.waitForTimeout(200);
         const copiedSummary = await page.evaluate(() => navigator.clipboard.readText());
+        const expectedNet = await page.evaluate(() => {
+          let eurRate = 0.92;
+          try {
+            const stored = JSON.parse(localStorage.getItem('fairshare_live_rates') || '{}');
+            if (stored && typeof stored.EUR === 'number' && stored.EUR > 0) eurRate = stored.EUR;
+          } catch {}
+          const eurInUsd = Math.round((92 / eurRate) * 100) / 100;
+          const total = Math.round((100 + eurInUsd) * 100) / 100;
+          const hasDec = total % 1 !== 0;
+          const fmtEn = total.toLocaleString('en-US', { minimumFractionDigits: hasDec ? 2 : 0, maximumFractionDigits: 2 });
+          const fmtAr = total.toLocaleString('ar-SA', { minimumFractionDigits: hasDec ? 2 : 0, maximumFractionDigits: 2 });
+          return { total, fmtEn, fmtAr, fmtRaw: String(total) };
+        });
         assert(copiedSummary.includes('$') && copiedSummary.includes('€'), 'M5: Multi-currency dated obligations in WhatsApp summary keep USD and EUR separate without cross-merging');
+        assert(
+          (copiedSummary.includes(expectedNet.fmtEn) || copiedSummary.includes(expectedNet.fmtAr) || copiedSummary.includes(expectedNet.fmtRaw)) &&
+          (copiedSummary.includes('100') || copiedSummary.includes('١٠٠')) &&
+          (copiedSummary.includes('92') || copiedSummary.includes('٩٢')),
+          `M5: WhatsApp settlement summary preserves exact net settlement total (${expectedNet.fmtEn}) and individual USD (100) & EUR (92) amounts [got: ${JSON.stringify(copiedSummary)}]`
+        );
         assert(!copiedSummary.includes('<script>'), 'M5: Contact WhatsApp summary strips <script> tags cleanly');
 
         // Check per-transaction wa.me link
@@ -847,7 +920,14 @@ async function runSuite() {
         await txCard.click();
         const waHref = await txCard.locator('a[href^="https://wa.me/?text="]').getAttribute('href');
         assert(Boolean(waHref?.startsWith('https://wa.me/?text=')), 'M5: Per-transaction WhatsApp share anchor has valid https://wa.me/?text= URL');
-        assert(!waHref.includes(' ') && !decodeURIComponent(waHref).includes('<script>'), 'M5: Per-transaction WhatsApp URL has zero raw spaces and zero script tags');
+        const decodedWaText = decodeURIComponent(waHref || '');
+        assert(
+          !waHref.includes(' ') &&
+          !decodedWaText.includes('<script>') &&
+          (decodedWaText.includes('100') || decodedWaText.includes('١٠٠')) &&
+          decodedWaText.includes('أمي ❤️'),
+          'M5: Per-transaction WhatsApp URL preserves amount & contact name with zero raw spaces and zero script tags'
+        );
       } finally {
         await context.close();
       }
@@ -906,12 +986,26 @@ async function runSuite() {
         await notifItem.waitFor({ state: 'visible', timeout: 8000 });
         await notifItem.click();
 
-        // Notification click navigates to target tx or pending banner tx element
-        const targetLoc = alicePage.locator(`#tx-${deepTxId}, #pending-tx-${deepTxId}`).first();
+        // Notification click navigates to target tx or pending banner tx element AND applies emerald highlight ring
+        const targetLoc = alicePage
+          .locator(`[id="tx-${deepTxId}"], [id="pending-tx-${deepTxId}"], [data-canonical-id="${deepTxId}"]`)
+          .first();
         await targetLoc.waitFor({ state: 'visible', timeout: 6000 });
-        assert(true, 'M6: Clicking notification deep-links and renders target transaction card in DOM');
+        const targetClass = (await targetLoc.getAttribute('class')) || '';
+        assert(
+          targetClass.includes('border-emerald-500') && targetClass.includes('ring-2'),
+          'M6: Clicking notification deep-links to target transaction card and applies DOM highlight ring'
+        );
 
         // Cross-account isolation: Alice's incoming notification must NOT exist in Bob's notification center
+        // AND remains strictly scoped to Alice's account channel in localStorage (not leaked to sub-account channel)
+        const subIsolationOk = await alicePage.evaluate((aliceId) => {
+          const aliceNotifs = localStorage.getItem(`fairshare_notifications_v1_${aliceId}`) || '';
+          const otherSubNotifs = localStorage.getItem('fairshare_notifications_v1_acc_sub_isolated') || '';
+          return aliceNotifs.length > 0 && otherSubNotifs === '';
+        }, alice.user.id);
+        assert(subIsolationOk, 'M6: Notification storage channel strictly scoped per accountId without leaking to other account channels');
+
         const bobPage = bobObj.page;
         await bobPage.getByTitle('الإشعارات والتنبيهات').first().click();
         const bobNotifsTxt = await bobPage.locator('body').textContent();
@@ -963,21 +1057,37 @@ async function runSuite() {
         { token: alice.token, bypassCooldown: true }
       );
 
+      const bobRest = await restoreLedger(bob);
+      const bobMirrorTx = (bobRest.body?.transactions || []).find((t) => t.id === bilatTxId || t.originalTxId === bilatTxId);
+      assert(Boolean(bobMirrorTx?.id), 'M7: Mirrored bilateral transaction found on Bob ledger');
+
       const aliceObj = await openAuthenticatedPage(browser, alice);
       const bobObj = await openAuthenticatedPage(browser, bob);
       try {
         // 1. Bob (Debtor) requests modification 200 -> 150 -> requires Creditor approval
         const bobPage = bobObj.page;
         await clickDesktopTab(bobPage, /سجل المعاملات/);
-        const bobCard = bobPage.locator(`#tx-${bilatTxId}`);
+        const bobCard = bobPage.locator(`#tx-${bobMirrorTx.id}`);
         await bobCard.waitFor({ state: 'visible', timeout: 8000 });
         await bobCard.click();
         await bobCard.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
-        const modForm = bobPage.locator('form').last();
+        const negBtn = bobPage.getByRole('button', { name: /إرسال عرض التفاوض|إرسال طلب التعديل/ }).last();
+        await negBtn.waitFor({ state: 'visible', timeout: 5000 });
+        const modForm = negBtn.locator('xpath=ancestor::form[1]');
         await modForm.locator('input[type="number"]').first().fill('150');
-        await modForm.locator('button[type="submit"]').click();
-        await bobPage.waitForTimeout(500);
-        await bobPage.getByText(/قيد انتظار موافقة الطرف الآخر/).first().waitFor({ state: 'visible', timeout: 6000 });
+        await negBtn.click();
+        await bobPage.waitForTimeout(800);
+        const bobPendingVisible = await bobPage
+          .getByText(/قيد انتظار موافقة الطرف الآخر|بانتظار موافقته|أرسلته وبانتظار/)
+          .first()
+          .isVisible()
+          .catch(() => false);
+        if (!bobPendingVisible) {
+          const dbgText = await bobPage.locator('body').textContent();
+          const dbgLed = await restoreLedger(bob);
+          const dbgTx = (dbgLed.body?.transactions || []).find((t) => t.id === bobMirrorTx.id);
+          assert(false, `M7: Expected pending modification text on bobPage; tx=${JSON.stringify(dbgTx)}; body=${String(dbgText).slice(0, 600)}`);
+        }
         assert(true, 'M7: Debtor modification enters pending state awaiting Creditor approval');
 
         // Reject pending modification from Alice so Alice can test Creditor Unilateral Direct Waiver
@@ -1225,10 +1335,12 @@ async function runSuite() {
             s.security = { ...(s.security || {}), isEnabled: true, method: 'pin', pinCode: '5678', biometricsEnabled: true };
             localStorage.setItem(key, JSON.stringify(s));
           }
+          localStorage.setItem('__mig_bio_outcome', 'REJECT');
           window.__MIGRATED_BIO_OUTCOME__ = 'REJECT';
         }, alice.user.id);
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.getByText('حسابك مقفل بأمان').first().waitFor({ state: 'visible', timeout: 8000 });
+        await page.waitForTimeout(250);
         const calledCountAfterReject = await page.evaluate(() => window.__MIGRATED_BIO_CALLED__);
         assert(calledCountAfterReject >= 1, 'M9: WebAuthn promptBiometricAuth triggered automatically on locked app');
 
@@ -1248,14 +1360,10 @@ async function runSuite() {
 
         await page.evaluate(() => {
           window.__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ = false;
+          localStorage.setItem('__mig_bio_outcome', 'ALLOW');
           window.__MIGRATED_BIO_OUTCOME__ = 'ALLOW';
           window.dispatchEvent(new Event('blur'));
         });
-        // Auto-unlocks or unlocks upon biometric button click
-        const bioBtn = page.getByTitle('بصمة الإصبع').first();
-        if (await bioBtn.count()) {
-          await bioBtn.click();
-        }
         await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 6000 });
         assert(true, 'M9: WebAuthn biometric approval unlocks SecurityLockScreen cleanly');
       } finally {

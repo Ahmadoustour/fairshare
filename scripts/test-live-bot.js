@@ -6540,10 +6540,10 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(j10ExtRes1.status === 200 && j10ExtRes1.body?.success === true, 'Journey 10 WAY 1: Creditor directly extends debt due date to +15 days');
 
-    // Note: Journey 10 WAY 2 & Dynamic Filter Transitions tested in Playwright UI (verify-migrated-ui-e2e.mjs M4)
+    // Note: Journey 10 Dynamic Filter Transitions UI is tested in Playwright (verify-migrated-ui-e2e.mjs M4)
 
-    // WAY 3: Sub A <-> Sub B Extension
-    const j10SubTxId = `tx_j10_w3_${ts}`;
+    // WAY 2: Sub A <-> Sub B Extension
+    const j10SubTxId = `tx_j10_w2_${ts}`;
     await api('/api/transactions/create-online', 'POST', {
       senderUserId: parUid,
       senderUsername: secSubA.username,
@@ -6572,7 +6572,39 @@ export async function runLiveBotSuite(options = {}) {
       actionType: 'DIRECT_EXTEND',
       newDueDate: j10ExtDue,
     });
-    assert(j10SubExtRes.status === 200, 'Journey 10 WAY 3: Sub-account bilateral debt directly extended');
+    assert(j10SubExtRes.status === 200, 'Journey 10 WAY 2: Sub-account bilateral debt directly extended');
+
+    // WAY 3: Reg A Creditor <-> Sub B Debtor Extension
+    const j10W3TxId = `tx_j10_w3_${ts}`;
+    await api('/api/transactions/create-online', 'POST', {
+      senderUserId: regInitRA.body?.user?.id,
+      senderUsername: secRegA.username,
+      senderName: secRegA.name,
+      targetUsername: secSubB.username,
+      transaction: {
+        id: j10W3TxId,
+        contactName: secSubB.username,
+        targetUsername: secSubB.username,
+        senderUsername: secRegA.username,
+        signedAmount: -210,
+        originalAmount: 210,
+        originalCurrency: 'USD',
+        category: 'Debt',
+        date: new Date().toISOString(),
+        dueDate: j10InitDue,
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+      },
+    }, { 'x-bypass-cooldown': 'true' });
+
+    const j10W3ExtRes = await api('/api/transactions/extend-debt', 'POST', {
+      transactionId: j10W3TxId,
+      requestedBy: secRegA.username,
+      counterpartyUsername: secSubB.username,
+      actionType: 'DIRECT_EXTEND',
+      newDueDate: j10ExtDue,
+    });
+    assert(j10W3ExtRes.status === 200 && j10W3ExtRes.body?.success === true, 'Journey 10 WAY 3: Cross-origin Reg Creditor <-> Sub Debtor debt directly extended');
 
     // WAY 4: Cross-origin Sub A Creditor <-> Reg B Debtor Extension
     const j10W4TxId = `tx_j10_w4_${ts}`;
