@@ -515,10 +515,6 @@ async function main() {
     const charlie = await registerVerifyAndLogin(`e2e_charlie_${suffix}`, `e2e_charlie_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Charlie E2E', 'dev_charlie_1');
     const dave = await registerVerifyAndLogin(`e2e_dave_${suffix}`, `e2e_dave_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Dave E2E', 'dev_dave_1');
 
-    // Spec Point 7: Verify usr-<UUIDv4> format on browser accounts (acc_sub-<UUIDv4> server sync is in test-live-bot.js)
-    assert(RE_USR.test(alice.user.id), 'Spec 7: Alice ID uses cryptographic usr-<UUIDv4>');
-    assert(RE_USR.test(bob.user.id), 'Spec 7: Bob ID uses cryptographic usr-<UUIDv4>');
-
     // Connect Alice <-> Bob, Alice <-> Charlie, Alice <-> Dave
     await makeFriends(alice, bob);
     await makeFriends(alice, charlie);
@@ -535,7 +531,6 @@ async function main() {
       (c) => String(c.username || '').toLowerCase() === dave.user.username.toLowerCase()
     );
     assert(Boolean(bobCardOnAlice && charlieCardOnAlice && daveCardOnAlice), 'Alice has Bob, Charlie, and Dave friend cards');
-    assert(RE_FRIEND_CARD.test(bobCardOnAlice.id), 'Spec 7: Friend card ID uses cryptographic c-online-friend-<UUIDv4>');
 
     // Give Alice, Bob, Charlie, Dave 5000 USD wallet cash on server
     for (const u of [alice, bob, charlie, dave]) {
@@ -620,8 +615,20 @@ async function main() {
     await bobPage.getByText(`@${alice.user.username}`).first().waitFor({ state: 'visible', timeout: 15000 });
 
     // -----------------------------------------------------------------------
-    // SPEC 7 (REAL UI CREATION): Local Contact -> c-online-local-<UUIDv4>
+    // SPEC 7 (BROWSER STORAGE & REAL UI CREATION): usr-<UUIDv4>, c-online-friend-<UUIDv4>, c-online-local-<UUIDv4>
     // -----------------------------------------------------------------------
+    await alicePage.getByText(`@${bob.user.username}`).first().waitFor({ state: 'visible', timeout: 10000 });
+    const browserUuidCheck = await alicePage.evaluate(({ bobUsername }) => {
+      const sess = JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}');
+      const uid = sess?.user?.id || '';
+      const contactsRaw = localStorage.getItem(`fairshare_contacts_${uid}_ONLINE`) || '[]';
+      const contacts = JSON.parse(contactsRaw);
+      const bobFriend = contacts.find((c) => String(c.username || '').toLowerCase() === bobUsername.toLowerCase() && !c.isOnlineLocal);
+      return { userId: uid, bobFriendId: bobFriend?.id || '' };
+    }, { bobUsername: bob.user.username });
+    assert(RE_USR.test(browserUuidCheck.userId), 'Spec 7 (Browser Session): Alice ID uses cryptographic usr-<UUIDv4>');
+    assert(RE_FRIEND_CARD.test(browserUuidCheck.bobFriendId), 'Spec 7 (Browser Ledger): Bob friend card uses cryptographic c-online-friend-<UUIDv4>');
+
     await alicePage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
     await alicePage.getByTitle('إضافة جهة اتصال').first().click();
     await alicePage.getByPlaceholder('مثال: أحمد، محمد، زميل العمل...').fill(bob.user.username);

@@ -284,6 +284,35 @@ async function openDesktopQuickInput(page) {
   await page.locator('form').last().waitFor({ state: 'visible', timeout: 5000 });
 }
 
+async function solveAntiBotChallenge(page, scope = page) {
+  const shieldBox = scope.locator('div', { hasText: 'أنا لست روبوتًا' }).filter({ hasText: 'FairShare Shield' }).first();
+  await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
+  const box = await shieldBox.boundingBox();
+  if (box) {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  }
+  await shieldBox.getByText('أنا لست روبوتًا').first().click();
+  const ansInput = scope.getByPlaceholder('اكتب الناتج هنا...');
+  await ansInput.waitFor({ state: 'visible', timeout: 8000 });
+  const qSpan = scope.locator('span', { hasText: /\d+\s*[\+\-\*]\s*\d+/ }).first();
+  await qSpan.waitFor({ state: 'visible', timeout: 8000 });
+  await page.waitForTimeout(800);
+  const questionText = await qSpan.textContent();
+  const m = String(questionText || '').match(/(\d+)\s*([\+\-\*])\s*(\d+)/);
+  assert(Boolean(m), `Parsed AntiBotChallenge math question: "${questionText}"`);
+  const a = Number(m[1]);
+  const op = m[2];
+  const b = Number(m[3]);
+  const ans = op === '+' ? a + b : op === '-' ? a - b : a * b;
+  if (box) {
+    await page.mouse.move(box.x + 25, box.y + 25);
+  }
+  await ansInput.fill(String(ans));
+  const verifyBtn = ansInput.locator('xpath=following-sibling::button[1]');
+  await verifyBtn.click();
+  await scope.getByText('تم التحقق البشري بنجاح').first().waitFor({ state: 'visible', timeout: 8000 });
+}
+
 async function drawPatternOnElement(page, locator, dotIndices) {
   const box = await locator.boundingBox();
   assert(Boolean(box), 'PatternLock container boundingBox available');
@@ -515,7 +544,7 @@ async function runSuite() {
         assert((await form.getByPlaceholder('0.00').inputValue()) === '50,5', 'M3: QuickInput draft auto-saved & restored across page.reload()');
         await page.getByRole('button', { name: 'مسح المسودة' }).click();
 
-        // 2. Multi-Tags & Custom Category persistence
+        // 2. Multi-Tags & Custom Category persistence (both inside QuickInput across reload & on saved transaction)
         await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         const ccInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await ccInput.fill('CustomCatPerson');
@@ -528,6 +557,18 @@ async function runSuite() {
         await form.getByPlaceholder(/مثال: صيانة سيارة/).fill('صيانة سيارة');
         await page.getByText(/أسباب مختارة/).first().waitFor({ state: 'visible', timeout: 4000 });
         await form.getByPlaceholder(/حساب العشاء/).fill('CustomCatTx_M3');
+        await page.waitForTimeout(250);
+
+        // Reload BEFORE submitting to confirm custom category & multi-tags restore cleanly inside QuickInputModal
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.locator('aside').getByRole('button', { name: /إضافة معاملة/ }).first().waitFor({ state: 'visible', timeout: 10000 });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        const restoredCustomInput = form.getByPlaceholder(/مثال: صيانة سيارة/);
+        await restoredCustomInput.waitFor({ state: 'visible', timeout: 5000 });
+        assert((await restoredCustomInput.inputValue()) === 'صيانة سيارة', 'M3: Custom category text ("صيانة سيارة") restored inside QuickInputModal after reload');
+        await page.getByText(/أسباب مختارة/).first().waitFor({ state: 'visible', timeout: 4000 });
+
         await form.locator('button[type="submit"]').click();
         await page.waitForTimeout(400);
 
@@ -554,9 +595,9 @@ async function runSuite() {
         const dtCount = await page.locator('div.rounded-2xl', { hasText: 'DoubleTapNote_M3' }).count();
         assert(dtCount === 1, `M3: Double-tap dispatch produced strictly 1 transaction (got ${dtCount})`);
 
-        // 4. Server error recovery -> button unlocks cleanly & retry succeeds
+        // 4. Server error recovery -> reverts failed 500 attempt, unlocks cleanly & retry succeeds
         await page.route('**/api/transactions/create-online', (route) =>
-          route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Simulated 500 failure' }) })
+          route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'Simulated 500 failure' }) })
         );
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
@@ -571,14 +612,28 @@ async function runSuite() {
         await page.waitForTimeout(500);
 
         await page.unroute('**/api/transactions/create-online');
-        // Either modal closed cleanly or submit button is clickable again
         const isModalStillOpen = await page.locator('form button[type="submit"]').count();
         if (isModalStillOpen > 0) {
           assert(!(await page.locator('form button[type="submit"]').last().isDisabled()), 'M3: Submit button unlocks cleanly after server error');
-          await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+          await form.locator('button[type="submit"]').click();
         } else {
-          assert(true, 'M3: Interface recovered cleanly without stuck loading state on server error');
+          await openDesktopQuickInput(page);
+          form = page.locator('form').last();
+          await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+          const retryFriendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+          await retryFriendInput.fill(`@${bob.user.username}`);
+          await retryFriendInput.locator('xpath=following-sibling::button[1]').click();
+          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+          await form.getByPlaceholder('0.00').fill('44');
+          await form.getByPlaceholder(/حساب العشاء/).fill('RetryErrorTx_M3');
+          await form.locator('button[type="submit"]').click();
         }
+        await page.waitForTimeout(600);
+        const retryRest = await restoreLedger(alice);
+        assert(
+          (retryRest.body?.transactions || []).some((t) => t.note === 'RetryErrorTx_M3'),
+          'M3: Retry after server 500 error recovery persisted RetryErrorTx_M3 on server cleanly'
+        );
 
         // 5. Offline network guard (context.setOffline(true)) blocks Online Friend Request in QuickInput/Banner
         await context.setOffline(true);
@@ -675,6 +730,7 @@ async function runSuite() {
       const pastDue = new Date(Date.now() - 3 * 86400000).toISOString();
       const futureDue = new Date(Date.now() + 5 * 86400000).toISOString();
       const overdueTxId = `tx-${u}-overdue`;
+      const borrowedOverdueTxId = `tx-${u}-borrowed-overdue`;
       const futureEurTxId = `tx-${u}-future-eur`;
       const searchLocalCid = `c-online-local-${u}-search`;
       const searchLocalTxId = `tx-${u}-local-search`;
@@ -685,8 +741,8 @@ async function runSuite() {
           {
             id: searchLocalCid,
             name: 'SearchByNameTarget_M4',
-            netBalanceUSD: -60,
-            totalGivenUSD: 0,
+            netBalanceUSD: 90,
+            totalGivenUSD: 150,
             totalPaidUSD: 60,
             createdAt: new Date().toISOString(),
             isOnline: true,
@@ -711,6 +767,24 @@ async function runSuite() {
             date: new Date(Date.now() - 6 * 86400000).toISOString(),
             dueDate: pastDue,
             settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: borrowedOverdueTxId,
+            contactId: searchLocalCid,
+            contactName: 'SearchByNameTarget_M4',
+            signedAmount: 150,
+            originalAmount: 150,
+            originalCurrency: 'USD',
+            remainingAmount: 150,
+            flowType: 'THEY_GAVE_YOU',
+            category: 'General',
+            note: 'BorrowedOverdue_M4',
+            date: new Date(Date.now() - 5 * 86400000).toISOString(),
+            dueDate: pastDue,
+            settled: false,
+            isDirectDebt: true,
             mode: 'ONLINE',
             status: 'CONFIRMED',
           },
@@ -777,6 +851,7 @@ async function runSuite() {
         await page.waitForTimeout(200);
         assert(
           (await page.locator(`#tx-${searchLocalTxId}`).count()) === 1 &&
+          (await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 1 &&
           (await page.locator(`#tx-${overdueTxId}`).count()) === 0 &&
           (await page.locator(`#tx-${futureEurTxId}`).count()) === 0,
           'M4: Search by contact name isolates SearchByNameTarget_M4 and hides Bob transactions'
@@ -792,27 +867,54 @@ async function runSuite() {
         );
         await searchBox.fill('');
 
-        // Dynamic Filter Transitions: ديون لك -> بأجل -> متأخرة عن وقتها -> Extend via DebtExtensionModal (18.G J10)
+        // Dynamic Filter Transitions: DATED_LENT (ديون لك -> بأجل -> متأخرة عن وقتها) -> Extend via DebtExtensionModal (18.G J10)
         await page.getByRole('button', { name: /ديون لك/ }).first().click();
         await page.getByRole('button', { name: /بأجل/ }).first().click();
         await page.waitForTimeout(200);
-        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1 && (await page.locator(`#tx-${futureEurTxId}`).count()) === 1, 'M4: Both dated debts appear under Dated (بأجل)');
+        assert(
+          (await page.locator(`#tx-${overdueTxId}`).count()) === 1 &&
+          (await page.locator(`#tx-${futureEurTxId}`).count()) === 1 &&
+          (await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 0,
+          'M4: DATED_LENT shows both dated lent debts and excludes borrowed debt'
+        );
 
         await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
         await page.waitForTimeout(200);
-        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1 && (await page.locator(`#tx-${futureEurTxId}`).count()) === 0, 'M4: Overdue filter strictly shows expired debt and excludes future-dated debt');
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1 && (await page.locator(`#tx-${futureEurTxId}`).count()) === 0, 'M4: Overdue filter strictly shows expired lent debt and excludes future-dated debt');
 
-        // Extend overdue debt using DebtExtensionModal -> must leave Overdue automatically while staying in Dated!
+        // Extend overdue lent debt using DebtExtensionModal -> must leave Overdue automatically while staying in Dated!
         await page.locator(`#tx-${overdueTxId}`).click();
         await page.locator(`#tx-${overdueTxId}`).getByRole('button', { name: 'تمديد المهلة' }).click();
         await page.getByRole('button', { name: '+2 Weeks' }).or(page.getByRole('button', { name: '+أسبوعين' })).first().click();
         await page.locator('form').last().getByRole('button', { name: 'تمديد المهلة' }).click();
         await page.waitForTimeout(500);
 
-        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 0, 'M4: Extended debt exits Overdue filter immediately after DebtExtensionModal extension');
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 0, 'M4: Extended lent debt exits Overdue filter immediately after DebtExtensionModal extension');
         await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click(); // toggle Overdue off
         await page.waitForTimeout(200);
-        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1, 'M4: Extended debt persists inside Dated (بأجل) filter');
+        assert((await page.locator(`#tx-${overdueTxId}`).count()) === 1, 'M4: Extended lent debt persists inside DATED_LENT (ديون لك + بأجل) filter');
+
+        // Dynamic Filter Transitions: DATED_BORROWED (ديون عليك -> بأجل -> متأخرة عن وقتها) -> Extend via DebtExtensionModal (18.G J10)
+        await page.getByRole('button', { name: /ديون عليك/ }).first().click();
+        await page.waitForTimeout(200);
+        assert(
+          (await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 1 &&
+          (await page.locator(`#tx-${overdueTxId}`).count()) === 0,
+          'M4: DATED_BORROWED (ديون عليك + بأجل) shows borrowed dated debt and excludes lent debts'
+        );
+        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 1, 'M4: Overdue filter shows expired borrowed debt');
+
+        await page.locator(`#tx-${borrowedOverdueTxId}`).click();
+        await page.locator(`#tx-${borrowedOverdueTxId}`).getByRole('button', { name: 'تمديد المهلة' }).click();
+        await page.getByRole('button', { name: '+2 Weeks' }).or(page.getByRole('button', { name: '+أسبوعين' })).first().click();
+        await page.locator('form').last().getByRole('button', { name: 'تمديد المهلة' }).click();
+        await page.waitForTimeout(500);
+        assert((await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 0, 'M4: Extended borrowed debt exits Overdue filter immediately');
+        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${borrowedOverdueTxId}`).count()) === 1, 'M4: Extended borrowed debt persists inside DATED_BORROWED (ديون عليك + بأجل) filter');
       } finally {
         await context.close();
       }
@@ -941,6 +1043,7 @@ async function runSuite() {
       const u = nextUid('m6');
       const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M6');
       const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M6');
+      const charlie = await registerVerifyAndLogin(`${u}_c`, `${u}_c@fairshare-test.org`, TEST_PASSWORD, 'Charlie M6');
       await makeFriends(alice, bob);
       await seedLedger(bob, { walletCash: 2000 });
 
@@ -998,18 +1101,44 @@ async function runSuite() {
         );
 
         // Cross-account isolation: Alice's incoming notification must NOT exist in Bob's notification center
-        // AND remains strictly scoped to Alice's account channel in localStorage (not leaked to sub-account channel)
-        const subIsolationOk = await alicePage.evaluate((aliceId) => {
-          const aliceNotifs = localStorage.getItem(`fairshare_notifications_v1_${aliceId}`) || '';
-          const otherSubNotifs = localStorage.getItem('fairshare_notifications_v1_acc_sub_isolated') || '';
-          return aliceNotifs.length > 0 && otherSubNotifs === '';
-        }, alice.user.id);
-        assert(subIsolationOk, 'M6: Notification storage channel strictly scoped per accountId without leaking to other account channels');
-
+        // AND remains strictly scoped to Alice's account channel when switching accounts in the SAME browser UI!
         const bobPage = bobObj.page;
         await bobPage.getByTitle('الإشعارات والتنبيهات').first().click();
         const bobNotifsTxt = await bobPage.locator('body').textContent();
         assert(!bobNotifsTxt?.includes(`@${bob.user.username} أرسل`), 'M6: Notification channels strictly isolated between Peer A and Peer B');
+
+        // Add & switch to Charlie inside Alice's SAME browser UI Account Switcher (18.H WAY 3)
+        await clickDesktopTab(alicePage, /الحساب والأمان/);
+        await alicePage.getByRole('button', { name: /الحسابات/ }).first().click();
+        await alicePage.getByRole('button', { name: 'تسجيل الدخول' }).first().click();
+        const swModal = alicePage.locator('div.fixed.inset-0').last();
+        await swModal.getByPlaceholder('أدخل اسمك أو بريدك...').fill(charlie.user.username);
+        await swModal.getByPlaceholder('••••••••').fill(TEST_PASSWORD);
+        await solveAntiBotChallenge(alicePage, swModal);
+        await swModal.locator('form button[type="submit"]').click();
+        await swModal.waitFor({ state: 'hidden', timeout: 12000 });
+        await alicePage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, charlie.user.id, { timeout: 10000 });
+
+        await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
+        const charlieNotifModal = alicePage.locator('div.fixed', { hasText: 'مركز الإشعارات' }).last();
+        await charlieNotifModal.waitFor({ state: 'visible', timeout: 5000 });
+        const charlieNotifTxt = (await charlieNotifModal.textContent()) || '';
+        assert(
+          !charlieNotifTxt.includes(bob.user.username) && !charlieNotifTxt.includes('DeepLinkTarget_M6'),
+          'M6: Switching accounts via UI Account Switcher shows zero leaked notifications from previous account'
+        );
+        await charlieNotifModal.locator('button').first().click();
+
+        // Switch back to Alice -> Alice's notification must remain intact
+        await clickDesktopTab(alicePage, /الحساب والأمان/);
+        await alicePage.getByRole('button', { name: /الحسابات/ }).first().click();
+        const aliceRow = alicePage.locator('div.rounded-2xl.border', { hasText: `@${alice.user.username}` }).first();
+        await aliceRow.getByRole('button', { name: 'تبديل' }).click();
+        await alicePage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, alice.user.id, { timeout: 10000 });
+        await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
+        const aliceBackModal = alicePage.locator('div.fixed', { hasText: 'مركز الإشعارات' }).last();
+        await aliceBackModal.locator('div.rounded-2xl.border', { hasText: new RegExp(bob.user.username) }).first().waitFor({ state: 'visible', timeout: 8000 });
+        assert(true, 'M6: Switching back to Alice in UI Account Switcher preserves Alice scoped notifications');
       } finally {
         await aliceObj.context.close();
         await bobObj.context.close();
@@ -1481,6 +1610,7 @@ async function runSuite() {
     console.log('====================================================================\n');
   } finally {
     await browser.close();
+    await apiReq('/api/test/reset', 'POST', { cleanAllTestUsers: true, cleanUsers: true }).catch(() => {});
   }
 }
 

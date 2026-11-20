@@ -43,7 +43,7 @@ function getAllFiles(dir, fileList = []) {
     const relPath = path.relative(ROOT_DIR, fullPath).replace(/\\/g, '/');
 
     if (entry.isDirectory()) {
-      if (!IGNORED_DIRS.has(entry.name)) {
+      if (!IGNORED_DIRS.has(entry.name) && !relPath.startsWith('server-data/')) {
         getAllFiles(fullPath, fileList);
       }
     } else {

@@ -13619,12 +13619,49 @@ export async function runLiveBotSuite(options = {}) {
     log('✅ Section 19.Q: 7-Day Silent Pending Request Expiration Lifecycle verified 100% on live bot!');
 
     // -------------------------------------------------------------------------
-    // SECTION 19.R: Migrated API Sync Tests (Sub-Account UUIDv4 & Bulk Backup Delete+Recreate)
+    // SECTION 19.R: Migrated API Sync Tests (UUIDv4 IDs & Bulk Backup Delete+Recreate)
     // -------------------------------------------------------------------------
     currentSection = 'Section 19.R: Migrated API Sync & Bulk Persistence Matrix';
     log(`\n--- ${currentSection} ---`);
+    const reUsr = /^usr-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     const reSub = /^acc_sub-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const reFriendCard = /^c-online-friend-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+    const r19UserA = `r19_uA_${ts.toString().slice(-6)}`;
+    const r19UserB = `r19_uB_${ts.toString().slice(-6)}`;
+    const r19RegA = await api('/api/auth/register-init', 'POST', { username: r19UserA, email: `${r19UserA}@test.com`, password: 'Password123!', name: 'R19 A' });
+    const r19RegB = await api('/api/auth/register-init', 'POST', { username: r19UserB, email: `${r19UserB}@test.com`, password: 'Password123!', name: 'R19 B' });
+    const r19IdA = r19RegA.body?.user?.id || '';
+    const r19IdB = r19RegB.body?.user?.id || '';
+    assert(reUsr.test(r19IdA) && reUsr.test(r19IdB), '19.R Check 0a: Registered online user IDs use cryptographic usr-<UUIDv4>');
+
+    await api('/api/friends/send-request', 'POST', {
+      senderUserId: r19IdA,
+      senderUsername: r19UserA,
+      senderName: 'R19 A',
+      targetUsername: r19UserB,
+    });
+    const r19Reqs = await api(`/api/friends/requests?username=${r19UserB}&userId=${encodeURIComponent(r19IdB)}`, 'GET');
+    const r19ReqId = r19Reqs.body?.incoming?.[0]?.id;
+    if (r19ReqId) {
+      await api('/api/friends/respond', 'POST', {
+        requestId: r19ReqId,
+        username: r19UserB,
+        userId: r19IdB,
+        recipientUsername: r19UserB,
+        action: 'ACCEPT',
+      });
+    }
+    const r19RestoreA = await api('/api/sync/restore', 'POST', { userId: r19IdA, accountId: r19IdA, mode: 'ONLINE' });
+    const r19FriendCard = (r19RestoreA.body?.contacts || []).find(
+      (c) => String(c.username || '').toLowerCase() === r19UserB.toLowerCase()
+    );
+    assert(Boolean(r19FriendCard) && reFriendCard.test(String(r19FriendCard.id || '')), '19.R Check 0b: Accepted friend card ID uses cryptographic c-online-friend-<UUIDv4>');
+    await api('/api/test/delete-user', 'POST', { userId: r19IdA, username: r19UserA });
+    await api('/api/test/delete-user', 'POST', { userId: r19IdB, username: r19UserB });
+
     const subSyncOwnerId = regInitRA.body?.user?.id || secRegA.username;
+
     const subSyncUsername = `live_subchk_${secSfx}`;
     const subSyncRes = await api('/api/sync/accounts', 'POST', {
       userId: subSyncOwnerId,
