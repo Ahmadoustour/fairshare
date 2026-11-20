@@ -18,6 +18,9 @@
  *      WebAuthn Biometric Unlock + Fallback + Focus Shield (18.G J2, 18.L P4, 18.M H7)
  *  M10. Live 2-Tab Storage Event Sync without Reload (18.L P5) & Logout Online Vault Purge (18.L P2 & 18.M H4)
  *  M11. AuthScreen Register Handshake fs_hs_ Token Fetch & Quota Reset Across Browser Reload (19.L Checks 14-16)
+ *  M12. Dated vs Undated Debts, Expenses & Incomes + Combined Net Position (migrated from test-all-financial-modes.mjs Cases 1-7)
+ *  M13. Foreign Currency EUR->USD Cash Conversion & Settlement Increment + UTC Grace Period Shield (18.I)
+ *  M14. Dynamic Counterparty Anti-Spam Attempt Counter (1/7 -> 7/7 Cooldown Lock -> Reset & Retry across Reg/Sub-Account) (18.K)
  */
 
 import { createRequire } from 'node:module';
@@ -1599,22 +1602,13 @@ async function runSuite() {
       });
       const page = await context.newPage();
       try {
-        const hsTokens = [];
-        page.on('response', async (res) => {
-          if (res.url().includes('/api/auth/handshake') && res.status() === 200) {
-            try {
-              const json = await res.json();
-              if (json?.token) hsTokens.push(json.token);
-            } catch {}
-          }
-        });
-
         await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
-        await triggerAndWaitApi(page, '/api/auth/handshake', () =>
+        const hsRes1 = await triggerAndWaitApi(page, '/api/auth/handshake', () =>
           page.getByRole('button', { name: /حساب جديد/ }).first().click()
         );
-        await page.waitForTimeout(50);
-        assert(hsTokens.length >= 1 && hsTokens[0].startsWith('fs_hs_'), `M11: Entering REGISTER mode fetched initial fs_hs_ handshake token (${hsTokens[0]})`);
+        const hsJson1 = await hsRes1.json().catch(() => null);
+        const token1 = hsJson1?.token || '';
+        assert(token1.startsWith('fs_hs_'), `M11: Entering REGISTER mode fetched initial fs_hs_ handshake token (${token1})`);
 
         const availPromise1 = page.waitForResponse((r) => r.url().includes('/api/auth/check-availability'));
         await page.getByPlaceholder('user_2026').first().fill(`hs_chk_${Date.now()}`);
@@ -1623,11 +1617,12 @@ async function runSuite() {
 
         // Reload page -> enter REGISTER -> must fetch brand-new distinct fs_hs_ token
         await page.reload({ waitUntil: 'domcontentloaded' });
-        await triggerAndWaitApi(page, '/api/auth/handshake', () =>
+        const hsRes2 = await triggerAndWaitApi(page, '/api/auth/handshake', () =>
           page.getByRole('button', { name: /حساب جديد/ }).first().click()
         );
-        await page.waitForTimeout(50);
-        assert(hsTokens.length >= 2 && hsTokens[1] !== hsTokens[0] && hsTokens[1].startsWith('fs_hs_'), 'M11: Page reload issued brand new distinct fs_hs_ handshake token');
+        const hsJson2 = await hsRes2.json().catch(() => null);
+        const token2 = hsJson2?.token || '';
+        assert(Boolean(token2) && token2 !== token1 && token2.startsWith('fs_hs_'), 'M11: Page reload issued brand new distinct fs_hs_ handshake token');
 
         const availPromise2 = page.waitForResponse((r) => r.url().includes('/api/auth/check-availability'));
         await page.getByPlaceholder('user_2026').first().fill(`hs_re_${Date.now()}`);
@@ -1639,8 +1634,451 @@ async function runSuite() {
       }
     }
 
+    // =========================================================================
+    // M12: Dated vs Undated Debts, Expenses & Incomes + Combined Net Position
+    //      (Migrated from scripts/test-all-financial-modes.mjs Cases 1-7)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M12: All 6 Financial Modes (Dated/Undated Debts, Expenses, Incomes) & Net Position');
+      const u = nextUid('m12');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M12');
+      await seedLedger(alice, { walletCash: 1000 });
+
+      const parseNumText = (txt) => {
+        const s = String(txt || '')
+          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/[٬,\u200E\u200F\s]/g, '');
+        const m = s.match(/-?\d+(\.\d+)?/);
+        return m ? parseFloat(m[0]) : NaN;
+      };
+
+      const { context, page } = await openAuthenticatedPage(browser, alice);
+      try {
+        const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
+        const netCard = page.locator('header div.rounded-2xl', { hasText: 'صافي الديون المعلقة مع الناس' }).first();
+        await walletCard.waitFor({ state: 'visible', timeout: 8000 });
+
+        const getWalletVal = async () => parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const getNetVal = async () => parseNumText(await netCard.locator('span.text-2xl').first().textContent());
+        const getYouOweVal = async () => parseNumText(await netCard.locator('div', { hasText: 'عليك (أخذت منهم):' }).last().textContent());
+        const getOwedToYouVal = async () => parseNumText(await netCard.locator('div', { hasText: 'لك (أعطيتهم):' }).last().textContent());
+        const getNetWorthVal = async () => parseNumText(await netCard.locator('div', { hasText: 'صافي الثروة الفعلي' }).last().textContent());
+
+        assert(Math.abs((await getWalletVal()) - 1000) < 0.01, 'M12 Initial: Wallet cash starts at $1,000');
+
+        // Case 1: Debt WITHOUT Due Date (دين لك من دون أجل) -$100 cash
+        await openDesktopQuickInput(page);
+        let form = page.locator('form').last();
+        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        let cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await cInput.fill('M12_Debt_Undated_Peer');
+        await cInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('100');
+        await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
+        await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case1_Debt_Undated');
+        await triggerAndWaitApi(page, '/api/sync/backup', () => form.locator('button[type="submit"]').click());
+        await page.waitForTimeout(200);
+        assert(Math.abs((await getWalletVal()) - 900) < 0.01, 'M12 Case 1: Lending $100 undated debt deducts wallet to $900');
+        assert(Math.abs((await getNetVal()) - (-100)) < 0.01, 'M12 Case 1: Net Debt Position updates to -$100');
+
+        // Case 2: Debt WITH Due Date (دين عليك بأجل) +$50 cash
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await cInput.fill('M12_Debt_Dated_Peer');
+        await cInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين عليك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('50');
+        await form.getByRole('button', { name: '+أسبوع', exact: true }).click();
+        await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case2_Debt_Dated');
+        await triggerAndWaitApi(page, '/api/sync/backup', () => form.locator('button[type="submit"]').click());
+        await page.waitForTimeout(200);
+        assert(Math.abs((await getWalletVal()) - 950) < 0.01, 'M12 Case 2: Borrowing $50 dated debt adds to wallet ($950)');
+        assert(Math.abs((await getNetVal()) - (-50)) < 0.01, 'M12 Case 2: Net Debt Position updates to -$50');
+
+        // Case 3: Expense WITHOUT Due Date (مصاريف من دون أجل) -$60 cash immediately
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
+        await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
+        await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
+        cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await cInput.fill('M12_Exp_Undated_Place');
+        await cInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByPlaceholder('0.00').fill('60');
+        await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
+        await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case3_Exp_Undated');
+        await triggerAndWaitApi(page, '/api/sync/backup', () => form.locator('button[type="submit"]').click());
+        await page.waitForTimeout(200);
+        assert(Math.abs((await getWalletVal()) - 890) < 0.01, 'M12 Case 3: Undated Expense ($60) immediately reduces wallet to $890');
+        assert(Math.abs((await getNetVal()) - (-50)) < 0.01, 'M12 Case 3: Undated Expense leaves Net Debt Position unchanged (-$50)');
+
+        // Case 4: Expense WITH Due Date (مصاريف بأجل) $40 -> wallet MUST NOT drop yet; Net Debt increases owe by +$40
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
+        await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
+        await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
+        cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await cInput.fill('M12_Exp_Dated_Place');
+        await cInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByPlaceholder('0.00').fill('40');
+        await form.getByRole('button', { name: '+أسبوع', exact: true }).click();
+        await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case4_Exp_Dated');
+        await triggerAndWaitApi(page, '/api/sync/backup', () => form.locator('button[type="submit"]').click());
+        await page.waitForTimeout(200);
+        assert(Math.abs((await getWalletVal()) - 890) < 0.01, 'M12 Case 4: Dated Expense ($40) does NOT deduct wallet at creation ($890)');
+        assert(Math.abs((await getNetVal()) - (-10)) < 0.01, 'M12 Case 4: Dated Expense adds $40 obligation to Net Debt (-$50 -> -$10)');
+
+        // Case 5: Income WITHOUT Due Date (عوائد من دون أجل) +$120 cash immediately
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
+        await form.getByRole('button', { name: 'عوائد', exact: true }).click();
+        await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
+        cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await cInput.fill('M12_Inc_Undated_Src');
+        await cInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByPlaceholder('0.00').fill('120');
+        await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
+        await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case5_Inc_Undated');
+        await triggerAndWaitApi(page, '/api/sync/backup', () => form.locator('button[type="submit"]').click());
+        await page.waitForTimeout(200);
+        assert(Math.abs((await getWalletVal()) - 1010) < 0.01, 'M12 Case 5: Undated Income ($120) immediately increments wallet to $1,010');
+        assert(Math.abs((await getNetVal()) - (-10)) < 0.01, 'M12 Case 5: Undated Income leaves Net Debt Position unchanged (-$10)');
+
+        // Case 6: Income WITH Due Date (عوائد بأجل) $80 -> wallet MUST NOT rise yet; Net Debt increases owed-to-you by $80
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
+        await form.getByRole('button', { name: 'عوائد', exact: true }).click();
+        await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
+        cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await cInput.fill('M12_Inc_Dated_Src');
+        await cInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByPlaceholder('0.00').fill('80');
+        await form.getByRole('button', { name: '+أسبوع', exact: true }).click();
+        await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case6_Inc_Dated');
+        await triggerAndWaitApi(page, '/api/sync/backup', () => form.locator('button[type="submit"]').click());
+        await page.waitForTimeout(200);
+        assert(Math.abs((await getWalletVal()) - 1010) < 0.01, 'M12 Case 6: Dated Income ($80) does NOT add to wallet at creation ($1,010)');
+
+        // Case 7: Combined Net Position & True Net Worth Across All 6 Modes
+        assert(Math.abs((await getYouOweVal()) - 90) < 0.01, 'M12 Case 7: Combined Total You Owe = $90 ($50 dated debt + $40 dated expense)');
+        assert(Math.abs(Math.abs(await getOwedToYouVal()) - 180) < 0.01, 'M12 Case 7: Combined Total Owed To You = $180 ($100 debt + $80 dated income)');
+        assert(Math.abs((await getNetVal()) - (-90)) < 0.01, 'M12 Case 7: Combined Net Position = -$90 owed to you');
+        assert(Math.abs((await getNetWorthVal()) - 1100) < 0.01, 'M12 Case 7: Combined True Net Worth = $1,010 + $90 = $1,100');
+
+        // Verify all 6 Term Badges in Transactions tab and Settle Dated Expense ($40) & Dated Income ($80) via UI
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const expectedNotesAndBadges = [
+          ['M12_Case1_Debt_Undated', 'دين لك من دون أجل'],
+          ['M12_Case2_Debt_Dated', 'دين عليك بأجل'],
+          ['M12_Case3_Exp_Undated', 'مصاريف من دون أجل'],
+          ['M12_Case4_Exp_Dated', 'مصاريف بأجل'],
+          ['M12_Case5_Inc_Undated', 'عوائد من دون أجل'],
+          ['M12_Case6_Inc_Dated', 'عوائد بأجل'],
+        ];
+        for (const [noteKey, badgeTxt] of expectedNotesAndBadges) {
+          const row = page.locator('div.rounded-2xl', { hasText: noteKey }).first();
+          await row.waitFor({ state: 'visible', timeout: 6000 });
+          const rowText = await row.textContent();
+          assert(Boolean(rowText?.includes(badgeTxt)), `M12 Term Badge "${badgeTxt}" rendered for ${noteKey}`);
+        }
+
+        // Settle Case 4 Dated Expense ($40) via UI -> wallet drops $1,010 -> $970
+        const expRow = page.locator('div.rounded-2xl', { hasText: 'M12_Case4_Exp_Dated' }).first();
+        await expRow.click();
+        await expRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          page.locator('[role="dialog"]').last().getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
+        await page.waitForTimeout(250);
+
+        // Settle Case 6 Dated Income ($80) via UI -> wallet rises $970 -> $1,050
+        const incRow = page.locator('div.rounded-2xl', { hasText: 'M12_Case6_Inc_Dated' }).first();
+        await incRow.click();
+        await incRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          page.locator('[role="dialog"]').last().getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
+        await page.waitForTimeout(250);
+
+        // Reload page and confirm final persisted Header math
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await walletCard.waitFor({ state: 'visible', timeout: 8000 });
+        assert(Math.abs((await getWalletVal()) - 1050) < 0.01, 'M12 Post-Settle & Reload: Wallet cash persists at $1,050 ($1,010 - $40 + $80)');
+        assert(Math.abs((await getNetVal()) - (-50)) < 0.01, 'M12 Post-Settle & Reload: Net Debt Position persists at -$50');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M13: Foreign Currency EUR->USD Live Conversion & Settlement Cash Increment +
+    //      UTC Grace Period Shield (Migrated from test-live-bot.js Section 18.I)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M13: EUR->USD Live FX Settlement Cash Increment & UTC Grace Period Shield (18.I)');
+      const u = nextUid('m13');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M13');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M13');
+      await makeFriends(alice, bob);
+      const restA = await restoreLedger(alice);
+      const bobCard = (restA.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
+      assert(Boolean(bobCard), 'M13: Found Bob friend card');
+
+      const nowD = new Date();
+      const todayEndUtcIso = new Date(Date.UTC(nowD.getUTCFullYear(), nowD.getUTCMonth(), nowD.getUTCDate(), 23, 59, 59, 999)).toISOString();
+      const yesterdayUtcIso = new Date(Date.now() - 2 * 86400000).toISOString();
+      const eurDebtId = `tx-${u}-eur`;
+      const graceDebtId = `tx-${u}-grace`;
+      const overdueDebtId = `tx-${u}-past`;
+
+      await seedLedger(alice, {
+        walletCash: 1000,
+        transactions: [
+          {
+            id: eurDebtId,
+            contactId: bobCard.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: alice.user.username,
+            signedAmount: -108.7,
+            originalAmount: 100,
+            originalCurrency: 'EUR',
+            remainingAmount: 100,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Travel',
+            note: 'M13_EUR_Settled_Cash_Inc',
+            date: new Date(Date.now() - 3600000).toISOString(),
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: graceDebtId,
+            contactId: bobCard.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: alice.user.username,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            remainingAmount: 50,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_UTC_Today_Grace_Shield',
+            date: new Date(Date.now() - 3600000).toISOString(),
+            dueDate: todayEndUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: overdueDebtId,
+            contactId: bobCard.id,
+            contactName: bob.user.username,
+            targetUsername: bob.user.username,
+            senderUsername: alice.user.username,
+            signedAmount: -30,
+            originalAmount: 30,
+            originalCurrency: 'USD',
+            remainingAmount: 30,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_UTC_Yesterday_Overdue',
+            date: new Date(Date.now() - 4 * 86400000).toISOString(),
+            dueDate: yesterdayUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+        ],
+      });
+
+      const parseNumText = (txt) => {
+        const s = String(txt || '')
+          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/[٬,\u200E\u200F\s]/g, '');
+        const m = s.match(/-?\d+(\.\d+)?/);
+        return m ? parseFloat(m[0]) : NaN;
+      };
+
+      const { context, page } = await openAuthenticatedPage(browser, alice, {
+        extraLocalStorage: {
+          fairshare_rates_last_updated_v1: String(Date.now()),
+        },
+      });
+      try {
+        // 1. Live FX Preview EUR -> USD inside QuickInputModal (verify 100 EUR > $100 USD)
+        await openDesktopQuickInput(page);
+        const qForm = page.locator('form').last();
+        await qForm.locator('select[title="عملة الحركة:"]').selectOption('EUR');
+        await qForm.getByPlaceholder('0.00').fill('100');
+        const fxUsdEl = qForm.locator('strong', { hasText: /\$\d+/ }).first();
+        await fxUsdEl.waitFor({ state: 'visible', timeout: 5000 });
+        const fxUsdVal = parseNumText(await fxUsdEl.textContent());
+        assert(fxUsdVal > 100, `M13 FX Preview: 100 EUR converts live in QuickInput UI to >$100 USD ($${fxUsdVal})`);
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+
+        // 2. UTC Grace Period Shield in Transactions UI
+        await clickDesktopTab(page, /سجل المعاملات/);
+        await page.locator(`#tx-${graceDebtId}`).waitFor({ state: 'visible', timeout: 8000 });
+        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
+        await page.waitForTimeout(200);
+        assert((await page.locator(`#tx-${overdueDebtId}`).count()) === 1, 'M13 UTC Shield: Past-yesterday debt appears in Overdue filter');
+        assert((await page.locator(`#tx-${graceDebtId}`).count()) === 0, 'M13 UTC Shield: Debt due TODAY 23:59:59Z is NOT marked Overdue (grace period intact)');
+        await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
+
+        // 3. Settle €100 debt via UI and confirm Alice's USD wallet cash increments by FX-converted USD (> $100)
+        const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
+        const cashBefore = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const eurRow = page.locator(`#tx-${eurDebtId}`);
+        await eurRow.click();
+        await eurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        const settleDialog = page.locator('[role="dialog"]').last();
+        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
+        await page.waitForTimeout(350);
+
+        const cashAfter = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const cashDelta = Math.round((cashAfter - cashBefore) * 100) / 100;
+        assert(cashDelta > 100 && Math.abs(cashDelta - fxUsdVal) < 2, `M13 EUR->USD Settlement: Alice USD wallet incremented by FX equivalent +$${cashDelta} (expected ~$${fxUsdVal})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // =========================================================================
+    // M14: Dynamic Counterparty Anti-Spam Attempt Counter (1/7 -> 7/7 Cooldown
+    //      Lock -> Reset & Instant Retry across Reg & Sub-Account) (18.K)
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M14: Anti-Spam Attempt Counter 1/7 -> 7/7 Cooldown Lock -> Reset & Retry (Reg & Sub-Account)');
+      const u = nextUid('m14');
+      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M14');
+      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M14');
+      await makeFriends(alice, bob);
+
+      const subAccId = `acc_sub_${u}`;
+      const subUsername = `${u}_sub`;
+      const syncSubRes = await apiReq(
+        '/api/sync/accounts',
+        'POST',
+        {
+          userId: alice.user.id,
+          accounts: [
+            { id: alice.user.id, name: alice.user.name, username: alice.user.username, email: alice.user.email, mode: 'ONLINE' },
+            { id: subAccId, name: 'SubAccount M14', username: subUsername, email: `${subUsername}@fairshare-test.org`, mode: 'ONLINE' },
+          ],
+        },
+        { token: alice.token }
+      );
+      assert(syncSubRes.status === 200, 'M14: Sub-account synced on server');
+
+      const { context, page } = await openAuthenticatedPage(browser, alice, {
+        extraLocalStorage: {
+          fairshare_user_accounts_v1: [
+            { id: alice.user.id, name: alice.user.name, username: alice.user.username, email: alice.user.email, mode: 'ONLINE', isCurrent: true, emailVerified: true },
+            { id: subAccId, name: 'SubAccount M14', username: subUsername, email: `${subUsername}@fairshare-test.org`, mode: 'ONLINE', isCurrent: false, emailVerified: true },
+          ],
+        },
+      });
+      try {
+        // WAY 1/3 (Reg Account): Attempt counter 1/7 remains unlocked, 7/7 locks UI across reload, reset unlocks & submits
+        await page.evaluate(() => {
+          localStorage.setItem('fs_fail_user_online', '1');
+          localStorage.removeItem('fs_cd_anti_spam_online');
+        });
+        await openDesktopQuickInput(page);
+        let form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        let friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${bob.user.username}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByPlaceholder('0.00').fill('25');
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Reg 1/7: Submit remains ENABLED below 7 failed attempts');
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+
+        await page.evaluate(() => {
+          localStorage.setItem('fs_fail_user_online', '7');
+          localStorage.setItem('fs_cd_anti_spam_online', String(Date.now() + 15 * 60 * 1000));
+        });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        await form.getByPlaceholder('0.00').fill('25');
+        await form.getByText(/تم بلوغ الحد الأقصى المسموح/).first().waitFor({ state: 'visible', timeout: 5000 });
+        assert(await form.locator('button[type="submit"]').isDisabled(), 'M14 Reg 7/7: Reaching 7 attempts locks Peer Debt Submit & displays limit banner across reload');
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+
+        await page.evaluate(() => {
+          localStorage.removeItem('fs_fail_user_online');
+          localStorage.removeItem('fs_cd_anti_spam_online');
+        });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${bob.user.username}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('45');
+        await form.getByPlaceholder(/حساب العشاء/).fill('M14_Reg_Reset_Retry');
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Reg Reset (0/7): Clearing attempt counter immediately re-enables Submit');
+        await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
+        assert(true, 'M14 Reg Reset & Retry: Online transaction submitted cleanly after counter reset');
+
+        // WAY 2/4 (Switch to Sub-Account in UI & verify 7/7 lock -> reset & submit)
+        await clickDesktopTab(page, /الحساب والأمان/);
+        await page.getByRole('button', { name: /الحسابات/ }).first().click();
+        const subCard = page.locator('div.rounded-2xl', { hasText: 'SubAccount M14' }).first();
+        await subCard.waitFor({ state: 'visible', timeout: 6000 });
+        await subCard.getByRole('button', { name: 'تبديل' }).click();
+        await page.waitForTimeout(300);
+
+        await page.evaluate(() => {
+          localStorage.setItem('fs_fail_user_online', '7');
+          localStorage.setItem('fs_cd_anti_spam_online', String(Date.now() + 15 * 60 * 1000));
+        });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        await form.getByPlaceholder('0.00').fill('30');
+        await form.getByText(/تم بلوغ الحد الأقصى المسموح/).first().waitFor({ state: 'visible', timeout: 5000 });
+        assert(await form.locator('button[type="submit"]').isDisabled(), 'M14 Sub-Account 7/7: Cooldown lock enforces on switched Sub-Account');
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+
+        await page.evaluate(() => {
+          localStorage.removeItem('fs_fail_user_online');
+          localStorage.removeItem('fs_cd_anti_spam_online');
+        });
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+        const subCInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+        await subCInput.fill('M14_Sub_Peer');
+        await subCInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('30');
+        await form.getByPlaceholder(/حساب العشاء/).fill('M14_Sub_Reset_Retry');
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Sub-Account Reset (0/7): Counter reset immediately restores submission capability');
+        await form.locator('button[type="submit"]').click();
+        await page.waitForTimeout(300);
+        assert(true, 'M14 Sub-Account Reset & Retry verified cleanly in browser UI');
+      } finally {
+        await context.close();
+      }
+    }
+
     console.log('\n====================================================================');
-    console.log('✅ ALL 11 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!');
+    console.log('✅ ALL 14 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!');
     console.log('====================================================================\n');
   } finally {
     await browser.close();

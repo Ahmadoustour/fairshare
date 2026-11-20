@@ -60,10 +60,10 @@ npm test
 # (تأكد من تشغيل الخادم أولاً عبر npm run dev في منفذ 3000)
 node scripts/test-live-bot.js http://localhost:3000
 
-# 4. سكربتات التحقق المالي الحية التكميلية
-npx tsx scripts/test-all-financial-modes.mjs
+# 4. سكربتات التحقق التكميلية (الحية + واجهة المتصفح Chromium)
 node scripts/verify-financial-invariants-live.mjs
 node scripts/verify-modifications-and-bilateral-live.mjs
+node scripts/verify-migrated-ui-e2e.mjs
 ```
 
 ---

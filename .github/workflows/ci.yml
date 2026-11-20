@@ -51,7 +51,6 @@ jobs:
             sleep 1
           done
           node scripts/test-live-bot.js http://localhost:3000
-          npx tsx scripts/test-all-financial-modes.mjs
           node scripts/verify-financial-invariants-live.mjs
           node scripts/verify-modifications-and-bilateral-live.mjs
           node scripts/verify-contact-daily-limit-live.mjs

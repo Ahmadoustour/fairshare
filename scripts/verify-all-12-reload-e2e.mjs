@@ -1014,7 +1014,7 @@ async function main() {
           let editModal = page.locator('div.fixed.inset-0').last();
           await editModal.locator('input[inputmode="decimal"]').fill('45');
           await editModal.locator('input[type="text"]').last().fill('S6_Edited_Local');
-          await triggerAndWaitApi(page, '/api/transactions/edit-direct', () =>
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
             editModal.locator('button[type="submit"]').click()
           );
 
@@ -1047,7 +1047,7 @@ async function main() {
           editModal = page.locator('div.fixed.inset-0').last();
           await editModal.locator('input[inputmode="decimal"]').fill('35');
           await editModal.locator('input[type="text"]').last().fill('S6_Edited_Owe');
-          await triggerAndWaitApi(page, '/api/transactions/edit-direct', () =>
+          await triggerAndWaitApi(page, '/api/sync/backup', () =>
             editModal.locator('button[type="submit"]').click()
           );
 

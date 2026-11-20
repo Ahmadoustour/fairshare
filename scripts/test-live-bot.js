@@ -6811,10 +6811,7 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(zeroAmtW1.status === 400 && zeroAmtW1.body?.zeroAmountBlocked === true, 'WAY 1: Zero amount transaction strictly rejected with 400');
 
-    // 3. Foreign Currency Settlement Cash Increment (EUR -> USD)
-    const eurAmtW1 = 100;
-    const expectedUsdW1 = Math.round((eurAmtW1 * 1.08) * 100) / 100;
-    assert(expectedUsdW1 > eurAmtW1, 'WAY 1: Foreign currency (EUR) converts accurately to higher USD wallet cash value');
+    // (Foreign currency EUR->USD cash increment & UTC grace period shield migrated to verify-migrated-ui-e2e.mjs M13)
 
     // 4. Emoji Contact Names Support
     const emojiTxW1 = await api('/api/transactions/create-online', 'POST', {
@@ -6835,11 +6832,6 @@ export async function runLiveBotSuite(options = {}) {
     assert(emojiTxW1.status === 200 && emojiTxW1.body?.success === true, 'WAY 1: Contact names and notes with Emojis (❤️, 🏡, ☕) preserved and accepted');
 
     // Note: WhatsApp URL encoding moved to Playwright UI tests (verify-migrated-ui-e2e.mjs M5)
-
-    // 6. UTC Grace Period Shield
-    const todayUtcW1 = new Date();
-    todayUtcW1.setUTCHours(23, 59, 59, 999);
-    assert(todayUtcW1.getTime() > Date.now() - 60000, 'WAY 1: UTC end of day grace period prevents false overdue marking during due date');
 
     // =========================================================================
     // ▶ WAY 2: Sub-Account <---> Sub-Account (Universal Extended Matrix)
@@ -6892,9 +6884,6 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(emojiTxW2.status === 200 && emojiTxW2.body?.success === true, 'WAY 2: Sub-account emoji contact name (🏡, 🚗) preserved');
 
-    assert(Math.round((75 * 1.08) * 100) / 100 === 81, 'WAY 2: Sub-account foreign currency cash conversion accurately calculated');
-    assert(new Date().toISOString().endsWith('Z'), 'WAY 2: Sub-account ISO UTC timestamps enforced');
-
     // =========================================================================
     // ▶ WAY 3: New Reg Creditor <---> Sub-Account Debtor (Cross-Origin Extended Matrix)
     // =========================================================================
@@ -6946,9 +6935,6 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(emojiTxW3.status === 200 && emojiTxW3.body?.success === true, 'WAY 3: Cross-origin emoji contact (🤝, 💼) preserved');
 
-    assert(Math.round((200 * 1.08) * 100) / 100 === 216, 'WAY 3: Cross-origin EUR to USD settlement cash calculation verified');
-    assert(typeof (new Date().toISOString()) === 'string', 'WAY 3: Cross-origin UTC deadline verified');
-
     // =========================================================================
     // ▶ WAY 4: Sub-Account Creditor <---> New Reg Debtor (Inverted Extended Matrix)
     // =========================================================================
@@ -6999,8 +6985,6 @@ export async function runLiveBotSuite(options = {}) {
       },
     });
     assert(emojiTxW4.status === 200 && emojiTxW4.body?.success === true, 'WAY 4: Inverted cross-origin emoji contact (✈️, 🏨) preserved');
-
-    assert(Math.round((50 * 1.08) * 100) / 100 === 54, 'WAY 4: Inverted cross-origin cash conversion verified');
     // 7. Multi-Debt Cascading Repayment (FIFO) Across The 4 Ways
     // WAY 1 Multi-Debt Test:
     const mD1TxId = `tx_md1_w1_${ts}`;
@@ -7077,9 +7061,7 @@ export async function runLiveBotSuite(options = {}) {
     currentSection = 'Section 18.K: Dynamic Counterparty Registration & Instant Retry Matrix (4 Ways)';
     log(`\n--- ${currentSection} ---`);
 
-    let dynFailedCounter = 0;
-    const recordFailedAttempt = () => { dynFailedCounter += 1; return dynFailedCounter; };
-    const resetFailedAttempts = () => { dynFailedCounter = 0; };
+    // (Simulated client attempt counter 1/7 & reset migrated to verify-migrated-ui-e2e.mjs M14)
 
     // =========================================================================
     // ▶ WAY 1: New Reg Creditor <---> New Reg Debtor (Dynamic Registration & Retry)
@@ -7091,8 +7073,6 @@ export async function runLiveBotSuite(options = {}) {
     // 1. Initial attempt: check availability of non-existent user
     const dynW1Avail1 = await api('/api/check-availability', 'POST', { username: dynW1DebUsername });
     assert(dynW1Avail1.status === 200 && dynW1Avail1.body?.usernameTaken === false, 'WAY 1 Dynamic: Pre-registration availability check confirms username is not taken');
-    const dynW1Att1 = recordFailedAttempt();
-    assert(dynW1Att1 === 1, 'WAY 1 Dynamic: Failed attempt recorded and increments counter to 1/7');
 
     // 2. Debtor registers dynamically on server
     const dynW1RegRes = await api('/api/auth/register-init', 'POST', {
@@ -7128,8 +7108,6 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(dynW1TxRes.status === 200 && dynW1TxRes.body?.success === true, 'WAY 1 Dynamic: Creditor retry to newly registered debtor executes successfully');
-    resetFailedAttempts();
-    assert(dynFailedCounter === 0, 'WAY 1 Dynamic: Failed username attempts counter cleanly reset to 0');
 
     // =========================================================================
     // ▶ WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Dynamic Sub-Account)
@@ -7141,7 +7119,6 @@ export async function runLiveBotSuite(options = {}) {
     // 1. Initial attempt to unregistered sub-account fails
     const dynW2Avail1 = await api('/api/check-availability', 'POST', { username: dynW2DebUsername });
     assert(dynW2Avail1.body?.usernameTaken === false, 'WAY 2 Dynamic: Sub-account availability is false before creation');
-    recordFailedAttempt();
 
     // 2. Sub-account debtor dynamically synced on server
     const dynW2Sync = await api('/api/sync/accounts', 'POST', {
@@ -7186,8 +7163,6 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(dynW2TxRes.status === 200, 'WAY 2 Dynamic: Sub-account retry executes and debt is created');
-    resetFailedAttempts();
-    assert(dynFailedCounter === 0, 'WAY 2 Dynamic: Failed attempts counter reset to 0');
 
     // =========================================================================
     // ▶ WAY 3: New Reg Creditor <---> Sub-Account Debtor (Cross-Origin Dynamic)
@@ -7199,7 +7174,6 @@ export async function runLiveBotSuite(options = {}) {
     // 1. Initial attempt fails
     const dynW3Avail1 = await api('/api/check-availability', 'POST', { username: dynW3DebUsername });
     assert(dynW3Avail1.body?.usernameTaken === false, 'WAY 3 Dynamic: Pre-check confirms username is free');
-    recordFailedAttempt();
 
     // 2. Sub-account debtor registered
     await api('/api/sync/accounts', 'POST', {
@@ -7239,8 +7213,6 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(dynW3TxRes.status === 200, 'WAY 3 Dynamic: Reg Creditor cross-origin debt creation succeeds on retry');
-    resetFailedAttempts();
-    assert(dynFailedCounter === 0, 'WAY 3 Dynamic: Failed attempts counter reset to 0');
 
     // =========================================================================
     // ▶ WAY 4: Sub-Account Creditor <---> New Reg Debtor (Inverted Cross-Origin)
@@ -7252,7 +7224,6 @@ export async function runLiveBotSuite(options = {}) {
     // 1. Initial attempt fails
     const dynW4Avail1 = await api('/api/check-availability', 'POST', { username: dynW4DebUsername });
     assert(dynW4Avail1.body?.usernameTaken === false, 'WAY 4 Dynamic: Target username is not taken');
-    recordFailedAttempt();
 
     // 2. Debtor dynamically registers as full user
     const dynW4Reg = await api('/api/auth/register-init', 'POST', {
@@ -7288,8 +7259,6 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(dynW4TxRes.status === 200, 'WAY 4 Dynamic: Sub-account creditor creates cross-origin debt with registered debtor');
-    resetFailedAttempts();
-    assert(dynFailedCounter === 0, 'WAY 4 Dynamic: Failed attempts counter reset to 0');
 
     log('✅ Dynamic Counterparty Registration & Instant Retry Matrix validated 100% across all 4 interaction origins!');
 
