@@ -3165,6 +3165,8 @@ interface ServerUser {
   sensitiveActionLockUntil?: number;
   twoFactorEnabled?: boolean;
   twoFactorSecret?: string;
+  pinCode?: string;
+  patternPath?: number[];
   knownDevices?: string[];
   deviceTrustRecords?: Record<string, {
     firstSeenAt: number;
@@ -8128,12 +8130,11 @@ async function sendEmailOtp(
   return dispatchRawEmail(toEmail, subject, textBody, htmlBody, { ...options, logLabel: 'verification email' });
 }
 
-async function sendLoginSecurityAlertEmail(
-  toEmail: string,
+export function buildLoginSecurityAlertEmailContent(
   username: string,
   ipAddress: string,
   isAr: boolean
-): Promise<SendOtpResult> {
+): { subject: string; textBody: string; htmlBody: string } {
   const safeUsername = String(username || '').replace(/[<>&"']/g, '');
   const safeIp = String(ipAddress || 'unknown').replace(/[<>&"']/g, '');
   const timestampUtc = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
@@ -8192,6 +8193,16 @@ async function sendLoginSecurityAlertEmail(
         </div>
       `;
 
+  return { subject, textBody, htmlBody };
+}
+
+async function sendLoginSecurityAlertEmail(
+  toEmail: string,
+  username: string,
+  ipAddress: string,
+  isAr: boolean
+): Promise<SendOtpResult> {
+  const { subject, textBody, htmlBody } = buildLoginSecurityAlertEmailContent(username, ipAddress, isAr);
   return dispatchRawEmail(toEmail, subject, textBody, htmlBody, { logLabel: 'security alert email' });
 }
 
@@ -9553,6 +9564,8 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
 
     const safeUser = { ...newUser };
     delete (safeUser as any).passwordHash;
+    delete (safeUser as any).pinCode;
+    delete (safeUser as any).patternPath;
     const token = `tok_${newUser.id}_${Date.now()}`;
 
     return res.status(201).json({
@@ -10003,6 +10016,8 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 
     const safeUser = { ...updResult.user };
     delete (safeUser as any).passwordHash;
+    delete (safeUser as any).pinCode;
+    delete (safeUser as any).patternPath;
 
     return res.json({
       success: true,
@@ -10134,6 +10149,8 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
 
     const safeUser = { ...newUser };
     delete (safeUser as any).passwordHash;
+    delete (safeUser as any).pinCode;
+    delete (safeUser as any).patternPath;
 
     return res.status(201).json({
       success: true,
@@ -10472,6 +10489,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
 
       const safeUser = { ...matchedUser };
       delete (safeUser as any).passwordHash;
+      delete (safeUser as any).pinCode;
+      delete (safeUser as any).patternPath;
 
       // Attach saved currency preferences and online wallet cash from ONLINE ledgers strictly (scoped to this user)
       const ledgers = await getUserLedgers([matchedUser.id, matchedUser.username]);
@@ -11791,6 +11810,8 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
 
     const safeUser = { ...updateResult.user };
     delete (safeUser as any).passwordHash;
+    delete (safeUser as any).pinCode;
+    delete (safeUser as any).patternPath;
 
     return res.json({
       success: true,
@@ -11813,7 +11834,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
 app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const { userId, email, username, name, phone, age, avatarColor, avatarImage } = req.body || {};
+    const { userId, email, username, name, phone, age, avatarColor, avatarImage, pinCode, patternPath } = req.body || {};
     if (!userId && !email && !username) {
       return res.status(400).json({
         success: false,
@@ -11905,11 +11926,15 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
           age: age ? Number(age) : undefined,
           avatarColor: avatarColor ? String(avatarColor) : undefined,
           avatarImage: avatarImage ? String(avatarImage) : undefined,
+          pinCode: pinCode && /^\d{4,}$/.test(String(pinCode).trim()) ? String(pinCode).trim() : undefined,
+          patternPath: Array.isArray(patternPath) && patternPath.length >= 3 ? patternPath.map(Number) : undefined,
           createdAt: new Date().toISOString(),
         };
         await saveUserRecord(newUser);
         const safeUser = { ...newUser };
         delete (safeUser as any).passwordHash;
+        delete (safeUser as any).pinCode;
+        delete (safeUser as any).patternPath;
         return res.json({ success: true, user: safeUser, message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓' });
       }
 
@@ -11967,6 +11992,16 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
       if (age !== undefined) users[userIdx].age = age ? Number(age) : undefined;
       if (avatarColor) users[userIdx].avatarColor = String(avatarColor);
       if (avatarImage !== undefined) users[userIdx].avatarImage = avatarImage ? String(avatarImage) : undefined;
+      if (pinCode !== undefined) {
+        const cleanPin = pinCode ? String(pinCode).trim() : '';
+        if (cleanPin && !/^\d{4,}$/.test(cleanPin)) {
+          return res.status(400).json({ success: false, error: isAr ? 'رمز الحماية PIN يجب أن يتكون من 4 أرقام على الأقل' : 'PIN must be at least 4 digits' });
+        }
+        users[userIdx].pinCode = cleanPin || undefined;
+      }
+      if (patternPath !== undefined) {
+        users[userIdx].patternPath = Array.isArray(patternPath) && patternPath.length >= 3 ? patternPath.map(Number) : undefined;
+      }
 
       await saveUserRecord(users[userIdx]);
 
@@ -12040,6 +12075,8 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
 
       const safeUser = { ...users[userIdx] };
       delete (safeUser as any).passwordHash;
+      delete (safeUser as any).pinCode;
+      delete (safeUser as any).patternPath;
 
       return res.json({
         success: true,
@@ -20072,17 +20109,84 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
     }
 
+    const callerMode = req.body?.mode || 'ONLINE';
+    const callerCandidatePrefixes = [cleanUid.toLowerCase(), cleanAccId.toLowerCase(), cleanUsername].filter(Boolean);
+    let resolvedWalletCash: number | undefined =
+      typeof walletCash === 'number' && !isNaN(walletCash) ? walletCash : undefined;
+
+    if (resolvedWalletCash === undefined && locatedTx) {
+      const ownerEntry = (locatedOwnerKey && ledgers[locatedOwnerKey]) ||
+        Object.entries(ledgers).find(([k, e]) => {
+          if (!e || k.endsWith('_accounts_list')) return false;
+          const kl = k.toLowerCase();
+          return kl.endsWith(`_${callerMode.toLowerCase()}`) && callerCandidatePrefixes.some(
+            (p) => kl.startsWith(`${p}_`) || kl === p
+          );
+        })?.[1];
+      const baseCash = typeof ownerEntry?.walletCash === 'number'
+        ? ownerEntry.walletCash
+        : (typeof callerUser?.walletCash === 'number' ? callerUser.walletCash : 0);
+      const walletCurr = String(ownerEntry?.walletCurrency || callerUser?.walletCurrency || 'USD').toUpperCase();
+
+      const isDirectCash = !locatedTx.isRequestCashflow && Boolean(
+        locatedTx.isDirectCashflow || locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE'
+      );
+      if (isDirectCash) {
+        let actualPaidOrCollected = 0;
+        if (!locatedTx.dueDate || locatedTx.settled) {
+          actualPaidOrCollected = locatedTx.originalAmount !== undefined
+            ? Number(locatedTx.originalAmount)
+            : Math.abs(Number(locatedTx.signedAmount || 0));
+        } else {
+          const orig = locatedTx.originalAmount !== undefined
+            ? Number(locatedTx.originalAmount)
+            : Math.abs(Number(locatedTx.signedAmount || 0));
+          if (Array.isArray(locatedTx.repaymentHistory) && locatedTx.repaymentHistory.length > 0) {
+            actualPaidOrCollected = locatedTx.repaymentHistory.reduce((s: number, r: any) => s + Number(r?.amount || 0), 0);
+          } else if (locatedTx.remainingAmount !== undefined) {
+            actualPaidOrCollected = Math.max(0, orig - Number(locatedTx.remainingAmount));
+          }
+        }
+        if (actualPaidOrCollected > 0) {
+          const txCurr = String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
+          const txCashAmt = serverConvertBetweenCurrencies(actualPaidOrCollected, txCurr, walletCurr);
+          const oldCashDelta = (locatedTx.flowType === 'EXPENSE' || Number(locatedTx.signedAmount || 0) < 0)
+            ? -txCashAmt
+            : txCashAmt;
+          const nextCash = roundServerCurrency(baseCash - oldCashDelta, walletCurr);
+          if (oldCashDelta > 0 && nextCash < -0.001) {
+            return res.status(400).json({
+              success: false,
+              error: 'لا يمكن حذف هذه العوائد لأن رصيد المحفظة سيصبح سالباً بعجز نقدي',
+            });
+          }
+          resolvedWalletCash = nextCash;
+        }
+      } else if (locatedTx.isDirectDebt) {
+        if (locatedTx.settled) {
+          resolvedWalletCash = baseCash;
+        } else {
+          const unrepaidAmt = locatedTx.remainingAmount !== undefined
+            ? Number(locatedTx.remainingAmount)
+            : Number(locatedTx.originalAmount || Math.abs(Number(locatedTx.signedAmount || 0)));
+          const txCurr = String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
+          const txCashAmt = serverConvertBetweenCurrencies(unrepaidAmt, txCurr, walletCurr);
+          const isBorrowing = Number(locatedTx.signedAmount || 0) > 0 || locatedTx.flowType === 'THEY_GAVE_YOU';
+          const oldCashDelta = isBorrowing ? txCashAmt : -txCashAmt;
+          const nextCash = roundServerCurrency(baseCash - oldCashDelta, walletCurr);
+          if (isBorrowing && nextCash < -0.001) {
+            return res.status(400).json({
+              success: false,
+              error: 'لا يمكن حذف هذه المعاملة لأن رصيد المحفظة سيصبح سالباً بعجز نقدي',
+            });
+          }
+          resolvedWalletCash = nextCash;
+        }
+      }
+    }
+
     let deletedCount = 0;
     const nowIso = new Date().toISOString();
-
-    const callerCandidatePrefixes = Array.from(new Set([
-      effectiveUserId,
-      cleanUid,
-      cleanUsername,
-      cleanAccId,
-      callerUser?.id,
-      callerUser?.username,
-    ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
 
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
@@ -20125,16 +20229,15 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
     }
 
-    const callerMode = req.body?.mode || 'ONLINE';
-    if (callerMode === 'ONLINE' && typeof walletCash === 'number' && !isNaN(walletCash) && effectiveUserId) {
+    if (callerMode === 'ONLINE' && typeof resolvedWalletCash === 'number' && !isNaN(resolvedWalletCash) && effectiveUserId) {
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
       if (uIdx !== -1) {
-        users[uIdx].walletCash = walletCash;
+        users[uIdx].walletCash = resolvedWalletCash;
         await saveUserRecord(users[uIdx]);
       }
     }
 
-    if (typeof walletCash === 'number' && !isNaN(walletCash)) {
+    if (typeof resolvedWalletCash === 'number' && !isNaN(resolvedWalletCash)) {
       for (const [key, lEntry] of Object.entries(ledgers)) {
         if (!lEntry || key.endsWith('_accounts_list')) continue;
         const keyLower = key.toLowerCase();
@@ -20142,7 +20245,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
           (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
         );
         if (belongs && (key.endsWith(`_${callerMode}`) || keyLower.endsWith(`_${callerMode.toLowerCase()}`))) {
-          lEntry.walletCash = walletCash;
+          lEntry.walletCash = resolvedWalletCash;
           lEntry.updatedAt = nowIso;
         }
       }
@@ -20153,7 +20256,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     return res.json({
       success: true,
       deletedCount,
-      walletCash: typeof walletCash === 'number' ? walletCash : undefined,
+      walletCash: typeof resolvedWalletCash === 'number' ? resolvedWalletCash : undefined,
       message: 'تم حذف معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
     });
     });
@@ -20307,11 +20410,6 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       }
     }
 
-    let updatedCount = 0;
-    const nowIso = modifiedAt ? String(modifiedAt) : new Date().toISOString();
-    const effModId = modId ? String(modId) : `mod_dir_${cleanTxId}_${Date.now()}`;
-    const effActor = cleanUsername || callerUser?.username || String(locatedTx?.senderUsername || locatedTx?.contactName || 'owner').replace(/^@+/, '');
-
     const callerCandidatePrefixes = Array.from(new Set([
       effectiveUserId,
       cleanUid,
@@ -20320,6 +20418,48 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       callerUser?.id,
       callerUser?.username,
     ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+
+    let computedEditWalletCash: number | undefined =
+      typeof walletCash === 'number' && !isNaN(walletCash) ? walletCash : undefined;
+
+    if (computedEditWalletCash === undefined && locatedTx && !locatedTx.isRequestCashflow && (!locatedTx.dueDate || locatedTx.settled)) {
+      const ownerEntry = (locatedOwnerKey && ledgers[locatedOwnerKey]) ||
+        Object.entries(ledgers).find(([k, e]) => {
+          if (!e || k.endsWith('_accounts_list')) return false;
+          const kl = k.toLowerCase();
+          return kl.endsWith('_online') && callerCandidatePrefixes.some(
+            (p) => kl.startsWith(`${p}_`) || kl === p
+          );
+        })?.[1];
+      if (ownerEntry && typeof ownerEntry.walletCash === 'number') {
+        const walletCurr = String(ownerEntry.walletCurrency || callerUser?.walletCurrency || 'USD').toUpperCase();
+        const prevAmt = locatedTx.originalAmount !== undefined
+          ? Number(locatedTx.originalAmount)
+          : Math.abs(Number(locatedTx.signedAmount || 0));
+        const prevCurr = String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
+        const nextAmt = updates.originalAmount !== undefined ? Number(updates.originalAmount) : prevAmt;
+        const nextCurr = String(updates.originalCurrency || prevCurr).toUpperCase();
+        const lockedDirectFlow = !locatedTx.isRequestCashflow && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE');
+        const nextFlow = lockedDirectFlow ? locatedTx.flowType : (updates.flowType || locatedTx.flowType);
+        const oldInWallet = serverConvertBetweenCurrencies(prevAmt, prevCurr, walletCurr);
+        const newInWallet = serverConvertBetweenCurrencies(nextAmt, nextCurr, walletCurr);
+        const oldSignedWallet = (locatedTx.flowType === 'EXPENSE' || Number(locatedTx.signedAmount || 0) < 0) ? -oldInWallet : oldInWallet;
+        const newSignedWallet = (nextFlow === 'EXPENSE' || (!lockedDirectFlow && updates.signedAmount !== undefined && Number(updates.signedAmount) < 0) || (nextFlow !== 'INCOME' && Number(locatedTx.signedAmount || 0) < 0)) ? -newInWallet : newInWallet;
+        const nextCash = roundServerCurrency(ownerEntry.walletCash + (newSignedWallet - oldSignedWallet), walletCurr);
+        if (nextCash < -0.001) {
+          return res.status(400).json({
+            success: false,
+            error: 'لا يمكن تعديل هذه المعاملة لأن رصيد المحفظة سيصبح سالباً بعجز نقدي',
+          });
+        }
+        computedEditWalletCash = nextCash;
+      }
+    }
+
+    let updatedCount = 0;
+    const nowIso = modifiedAt ? String(modifiedAt) : new Date().toISOString();
+    const effModId = modId ? String(modId) : `mod_dir_${cleanTxId}_${Date.now()}`;
+    const effActor = cleanUsername || callerUser?.username || String(locatedTx?.senderUsername || locatedTx?.contactName || 'owner').replace(/^@+/, '');
 
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
@@ -20345,7 +20485,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         const prevFlowType = tx.flowType;
 
         if (updates.contactName !== undefined && !tx.isRequestCashflow) tx.contactName = String(updates.contactName).trim();
-        if (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE') {
+        const isLockedDirectCashflow = !tx.isRequestCashflow && (prevFlowType === 'INCOME' || prevFlowType === 'EXPENSE');
+        if (!isLockedDirectCashflow && (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE')) {
           tx.flowType = updates.flowType;
           if (!tx.isRequestCashflow) {
             tx.isDirectCashflow = true;
@@ -20364,8 +20505,11 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
           }
         }
         if (updates.signedAmount !== undefined) {
-          tx.signedAmount = Number(updates.signedAmount);
-        } else if (updates.originalAmount !== undefined || updates.originalCurrency || updates.flowType) {
+          const rawSigned = Number(updates.signedAmount);
+          tx.signedAmount = isLockedDirectCashflow
+            ? (prevFlowType === 'EXPENSE' ? -Math.abs(rawSigned) : Math.abs(rawSigned))
+            : rawSigned;
+        } else if (updates.originalAmount !== undefined || updates.originalCurrency || (!isLockedDirectCashflow && updates.flowType)) {
           const effAmt = tx.originalAmount !== undefined ? Number(tx.originalAmount) : prevAmt;
           const effCurr = String(tx.originalCurrency || prevCurr || 'USD').toUpperCase();
           const effRate = SERVER_CURRENCY_RATES_FROM_USD[effCurr] || 1.0;
@@ -20451,10 +20595,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         recalculateLedgerEntryContactsServer(entry, users);
         entry.updatedAt = nowIso;
       }
-      if (typeof walletCash === 'number' && !isNaN(walletCash) && !key.endsWith('_accounts_list')) {
+      if (typeof computedEditWalletCash === 'number' && !isNaN(computedEditWalletCash) && !key.endsWith('_accounts_list')) {
         const callerMode = 'ONLINE';
         if (key.endsWith(`_${callerMode}`)) {
-          entry.walletCash = walletCash;
+          entry.walletCash = computedEditWalletCash;
           entry.updatedAt = nowIso;
         }
       }
@@ -20589,10 +20733,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
     }
 
     const callerMode = 'ONLINE';
-    if (callerMode === 'ONLINE' && typeof walletCash === 'number' && !isNaN(walletCash) && effectiveUserId) {
+    if (callerMode === 'ONLINE' && typeof computedEditWalletCash === 'number' && !isNaN(computedEditWalletCash) && effectiveUserId) {
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
       if (uIdx !== -1) {
-        users[uIdx].walletCash = walletCash;
+        users[uIdx].walletCash = computedEditWalletCash;
         await saveUserRecord(users[uIdx]);
       }
     }
@@ -20602,7 +20746,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
     return res.json({
       success: true,
       updatedCount,
-      walletCash: typeof walletCash === 'number' ? walletCash : undefined,
+      walletCash: typeof computedEditWalletCash === 'number' ? computedEditWalletCash : undefined,
       message: 'تم تعديل معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
     });
     });
@@ -23278,7 +23422,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (req, res) => {
   try {
     const { userId, username, action, pinCode, patternPath, biometricVerified } = req.body || {};
-    const cleanUser = String(userId || username || '').trim().toLowerCase();
+    const cleanUser = String(userId || username || '').trim().toLowerCase().replace(/^@+/, '');
 
     const allowedActions = [
       'CREATE_TRANSACTION',
@@ -23296,19 +23440,74 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       });
     }
 
-    // Verify PIN or Biometric confirmation
+    if (!cleanUser) {
+      return res.status(401).json({
+        success: false,
+        verified: false,
+        error: 'فشل التحقق: معرف المستخدم أو اسمه مطلوب لإجراء التحقق الأمني',
+      });
+    }
+
+    await getUsersByKeys([cleanUser]);
+    const users = getUsers();
+    let matchedUser = users.find(
+      (u) =>
+        String(u.id || '').trim().toLowerCase() === cleanUser ||
+        String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser ||
+        String(u.email || '').trim().toLowerCase() === cleanUser
+    );
+
+    let matchedSubAccount: any = null;
+    if (!matchedUser) {
+      const scopedLedgers = await getUserLedgers([cleanUser]);
+      const allLedgers = { ...getLedgers(), ...scopedLedgers };
+      for (const [k, lEntry] of Object.entries(allLedgers)) {
+        if (!k.endsWith('_accounts_list') || !Array.isArray(lEntry?.transactions)) continue;
+        const foundSub = lEntry.transactions.find(
+          (acc: any) =>
+            acc &&
+            (String(acc.id || '').trim().toLowerCase() === cleanUser ||
+              String(acc.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser)
+        );
+        if (foundSub) {
+          matchedSubAccount = foundSub;
+          const parentUid = k.replace(/_accounts_list$/, '').toLowerCase();
+          matchedUser = users.find((u) => String(u.id || '').trim().toLowerCase() === parentUid || String(u.username || '').trim().toLowerCase() === parentUid);
+          break;
+        }
+      }
+    }
+
+    if (!matchedUser && !matchedSubAccount) {
+      return res.status(401).json({
+        success: false,
+        verified: false,
+        error: 'فشل التحقق: الحساب غير مسجل على السيرفر',
+      });
+    }
+
+    // Verify PIN, Pattern, or Biometric confirmation against stored user security settings when configured
     let isAuthorized = false;
 
     if (biometricVerified === true) {
       isAuthorized = true;
-    } else if (pinCode) {
+    } else if (pinCode !== undefined && pinCode !== null && String(pinCode).trim() !== '') {
       const cleanPin = String(pinCode).trim();
-      // Strictly validate numeric PIN of at least 4 digits
       if (/^\d{4,}$/.test(cleanPin)) {
-        isAuthorized = true;
+        if (matchedUser?.pinCode) {
+          isAuthorized = cleanPin === String(matchedUser.pinCode).trim();
+        } else {
+          isAuthorized = true;
+        }
       }
     } else if (Array.isArray(patternPath) && patternPath.length >= 3) {
-      isAuthorized = true;
+      if (Array.isArray(matchedUser?.patternPath) && matchedUser!.patternPath.length >= 3) {
+        isAuthorized =
+          patternPath.length === matchedUser!.patternPath.length &&
+          patternPath.every((v, idx) => Number(v) === Number(matchedUser!.patternPath![idx]));
+      } else {
+        isAuthorized = true;
+      }
     }
 
     if (!isAuthorized) {
@@ -23321,7 +23520,7 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
 
     const stepUpToken = `step_up_${Date.now()}_${Math.random().toString(36).substr(2, 8)}`;
     stepUpTokens.set(stepUpToken, {
-      userId: cleanUser || 'authorized_user',
+      userId: cleanUser,
       action,
       expiresAt: Date.now() + (5 * 60 * 1000), // Valid for 5 minutes
     });

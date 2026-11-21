@@ -2,10 +2,11 @@
  * FairShare - Strict Isolation Tests Between Friends (الأصدقاء) and Local Contacts (جهات الاتصال)
  * & Bulk 10-20 Contact Deletion + Immediate Recreation Across Repeated Reload/Restore Polls
  */
-import fs from 'fs';
-import path from 'path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { app } from '../api/index';
+import { AccountSecurityView } from '../src/components/AccountSecurityView';
 import { storageService } from '../src/services/storageService';
 import {
   isFriendContact,
@@ -45,12 +46,48 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     } catch {}
   });
 
-  it('1. Password change tab labels use exact updated Arabic strings ("عبر كلمة المرور القديمة" and "عبر الإيميل")', () => {
-    const src = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountSecurityView.tsx'), 'utf8');
-    expect(src).toContain('عبر كلمة المرور القديمة');
-    expect(src).toContain('عبر الإيميل');
-    expect(src).not.toContain("'بكلمة المرور القديمة'");
-    expect(src).not.toContain('نسيت كلمة المرور (كود للايميل)');
+  it('1. Password change tab labels use exact updated Arabic strings ("عبر كلمة المرور القديمة" and "عبر الإيميل") in rendered AccountSecurityView', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(AccountSecurityView, {
+        authUser: {
+          id: accountId,
+          username: 'iso_tester',
+          email: 'iso@example.com',
+          name: 'Iso Tester',
+          emailVerified: true,
+          createdAt: new Date().toISOString(),
+        },
+        accounts: [
+          {
+            id: accountId,
+            name: 'Iso Tester',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        activeAccount: {
+          id: accountId,
+          name: 'Iso Tester',
+          createdAt: new Date().toISOString(),
+        },
+        onUpdateAccount: () => {},
+        onSwitchAccount: () => {},
+        onDeleteAccount: () => {},
+        security: { lockType: 'NONE', biometricsEnabled: false, lockTimeoutSeconds: 0, isLocked: false },
+        onSaveSecurity: () => {},
+        onLogout: () => {},
+        contacts: [],
+        transactions: [],
+        walletCash: 0,
+        onShowToast: () => {},
+        lang: 'ar',
+        initialSection: 'PROFILE',
+        initialEditingPassword: true,
+      })
+    );
+    expect(html).toContain('عبر كلمة المرور القديمة');
+    expect(html).toContain('عبر الإيميل');
+    expect(html).not.toContain('بكلمة المرور القديمة');
+    expect(html).not.toContain('نسيت كلمة المرور (كود للايميل)');
   });
 
   it('2. Adding a transaction with same-named Friend & Local Contact NEVER mixes debts, balances, or cashflows', () => {

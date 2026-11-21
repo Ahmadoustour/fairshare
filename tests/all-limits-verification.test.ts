@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import { app } from '../api/index.ts';
+import { app, buildLoginSecurityAlertEmailContent } from '../api/index.ts';
 import {
   pruneExpiredPendingRequests,
   PENDING_TX_REQUEST_EXPIRATION_MS,
@@ -1613,11 +1613,18 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
     });
 
     it('5.3: Gmail login security alert template no longer includes the 2FA / App-lock advice bullet', () => {
-      const apiSource = fs.readFileSync(path.join(process.cwd(), 'api', 'index.ts'), 'utf-8');
-      expect(apiSource).not.toContain('فعّل الحماية الإضافية');
-      expect(apiSource).not.toContain('التحقق الثنائي (2FA) وقفل التطبيق لحماية بياناتك المالية');
-      expect(apiSource).not.toContain('تفعيل المصادقة الثنائية (2FA) وقفل التطبيق');
-      expect(apiSource).not.toContain('and enable 2FA');
+      const arAlert = buildLoginSecurityAlertEmailContent('ahmad_dev', '203.0.113.10', true);
+      const enAlert = buildLoginSecurityAlertEmailContent('ahmad_dev', '203.0.113.10', false);
+      expect(arAlert.subject).toContain('تنبيه أمان');
+      expect(enAlert.subject).toContain('Security Alert');
+      for (const content of [arAlert.textBody, arAlert.htmlBody, enAlert.textBody, enAlert.htmlBody]) {
+        expect(content).toContain('@ahmad_dev');
+        expect(content).toContain('203.0.113.10');
+        expect(content).not.toContain('فعّل الحماية الإضافية');
+        expect(content).not.toContain('التحقق الثنائي (2FA) وقفل التطبيق لحماية بياناتك المالية');
+        expect(content).not.toContain('تفعيل المصادقة الثنائية (2FA) وقفل التطبيق');
+        expect(content).not.toContain('and enable 2FA');
+      }
     });
 
     it('5.4: Exact 7d boundary, tx_mirror_ canonical stripping, and cross-device deletedIds notification purge work cleanly', () => {

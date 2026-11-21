@@ -1,5 +1,8 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { app } from '../api/index.ts';
+import { FriendRequestsModal } from '../src/components/FriendRequestsModal';
 
 if (typeof (global as any).localStorage === 'undefined') {
   const store: Record<string, string> = {};
@@ -291,15 +294,41 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(selfRes.body.success).toBe(false);
   });
 
-  test('9. Sent tab elimination invariant: Friend requests endpoint only exposes incoming requests & friends list', async () => {
-    // Check friend requests response structure for receiver
+  test('9. Sent tab elimination invariant: FriendRequestsModal strictly exposes only Incoming & Send tabs (no Sent tab)', async () => {
     const res = await request(app).get(`/api/friends/requests?username=${testUser2}`);
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(Array.isArray(res.body.incoming)).toBe(true);
     expect(Array.isArray(res.body.friends)).toBe(true);
-    // UI strictly removed outgoing/sent tab, ensuring clean 2-tab view (Incoming & Send)
-    expect(res.body.outgoing === undefined || Array.isArray(res.body.outgoing)).toBe(true);
+
+    // Render real FriendRequestsModal component in AR and EN to prove Sent tab does not exist in UI
+    const htmlAr = renderToStaticMarkup(
+      React.createElement(FriendRequestsModal, {
+        isOpen: true,
+        onClose: () => {},
+        lang: 'ar',
+        currentUsername: testUser2,
+        existingFriends: [],
+        isVerified: true,
+      })
+    );
+    expect(htmlAr).toContain('الواردة');
+    expect(htmlAr).toContain('إرسال طلب');
+    expect(htmlAr).not.toContain('المرسلة');
+
+    const htmlEn = renderToStaticMarkup(
+      React.createElement(FriendRequestsModal, {
+        isOpen: true,
+        onClose: () => {},
+        lang: 'en',
+        currentUsername: testUser2,
+        existingFriends: [],
+        isVerified: true,
+      })
+    );
+    expect(htmlEn).toContain('Incoming');
+    expect(htmlEn).toContain('Send Request');
+    expect(htmlEn).not.toContain('Sent Requests');
   });
 
   test('10. Friend peer transactions strictly enforce minimum 0.05 limit (< 0.05 rejected)', async () => {
@@ -389,24 +418,40 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('14. Unverified user cannot accept a friend request (HTTP 403 unverified)', async () => {
-    // Inject a pending request directly or via test helper
-    const requestsRes = await request(app).get(`/api/friends/requests?username=${testUser2}`);
-    const reqItem = (requestsRes.body?.incoming || [])[0];
-    if (reqItem) {
-      const res = await request(app)
-        .post('/api/friends/respond')
-        .set('x-enforce-verification', 'true')
-        .send({
-          requestId: reqItem.id,
-          action: 'ACCEPT',
-          username: testUser2,
-        });
+    const senderUnv = `fr_snd14_${Date.now()}`;
+    await request(app).post('/api/auth/register-init').send({
+      username: senderUnv,
+      email: `${senderUnv}@example.com`,
+      password: 'Password123!',
+      name: 'Sender 14',
+    });
+    const sendRes = await request(app).post('/api/friends/send-request').send({
+      senderUsername: senderUnv,
+      targetUsername: testUser2,
+    });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.body.success).toBe(true);
 
-      expect(res.status).toBe(403);
-      expect(res.body.success).toBe(false);
-      expect(res.body.unverified).toBe(true);
-      expect(res.body.error).toContain('توثيق حسابك');
-    }
+    const requestsRes = await request(app).get(`/api/friends/requests?username=${testUser2}`);
+    const reqItem = (requestsRes.body?.incoming || []).find(
+      (r: any) => String(r.senderUsername || '').toLowerCase() === senderUnv
+    );
+    expect(reqItem).toBeDefined();
+
+    const res = await request(app)
+      .post('/api/friends/respond')
+      .set('x-enforce-verification', 'true')
+      .send({
+        requestId: reqItem.id,
+        action: 'ACCEPT',
+        username: testUser2,
+        lang: 'ar',
+      });
+
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+    expect(res.body.unverified).toBe(true);
+    expect(res.body.error).toMatch(/توثيق حسابك|verifying your account/i);
   });
 });
 

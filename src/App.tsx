@@ -110,6 +110,10 @@ import {
   isUndatedConfirmedCashflow,
   isTransactionSettled,
   isTransactionUnsettled,
+  canArchiveContact,
+  computeDirectDeletionWalletCash,
+  computeRepaymentDeltaInUSD,
+  applyContactUpdateToState,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -4307,61 +4311,21 @@ export default function App() {
     // You cannot delete an income/inflow transaction or a debt on you if that cash was already spent!
     const walletCurr = settings.walletCurrency || 'USD';
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
-
-    if (isDirect) {
-      let actualPaidOrCollected = 0;
-      if (!tx.dueDate || tx.settled) {
-        actualPaidOrCollected = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
-      } else {
-        const orig = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
-        if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
-          actualPaidOrCollected = tx.repaymentHistory.reduce((s, r) => s + (r.amount || 0), 0);
-        } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
-          actualPaidOrCollected = tx.repayments.reduce((s, r) => s + (r.amount || 0), 0);
-        } else if (tx.remainingAmount !== undefined) {
-          actualPaidOrCollected = Math.max(0, orig - tx.remainingAmount);
-        }
-      }
-
-      if (actualPaidOrCollected > 0) {
-        const txCashAmt = convertBetweenCurrencies(
-          actualPaidOrCollected,
-          tx.originalCurrency || 'USD',
-          walletCurr
-        );
-        const oldCashDelta = (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt;
-        if (oldCashDelta > 0) {
-          const potentialNextCash = currentCash - oldCashDelta;
-          if (potentialNextCash < -0.001) {
-            const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
-            const formattedIncome = formatRawInCurrency(oldCashDelta, walletCurr, isArabic);
-            const formattedDeficit = formatRawInCurrency(Math.abs(potentialNextCash), walletCurr, isArabic);
-            showToast(
-              isArabic
-                ? `⛔ لا يمكن حذف هذه العوائد (${formattedIncome}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
-                : `⛔ Cannot delete this income (${formattedIncome}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`
-            );
-            return;
-          }
-        }
-      }
-    } else if (tx.isDirectDebt && !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')) {
-      const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
-      const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
-        ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
-        : convertFromBase(unrepaidAmt, walletCurr);
-      const potentialNextCash = currentCash - txCashAmt;
-      if (potentialNextCash < -0.001) {
-        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
-        const formattedDebt = formatRawInCurrency(txCashAmt, walletCurr, isArabic);
-        const formattedDeficit = formatRawInCurrency(Math.abs(potentialNextCash), walletCurr, isArabic);
-        showToast(
-          isArabic
-            ? `⛔ لا يمكن حذف هذه المعاملة (${formattedDebt}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
-            : `⛔ Cannot delete this transaction (${formattedDebt}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`
-        );
-        return;
-      }
+    const delWalletCheck = computeDirectDeletionWalletCash({ tx, currentCash, walletCurrency: walletCurr });
+    if (!delWalletCheck.allowed) {
+      const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+      const formattedAmt = formatRawInCurrency(delWalletCheck.blockedAmount, walletCurr, isArabic);
+      const formattedDeficit = formatRawInCurrency(delWalletCheck.deficitAmount, walletCurr, isArabic);
+      showToast(
+        isDirect
+          ? (isArabic
+              ? `⛔ لا يمكن حذف هذه العوائد (${formattedAmt}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
+              : `⛔ Cannot delete this income (${formattedAmt}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`)
+          : (isArabic
+              ? `⛔ لا يمكن حذف هذه المعاملة (${formattedAmt}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
+              : `⛔ Cannot delete this transaction (${formattedAmt}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`)
+      );
+      return;
     }
 
     const isSettlementTx = Boolean(
@@ -5764,9 +5728,7 @@ export default function App() {
     // If creditor confirms receipt: physical cash entered creditor's wallet (+payAmt).
     const actualRepayDelta = isDebtor ? -payAmt : payAmt;
     const walletCurr = settings.walletCurrency || 'USD';
-    const repayDeltaInUSD = (tx.settlementRateType === 'FIXED_AT_CREATION' && origAmount > 0)
-      ? (isDebtor ? -1 : 1) * Math.abs(tx.signedAmount) * (payAmt / origAmount)
-      : convertBetweenCurrencies(actualRepayDelta, txCurr, 'USD');
+    const repayDeltaInUSD = computeRepaymentDeltaInUSD(tx, payAmt, isDebtor);
     const repayDeltaInWallet = convertBetweenCurrencies(actualRepayDelta, txCurr, walletCurr);
 
     // Guard: Debtor settling debt requires sufficient cash in wallet!
@@ -6064,20 +6026,19 @@ export default function App() {
   const handleUpdateContact = (updatedContact: Contact) => {
     const currentContactsSnapshot = contactsRef.current || contacts;
     const currentTxsSnapshot = transactionsRef.current || transactions;
-    // 1. Identify previous contact to capture all historical identifiers
     const oldContact = currentContactsSnapshot.find((c) => c.id === updatedContact.id);
-    const oldId = oldContact?.id || updatedContact.id;
     const oldName = (oldContact?.name || '').trim();
-    const oldUsername = (oldContact?.username || '').trim();
-    const oldCleanName = cleanUsername(oldName);
-    const oldCleanUser = cleanUsername(oldUsername);
 
-    const newName = (updatedContact.name || '').trim();
-    const newUsername = (updatedContact.username || '').trim();
-    const newCleanName = cleanUsername(newName);
-    const newCleanUser = cleanUsername(newUsername);
-
-    if (!oldContact?.isFriend && isSelfAccountName(newName, activeAccount, authUser)) {
+    const updateOutcome = applyContactUpdateToState({
+      contacts: currentContactsSnapshot,
+      transactions: currentTxsSnapshot,
+      updatedContact,
+      activeAccountName: activeAccount?.name,
+      authUsername: authUser?.username,
+      authUserId: authUser?.id,
+      isArabic,
+    });
+    if (updateOutcome.blockedSelfName) {
       showToast(
         isArabic
           ? '⚠️ لا يمكنك تسمية جهة اتصال بنفس اسم المستخدم الخاص بك'
@@ -6086,89 +6047,8 @@ export default function App() {
       return;
     }
 
-    // 2. Update contacts list with merged fields and custom color flag (strictly isolated by contact kind)
-    const targetIsFriend = isFriendContact(oldContact || updatedContact);
-    const nowUpdateIso = new Date().toISOString();
-    const updatedContacts = currentContactsSnapshot.map((c) => {
-      const cClean = cleanUsername(c.username || c.name);
-      const sameKind = isFriendContact(c) === targetIsFriend;
-      if (
-        c.id === updatedContact.id ||
-        (oldId && c.id === oldId) ||
-        (sameKind && ((oldCleanName && cClean === oldCleanName) || (oldCleanUser && cClean === oldCleanUser)))
-      ) {
-        const isFriend = isFriendContact(c);
-        return {
-          ...c,
-          ...updatedContact,
-          name: isFriend ? c.name : updatedContact.name,
-          username: isFriend
-            ? (c.username ||
-                cleanUsername(
-                  c.id?.startsWith('c-online-') &&
-                  !c.id.startsWith('c-online-friend-') &&
-                  !c.id.startsWith('c-online-local-')
-                    ? c.id.replace('c-online-', '')
-                    : c.name
-                ))
-            : undefined,
-          isFriend,
-          isOnlineLocal: !isFriend,
-          isOnlineVerified: isFriend ? (c.isOnlineVerified ?? true) : false,
-          customColorSet: true,
-          updatedAt: nowUpdateIso,
-        };
-      }
-      return c;
-    });
-
-    // 3. Update all associated transactions:
-    // Any transaction associated with oldContact (by contactId, old name, old username, or association function)
-    // must now have contactName: updatedContact.name AND contactId: updatedContact.id!
-    const updatedTxs = currentTxsSnapshot.map((tx) => {
-      const txCId = String(tx.contactId || '').trim().toLowerCase();
-      const txIsDirectLocal = Boolean(
-        tx.isDirectDebt ||
-        (tx.isDirectCashflow && !tx.isRequestCashflow) ||
-        txCId.startsWith('c-online-local-') ||
-        txCId.startsWith('c-local-')
-      );
-      const txIsPeerRequest = Boolean(
-        tx.isRequestCashflow ||
-        Boolean(tx.targetUsername) ||
-        (txCId.startsWith('c-online-') && !txCId.startsWith('c-online-local-'))
-      );
-      if (targetIsFriend && txIsDirectLocal) return tx;
-      if (!targetIsFriend && txIsPeerRequest) return tx;
-
-      const txCName = cleanUsername(tx.contactName);
-      const txSender = cleanUsername(tx.senderUsername);
-      const txTarget = cleanUsername(tx.targetUsername);
-
-      const isMatch =
-        (oldId && txCId === String(oldId).trim().toLowerCase()) ||
-        (updatedContact.id && txCId === String(updatedContact.id).trim().toLowerCase()) ||
-        (!txCId && oldCleanName && txCName === oldCleanName) ||
-        (targetIsFriend && oldCleanUser && (txCName === oldCleanUser || txSender === oldCleanUser || txTarget === oldCleanUser)) ||
-        (!txCId && newCleanName && txCName === newCleanName) ||
-        (targetIsFriend && newCleanUser && (txCName === newCleanUser || txSender === newCleanUser || txTarget === newCleanUser)) ||
-        (oldContact && isTransactionAssociatedWithContact(tx, oldContact, authUser?.username, authUser?.id)) ||
-        isTransactionAssociatedWithContact(tx, updatedContact, authUser?.username, authUser?.id);
-
-      if (isMatch) {
-        return {
-          ...tx,
-          contactName: updatedContact.name,
-          contactId: updatedContact.id,
-          ...(targetIsFriend && updatedContact.username && txTarget === oldCleanUser ? { targetUsername: updatedContact.username } : {}),
-          ...(targetIsFriend && updatedContact.username && txSender === oldCleanUser ? { senderUsername: updatedContact.username } : {}),
-        };
-      }
-      return tx;
-    });
-
-    // 4. Recalculate contact debt balances authoritatively from updated transactions
-    const recalculatedContacts = recalculateContactBalances(updatedContacts, updatedTxs);
+    const recalculatedContacts = updateOutcome.contacts;
+    const updatedTxs = updateOutcome.transactions;
 
     // 5. Update state and storage
     setContacts(recalculatedContacts);
@@ -6333,24 +6213,14 @@ export default function App() {
     const targetUserClean = (targetContact.username || '').trim().toLowerCase().replace(/^@+/, '');
 
     // Strict Guard: No contact with unsettled debt, unpaid dated expense, uncollected dated revenue, or active pending requests can ever be archived!
-    const hasUnsettledObligation = currentTxsSnapshot.some((tx) => {
-      if (tx.status === 'REJECTED') return false;
-      const isPendingAction = Boolean(
-        tx.status === 'PENDING_APPROVAL' ||
-        tx.status === 'PENDING' ||
-        tx.pendingSettlement?.status === 'PENDING' ||
-        tx.pendingAmountModification?.status === 'PENDING' ||
-        tx.pendingExtension?.status === 'PENDING'
-      );
-      if (!isPendingAction && !isTransactionUnsettled(tx)) return false;
-      return (
-        tx.contactId === contactId ||
-        (!tx.contactId &&
-          isTransactionAssociatedWithContact(tx, targetContact, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id))
-      );
-    });
+    const archiveCheck = canArchiveContact(
+      targetContact,
+      currentTxsSnapshot,
+      authUser?.username || activeAccount?.name,
+      authUser?.id || activeAccount?.id
+    );
 
-    if (Math.abs(targetContact.netBalanceUSD || 0) > 0.01 || hasUnsettledObligation) {
+    if (!archiveCheck.allowed) {
       showToast(
         isArabic
           ? `⚠️ لا يمكن أرشفة "${targetContact.name}" لوجود ديون أو التزامات مصاريف/عوائد بأجل غير مسددة. يجب سداد وتصفية الرصيد بالكامل أولاً.`

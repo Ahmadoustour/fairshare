@@ -1,8 +1,11 @@
-import fs from 'fs';
-import path from 'path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { app } from '../api/index.ts';
+import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups';
+import { DebtExtensionModal } from '../src/components/DebtExtensionModal';
 import { getNegotiationCountInLast24Hours } from '../src/utils/debtMatching.ts';
+import { Transaction } from '../src/types';
 
 describe('Unified Modifications & Payments Log ("سجل التعديلات والدفعات") Lifecycle', () => {
   const ts = Date.now();
@@ -39,6 +42,15 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
   test('1. Direct Cashflow edit records DIRECT_EDIT (APPLIED_DIRECTLY) in amountModificationHistory without consuming 24h negotiation quota', async () => {
     const txId = `tx_direct_cf_${ts}`;
+    await request(app).post('/api/sync/backup').send({
+      userId: userAId,
+      accountId: userAId,
+      mode: 'ONLINE',
+      walletCash: 500,
+      walletCurrency: 'USD',
+      contacts: [],
+      transactions: [],
+    });
     const createRes = await request(app)
       .post('/api/transactions/create-online')
       .set('x-bypass-cooldown', 'true')
@@ -434,36 +446,235 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     expect(rejTxB.amountModificationHistory[0].status).toBe('REJECTED');
   });
 
-  test('3. UI permanently removes separate extension/amount/repayment boxes, renders unified "سجل التعديلات وتمديد المهلة والدفع", hides status on direct txs/extensions, and supports deferred INCOME/EXPENSE in DebtExtensionModal', () => {
-    const uiPath = path.resolve(process.cwd(), 'src/components/UnifiedExpensesAndGroups.tsx');
-    const uiCode = fs.readFileSync(uiPath, 'utf8');
+  test('3. UI renders unified "سجل التعديلات وتمديد المهلة والدفع" without legacy split boxes, hides status on direct txs/extensions, and supports deferred INCOME/EXPENSE in DebtExtensionModal', () => {
+    const nowIso = new Date().toISOString();
+    const peerDebtTx: Transaction = {
+      id: 'tx_ui_peer_log_1',
+      contactId: `c-online-${userB}`,
+      contactName: `@${userB}`,
+      senderUsername: userA,
+      targetUsername: userB,
+      signedAmount: -120,
+      originalAmount: 120,
+      remainingAmount: 90,
+      originalCurrency: 'USD',
+      category: 'Loan & Repayment',
+      date: nowIso,
+      dueDate: new Date(Date.now() + 86400_000 * 5).toISOString(),
+      status: 'CONFIRMED',
+      settled: false,
+      mode: 'ONLINE',
+      repaymentHistory: [
+        {
+          repaymentId: 'rep_1',
+          amount: 30,
+          paidAmount: 30,
+          paymentCurrency: 'USD',
+          debtCurrency: 'USD',
+          date: nowIso,
+          note: 'دفعة جزئية',
+        },
+      ],
+      amountModificationHistory: [
+        {
+          modificationId: 'mod_inc',
+          previousAmount: 80,
+          newAmount: 150,
+          currency: 'USD',
+          requestedBy: userA,
+          status: 'ACCEPTED',
+          requestedAt: nowIso,
+          modifiedAt: nowIso,
+        },
+        {
+          modificationId: 'mod_dec_rej',
+          previousAmount: 150,
+          newAmount: 120,
+          currency: 'USD',
+          requestedBy: userB,
+          status: 'REJECTED',
+          requestedAt: nowIso,
+          modifiedAt: nowIso,
+        },
+      ],
+      extensionHistory: [
+        {
+          newDueDate: new Date(Date.now() + 86400_000 * 10).toISOString(),
+          extendedAt: nowIso,
+          extendedBy: userA,
+          status: 'ACCEPTED',
+          reason: 'تأخير الراتب',
+        },
+        {
+          newDueDate: new Date(Date.now() + 86400_000 * 12).toISOString(),
+          extendedAt: nowIso,
+          extendedBy: userB,
+          status: 'REJECTED',
+          reason: 'مرفوضة لعدم التوافق',
+        },
+      ],
+    };
 
-    expect(uiCode).not.toContain('سجل دفعات السداد');
-    expect(uiCode).not.toContain('Repayment History');
-    expect(uiCode).not.toContain('سجل تعديلات مبلغ الدين');
-    expect(uiCode).not.toContain('Debt Amount Modification History');
-    expect(uiCode).not.toContain('سجل تمديد المهلة والطلبات');
-    expect(uiCode).not.toContain('Extension & Requests History');
-    expect(uiCode).not.toContain('سجل التعديلات والدفعات');
-    expect(uiCode).not.toContain('Modifications & Payments Log');
-    expect(uiCode).not.toContain('تعديل مباشر على الطلب');
+    const undatedDirectCfTx: Transaction = {
+      id: 'tx_ui_direct_cf_1',
+      contactId: 'c-cash-1',
+      contactName: 'Grocery',
+      signedAmount: -45,
+      originalAmount: 45,
+      originalCurrency: 'USD',
+      flowType: 'EXPENSE',
+      isDirectCashflow: true,
+      category: 'Food',
+      date: nowIso,
+      status: 'CONFIRMED',
+      settled: true,
+      mode: 'ONLINE',
+      amountModificationHistory: [
+        {
+          modificationId: 'mod_direct',
+          previousAmount: 30,
+          newAmount: 45,
+          currency: 'USD',
+          requestedBy: userA,
+          editKind: 'DIRECT_EDIT',
+          status: 'APPLIED_DIRECTLY',
+          requestedAt: nowIso,
+          modifiedAt: nowIso,
+        },
+      ],
+    };
 
-    expect(uiCode).toContain('سجل التعديلات وتمديد المهلة والدفع');
-    expect(uiCode).toContain('Modifications, Extensions & Payments Log');
-    expect(uiCode).toContain('isUndatedDirectCashflow');
-    expect(uiCode).toContain('سجل التعديلات(${unifiedLogItems.length})');
-    expect(uiCode).toContain('Modifications Log (${unifiedLogItems.length})');
-    expect(uiCode).toContain('تم زيادة المبلغ من');
-    expect(uiCode).toContain('تم تخفيض المبلغ من');
-    expect(uiCode).toContain('مقبولة');
-    expect(uiCode).toContain('مرفوضة');
-    expect(uiCode).toContain('showModStatus');
-    expect(uiCode).toContain('showExtStatus');
-    expect(uiCode).toContain("h.status === 'DIRECT'");
+    // Expanded peer tx in AR
+    const htmlPeerAr = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [peerDebtTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: userA,
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: peerDebtTx.id,
+      })
+    );
+    expect(htmlPeerAr).toContain('سجل التعديلات وتمديد المهلة والدفع (5)');
+    expect(htmlPeerAr).not.toContain('سجل دفعات السداد');
+    expect(htmlPeerAr).not.toContain('سجل تعديلات مبلغ الدين');
+    expect(htmlPeerAr).not.toContain('سجل تمديد المهلة والطلبات');
+    expect(htmlPeerAr).not.toContain('سجل التعديلات والدفعات');
+    expect(htmlPeerAr).toContain('تم زيادة المبلغ من');
+    expect(htmlPeerAr).toContain('تم تخفيض المبلغ من');
+    expect(htmlPeerAr).toContain('مقبولة');
+    expect(htmlPeerAr).toContain('مرفوضة');
 
-    const extModalPath = path.resolve(process.cwd(), 'src/components/DebtExtensionModal.tsx');
-    const extModalCode = fs.readFileSync(extModalPath, 'utf8');
-    expect(extModalCode).toContain('transaction.isRequestCashflow');
-    expect(extModalCode).toContain("transaction.flowType === 'INCOME'");
+    // Expanded peer tx in EN
+    const htmlPeerEn = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [peerDebtTx],
+        currencyCode: 'USD',
+        lang: 'en',
+        onDeleteTransaction: () => {},
+        currentUsername: userA,
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: peerDebtTx.id,
+      })
+    );
+    expect(htmlPeerEn).toContain('Modifications, Extensions &amp; Payments Log (5)');
+    expect(htmlPeerEn).not.toContain('Repayment History');
+    expect(htmlPeerEn).not.toContain('Debt Amount Modification History');
+    expect(htmlPeerEn).not.toContain('Extension &amp; Requests History');
+    expect(htmlPeerEn).not.toContain('Modifications &amp; Payments Log');
+
+    // Expanded undated direct cashflow in AR & EN (hides bilateral status badges & shows "سجل التعديلات(1)")
+    const htmlDirectAr = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [undatedDirectCfTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: userA,
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: undatedDirectCfTx.id,
+      })
+    );
+    expect(htmlDirectAr).toContain('سجل التعديلات(1)');
+    expect(htmlDirectAr).not.toContain('✓ مقبولة');
+    expect(htmlDirectAr).not.toContain('✕ مرفوضة');
+
+    const htmlDirectEn = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [undatedDirectCfTx],
+        currencyCode: 'USD',
+        lang: 'en',
+        onDeleteTransaction: () => {},
+        currentUsername: userA,
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: undatedDirectCfTx.id,
+      })
+    );
+    expect(htmlDirectEn).toContain('Modifications Log (1)');
+
+    // DebtExtensionModal supports bilateral deferred INCOME (creditor/direct submit) & deferred EXPENSE (debtor approval request)
+    const deferredIncomeHtml = renderToStaticMarkup(
+      React.createElement(DebtExtensionModal, {
+        isOpen: true,
+        onClose: () => {},
+        lang: 'ar',
+        isOnlineMode: true,
+        onExtendDirect: () => {},
+        onRequestExtension: () => {},
+        transaction: {
+          id: 'tx_ext_inc',
+          contactId: `c-online-${userB}`,
+          contactName: `@${userB}`,
+          senderUsername: userA,
+          targetUsername: userB,
+          signedAmount: 100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          flowType: 'INCOME',
+          requestCashflowKind: 'INCOME',
+          isRequestCashflow: true,
+          dueDate: new Date(Date.now() + 86400_000 * 3).toISOString(),
+          category: 'Other',
+          date: nowIso,
+          status: 'CONFIRMED',
+          settled: false,
+          mode: 'ONLINE',
+        },
+      })
+    );
+    expect(deferredIncomeHtml).toContain('<span>تمديد المهلة</span>');
+    expect(deferredIncomeHtml).not.toContain('طلب تمديد المهلة');
+
+    const deferredExpenseHtml = renderToStaticMarkup(
+      React.createElement(DebtExtensionModal, {
+        isOpen: true,
+        onClose: () => {},
+        lang: 'ar',
+        isOnlineMode: true,
+        onExtendDirect: () => {},
+        onRequestExtension: () => {},
+        transaction: {
+          id: 'tx_ext_exp',
+          contactId: `c-online-${userB}`,
+          contactName: `@${userB}`,
+          senderUsername: userA,
+          targetUsername: userB,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          requestCashflowKind: 'EXPENSE',
+          isRequestCashflow: true,
+          dueDate: new Date(Date.now() + 86400_000 * 3).toISOString(),
+          category: 'Other',
+          date: nowIso,
+          status: 'CONFIRMED',
+          settled: false,
+          mode: 'ONLINE',
+        },
+      })
+    );
+    expect(deferredExpenseHtml).toContain('<span>طلب تمديد المهلة</span>');
   });
 });

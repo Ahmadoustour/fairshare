@@ -8,8 +8,8 @@ import {
   roundCurrencyAmount,
 } from '../src/utils/currencyRates';
 import { CooldownStorage } from '../src/utils/cooldown';
+import { computeRepaymentDeltaInUSD } from '../src/utils/debtMatching';
 import { CurrencyCode, Transaction } from '../src/types';
-type SettlementRateType = NonNullable<Transaction['settlementRateType']>;
 
 if (typeof (global as any).localStorage === 'undefined') {
   const store: Record<string, string> = {};
@@ -141,29 +141,41 @@ describe('Migrated Unit Logic: Smart Decimal/Arabic Parsing & Cross-Currency Set
   });
 
   describe('3. Fixed vs Floating Settlement Rate Under Hyperinflation (18.L P6, 18.M H3)', () => {
-    it('maintains fixed creation-time equivalent vs floating settlement-day conversion during hyperinflation', () => {
-      const debtPrincipal = 100; // e.g., $100 USD owed in hyperinflation scenario
-      const rateAtCreation = 1500; // 1 USD = 1,500 local units at creation
-      const rateAtSettlement = 89500; // 1 USD = 89,500 local units at settlement day
-      const localPaidAtSettlement = 4475000; // Debtor hands over 4,475,000 local units ($50 at today's rate, vs >>$100 at old fixed rate)
+    it('maintains fixed creation-time USD equivalence vs floating live rate conversion using production computeRepaymentDeltaInUSD', () => {
+      const origEgpRate = CURRENCY_CONFIG.EGP.rateFromUSD;
+      try {
+        // Initial creation rate: 1 USD = 50 EGP, $100 USD debt = 5,000 EGP
+        CURRENCY_CONFIG.EGP.rateFromUSD = 50;
+        const baseTx: Pick<Transaction, 'settlementRateType' | 'originalAmount' | 'signedAmount' | 'originalCurrency'> = {
+          originalAmount: 5000,
+          signedAmount: -100,
+          originalCurrency: 'EGP',
+          settlementRateType: 'FIXED_AT_CREATION',
+        };
 
-      const resolveUsdCredit = (
-        rateType: SettlementRateType,
-        localPaid: number,
-        creationRate: number,
-        liveRate: number
-      ) => {
-        const appliedRate = rateType === 'FIXED_AT_CREATION' ? creationRate : liveRate;
-        return roundCurrencyAmount(localPaid / appliedRate, 'USD');
-      };
+        // Simulate hyperinflation devaluation: 1 USD = 100 EGP on settlement day
+        CURRENCY_CONFIG.EGP.rateFromUSD = 100;
+        const localPaidEgp = 2500; // 50% of 5,000 EGP original debt
 
-      const fixedCreditUsd = resolveUsdCredit('FIXED_AT_CREATION', localPaidAtSettlement, rateAtCreation, rateAtSettlement);
-      const floatingCreditUsd = resolveUsdCredit('FLOATING_MARKET_RATE', localPaidAtSettlement, rateAtCreation, rateAtSettlement);
+        const fixedDeltaUsd = computeRepaymentDeltaInUSD(
+          { ...baseTx, settlementRateType: 'FIXED_AT_CREATION' },
+          localPaidEgp,
+          false
+        );
+        const floatingDeltaUsd = computeRepaymentDeltaInUSD(
+          { ...baseTx, settlementRateType: 'FLOATING_MARKET_RATE' },
+          localPaidEgp,
+          false
+        );
 
-      expect(floatingCreditUsd).toBe(50);
-      expect(Math.max(0, debtPrincipal - floatingCreditUsd)).toBe(50);
-      expect(fixedCreditUsd).toBeGreaterThan(floatingCreditUsd);
-      expect(fixedCreditUsd).not.toBe(floatingCreditUsd);
+        // Fixed locks creation rate ($100 * 2500/5000 = $50 USD credit)
+        expect(fixedDeltaUsd).toBe(50);
+        // Floating converts at devalued live rate (2500 / 100 = $25 USD credit)
+        expect(floatingDeltaUsd).toBe(25);
+        expect(fixedDeltaUsd).toBeGreaterThan(floatingDeltaUsd);
+      } finally {
+        CURRENCY_CONFIG.EGP.rateFromUSD = origEgpRate;
+      }
     });
   });
 

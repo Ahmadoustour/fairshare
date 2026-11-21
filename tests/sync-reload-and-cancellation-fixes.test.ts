@@ -9,6 +9,7 @@ import {
   apiService,
   flushPendingBackupsOnUnload,
   getPendingUnloadBackup,
+  savePendingUnloadBackup,
   clearPendingUnloadBackup,
   PENDING_UNLOAD_BACKUP_KEY,
 } from '../src/services/apiService';
@@ -574,13 +575,13 @@ describe('Comprehensive Sync, Reload, Cancellation & Concurrency Fixes', () => {
     storageService.saveTransactions([directExp], uid, 'ONLINE');
     storageService.saveWalletCash(75, uid, 'ONLINE');
 
-    // Simulate pagehide saving full pending unload backup when offline/aborted
+    // Simulate aborted unload -> savePendingUnloadBackup persists pending payload across reload
     const originalFetch = (global as any).fetch;
     (global as any).fetch = () => {
       throw new Error('Aborted by browser reload');
     };
     try {
-      const p = apiService.backupLedger({
+      savePendingUnloadBackup(`${uid}_${uid}`, {
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -588,27 +589,65 @@ describe('Comprehensive Sync, Reload, Cancellation & Concurrency Fixes', () => {
         transactions: [directExp],
         walletCash: 75,
       });
-      // Queue is non-empty until loop hits fetch; use flushPendingBackupsOnUnload behavior
-      // Also verify pending unload storage helper preserves it cleanly when >60KB or saved explicitly
-      await p;
+      await apiService.backupLedger({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        contacts: [localContact],
+        transactions: [directExp],
+        walletCash: 75,
+      });
     } finally {
       (global as any).fetch = originalFetch;
     }
 
-    const restoreRes = await request(app).post('/api/sync/restore').send({
+    // Before reload finishes syncing, server still has stale walletCash = 100 and 0 txs
+    const staleRestoreRes = await request(app).post('/api/sync/restore').send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
     });
-    expect(restoreRes.status).toBe(200);
-    expect(restoreRes.body.walletCash).toBe(100); // Server still has stale 100
+    expect(staleRestoreRes.status).toBe(200);
+    expect(staleRestoreRes.body.walletCash).toBe(100);
 
-    // Reproducing mount/auth merge logic: local unsynced tx is preserved & cash stays 75 instead of reverting to 100!
-    const localTxs = storageService.getTransactions(uid, 'ONLINE');
-    const serverTxs: Transaction[] = restoreRes.body.transactions || [];
-    const unsyncedLocalTxs = localTxs.filter((lt) => !serverTxs.some((st) => st.id === lt.id));
-    expect(unsyncedLocalTxs).toHaveLength(1);
+    // Reload reads genuine pending unload backup via getPendingUnloadBackup and merges contacts via mergeServerAndLocalContacts
+    const pendingUnload = getPendingUnloadBackup(uid, uid);
+    expect(pendingUnload).not.toBeNull();
+    expect(pendingUnload!.walletCash).toBe(75);
+    expect(pendingUnload!.transactions.some((t: any) => t.id === directExp.id)).toBe(true);
+
+    const mergedContactsAfterReload = mergeServerAndLocalContacts({
+      serverContacts: staleRestoreRes.body.contacts || [],
+      localContacts: pendingUnload!.contacts,
+      deletedKeys: staleRestoreRes.body.deletedContactIds || [],
+      unfriendedPeers: staleRestoreRes.body.unfriendedPeers || [],
+      archivedKeys: [],
+      hasServerData: Boolean(staleRestoreRes.body.hasData),
+    });
+    expect(mergedContactsAfterReload.contacts.some((c) => c.id === localContact.id)).toBe(true);
     expect(storageService.getWalletCash(uid, 'ONLINE')).toBe(75);
+
+    // Recovery flush replays pending unload backup to server, then clears pending key
+    const replayRes = await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      contacts: mergedContactsAfterReload.contacts,
+      transactions: pendingUnload!.transactions,
+      walletCash: pendingUnload!.walletCash,
+    });
+    expect(replayRes.status).toBe(200);
+    clearPendingUnloadBackup(uid, uid);
+    expect(getPendingUnloadBackup(uid, uid)).toBeNull();
+
+    const recoveredRestore = await request(app).post('/api/sync/restore').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+    });
+    expect(recoveredRestore.status).toBe(200);
+    expect(recoveredRestore.body.walletCash).toBe(75);
+    expect((recoveredRestore.body.transactions || []).some((t: any) => t.id === directExp.id)).toBe(true);
   });
 
   it('6. hasManualBaseCash preserves non-zero walletCash after deleting all contacts & transactions across backup -> reload', async () => {

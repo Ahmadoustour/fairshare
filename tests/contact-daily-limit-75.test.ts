@@ -1,7 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { app } from '../api/index.ts';
+import { AddContactModal } from '../src/components/AddContactModal';
+import { QuickInputModal } from '../src/components/QuickInputModal';
 import {
   MAX_DAILY_LOCAL_CONTACT_CREATIONS,
   pruneRolling24hContactTimestamps,
@@ -469,23 +471,54 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(local76Blocked.body.error).toBeUndefined();
   });
 
-  it('5. Frontend App.tsx & AddContactModal.tsx enforce silent limit with zero limit toast, notification, or UI hint', () => {
-    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
-    const modalSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'AddContactModal.tsx'), 'utf-8');
+  it('5. Frontend AddContactModal & QuickInputModal render cleanly with zero daily-limit toast, notification, or UI hint', () => {
+    expect(MAX_DAILY_LOCAL_CONTACT_CREATIONS).toBe(75);
+    const addAr = renderToStaticMarkup(
+      React.createElement(AddContactModal, {
+        isOpen: true,
+        onClose: () => {},
+        onAddContact: () => {},
+        lang: 'ar',
+        existingContactNames: [],
+        currentAccountName: 'Owner',
+        currentUsername: 'owner_u',
+      })
+    );
+    const addEn = renderToStaticMarkup(
+      React.createElement(AddContactModal, {
+        isOpen: true,
+        onClose: () => {},
+        onAddContact: () => {},
+        lang: 'en',
+        existingContactNames: [],
+        currentAccountName: 'Owner',
+        currentUsername: 'owner_u',
+      })
+    );
+    expect(addAr).toContain('إضافة');
+    expect(addEn).toContain('Add');
+    for (const html of [addAr, addEn]) {
+      const visibleText = html.replace(/<[^>]+>/g, ' ');
+      expect(visibleText).not.toMatch(/\b75\b|حد يومي|daily limit|contact.*limit|quota/i);
+    }
 
-    // Guard is present in App.tsx and stays completely silent on contactQuotaExceeded
-    expect(appSrc).toContain('MAX_DAILY_LOCAL_CONTACT_CREATIONS');
-    expect(appSrc).toContain('res.contactQuotaExceeded');
-    expect(modalSrc).not.toMatch(/(?<!-)\b75\b|حد يومي|daily limit|contact.*limit|quota/i);
-    expect(appSrc).not.toContain('c-online-local-${Date.now()}');
+    const quickAr = renderToStaticMarkup(
+      React.createElement(QuickInputModal, {
+        isOpen: true,
+        onClose: () => {},
+        onAddTransaction: () => {},
+        contacts: [],
+        lang: 'ar',
+        currencyCode: 'USD',
+        walletCash: 500,
+        walletCurrency: 'USD',
+      })
+    );
+    const visibleQuickText = quickAr.replace(/<[^>]+>/g, ' ');
+    expect(visibleQuickText).not.toMatch(/\b75\b|حد يومي|daily limit|contact.*limit|quota/i);
   });
 
   it('6. generateRandomLocalContactId creates non-sequential, unique UUIDv4 contact IDs that never collide across UI or deleted records', () => {
-    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
-    const quickSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'QuickInputModal.tsx'), 'utf-8');
-    expect(appSrc).toContain('generateRandomLocalContactId');
-    expect(quickSrc).toContain('generateRandomLocalContactId');
-    expect(quickSrc).not.toContain('c-online-local-${Date.now()}');
 
     const generated: string[] = [];
     const uuidPattern = /^c-online-local-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

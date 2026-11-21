@@ -2530,4 +2530,489 @@ export function computeArchivePersonsCount(
   return dedupedArchivedContactsCount + deletedKeys.size + formerKeys.size;
 }
 
+/**
+ * Checks whether a contact can be archived by ensuring zero net balance
+ * and zero unsettled obligations or active pending bilateral requests.
+ */
+export function canArchiveContact(
+  contact: Contact,
+  transactions: Transaction[],
+  currentUsername?: string | null,
+  currentUserId?: string | null
+): { allowed: boolean; hasUnsettledObligation: boolean; hasNonZeroBalance: boolean } {
+  const hasUnsettledObligation = (transactions || []).some((tx) => {
+    if (!tx || tx.status === 'REJECTED') return false;
+    const isPendingAction = Boolean(
+      tx.status === 'PENDING_APPROVAL' ||
+      tx.status === 'PENDING' ||
+      tx.pendingSettlement?.status === 'PENDING' ||
+      tx.pendingAmountModification?.status === 'PENDING' ||
+      tx.pendingExtension?.status === 'PENDING'
+    );
+    if (!isPendingAction && !isTransactionUnsettled(tx)) return false;
+    return (
+      tx.contactId === contact.id ||
+      (!tx.contactId &&
+        isTransactionAssociatedWithContact(tx, contact, currentUsername, currentUserId))
+    );
+  });
+
+  const hasNonZeroBalance = Math.abs(contact.netBalanceUSD || 0) > 0.01;
+  return {
+    allowed: !hasNonZeroBalance && !hasUnsettledObligation,
+    hasUnsettledObligation,
+    hasNonZeroBalance,
+  };
+}
+
+/**
+ * Applies a contact update across contacts and associated transactions
+ * while preserving Friend vs Local Contact isolation and recalculating balances.
+ */
+export function applyContactUpdateToState(params: {
+  contacts: Contact[];
+  transactions: Transaction[];
+  updatedContact: Contact;
+  activeAccountName?: string | null;
+  authUsername?: string | null;
+  authUserId?: string | null;
+  isArabic?: boolean;
+}): {
+  blockedSelfName: boolean;
+  contacts: Contact[];
+  transactions: Transaction[];
+} {
+  const {
+    contacts,
+    transactions,
+    updatedContact,
+    activeAccountName,
+    authUsername,
+    authUserId,
+  } = params;
+
+  const oldContact = (contacts || []).find((c) => c.id === updatedContact.id);
+  const oldId = oldContact?.id || updatedContact.id;
+  const oldName = (oldContact?.name || '').trim();
+  const oldUsername = (oldContact?.username || '').trim();
+  const oldCleanName = cleanUsername(oldName);
+  const oldCleanUser = cleanUsername(oldUsername);
+
+  const newName = (updatedContact.name || '').trim();
+  const newUsername = (updatedContact.username || '').trim();
+  const newCleanName = cleanUsername(newName);
+  const newCleanUser = cleanUsername(newUsername);
+
+  const blockedSelfName = Boolean(
+    !oldContact?.isFriend &&
+    (isSelfUsername(newName, { username: authUsername, id: authUserId }) ||
+      isSelfUsername(newName, { name: activeAccountName, id: authUserId }))
+  );
+  if (blockedSelfName) {
+    return { blockedSelfName: true, contacts, transactions };
+  }
+
+  const targetIsFriend = isFriendContact(oldContact || updatedContact);
+  const nowUpdateIso = new Date().toISOString();
+  const updatedContacts = (contacts || []).map((c) => {
+    const cClean = cleanUsername(c.username || c.name);
+    const sameKind = isFriendContact(c) === targetIsFriend;
+    if (
+      c.id === updatedContact.id ||
+      (oldId && c.id === oldId) ||
+      (sameKind && ((oldCleanName && cClean === oldCleanName) || (oldCleanUser && cClean === oldCleanUser)))
+    ) {
+      const isFriend = isFriendContact(c);
+      return {
+        ...c,
+        ...updatedContact,
+        name: isFriend ? c.name : updatedContact.name,
+        username: isFriend
+          ? (c.username ||
+              cleanUsername(
+                c.id?.startsWith('c-online-') &&
+                !c.id.startsWith('c-online-friend-') &&
+                !c.id.startsWith('c-online-local-')
+                  ? c.id.replace('c-online-', '')
+                  : c.name
+              ))
+          : undefined,
+        isFriend,
+        isOnlineLocal: !isFriend,
+        isOnlineVerified: isFriend ? (c.isOnlineVerified ?? true) : false,
+        customColorSet: true,
+        updatedAt: nowUpdateIso,
+      };
+    }
+    return c;
+  });
+
+  const updatedTxs = (transactions || []).map((tx) => {
+    const txCId = String(tx.contactId || '').trim().toLowerCase();
+    const txIsDirectLocal = Boolean(
+      tx.isDirectDebt ||
+      (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+      txCId.startsWith('c-online-local-') ||
+      txCId.startsWith('c-local-')
+    );
+    const txIsPeerRequest = Boolean(
+      tx.isRequestCashflow ||
+      Boolean(tx.targetUsername) ||
+      (txCId.startsWith('c-online-') && !txCId.startsWith('c-online-local-'))
+    );
+    if (targetIsFriend && txIsDirectLocal) return tx;
+    if (!targetIsFriend && txIsPeerRequest) return tx;
+
+    const txCName = cleanUsername(tx.contactName);
+    const txSender = cleanUsername(tx.senderUsername);
+    const txTarget = cleanUsername(tx.targetUsername);
+
+    const isMatch =
+      (oldId && txCId === String(oldId).trim().toLowerCase()) ||
+      (updatedContact.id && txCId === String(updatedContact.id).trim().toLowerCase()) ||
+      (!txCId && oldCleanName && txCName === oldCleanName) ||
+      (targetIsFriend && oldCleanUser && (txCName === oldCleanUser || txSender === oldCleanUser || txTarget === oldCleanUser)) ||
+      (!txCId && newCleanName && txCName === newCleanName) ||
+      (targetIsFriend && newCleanUser && (txCName === newCleanUser || txSender === newCleanUser || txTarget === newCleanUser)) ||
+      (oldContact && isTransactionAssociatedWithContact(tx, oldContact, authUsername, authUserId)) ||
+      isTransactionAssociatedWithContact(tx, updatedContact, authUsername, authUserId);
+
+    if (isMatch) {
+      return {
+        ...tx,
+        contactName: updatedContact.name,
+        contactId: updatedContact.id,
+        ...(targetIsFriend && updatedContact.username && txTarget === oldCleanUser ? { targetUsername: updatedContact.username } : {}),
+        ...(targetIsFriend && updatedContact.username && txSender === oldCleanUser ? { senderUsername: updatedContact.username } : {}),
+      };
+    }
+    return tx;
+  });
+
+  const recalculatedContacts = updatedContacts.map((c) => {
+    const metrics = calculateContactDebtMetrics(c, updatedTxs, authUsername, authUserId);
+    return {
+      ...c,
+      ...metrics,
+    };
+  });
+  return {
+    blockedSelfName: false,
+    contacts: recalculatedContacts,
+    transactions: updatedTxs,
+  };
+}
+
+/**
+ * Evaluates wallet cash impact and sufficiency when deleting a direct transaction
+ * (direct cashflow or unsettled direct debt).
+ */
+export function computeDirectDeletionWalletCash(params: {
+  tx: Transaction;
+  currentCash: number;
+  walletCurrency?: CurrencyCode;
+}): {
+  allowed: boolean;
+  oldCashDelta: number;
+  nextCash: number;
+  deficitAmount: number;
+  blockedAmount: number;
+} {
+  const { tx, currentCash, walletCurrency = 'USD' } = params;
+  const isRequestCashflow = Boolean(tx.isRequestCashflow);
+  const isDirect = !isRequestCashflow && Boolean(
+    tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+  );
+
+  if (isDirect) {
+    let actualPaidOrCollected = 0;
+    if (!tx.dueDate || tx.settled) {
+      actualPaidOrCollected = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+    } else {
+      const orig = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
+      if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
+        actualPaidOrCollected = tx.repaymentHistory.reduce((s, r) => s + (r.amount || 0), 0);
+      } else if (Array.isArray((tx as any).repayments) && (tx as any).repayments.length > 0) {
+        actualPaidOrCollected = (tx as any).repayments.reduce((s: number, r: any) => s + (r.amount || 0), 0);
+      } else if (tx.remainingAmount !== undefined) {
+        actualPaidOrCollected = Math.max(0, orig - tx.remainingAmount);
+      }
+    }
+
+    if (actualPaidOrCollected > 0) {
+      const txCashAmt = convertBetweenCurrencies(
+        actualPaidOrCollected,
+        (tx.originalCurrency || 'USD') as CurrencyCode,
+        walletCurrency
+      );
+      const oldCashDelta = (tx.flowType === 'EXPENSE' || tx.signedAmount < 0) ? -txCashAmt : txCashAmt;
+      const nextCash = roundCurrencyAmount(currentCash - oldCashDelta, walletCurrency);
+      if (oldCashDelta > 0 && currentCash - oldCashDelta < -0.001) {
+        return {
+          allowed: false,
+          oldCashDelta,
+          nextCash,
+          deficitAmount: Math.abs(currentCash - oldCashDelta),
+          blockedAmount: oldCashDelta,
+        };
+      }
+      return { allowed: true, oldCashDelta, nextCash, deficitAmount: 0, blockedAmount: 0 };
+    }
+    return { allowed: true, oldCashDelta: 0, nextCash: currentCash, deficitAmount: 0, blockedAmount: 0 };
+  }
+
+  if (tx.isDirectDebt && !tx.settled) {
+    const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
+    const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
+      ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurrency)
+      : convertFromBase(unrepaidAmt, walletCurrency);
+    const isBorrowing = tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU';
+    const oldCashDelta = isBorrowing ? txCashAmt : -txCashAmt;
+    const nextCash = roundCurrencyAmount(currentCash - oldCashDelta, walletCurrency);
+    if (isBorrowing && currentCash - txCashAmt < -0.001) {
+      return {
+        allowed: false,
+        oldCashDelta,
+        nextCash,
+        deficitAmount: Math.abs(currentCash - txCashAmt),
+        blockedAmount: txCashAmt,
+      };
+    }
+    return { allowed: true, oldCashDelta, nextCash, deficitAmount: 0, blockedAmount: 0 };
+  }
+
+  return { allowed: true, oldCashDelta: 0, nextCash: currentCash, deficitAmount: 0, blockedAmount: 0 };
+}
+
+/**
+ * Computes USD balance delta for a debt repayment respecting FIXED_AT_CREATION
+ * proportional USD lock vs FLOATING_MARKET_RATE live conversion.
+ */
+export function computeRepaymentDeltaInUSD(
+  tx: Pick<Transaction, 'settlementRateType' | 'originalAmount' | 'signedAmount' | 'originalCurrency'>,
+  payAmt: number,
+  isDebtor: boolean
+): number {
+  const actualRepayDelta = isDebtor ? -payAmt : payAmt;
+  const origAmount = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount || 0);
+  const txCurr = (tx.originalCurrency || 'USD') as CurrencyCode;
+  if (tx.settlementRateType === 'FIXED_AT_CREATION' && origAmount > 0) {
+    return (isDebtor ? -1 : 1) * Math.abs(tx.signedAmount || 0) * (payAmt / origAmount);
+  }
+  return convertBetweenCurrencies(actualRepayDelta, txCurr, 'USD');
+}
+
+export function isOnlineRequestTransaction(t: Transaction): boolean {
+  return !isOnlineDirectTransaction(t);
+}
+
+export function hasTransactionDueDatePassed(t: Transaction, now = Date.now()): boolean {
+  if (!hasTransactionDueDate(t)) return false;
+  const dueTime = new Date(t.dueDate!).getTime();
+  return !isNaN(dueTime) && dueTime < now;
+}
+
+export function isOverdueTransaction(t: Transaction, now = Date.now()): boolean {
+  return isTransactionUnsettled(t) && hasTransactionDueDatePassed(t, now);
+}
+
+export function isSettledOverdueTransaction(t: Transaction, now = Date.now()): boolean {
+  return isTransactionSettled(t) && hasTransactionDueDatePassed(t, now);
+}
+
+export function isPendingTransactionRecord(t: Transaction): boolean {
+  if (!t) return false;
+  if (t.isDirectCashflow && !t.isRequestCashflow) return false;
+  return (
+    t.status === 'PENDING_APPROVAL' ||
+    t.status === 'PENDING' ||
+    t.pendingAmountModification?.status === 'PENDING'
+  );
+}
+
+export function computeIsSettlementFilterVisible(params: {
+  filterType: string;
+  timingFilter?: string;
+  sourceFilter?: string;
+  txStatusFilter?: string;
+  categoryTransactions?: Transaction[];
+}): boolean {
+  const {
+    filterType,
+    timingFilter = 'ALL',
+    sourceFilter = 'ALL',
+    txStatusFilter = 'ALL',
+    categoryTransactions = [],
+  } = params;
+
+  if (txStatusFilter === 'PENDING' || txStatusFilter === 'REJECTED') {
+    return false;
+  }
+  if (filterType === 'ALL' || filterType === 'DEBIT' || filterType === 'CREDIT') {
+    return true;
+  }
+  if (timingFilter === 'DATED') {
+    return true;
+  }
+  if (timingFilter === 'UNDATED') {
+    return false;
+  }
+  const scopedCategory = categoryTransactions.filter((t) => {
+    if (sourceFilter === 'DIRECT') return isOnlineDirectTransaction(t);
+    if (sourceFilter === 'REQUEST') return isOnlineRequestTransaction(t);
+    return true;
+  });
+  return scopedCategory.some((t) => hasTransactionDueDate(t));
+}
+
+export interface LedgerFilterOptions {
+  filterType?: string;
+  sourceFilter?: string;
+  timingFilter?: string;
+  txStatusFilter?: string;
+  debtSettlementFilter?: string;
+  isOverdueOnly?: boolean;
+  selectedCurrencyFilter?: string;
+  searchQuery?: string;
+  lang?: 'ar' | 'en';
+  currencyCode?: CurrencyCode;
+  activeSyncMode?: string;
+  nowMs?: number;
+  matchesFn?: (tx: Transaction, query: string, lang?: 'ar' | 'en') => boolean;
+}
+
+export function filterLedgerTransactions(
+  transactions: Transaction[],
+  opts: LedgerFilterOptions = {}
+): {
+  activeTransactions: Transaction[];
+  categoryTransactions: Transaction[];
+  isSettlementFilterVisible: boolean;
+  filteredTransactions: Transaction[];
+  filteredNetBalance: number;
+} {
+  const {
+    filterType = 'ALL',
+    sourceFilter = 'ALL',
+    timingFilter = 'ALL',
+    txStatusFilter = 'ALL',
+    debtSettlementFilter = 'ALL',
+    isOverdueOnly = false,
+    selectedCurrencyFilter = 'ALL',
+    searchQuery = '',
+    lang = 'ar',
+    currencyCode = 'USD',
+    activeSyncMode = 'ONLINE',
+    nowMs = Date.now(),
+    matchesFn,
+  } = opts;
+
+  const baseOnline = (transactions || []).filter((t) => {
+    if (!t || !t.id || t.isArchived) return false;
+    if (!isTransactionOnline(t)) return false;
+    return true;
+  });
+
+  const activeTransactions = baseOnline.filter((t) => {
+    if (txStatusFilter === 'PENDING') return isPendingTransactionRecord(t);
+    if (txStatusFilter === 'CONFIRMED') return !isPendingTransactionRecord(t) && t.status !== 'REJECTED';
+    if (txStatusFilter === 'REJECTED') return t.status === 'REJECTED';
+    return !isPendingTransactionRecord(t);
+  });
+
+  const categoryTransactions = activeTransactions.filter((tx) => {
+    if (filterType === 'EXPENSE') return getTransactionCashflowKind(tx) === 'EXPENSE';
+    if (filterType === 'INCOME') return getTransactionCashflowKind(tx) === 'INCOME';
+    if (filterType === 'DEBIT') return isDebtTransaction(tx) && tx.signedAmount < 0;
+    if (filterType === 'CREDIT') return isDebtTransaction(tx) && tx.signedAmount > 0;
+    if (filterType === 'OVERDUE') return isOverdueTransaction(tx, nowMs) || isSettledOverdueTransaction(tx, nowMs);
+    return true;
+  });
+
+  const isSettlementFilterVisible = computeIsSettlementFilterVisible({
+    filterType,
+    timingFilter,
+    sourceFilter,
+    txStatusFilter,
+    categoryTransactions,
+  });
+
+  const filteredTransactions = activeTransactions
+    .filter((tx) => {
+      const cfKindFilter = getTransactionCashflowKind(tx);
+      if (filterType === 'EXPENSE' && cfKindFilter !== 'EXPENSE') return false;
+      if (filterType === 'INCOME' && cfKindFilter !== 'INCOME') return false;
+      if (filterType === 'DEBIT' && (!isDebtTransaction(tx) || tx.signedAmount >= 0)) return false;
+      if (filterType === 'CREDIT' && (!isDebtTransaction(tx) || tx.signedAmount <= 0)) return false;
+      if (filterType === 'OVERDUE') {
+        const isOver = debtSettlementFilter === 'SETTLED'
+          ? isSettledOverdueTransaction(tx, nowMs)
+          : isOverdueTransaction(tx, nowMs);
+        if (!isOver) return false;
+      }
+
+      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || cfKindFilter !== 'EXPENSE')) return false;
+      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || cfKindFilter !== 'EXPENSE')) return false;
+      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || cfKindFilter !== 'INCOME')) return false;
+      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || cfKindFilter !== 'INCOME')) return false;
+      if (filterType === 'EXPENSE_DATED' && (cfKindFilter !== 'EXPENSE' || !hasTransactionDueDate(tx))) return false;
+      if (filterType === 'INCOME_DATED' && (cfKindFilter !== 'INCOME' || !hasTransactionDueDate(tx))) return false;
+      if (filterType === 'DATED_LENT' && (!isDebtTransaction(tx) || tx.signedAmount >= 0 || !hasTransactionDueDate(tx))) return false;
+      if (filterType === 'DATED_BORROWED' && (!isDebtTransaction(tx) || tx.signedAmount <= 0 || !hasTransactionDueDate(tx))) return false;
+
+      if (activeSyncMode === 'ONLINE') {
+        if (sourceFilter === 'DIRECT' && !isOnlineDirectTransaction(tx)) return false;
+        if (sourceFilter === 'REQUEST' && !isOnlineRequestTransaction(tx)) return false;
+      }
+
+      if (timingFilter === 'UNDATED' && hasTransactionDueDate(tx)) return false;
+      if (timingFilter === 'DATED' && !hasTransactionDueDate(tx)) return false;
+
+      if (isSettlementFilterVisible) {
+        if (debtSettlementFilter === 'UNSETTLED' && !isTransactionUnsettled(tx)) return false;
+        if (debtSettlementFilter === 'SETTLED' && !isTransactionSettled(tx)) return false;
+      }
+
+      if (isOverdueOnly && filterType !== 'OVERDUE') {
+        if (debtSettlementFilter === 'SETTLED') {
+          if (!isSettledOverdueTransaction(tx, nowMs)) return false;
+        } else {
+          if (!isOverdueTransaction(tx, nowMs)) return false;
+        }
+      }
+
+      if (selectedCurrencyFilter !== 'ALL') {
+        const txCurr = tx.originalCurrency || currencyCode;
+        if (txCurr !== selectedCurrencyFilter) return false;
+      }
+
+      if (searchQuery.trim() && matchesFn && !matchesFn(tx, searchQuery, lang)) {
+        return false;
+      }
+
+      return true;
+    })
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  const filteredNetBalance = filteredTransactions.reduce((acc, tx) => {
+    if (tx.status === 'REJECTED') return acc;
+    if (isDebtTransaction(tx) || hasTransactionDueDate(tx)) {
+      if (isTransactionSettled(tx)) return acc;
+      const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));
+      const remUSD = convertToBase(rem, (tx.originalCurrency || 'USD') as CurrencyCode);
+      return acc + (tx.signedAmount >= 0 ? remUSD : -remUSD);
+    }
+    return acc + (tx.signedAmount || 0);
+  }, 0);
+
+  return {
+    activeTransactions,
+    categoryTransactions,
+    isSettlementFilterVisible,
+    filteredTransactions,
+    filteredNetBalance,
+  };
+}
+
+
 

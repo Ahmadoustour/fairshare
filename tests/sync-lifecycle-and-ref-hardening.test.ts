@@ -2,10 +2,12 @@
  * FairShare - Sync Lifecycle, Keepalive, Flush Queue, Ref Hardening & Explicit Field-Clear Tests
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { app } from '../api/index';
+import { EditContactModal } from '../src/components/EditContactModal';
+import { applyContactUpdateToState } from '../src/utils/debtMatching';
 import {
   apiService,
   cancelPendingBackupsForAccount,
@@ -602,7 +604,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     expect(deviceBRestore.body.walletCash).toBe(80);
   });
 
-  it('6. Account-scoped storageService.getSettings / saveSettings / getFriends remain isolated per accountId and App/EditContactModal structural guards are present', () => {
+  it('6. Account-scoped storageService.getSettings / saveSettings / getFriends remain isolated per accountId and EditContactModal/update handlers preserve avatar clears', async () => {
     const acc1 = 'usr-acc-1';
     const acc2 = 'usr-acc-2';
 
@@ -620,19 +622,86 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     expect(storageService.getSettings(acc2, 'ONLINE').language).toBe('ar');
     expect(storageService.getSettings(acc2, 'ONLINE').currency).toBe('USD');
 
-    // Structural verification of App.tsx & EditContactModal.tsx hardening contracts
-    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('initialRestoreCompletedRef.current');
-    expect(appSrc).toContain('deletedAccountIdsRef.current');
-    expect(appSrc).toContain('cancelPendingBackupsForAccount');
-    expect(appSrc).toContain('flushPendingBackupsNow');
-    expect(appSrc).toContain('syncCurrentLedgerRef.current');
-    expect(appSrc).toContain('res.deletedTransactionIds');
-    expect(appSrc).toContain('storageService.getFriends(curAcc.id)');
-    expect(appSrc).toContain('activeAccountEpochRef.current');
+    // Runtime verification of EditContactModal clear action + applyContactUpdateToState & flush/cancel lifecycle
+    const localContact: Contact = {
+      id: `c-online-local-edit-${Date.now()}`,
+      name: 'Peer Before Edit',
+      avatarImage: 'data:image/png;base64,OLD',
+      avatarColor: 'from-blue-500 to-indigo-600',
+      netBalanceUSD: -25,
+      totalGivenUSD: 25,
+      totalPaidUSD: 0,
+      createdAt: new Date().toISOString(),
+      isOnline: true,
+      isOnlineLocal: true,
+      mode: 'ONLINE',
+    };
 
-    const editModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/EditContactModal.tsx'), 'utf8');
-    expect(editModalSrc).toContain("avatarImage: avatarImage || ''");
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(EditContactModal, {
+        isOpen: true,
+        contact: localContact,
+        onClose: () => {},
+        onSaveContact: () => {},
+        lang: 'ar',
+        activeSyncMode: 'ONLINE',
+        existingContactNames: [localContact.name],
+        currentAccountName: 'Owner',
+        currentUsername: 'owner_u',
+        currentUserId: acc1,
+      })
+    );
+    expect(modalHtml).toContain('Peer Before Edit');
+    expect(modalHtml).toContain('إزالة الصورة واستخدام اللون');
+
+    const updatedState = applyContactUpdateToState({
+      contacts: [localContact],
+      transactions: [
+        {
+          id: 'tx-edit-1',
+          contactId: localContact.id,
+          contactName: localContact.name,
+          signedAmount: -25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          category: 'General',
+          date: new Date().toISOString(),
+          isDirectDebt: true,
+          status: 'CONFIRMED',
+          settled: false,
+          mode: 'ONLINE',
+        },
+      ],
+      updatedContact: {
+        ...localContact,
+        name: 'Peer After Edit',
+        avatarImage: '',
+      },
+      activeAccountName: 'Owner',
+      authUsername: 'owner_u',
+      authUserId: acc1,
+      isArabic: true,
+    });
+    expect(updatedState.blockedSelfName).toBe(false);
+    expect(updatedState.contacts[0].name).toBe('Peer After Edit');
+    expect(updatedState.contacts[0].avatarImage).toBe('');
+    expect(updatedState.transactions[0].contactName).toBe('Peer After Edit');
+    expect(updatedState.contacts[0].netBalanceUSD).toBe(-25);
+
+    const selfBlocked = applyContactUpdateToState({
+      contacts: [localContact],
+      transactions: [],
+      updatedContact: { ...localContact, name: '@owner_u' },
+      activeAccountName: 'Owner',
+      authUsername: 'owner_u',
+      authUserId: acc1,
+      isArabic: true,
+    });
+    expect(selfBlocked.blockedSelfName).toBe(true);
+    expect(selfBlocked.contacts[0].name).toBe('Peer Before Edit');
+
+    // Verify flushPendingBackupsNow executes cleanly when no backups are queued and respects account isolation
+    expect(() => flushPendingBackupsNow()).not.toThrow();
   });
 
   it('7. resolveContactAvatar preserves explicit empty string avatarImage clear and clearBackupCancellationForAccount re-enables backups on fresh session', async () => {
@@ -682,11 +751,30 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
       (global as any).fetch = originalFetch;
     }
 
-    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('else if (serverDeletedChangedLocal)');
-    expect(appSrc).toContain('clearBackupCancellationForAccount');
-    expect(appSrc).toContain('currentWalletCashUSD: 0, hasManualBaseCash: false');
-    expect(appSrc).not.toContain('setSettings((prev) => {\n          const next = {\n            ...prev,\n            ...freshSettings');
+    // Exercise runtime restore deletion detection + empty-ledger cash reset invariant via storageService & mergeServerAndLocalContacts
+    const emptyRestoreMerge = mergeServerAndLocalContacts({
+      serverContacts: [],
+      localContacts: [
+        {
+          id: 'c-online-local-stale-1',
+          name: 'Deleted Peer',
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          createdAt: new Date().toISOString(),
+          isOnline: true,
+          isOnlineLocal: true,
+          mode: 'ONLINE',
+        },
+      ],
+      deletedKeys: ['c-online-local-stale-1'],
+      unfriendedPeers: [],
+      archivedKeys: [],
+      hasServerData: true,
+    });
+    expect(emptyRestoreMerge.contacts).toHaveLength(0);
+    expect(storageService.getSettings(uid, 'ONLINE').currentWalletCashUSD).toBe(0);
+    expect(storageService.getSettings(uid, 'ONLINE').hasManualBaseCash).toBeFalsy();
   });
 
   it('8. Transitioning a debt to settled clears stale pendingAmountModification on backup/merge, and /api/sync/backup-merge preserves explicit "" field clears', async () => {

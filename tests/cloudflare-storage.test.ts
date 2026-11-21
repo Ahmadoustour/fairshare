@@ -14,6 +14,7 @@ import {
 } from '../api/index.ts';
 import {
   getCloudflareConfig,
+  isCloudflareConfigured,
   saveOtpToCloudflare,
   getOtpFromCloudflare,
   deleteOtpFromCloudflare,
@@ -70,21 +71,78 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
     expect(res.body).not.toHaveProperty('token');
   });
 
-  it('Cloudflare OTP helpers handle unconfigured/local fallback safely without throwing', async () => {
-    // When Cloudflare is not configured in test environment, OTP functions should return null/false gracefully
-    const saveRes = await saveOtpToCloudflare('test_user@example.com', {
-      otp: '123456',
-      type: 'email_verification',
-      email: 'test_user@example.com',
-    });
-    expect(typeof saveRes).toBe('boolean');
+  it('Cloudflare OTP helpers enforce unconfigured guard and perform KV PUT/GET/DELETE roundtrip when configured', async () => {
+    expect(isCloudflareConfigured()).toBe(false);
+    expect(
+      await saveOtpToCloudflare('test_user@example.com', {
+        otp: '123456',
+        type: 'email_verification',
+        email: 'test_user@example.com',
+      })
+    ).toBe(false);
+    expect(await getOtpFromCloudflare('test_user@example.com')).toBeNull();
+    expect(await deleteOtpFromCloudflare('test_user@example.com')).toBe(false);
 
-    const getRes = await getOtpFromCloudflare('test_user@example.com');
-    // If not configured, returns null; if configured, returns record
-    expect(getRes === null || typeof getRes === 'object').toBe(true);
+    const prevEnv = {
+      TEST_CLOUDFLARE: process.env.TEST_CLOUDFLARE,
+      CF_API_TOKEN: process.env.CF_API_TOKEN,
+      CF_ACCOUNT_ID: process.env.CF_ACCOUNT_ID,
+      CF_KV_NAMESPACE_ID: process.env.CF_KV_NAMESPACE_ID,
+    };
+    const origFetch = global.fetch;
+    const kvStore = new Map<string, string>();
 
-    const delRes = await deleteOtpFromCloudflare('test_user@example.com');
-    expect(typeof delRes).toBe('boolean');
+    try {
+      process.env.TEST_CLOUDFLARE = 'true';
+      process.env.CF_API_TOKEN = 'cf_test_token';
+      process.env.CF_ACCOUNT_ID = 'cf_test_acc';
+      process.env.CF_KV_NAMESPACE_ID = 'cf_test_kv';
+
+      global.fetch = jest.fn(async (input: any, init?: any) => {
+        const url = String(input);
+        const method = String(init?.method || 'GET').toUpperCase();
+        const keyPart = decodeURIComponent(url.split('/values/')[1]?.split('?')[0] || '');
+        if (method === 'PUT') {
+          kvStore.set(keyPart, String(init?.body || ''));
+          return { ok: true, status: 200, json: async () => ({ success: true }) } as any;
+        }
+        if (method === 'GET') {
+          if (!kvStore.has(keyPart)) {
+            return { ok: false, status: 404, text: async () => '' } as any;
+          }
+          const raw = kvStore.get(keyPart)!;
+          return { ok: true, status: 200, text: async () => raw } as any;
+        }
+        if (method === 'DELETE') {
+          const existed = kvStore.delete(keyPart);
+          return { ok: existed, status: existed ? 200 : 404 } as any;
+        }
+        return { ok: false, status: 400 } as any;
+      }) as any;
+
+      expect(isCloudflareConfigured()).toBe(true);
+      const saved = await saveOtpToCloudflare('test_user@example.com', {
+        otp: '654321',
+        type: 'email_verification',
+        email: 'test_user@example.com',
+      });
+      expect(saved).toBe(true);
+
+      const loaded = await getOtpFromCloudflare('test_user@example.com');
+      expect(loaded).not.toBeNull();
+      expect(loaded?.otp).toBe('654321');
+      expect(loaded?.type).toBe('email_verification');
+
+      const deleted = await deleteOtpFromCloudflare('test_user@example.com');
+      expect(deleted).toBe(true);
+      expect(await getOtpFromCloudflare('test_user@example.com')).toBeNull();
+    } finally {
+      global.fetch = origFetch;
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it('getCloudflareConfig reads trimmed environment variables or empty strings', () => {

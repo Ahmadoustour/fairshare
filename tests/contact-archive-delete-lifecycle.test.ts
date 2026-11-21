@@ -5,7 +5,7 @@
 import { storageService } from '../src/services/storageService';
 import { apiService } from '../src/services/apiService';
 import { Contact, Transaction, UserAccount } from '../src/types';
-import { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername } from '../src/utils/debtMatching';
+import { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername, canArchiveContact } from '../src/utils/debtMatching';
 import request from 'supertest';
 import { app } from '../api/index';
 
@@ -46,30 +46,35 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
   });
 
   describe('1. Contact Archiving Invariant (Online)', () => {
-    it('Blocks archiving a contact with active debt balance (> 0 or < 0)', () => {
+    it('Blocks archiving a contact with active debt balance (> 0 or < 0) via production canArchiveContact and backend /api/contacts/validate-delete', async () => {
       const contactWithDebt = makeTestContact('c-debtee-1', 'كريم', 150);
       const contactOwed = makeTestContact('c-debtor-2', 'رامي', -50);
       const settledContact = makeTestContact('c-settled-3', 'خالد', 0);
 
-      // Guard check function as implemented in App.tsx
-      const canArchive = (contact: Contact, transactions: Transaction[]) => {
-        const hasUnsettledDebt = transactions.some(
-          (tx) =>
-            (tx.contactId === contact.id || tx.contactName.toLowerCase() === contact.name.toLowerCase()) &&
-            !tx.settled &&
-            !tx.isDirectCashflow &&
-            tx.signedAmount !== 0 &&
-            tx.status !== 'REJECTED'
-        );
-        return Math.abs(contact.netBalanceUSD || 0) <= 0.01 && !hasUnsettledDebt;
-      };
+      expect(canArchiveContact(contactWithDebt, []).allowed).toBe(false);
+      expect(canArchiveContact(contactOwed, []).allowed).toBe(false);
+      expect(canArchiveContact(settledContact, []).allowed).toBe(true);
 
-      expect(canArchive(contactWithDebt, [])).toBe(false);
-      expect(canArchive(contactOwed, [])).toBe(false);
-      expect(canArchive(settledContact, [])).toBe(true);
+      const valBlocked = await request(app).post('/api/contacts/validate-delete').send({
+        netBalanceUSD: contactWithDebt.netBalanceUSD,
+        mode: 'ONLINE',
+        isOnlineLocal: true,
+        hasUnsettledDebts: true,
+      });
+      expect(valBlocked.status).toBe(400);
+      expect(valBlocked.body.canDelete).toBe(false);
+
+      const valAllowed = await request(app).post('/api/contacts/validate-delete').send({
+        netBalanceUSD: settledContact.netBalanceUSD,
+        mode: 'ONLINE',
+        isOnlineLocal: true,
+        hasUnsettledDebts: false,
+      });
+      expect(valAllowed.status).toBe(200);
+      expect(valAllowed.body.canDelete).toBe(true);
     });
 
-    it('Blocks archiving a contact with zero balance if there are still unsettled debt transactions', () => {
+    it('Blocks archiving a contact with zero balance if there are still unsettled debt transactions using production canArchiveContact', () => {
       const contact = makeTestContact('c-samir', 'سمير', 0);
       const transactions: Transaction[] = [
         {
@@ -100,24 +105,12 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         },
       ];
 
-      const canArchive = (c: Contact, txs: Transaction[]) => {
-        const hasUnsettledDebt = txs.some(
-          (tx) =>
-            (tx.contactId === c.id || tx.contactName.toLowerCase() === c.name.toLowerCase()) &&
-            !tx.settled &&
-            !tx.isDirectCashflow &&
-            tx.signedAmount !== 0 &&
-            tx.status !== 'REJECTED'
-        );
-        return Math.abs(c.netBalanceUSD || 0) <= 0.01 && !hasUnsettledDebt;
-      };
+      expect(canArchiveContact(contact, transactions).allowed).toBe(false);
 
-      expect(canArchive(contact, transactions)).toBe(false);
-
-      // Once all transactions are marked settled
       transactions[0].settled = true;
+      transactions[0].status = 'CONFIRMED';
       transactions[1].settled = true;
-      expect(canArchive(contact, transactions)).toBe(true);
+      expect(canArchiveContact(contact, transactions).allowed).toBe(true);
     });
   });
 
@@ -654,31 +647,63 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(retrieved?.isArchived).toBe(true);
     });
 
-    it('Transaction Deletion Persistence: Deleted tx never returns in ONLINE', () => {
-      const txId = 'tx-test-del-cross-99';
-      storageService.trackDeletedTransactionKey(txId, accountId);
-      expect(storageService.isTransactionDeleted(txId, accountId, 'ONLINE')).toBe(true);
-      expect(storageService.isTransactionDeleted(txId, accountId, 'ONLINE')).toBe(true);
-
+    it('Transaction Deletion Persistence: Deleted tx stays purged across LOCAL storage, ONLINE storage, and server backup/restore roundtrip', async () => {
+      const txId = `tx-test-del-cross-${Date.now()}`;
+      const testUid = `usr_del_persist_${Date.now()}`;
       const tx: Transaction = {
         id: txId,
         contactName: 'مروان',
         signedAmount: 10,
         originalAmount: 10,
         originalCurrency: 'USD',
+        flowType: 'INCOME',
         date: new Date().toISOString(),
         category: 'General',
         type: 'INCOME',
         isDirectCashflow: true,
+        status: 'CONFIRMED',
       };
 
-      storageService.saveTransactions([tx], accountId, 'ONLINE');
-      const localTxs = storageService.getTransactions(accountId, 'ONLINE');
-      expect(localTxs.some((t) => t.id === txId)).toBe(false);
+      // Seed server ledger with tx and initial walletCash = 50
+      await request(app).post('/api/sync/backup').send({
+        userId: testUid,
+        accountId: testUid,
+        mode: 'ONLINE',
+        walletCash: 50,
+        transactions: [tx],
+        contacts: [],
+      });
 
+      // Delete via real backend endpoint & verify server drops it and deducts walletCash (50 - 10 = 40)
+      const delRes = await request(app).post('/api/transactions/delete-direct').send({
+        userId: testUid,
+        accountId: testUid,
+        transactionId: txId,
+        mode: 'ONLINE',
+      });
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.success).toBe(true);
+      expect(delRes.body.deletedCount).toBeGreaterThanOrEqual(1);
+      expect(delRes.body.walletCash).toBe(40);
+
+      // Verify local tombstones block re-appearance in both LOCAL & ONLINE modes
+      storageService.trackDeletedTransactionKey(txId, accountId);
+      expect(storageService.isTransactionDeleted(txId, accountId, 'ONLINE')).toBe(true);
+      expect(storageService.isTransactionDeleted(txId, accountId, 'LOCAL')).toBe(true);
       storageService.saveTransactions([tx], accountId, 'ONLINE');
-      const onlineTxs = storageService.getTransactions(accountId, 'ONLINE');
-      expect(onlineTxs.some((t) => t.id === txId)).toBe(false);
+      storageService.saveTransactions([tx], accountId, 'LOCAL');
+      expect(storageService.getTransactions(accountId, 'ONLINE').some((t) => t.id === txId)).toBe(false);
+      expect(storageService.getTransactions(accountId, 'LOCAL').some((t) => t.id === txId)).toBe(false);
+
+      // Verify restore from server remains purged
+      const restoreRes = await request(app).post('/api/sync/restore').send({
+        userId: testUid,
+        accountId: testUid,
+        mode: 'ONLINE',
+      });
+      expect(restoreRes.status).toBe(200);
+      expect((restoreRes.body.transactions || []).some((t: any) => t.id === txId)).toBe(false);
+      expect(restoreRes.body.deletedTransactionIds || []).toContain(txId);
     });
 
     it('Backend /api/sync/backup with deletedTransactionIds purges transactions and /api/sync/restore never resurrects them', async () => {

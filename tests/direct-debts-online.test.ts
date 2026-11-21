@@ -1,3 +1,5 @@
+import request from 'supertest';
+import { app } from '../api/index';
 import { Transaction, Contact } from '../src/types';
 import {
   isTransactionOnline,
@@ -11,6 +13,7 @@ import {
   resolveCategoryAfterContactCreation,
   filterContactsForTab,
   deduplicateContactsForCategory,
+  computeDirectDeletionWalletCash,
 } from '../src/utils/debtMatching';
 
 describe('Direct Debt in Online Mode (المقارنة المعمارية والدين المباشر في الأونلاين)', () => {
@@ -192,12 +195,10 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
     expect(requiresPeerModificationApproval(directDebt, 50, true, true)).toBe(false);
   });
 
-  test('Deleting unsettled direct debt adjusts wallet cash and contact balances correctly', () => {
-    // Scenario 1: Deleting unsettled "دين لك" (YOU_PAID_THEM - Lent $75)
-    // Lent money was out of pocket (-$75). Deleting the debt cancels the claim and refunds the $75 back to wallet cash!
-    let walletCash = 200;
+  test('Deleting unsettled direct debt adjusts wallet cash and contact balances via production helper & server endpoint', async () => {
+    const uid = `usr_dd_del_${Date.now()}`;
     const lentTx: Transaction = {
-      id: 'tx-direct-lent-1',
+      id: `tx-direct-lent-${Date.now()}`,
       contactId: localOnlineContact.id,
       contactName: localOnlineContact.name,
       signedAmount: -75,
@@ -213,16 +214,8 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       date: new Date().toISOString(),
     };
 
-    const unrepaidLent = lentTx.remainingAmount !== undefined ? lentTx.remainingAmount : lentTx.originalAmount;
-    if (lentTx.signedAmount < 0 || lentTx.flowType === 'YOU_PAID_THEM') {
-      walletCash += unrepaidLent; // Refunded
-    }
-    expect(walletCash).toBe(275);
-
-    // Scenario 2: Deleting unsettled "دين عليك" (THEY_GAVE_YOU - Borrowed $50)
-    // Borrowed cash entered wallet (+$50). Deleting the debt voids the liability, so the borrowed cash must leave wallet (-$50)!
     const borrowedTx: Transaction = {
-      id: 'tx-direct-borrowed-1',
+      id: `tx-direct-borrowed-${Date.now()}`,
       contactId: localOnlineContact.id,
       contactName: localOnlineContact.name,
       signedAmount: 50,
@@ -238,18 +231,63 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
       date: new Date().toISOString(),
     };
 
-    const unrepaidBorrowed = borrowedTx.remainingAmount !== undefined ? borrowedTx.remainingAmount : borrowedTx.originalAmount;
-    // Wallet Sufficiency Check:
-    expect(walletCash >= unrepaidBorrowed).toBe(true);
-    if (borrowedTx.signedAmount > 0 || borrowedTx.flowType === 'THEY_GAVE_YOU') {
-      walletCash -= unrepaidBorrowed; // Deducted
-    }
-    expect(walletCash).toBe(225);
+    // 1. Production helper refunds lent ($75) onto $200 -> $275
+    const lentDel = computeDirectDeletionWalletCash({ tx: lentTx, currentCash: 200, walletCurrency: 'USD' });
+    expect(lentDel.allowed).toBe(true);
+    expect(lentDel.nextCash).toBe(275);
 
-    // Scenario 3: Sufficiency guard blocks deletion of "دين عليك" if wallet cash is insufficient
-    let lowWalletCash = 30;
-    const isDeleteBlocked = (lowWalletCash - unrepaidBorrowed) < -0.001;
-    expect(isDeleteBlocked).toBe(true);
+    // 2. Production helper deducts borrowed ($50) from $275 -> $225
+    const borDel = computeDirectDeletionWalletCash({ tx: borrowedTx, currentCash: lentDel.nextCash, walletCurrency: 'USD' });
+    expect(borDel.allowed).toBe(true);
+    expect(borDel.nextCash).toBe(225);
+
+    // 3. Production helper blocks deletion of borrowed debt when cash is insufficient (30 < 50 -> deficit 20)
+    const blockedDel = computeDirectDeletionWalletCash({ tx: borrowedTx, currentCash: 30, walletCurrency: 'USD' });
+    expect(blockedDel.allowed).toBe(false);
+    expect(blockedDel.deficitAmount).toBe(20);
+
+    // 4. Server endpoint verification: seed ledger with 30 USD + borrowedTx ($50), verify 400 deficit rejection, then with 275 USD verify 225 persisted
+    await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      walletCash: 30,
+      walletCurrency: 'USD',
+      contacts: [localOnlineContact],
+      transactions: [borrowedTx],
+    });
+    const serverBlocked = await request(app).post('/api/transactions/delete-direct').send({
+      userId: uid,
+      accountId: uid,
+      transactionId: borrowedTx.id,
+      mode: 'ONLINE',
+    });
+    expect(serverBlocked.status).toBe(400);
+
+    // Update walletCash to 275 and retry deletion -> server computes 275 - 50 = 225
+    await request(app).post('/api/sync/backup').send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      walletCash: 275,
+      walletCurrency: 'USD',
+      contacts: [localOnlineContact],
+      transactions: [borrowedTx],
+    });
+    const serverAllowed = await request(app).post('/api/transactions/delete-direct').send({
+      userId: uid,
+      accountId: uid,
+      transactionId: borrowedTx.id,
+      mode: 'ONLINE',
+    });
+    expect(serverAllowed.status).toBe(200);
+    expect(serverAllowed.body.deletedCount).toBeGreaterThanOrEqual(1);
+    expect(serverAllowed.body.walletCash).toBe(225);
+
+    const restored = await request(app).post('/api/sync/restore').send({ userId: uid, accountId: uid, mode: 'ONLINE' });
+    expect(restored.status).toBe(200);
+    expect(restored.body.walletCash).toBe(225);
+    expect((restored.body.transactions || []).some((t: any) => t.id === borrowedTx.id)).toBe(false);
   });
 
   it('Strictly restricts online debt requests (طلب دين) to accepted friends and prevents adding custom contacts', () => {

@@ -61,6 +61,13 @@ import {
   isUndatedConfirmedCashflow,
   isTransactionSettled,
   isTransactionUnsettled,
+  isOnlineDirectTransaction,
+  isOnlineRequestTransaction,
+  isOverdueTransaction,
+  isSettledOverdueTransaction,
+  isPendingTransactionRecord,
+  computeIsSettlementFilterVisible,
+  filterLedgerTransactions,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
@@ -200,7 +207,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   }, [activeSyncMode]);
 
   // Track expanded transaction card
-  const [expandedTxId, setExpandedTxId] = useState<string | null>(null);
+  const [expandedTxId, setExpandedTxId] = useState<string | null>(() => {
+    if (!highlightedTxId) return null;
+    const matchedTx = (transactions || []).find(
+      (t) => t && (t.id === highlightedTxId || t.originalTxId === highlightedTxId)
+    );
+    return matchedTx?.id || highlightedTxId;
+  });
   const [pulsingTxId, setPulsingTxId] = useState<string | null>(null);
 
   // Delete modal state
@@ -327,28 +340,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   // Canonical helpers imported from debtMatching.ts
   const hasDueDate = hasTransactionDueDate;
   const isDebtTx = isDebtTransaction;
-
-  // Helper: Determine if a transaction is a direct entry (direct personal cashflow or direct debt)
-  const isOnlineDirectTx = (t: Transaction): boolean => {
-    if (t.isRequestCashflow) return false;
-    if (t.isDirectDebt || t.isDirectCashflow) return true;
-    if (t.targetUsername || t.senderUsername || t.status === 'PENDING_APPROVAL') return false;
-    return true;
-  };
-
-  const isOnlineRequestTx = (t: Transaction): boolean => {
-    return !isOnlineDirectTx(t);
-  };
-
-  // Helper: Determine if a transaction is a dated expense (مصروف بأجل)
-  const isDatedExpenseTx = (t: Transaction): boolean => {
-    return getTransactionCashflowKind(t) === 'EXPENSE' && hasDueDate(t);
-  };
-
-  // Helper: Determine if a transaction is a dated income (عائد بأجل)
-  const isDatedIncomeTx = (t: Transaction): boolean => {
-    return getTransactionCashflowKind(t) === 'INCOME' && hasDueDate(t);
-  };
+  const isOnlineDirectTx = isOnlineDirectTransaction;
+  const isOnlineRequestTx = isOnlineRequestTransaction;
 
   // Helper: Direct undated cashflows (Contacts) remain editable even though cash settles immediately
   const isEditableDirectUndatedCashflow = (t: Transaction): boolean =>
@@ -357,33 +350,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     !isDebtTx(t) &&
     (Boolean(t.isDirectCashflow) || getTransactionCashflowKind(t) !== null);
 
-  // Helper: Determine if transaction has passed its due date
-  const hasDueDatePassed = (t: Transaction, now = Date.now()): boolean => {
-    if (!hasDueDate(t)) return false;
-    const dueTime = new Date(t.dueDate!).getTime();
-    return !isNaN(dueTime) && dueTime < now;
-  };
-
-  // Helper: Determine if an active unsettled transaction with a due date is overdue (متأخرة عن وقتها)
-  const isOverdueTx = (t: Transaction, now = Date.now()): boolean => {
-    return isTransactionUnsettled(t) && hasDueDatePassed(t, now);
-  };
-
-  // Helper: Determine if a settled transaction had an overdue due date
-  const isSettledOverdueTx = (t: Transaction, now = Date.now()): boolean => {
-    return isTransactionSettled(t) && hasDueDatePassed(t, now);
-  };
-
-  // Helper: Determine if a transaction is an unaccepted pending debt or request cashflow
-  const isTxPending = (t: Transaction): boolean => {
-    if (!t) return false;
-    if (t.isDirectCashflow && !t.isRequestCashflow) return false;
-    return (
-      t.status === 'PENDING_APPROVAL' ||
-      t.status === 'PENDING' ||
-      t.pendingAmountModification?.status === 'PENDING'
-    );
-  };
+  const isOverdueTx = isOverdueTransaction;
+  const isSettledOverdueTx = isSettledOverdueTransaction;
+  const isTxPending = isPendingTransactionRecord;
 
   const baseOnlineTransactions = useMemo(
     () =>
@@ -572,36 +541,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   // Determine whether settlement status is relevant and should be shown.
   // Direct undated transactions (مباشر من دون أجل) are immediate cash movements (paid/received on the spot),
   // with zero pending debt or settlement, so the settlement filter must disappear cleanly!
-  const isSettlementFilterVisible = useMemo(() => {
-    // 0. Pending or rejected transactions do not have settled/unsettled lifecycle states
-    if (txStatusFilter === 'PENDING' || txStatusFilter === 'REJECTED') {
-      return false;
-    }
-
-    // 1. 'ALL' and Debts ('DEBIT' / 'CREDIT') always include debts with settlement status
-    // (including DIRECT + UNDATED, because direct local debts can be undated and unsettled/settled)
-    if (filterType === 'ALL' || filterType === 'DEBIT' || filterType === 'CREDIT') {
-      return true;
-    }
-
-    // 2. When 'بأجل' (DATED) is selected, any dated transaction has a settlement status (paid or unpaid)
-    if (timingFilter === 'DATED') {
-      return true;
-    }
-
-    // 3. When 'من دون أجل' (UNDATED) is selected for EXPENSE or INCOME, all records are immediate cash
-    if (timingFilter === 'UNDATED') {
-      return false;
-    }
-
-    // 4. When timingFilter === 'ALL' for EXPENSE or INCOME: only show settlement if there are dated transactions in the active source
-    const scopedCategory = categoryTransactions.filter((t) => {
-      if (sourceFilter === 'DIRECT') return isOnlineDirectTx(t);
-      if (sourceFilter === 'REQUEST') return isOnlineRequestTx(t);
-      return true;
-    });
-    return scopedCategory.some((t) => hasDueDate(t));
-  }, [filterType, timingFilter, sourceFilter, txStatusFilter, categoryTransactions]);
+  const isSettlementFilterVisible = useMemo(
+    () =>
+      computeIsSettlementFilterVisible({
+        filterType,
+        timingFilter,
+        sourceFilter,
+        txStatusFilter,
+        categoryTransactions,
+      }),
+    [filterType, timingFilter, sourceFilter, txStatusFilter, categoryTransactions]
+  );
 
   // Auto-reset settlement filter to 'ALL' whenever it disappears
   useEffect(() => {
@@ -632,87 +582,26 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     }
   }, [availableCurrencies, selectedCurrencyFilter]);
 
-  // Filtered transactions (excluding archived transactions)
-  const filteredTransactions = useMemo(() => {
-    const now = Date.now();
-    return activeTransactions.filter((tx) => {
-      // 1. Primary Category Filter
-      const cfKindFilter = getTransactionCashflowKind(tx);
-      if (filterType === 'EXPENSE' && cfKindFilter !== 'EXPENSE') return false;
-      if (filterType === 'INCOME' && cfKindFilter !== 'INCOME') return false;
-      if (filterType === 'DEBIT' && (!isDebtTx(tx) || tx.signedAmount >= 0)) return false;
-      if (filterType === 'CREDIT' && (!isDebtTx(tx) || tx.signedAmount <= 0)) return false;
-      if (filterType === 'OVERDUE') {
-        const isOver = debtSettlementFilter === 'SETTLED' ? isSettledOverdueTx(tx, now) : isOverdueTx(tx, now);
-        if (!isOver) return false;
-      }
-
-      // Legacy direct filterType compatibility
-      if (filterType === 'EXPENSE_REQUEST' && (!tx.isRequestCashflow || cfKindFilter !== 'EXPENSE')) return false;
-      if (filterType === 'EXPENSE_LOCAL' && (tx.isRequestCashflow || cfKindFilter !== 'EXPENSE')) return false;
-      if (filterType === 'INCOME_REQUEST' && (!tx.isRequestCashflow || cfKindFilter !== 'INCOME')) return false;
-      if (filterType === 'INCOME_LOCAL' && (tx.isRequestCashflow || cfKindFilter !== 'INCOME')) return false;
-      if (filterType === 'EXPENSE_DATED' && !isDatedExpenseTx(tx)) return false;
-      if (filterType === 'INCOME_DATED' && !isDatedIncomeTx(tx)) return false;
-      if (filterType === 'DATED_LENT' && (!isDebtTx(tx) || tx.signedAmount >= 0 || !hasDueDate(tx))) return false;
-      if (filterType === 'DATED_BORROWED' && (!isDebtTx(tx) || tx.signedAmount <= 0 || !hasDueDate(tx))) return false;
-
-      // 2. Source Sub-Filter (ONLINE mode: Direct vs Requests)
-      if (activeSyncMode === 'ONLINE') {
-        if (sourceFilter === 'DIRECT' && !isOnlineDirectTx(tx)) return false;
-        if (sourceFilter === 'REQUEST' && !isOnlineRequestTx(tx)) return false;
-      }
-
-      // 3. Timing Sub-Filter (Undated vs Dated)
-      if (timingFilter === 'UNDATED' && hasDueDate(tx)) return false;
-      if (timingFilter === 'DATED' && !hasDueDate(tx)) return false;
-
-      // 4. Settlement Status Sub-Filter (when visible and UNSETTLED or SETTLED)
-      if (isSettlementFilterVisible) {
-        if (debtSettlementFilter === 'UNSETTLED') {
-          if (!isTransactionUnsettled(tx)) return false;
-        } else if (debtSettlementFilter === 'SETTLED') {
-          if (!isTransactionSettled(tx)) return false;
-        }
-      }
-
-      // 5. Smart Overdue Toggle check (for filters supporting due dates or when enabled)
-      if (isOverdueOnly && filterType !== 'OVERDUE') {
-        if (debtSettlementFilter === 'SETTLED') {
-          if (!isSettledOverdueTx(tx, now)) return false;
-        } else {
-          if (!isOverdueTx(tx, now)) return false;
-        }
-      }
-
-      if (selectedCurrencyFilter !== 'ALL') {
-        const txCurr = tx.originalCurrency || currencyCode;
-        if (txCurr !== selectedCurrencyFilter) return false;
-      }
-
-      if (searchQuery.trim()) {
-        if (!matchesTransaction(tx, searchQuery, lang)) {
-          return false;
-        }
-      }
-
-      return true;
-    }).sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [activeTransactions, filterType, sourceFilter, timingFilter, isSettlementFilterVisible, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode]);
-
-  // Dynamic net balance for filtered results
-  const filteredNetBalance = useMemo(() => {
-    return filteredTransactions.reduce((acc, tx) => {
-      if (tx.status === 'REJECTED') return acc;
-      if (isDebtTx(tx) || hasDueDate(tx)) {
-        if (isTransactionSettled(tx)) return acc;
-        const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));
-        const remUSD = convertToBase(rem, tx.originalCurrency || 'USD');
-        return acc + (tx.signedAmount >= 0 ? remUSD : -remUSD);
-      }
-      return acc + (tx.signedAmount || 0);
-    }, 0);
-  }, [filteredTransactions]);
+  const ledgerFilterResult = useMemo(
+    () =>
+      filterLedgerTransactions(transactions, {
+        filterType,
+        sourceFilter,
+        timingFilter,
+        txStatusFilter,
+        debtSettlementFilter,
+        isOverdueOnly,
+        selectedCurrencyFilter,
+        searchQuery,
+        lang,
+        currencyCode,
+        activeSyncMode,
+        matchesFn: matchesTransaction,
+      }),
+    [transactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode]
+  );
+  const filteredTransactions = ledgerFilterResult.filteredTransactions;
+  const filteredNetBalance = ledgerFilterResult.filteredNetBalance;
 
   const handleStartEditPending = (tx: Transaction) => {
     if (tx.settled && !isEditableDirectUndatedCashflow(tx)) return;

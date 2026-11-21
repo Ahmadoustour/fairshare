@@ -1,3 +1,5 @@
+import request from 'supertest';
+import { app } from '../api/index.ts';
 import { isSelfAccountName, isSelfUsername } from '../src/utils/debtMatching';
 import { UserAccount } from '../src/types';
 
@@ -82,46 +84,130 @@ describe('Self Username Prevention & Transaction Compatibility Invariants (Onlin
     });
   });
 
-  describe('4. Transaction Self-Check Logic Isolation', () => {
-    it('Allows transaction when target contact name matches account display name', () => {
-      const myUserClean = 'ahmad_dev';
-      const myIdClean = 'usr_online_456';
-      const myEmailClean = 'ahmad.dev@gmail.com';
-      const targetUserClean = 'أحمد مصطفى'.replace(/^@+/, '').trim().toLowerCase();
+  describe('4. Transaction Self-Check Logic & Backend Enforcement', () => {
+    it('Allows transaction with a friend who shares account display name, via production validator and API', async () => {
+      const ts = Date.now();
+      const callerU = `ahmad_dev_${ts}`;
+      const peerU = `peer_ahmad_${ts}`;
 
-      // Check whether targetUserClean is considered a self-transaction
-      const isBlocked = Boolean(
-        (myUserClean && targetUserClean === myUserClean) ||
-        (myIdClean && targetUserClean === myIdClean) ||
-        (myEmailClean && targetUserClean === myEmailClean) ||
-        (myEmailClean && targetUserClean === myEmailClean.split('@')[0])
-      );
+      // Production helper allows display name match when username differs
+      expect(
+        isSelfUsername('أحمد مصطفى', {
+          name: 'أحمد مصطفى',
+          username: callerU,
+          id: `usr_${ts}`,
+          email: 'ahmad.dev@gmail.com',
+        })
+      ).toBe(false);
+      expect(isSelfAccountName('أحمد مصطفى', onlineAccount)).toBe(false);
 
-      // Transactions with friend who shares the account display name must NOT be blocked!
-      expect(isBlocked).toBe(false);
+      const regCaller = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'أحمد مصطفى',
+        username: callerU,
+        email: `${callerU}@example.com`,
+        password: 'Password123!',
+      });
+      const regPeer = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'أحمد مصطفى',
+        username: peerU,
+        email: `${peerU}@example.com`,
+        password: 'Password123!',
+      });
+      expect(regCaller.status).toBe(201);
+      expect(regPeer.status).toBe(201);
+
+      for (const u of [regCaller.body.user, regPeer.body.user]) {
+        const otp = await request(app)
+          .post('/api/auth/send-verify-email-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ userId: u.id, email: u.email, username: u.username });
+        await request(app)
+          .post('/api/auth/confirm-verify-email-otp')
+          .send({ userId: u.id, email: u.email, otp: otp.body.code });
+      }
+      await request(app).post('/api/friends/request').send({
+        senderUsername: callerU,
+        targetUsername: peerU,
+      });
+      const reqList = await request(app).get(`/api/friends/requests?username=${peerU}`);
+      const freqId = reqList.body?.incoming?.[0]?.id;
+      expect(freqId).toBeTruthy();
+      await request(app).post('/api/friends/respond').send({
+        requestId: freqId,
+        responderUsername: peerU,
+        action: 'ACCEPT',
+      });
+
+      const okRes = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: regCaller.body.user.id,
+        senderUsername: callerU,
+        senderName: 'أحمد مصطفى',
+        targetUsername: peerU,
+        transaction: {
+          id: `tx_ok_${ts}`,
+          contactName: 'أحمد مصطفى',
+          signedAmount: -25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.success).toBe(true);
     });
 
-    it('Correctly blocks transaction when target matches username or email', () => {
-      const myUserClean = 'ahmad_dev';
-      const myIdClean = 'usr_online_456';
-      const myEmailClean = 'ahmad.dev@gmail.com';
-
-      const checkSelf = (target: string) => {
-        const clean = target.replace(/^@+/, '').trim().toLowerCase();
-        return Boolean(
-          (myUserClean && clean === myUserClean) ||
-          (myIdClean && clean === myIdClean) ||
-          (myEmailClean && clean === myEmailClean) ||
-          (myEmailClean && clean === myEmailClean.split('@')[0])
-        );
+    it('Correctly blocks self-transactions matching username, @username, email, or userId in production helper and backend API', async () => {
+      const ts = Date.now();
+      const callerU = `self_blk_${ts}`;
+      const regCaller = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'Self Block Tester',
+        username: callerU,
+        email: `${callerU}@example.com`,
+        password: 'Password123!',
+      });
+      expect(regCaller.status).toBe(201);
+      const uid = regCaller.body.user.id;
+      const selfProfile = {
+        name: 'Self Block Tester',
+        username: callerU,
+        id: uid,
+        email: `${callerU}@example.com`,
       };
 
-      expect(checkSelf('ahmad_dev')).toBe(true);
-      expect(checkSelf('@ahmad_dev')).toBe(true);
-      expect(checkSelf('AHMAD_DEV')).toBe(true);
-      expect(checkSelf('ahmad.dev@gmail.com')).toBe(true);
-      expect(checkSelf('usr_online_456')).toBe(true);
-      expect(checkSelf('khalid')).toBe(false);
+      // Production validator checks
+      expect(isSelfUsername(callerU, selfProfile)).toBe(true);
+      expect(isSelfUsername(`@${callerU.toUpperCase()}`, selfProfile)).toBe(true);
+      expect(isSelfUsername(`${callerU}@example.com`, selfProfile)).toBe(true);
+      expect(isSelfUsername(uid, selfProfile)).toBe(true);
+      expect(isSelfUsername(`other_${ts}`, selfProfile)).toBe(false);
+
+      // Real backend /api/transactions/create-online self-lending shield
+      for (const selfTarget of [callerU, `@${callerU}`, callerU.toUpperCase()]) {
+        const res = await request(app).post('/api/transactions/create-online').send({
+          senderUserId: uid,
+          senderUsername: callerU,
+          senderName: 'Self Block Tester',
+          targetUsername: selfTarget,
+          transaction: {
+            id: `tx_self_${ts}_${Math.random()}`,
+            contactName: `@${callerU}`,
+            signedAmount: -10,
+            originalAmount: 10,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(res.status).toBe(400);
+        expect(res.body.selfLendingBlocked).toBe(true);
+      }
     });
   });
 });

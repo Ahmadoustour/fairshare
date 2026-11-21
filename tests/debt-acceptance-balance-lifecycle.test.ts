@@ -531,14 +531,15 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         targetUsername: userDebtor,
       });
       const reqList = await request(app).get(`/api/friends/requests?username=${userDebtor}`);
-      const friendReqId = reqList.body?.requests?.[0]?.id;
-      if (friendReqId) {
-        await request(app).post('/api/friends/respond').send({
-          requestId: friendReqId,
-          responderUsername: userDebtor,
-          action: 'ACCEPT',
-        });
-      }
+      expect(reqList.status).toBe(200);
+      const friendReqId = reqList.body?.incoming?.[0]?.id || reqList.body?.requests?.[0]?.id;
+      expect(friendReqId).toBeTruthy();
+      const acceptFriendRes = await request(app).post('/api/friends/respond').send({
+        requestId: friendReqId,
+        responderUsername: userDebtor,
+        action: 'ACCEPT',
+      });
+      expect(acceptFriendRes.status).toBe(200);
 
       // Step 1: Creditor creates a 99 USD debt to Debtor
       const debtTxId = `tx-test-debt-${Date.now()}`;
@@ -610,11 +611,10 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       const debtorContactInCreditor = creditorLedgerRes.body?.contacts?.find(
         (c: any) => c.username?.toLowerCase() === userDebtor.toLowerCase() || c.name?.toLowerCase().includes(userDebtor.toLowerCase())
       );
-      if (debtorContactInCreditor) {
-        expect(debtorContactInCreditor.netBalanceUSD).toBe(0);
-        expect(debtorContactInCreditor.totalGivenUSD).toBe(0);
-        expect(debtorContactInCreditor.totalPaidUSD).toBe(0);
-      }
+      expect(debtorContactInCreditor).toBeDefined();
+      expect(debtorContactInCreditor.netBalanceUSD).toBe(0);
+      expect(debtorContactInCreditor.totalGivenUSD).toBe(0);
+      expect(debtorContactInCreditor.totalPaidUSD).toBe(0);
 
       // Step 5: Verify Debtor ledger balance with Creditor is also 0
       const debtorLedgerRes = await request(app).post('/api/sync/restore').send({
@@ -626,11 +626,10 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       const creditorContactInDebtor = debtorLedgerRes.body?.contacts?.find(
         (c: any) => c.username?.toLowerCase() === userCreditor.toLowerCase() || c.name?.toLowerCase().includes(userCreditor.toLowerCase())
       );
-      if (creditorContactInDebtor) {
-        expect(creditorContactInDebtor.netBalanceUSD).toBe(0);
-        expect(creditorContactInDebtor.totalGivenUSD).toBe(0);
-        expect(creditorContactInDebtor.totalPaidUSD).toBe(0);
-      }
+      expect(creditorContactInDebtor).toBeDefined();
+      expect(creditorContactInDebtor.netBalanceUSD).toBe(0);
+      expect(creditorContactInDebtor.totalGivenUSD).toBe(0);
+      expect(creditorContactInDebtor.totalPaidUSD).toBe(0);
     });
 
     test('Multi-Debt Target Isolation: settling one specific debt clears ONLY that debt and preserves other active debts with exact remaining balance', async () => {

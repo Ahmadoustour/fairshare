@@ -1,5 +1,5 @@
-import fs from 'fs';
-import path from 'path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   UNIFIED_AVATAR_COLORS,
   DEFAULT_AVATAR_COLOR,
@@ -9,7 +9,14 @@ import {
   resolveContactAvatar,
   resolveTransactionAvatar,
 } from '../src/utils/avatarColors';
-import { Contact, Transaction } from '../src/types';
+import { AddContactModal } from '../src/components/AddContactModal';
+import { EditContactModal } from '../src/components/EditContactModal';
+import { AccountSecurityView } from '../src/components/AccountSecurityView';
+import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups';
+import { ArchiveView } from '../src/components/ArchiveView';
+import { PendingOnlineBanner } from '../src/components/PendingOnlineBanner';
+import { storageService } from '../src/services/storageService';
+import { Contact, Transaction, UserAccount } from '../src/types';
 
 describe('Unified Avatar Color Palette & Rendering Consistency', () => {
   it('contains zero duplicate IDs, names, labels, bg values, or aliases', () => {
@@ -86,17 +93,75 @@ describe('Unified Avatar Color Palette & Rendering Consistency', () => {
     );
   });
 
-  it('ensures all 3 color picker components import UNIFIED_AVATAR_COLORS with no local AVATAR_COLORS duplicates', () => {
-    const pickerFiles = [
-      'src/components/AccountSecurityView.tsx',
-      'src/components/AddContactModal.tsx',
-      'src/components/EditContactModal.tsx',
-    ];
-    for (const relPath of pickerFiles) {
-      const fullPath = path.resolve(process.cwd(), relPath);
-      const source = fs.readFileSync(fullPath, 'utf8');
-      expect(source).toContain('UNIFIED_AVATAR_COLORS');
-      expect(source).not.toMatch(/const\s+AVATAR_COLORS\s*=/);
+  it('ensures all 3 color picker components render every UNIFIED_AVATAR_COLORS swatch in live UI', () => {
+    const sampleAccount: UserAccount = {
+      id: 'acc_avatar_test',
+      name: 'Avatar Tester',
+      avatarColor: DEFAULT_AVATAR_COLOR,
+      createdAt: new Date().toISOString(),
+    };
+    const sampleContact: Contact = {
+      id: 'c-online-local-av1',
+      name: 'Av Peer',
+      avatarColor: DEFAULT_AVATAR_COLOR,
+      createdAt: new Date().toISOString(),
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      isOnline: true,
+      isOnlineLocal: true,
+      mode: 'ONLINE',
+    };
+
+    const addHtml = renderToStaticMarkup(
+      React.createElement(AddContactModal, {
+        isOpen: true,
+        onClose: () => {},
+        onAddContact: () => {},
+        lang: 'ar',
+      })
+    );
+    const editHtml = renderToStaticMarkup(
+      React.createElement(EditContactModal, {
+        isOpen: true,
+        contact: sampleContact,
+        onClose: () => {},
+        onSaveContact: () => {},
+        lang: 'ar',
+      })
+    );
+    const securityHtml = renderToStaticMarkup(
+      React.createElement(AccountSecurityView, {
+        authUser: {
+          id: 'acc_avatar_test',
+          username: 'av_tester',
+          email: 'av@example.com',
+          name: 'Avatar Tester',
+          emailVerified: true,
+          createdAt: new Date().toISOString(),
+        },
+        accounts: [sampleAccount],
+        activeAccount: sampleAccount,
+        onUpdateAccount: () => {},
+        onSwitchAccount: () => {},
+        onDeleteAccount: () => {},
+        security: { lockType: 'NONE', biometricsEnabled: false, lockTimeoutSeconds: 0, isLocked: false },
+        onSaveSecurity: () => {},
+        onLogout: () => {},
+        contacts: [sampleContact],
+        transactions: [],
+        walletCash: 0,
+        onShowToast: () => {},
+        lang: 'ar',
+        initialEditingProfile: true,
+      })
+    );
+
+    for (const html of [addHtml, editHtml, securityHtml]) {
+      for (const option of UNIFIED_AVATAR_COLORS) {
+        expect(html).toContain(option.bg);
+        expect(html).toContain(option.labelAr);
+      }
     }
   });
 
@@ -251,18 +316,95 @@ describe('Unified Avatar Color Palette & Rendering Consistency', () => {
     expect(resReqCf.avatarImage).toBe('data:image/png;base64,SARA_IMG');
   });
 
-  it('wires avatar resolution into Transaction Log, Requests Banner, ArchiveView, and App', () => {
-    const unifiedSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/UnifiedExpensesAndGroups.tsx'), 'utf8');
-    const archiveSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ArchiveView.tsx'), 'utf8');
-    const bannerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PendingOnlineBanner.tsx'), 'utf8');
-    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  it('wires avatar resolution into Transaction Log, Requests Banner, and ArchiveView UI renders', () => {
+    const store: Record<string, string> = {};
+    if (typeof (global as any).localStorage === 'undefined') {
+      (global as any).localStorage = {
+        getItem: (k: string) => (k in store ? store[k] : null),
+        setItem: (k: string, v: string) => { store[k] = String(v); },
+        removeItem: (k: string) => { delete store[k]; },
+        clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
+        key: (i: number) => Object.keys(store)[i] ?? null,
+        get length() { return Object.keys(store).length; },
+      };
+    }
+    storageService.saveUserProfile({
+      username: 'sara',
+      avatarColor: 'from-violet-500 to-purple-600',
+      avatarImage: 'data:image/png;base64,SARA_UI_IMG',
+    });
 
-    expect(unifiedSrc).toContain('resolveTransactionAvatar');
-    expect(archiveSrc).toContain('resolveContactAvatar');
-    expect(archiveSrc).toContain('storageService.getUserProfile');
-    expect(bannerSrc).toContain('resolveTransactionAvatar');
-    expect(bannerSrc).toContain('renderPeerAvatar');
-    expect(appSrc).toContain('contacts={contacts}');
-    expect(appSrc).toContain('currentUsername={authUser?.username}');
+    const nowIso = new Date().toISOString();
+    const archivedSara: Contact = {
+      id: 'c-online-sara',
+      name: '@sara',
+      username: 'sara',
+      isFriend: true,
+      isArchived: true,
+      avatarColor: '',
+      createdAt: nowIso,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+    const pendingSaraTx: Transaction = {
+      id: 'tx_mirror_ui_sara',
+      contactId: 'c-online-me',
+      contactName: '@sara',
+      senderUsername: 'sara',
+      targetUsername: 'me',
+      note: 'طلب اختباري',
+      signedAmount: 45,
+      originalAmount: 45,
+      originalCurrency: 'USD',
+      category: 'Loan & Repayment',
+      date: nowIso,
+      status: 'PENDING_APPROVAL',
+      mode: 'ONLINE',
+    };
+
+    const archiveHtml = renderToStaticMarkup(
+      React.createElement(ArchiveView, {
+        archivedContacts: [archivedSara],
+        transactions: [],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onRestoreContact: () => {},
+        currentUsername: 'me',
+      })
+    );
+    expect(archiveHtml).toContain('data:image/png;base64,SARA_UI_IMG');
+
+    const bannerHtml = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [pendingSaraTx],
+        contacts: [archivedSara],
+        authUser: {
+          id: 'u_me',
+          username: 'me',
+          email: 'me@example.com',
+          name: 'Me',
+          emailVerified: true,
+          createdAt: nowIso,
+        },
+        currencyCode: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+      })
+    );
+    expect(bannerHtml).toContain('data:image/png;base64,SARA_UI_IMG');
+
+    const unifiedHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [{ ...pendingSaraTx, status: 'CONFIRMED' }],
+        contacts: [archivedSara],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'me',
+        activeSyncMode: 'ONLINE',
+      })
+    );
+    expect(unifiedHtml).toContain('data:image/png;base64,SARA_UI_IMG');
   });
 });

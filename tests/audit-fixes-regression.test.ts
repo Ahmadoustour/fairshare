@@ -1368,6 +1368,58 @@ describe('Audit Fixes Regression Suite', () => {
       });
       expect(confirmRes.status).toBe(200);
       expect(confirmRes.body.success).toBe(true);
+
+      const restoredLender = await request(app).post('/api/sync/restore').send({
+        userId: regL.body.user.id,
+        accountId: regL.body.user.id,
+        mode: 'ONLINE',
+      });
+      expect(restoredLender.status).toBe(200);
+      expect(restoredLender.body.walletCash).toBe(20);
+
+      // Insufficient ledger walletCash fallback (50 < 80) must reject outflow confirmation
+      const lendLowU = `r2_low_${ts}`;
+      const regLow = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+        name: 'R2 Low Lender', username: lendLowU, email: `${lendLowU}@example.com`, password: 'Password123!',
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: regLow.body.user.id,
+        accountId: regLow.body.user.id,
+        mode: 'ONLINE',
+        walletCash: 50,
+        walletCurrency: 'USD',
+        transactions: [],
+        contacts: [],
+      });
+      const lowTxId = `tx_wfb_low_${ts}`;
+      await request(app).post('/api/transactions/create-online').send({
+        senderUserId: regB.body.user.id,
+        senderUsername: borrowU,
+        senderName: 'R2 Borrower',
+        targetUsername: lendLowU,
+        transaction: {
+          id: lowTxId,
+          contactName: `@${lendLowU}`,
+          signedAmount: 80,
+          originalAmount: 80,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'THEY_GAVE_YOU',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      const rejectInsufficientRes = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: lendLowU,
+        senderUsername: borrowU,
+        actionType: 'CONFIRM',
+        transactionId: lowTxId,
+        amount: 80,
+        currency: 'USD',
+      });
+      expect(rejectInsufficientRes.status).toBe(400);
+      expect(rejectInsufficientRes.body.insufficientWalletCash).toBe(true);
     });
   });
 
@@ -1392,19 +1444,58 @@ describe('Audit Fixes Regression Suite', () => {
       }
     });
 
-    it('enforces numeric PIN format in /api/security/verify-step-up and strict token matching in /api/auth/sessions', async () => {
+    it('enforces registered user + PIN validation in /api/security/verify-step-up and strict token matching in /api/auth/sessions', async () => {
+      const tsPin = Date.now();
+      const pinUser = `pin_user_${tsPin}`;
+      const pinCh = await request(app).get('/api/auth/bot-challenge');
+      const [pn1, pn2] = String(pinCh.body.prompt || '2 + 3').split('+').map((s: string) => Number(s.trim()));
+      const pinReg = await request(app).post('/api/auth/register-init').send({
+        name: 'Pin User',
+        username: pinUser,
+        email: `${pinUser}@example.com`,
+        password: 'Str0ng!Password',
+        challengeId: pinCh.body.challengeId,
+        challengeAnswer: String(pn1 + pn2),
+      });
+      expect(pinReg.status).toBe(201);
+      const pinUserId = pinReg.body.user.id;
+
+      const savePinRes = await request(app).post('/api/auth/update-profile').send({
+        userId: pinUserId,
+        username: pinUser,
+        pinCode: '5678',
+      });
+      expect(savePinRes.status).toBe(200);
+
+      const unregPin = await request(app).post('/api/security/verify-step-up').send({
+        userId: `nonexistent_${tsPin}`,
+        action: 'SETTLE_DEBT',
+        pinCode: '5678',
+      });
+      expect(unregPin.status).toBe(401);
+
       const badPin = await request(app).post('/api/security/verify-step-up').send({
+        userId: pinUserId,
         action: 'SETTLE_DEBT',
         pinCode: 'abcd',
       });
       expect(badPin.status).toBe(401);
 
-      const goodPin = await request(app).post('/api/security/verify-step-up').send({
+      const wrongPin = await request(app).post('/api/security/verify-step-up').send({
+        userId: pinUserId,
         action: 'SETTLE_DEBT',
         pinCode: '1234',
       });
+      expect(wrongPin.status).toBe(401);
+
+      const goodPin = await request(app).post('/api/security/verify-step-up').send({
+        userId: pinUserId,
+        action: 'SETTLE_DEBT',
+        pinCode: '5678',
+      });
       expect(goodPin.status).toBe(200);
       expect(goodPin.body.verified).toBe(true);
+      expect(goodPin.body.stepUpToken).toBeTruthy();
 
       const ts = Date.now();
       const chRes = await request(app).get('/api/auth/bot-challenge');

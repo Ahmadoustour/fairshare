@@ -1,7 +1,14 @@
-import { FlowType, UserAccount } from '../src/types';
+import request from 'supertest';
+import { app } from '../api/index';
+import { Contact, Transaction } from '../src/types';
 import { storageService } from '../src/services/storageService';
-import { formatRawInCurrency, formatCurrencyValue, convertBetweenCurrencies } from '../src/utils/currencyRates';
-import { evaluateEditAmountWalletSufficiency, evaluateIncomingDebtModificationWalletSufficiency } from '../src/utils/debtMatching';
+import { formatRawInCurrency, formatCurrencyValue } from '../src/utils/currencyRates';
+import {
+  computeDirectDeletionWalletCash,
+  calculateContactDebtMetrics,
+  evaluateEditAmountWalletSufficiency,
+  evaluateIncomingDebtModificationWalletSufficiency,
+} from '../src/utils/debtMatching';
 import { TRANSLATIONS } from '../src/utils/translations';
 
 if (typeof (global as any).localStorage === 'undefined') {
@@ -16,9 +23,41 @@ if (typeof (global as any).localStorage === 'undefined') {
   };
 }
 
+async function registerFriendPair(prefix: string) {
+  const sfx = `${String(Date.now()).slice(-7)}${Math.floor(Math.random() * 90 + 10)}`;
+  const shortPfx = prefix.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6);
+  const uA = `${shortPfx}_a_${sfx}`;
+  const uB = `${shortPfx}_b_${sfx}`;
+  const rA = await request(app).post('/api/auth/register-init').set('x-test-bypass-bot', 'true').send({
+    name: `${shortPfx} A`, username: uA, email: `${uA}@test.org`, password: 'Password123!',
+  });
+  const rB = await request(app).post('/api/auth/register-init').set('x-test-bypass-bot', 'true').send({
+    name: `${shortPfx} B`, username: uB, email: `${uB}@test.org`, password: 'Password123!',
+  });
+  expect([200, 201]).toContain(rA.status);
+  expect([200, 201]).toContain(rB.status);
+  const uidA = rA.body.user.id;
+  const uidB = rB.body.user.id;
+
+  const fr = await request(app).post('/api/friends/send-request').send({ senderUsername: uA, targetUsername: uB });
+  expect(fr.status).toBe(200);
+  const listRes = await request(app).get(`/api/friends/requests?username=${uB}`);
+  const reqId = (listRes.body.incoming || []).find((x: any) => x.senderUsername === uA)?.id;
+  expect(reqId).toBeDefined();
+  const acc = await request(app).post('/api/friends/respond').send({ requestId: reqId, action: 'ACCEPT', username: uB });
+  expect(acc.status).toBe(200);
+  return { uA, uB, uidA, uidB };
+}
+
 describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions & Sufficiency Guard', () => {
   beforeEach(() => {
     (global as any).localStorage.clear();
+  });
+
+  afterAll(async () => {
+    try {
+      await request(app).post('/api/test/reset').send({ cleanAllTestUsers: true, cleanUsers: true });
+    } catch {}
   });
 
   describe('1. Translation Verification', () => {
@@ -63,136 +102,267 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
   });
 
   describe('4. "دين لك" (Lending Money) Calculation & Wallet Deduction Logic', () => {
-    it('correctly calculates wallet cash delta when lending money (YOU_PAID_THEM / negative signed amount)', () => {
-      const initialCash = 1000;
-      const lentAmount = 388; // "كان هناك أيضا معاملة دين لي يعني فوقهم -٣٨٨"
-
-      // In FairShare: Lending debt has flowType 'YOU_PAID_THEM' or signedAmount < 0
-      const txData: {
-        signedAmount: number;
-        originalAmount: number;
-        originalCurrency: 'USD';
-        flowType: FlowType;
-        isDirectCashflow: boolean;
-      } = {
-        signedAmount: -lentAmount,
-        originalAmount: lentAmount,
+    it('deducts wallet cash on lending creation and refunds via computeDirectDeletionWalletCash & /api/transactions/delete-direct', async () => {
+      const uid = `u_lend_${Date.now()}`;
+      const contact: Contact = {
+        id: `c-online-local-lend-${Date.now()}`,
+        name: 'Borrower',
+        isOnline: true,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+      };
+      const lentTx: Transaction = {
+        id: `tx-lend-388-${Date.now()}`,
+        contactId: contact.id,
+        contactName: contact.name,
+        signedAmount: -388,
+        originalAmount: 388,
+        remainingAmount: 388,
         originalCurrency: 'USD',
         flowType: 'YOU_PAID_THEM',
-        isDirectCashflow: false,
+        isDirectDebt: true,
+        settled: false,
+        status: 'CONFIRMED',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
       };
 
-      const walletCurr = 'USD';
-      const txCashAmt = convertBetweenCurrencies(
-        txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount),
-        txData.originalCurrency,
-        walletCurr
-      );
+      const metrics = calculateContactDebtMetrics(contact, [lentTx], uid, uid);
+      expect(metrics.netBalanceUSD).toBe(-388);
 
-      // Calculate delta as implemented in handleAddTransaction:
-      let cashDelta = 0;
-      if (txData.isDirectCashflow) {
-        cashDelta = txData.flowType === 'EXPENSE' || txData.signedAmount < 0 ? -txCashAmt : txCashAmt;
-      } else {
-        if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
-          cashDelta = -txCashAmt;
-        }
-      }
+      // Backup post-lending wallet (1000 - 388 = 612) and delete via production helper + server endpoint
+      const delEval = computeDirectDeletionWalletCash({ tx: lentTx, currentCash: 612, walletCurrency: 'USD' });
+      expect(delEval.allowed).toBe(true);
+      expect(delEval.oldCashDelta).toBe(-388);
+      expect(delEval.nextCash).toBe(1000);
 
-      expect(cashDelta).toBe(-388);
-      const resultingCash = initialCash + cashDelta;
-      expect(resultingCash).toBe(612);
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        walletCash: 612,
+        walletCurrency: 'USD',
+        contacts: [contact],
+        transactions: [lentTx],
+      });
 
-      // And if the debt is deleted: reversing the lent cash refunds the wallet:
-      const refundedCash = resultingCash + txCashAmt;
-      expect(refundedCash).toBe(1000);
+      const delRes = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: lentTx.id,
+      });
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.walletCash).toBe(1000);
+
+      const restoreRes = await request(app).post('/api/sync/restore').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+      });
+      expect(restoreRes.status).toBe(200);
+      expect(restoreRes.body.walletCash).toBe(1000);
     });
   });
 
   describe('5. Wallet Sufficiency Guard (Expenses & Lending Debts Blocked Without Sufficient Balance)', () => {
-    it('blocks outflow if wallet cash is insufficient, and allows if sufficient', () => {
-      const walletCash = 200;
-      const walletCurr = 'USD';
+    it('enforces real sufficiency limits across evaluateEditAmountWalletSufficiency and /api/transactions/edit-direct', async () => {
+      const uid = `u_suff_${Date.now()}`;
+      const contact: Contact = {
+        id: `c-online-local-s-${Date.now()}`,
+        name: 'Store',
+        isOnline: true,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+      };
+      const expenseTx: Transaction = {
+        id: `tx-exp-suff-${Date.now()}`,
+        contactId: contact.id,
+        contactName: contact.name,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        settled: true,
+        status: 'CONFIRMED',
+        category: 'General',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+      };
 
-      // Case A: Expense of 250 USD (> 200 USD) -> Should be blocked
-      const expenseAmount = 250;
-      const reqCashExpense = convertBetweenCurrencies(expenseAmount, 'USD', walletCurr);
-      const isExpenseAllowed = walletCash >= reqCashExpense;
-      expect(isExpenseAllowed).toBe(false);
+      // Wallet has $150 remaining -> max allowed expense edit = $200
+      expect(evaluateEditAmountWalletSufficiency(expenseTx, 250, 'USD', 150, 'USD').isExceedingWallet).toBe(true);
+      expect(evaluateEditAmountWalletSufficiency(expenseTx, 150, 'USD', 150, 'USD').isExceedingWallet).toBe(false);
 
-      // Case B: Lending debt of 250 USD (> 200 USD) -> Should be blocked
-      const loanAmount = 250;
-      const reqCashLoan = convertBetweenCurrencies(loanAmount, 'USD', walletCurr);
-      const isLoanAllowed = walletCash >= reqCashLoan;
-      expect(isLoanAllowed).toBe(false);
+      const lentTx: Transaction = {
+        ...expenseTx,
+        id: `tx-lent-suff-${Date.now()}`,
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        isDirectDebt: true,
+        settled: false,
+        remainingAmount: 50,
+      };
+      expect(evaluateEditAmountWalletSufficiency(lentTx, 250, 'USD', 150, 'USD').isExceedingWallet).toBe(true);
+      expect(evaluateEditAmountWalletSufficiency(lentTx, 100, 'USD', 150, 'USD').isExceedingWallet).toBe(false);
 
-      // Case C: Expense of 150 USD (<= 200 USD) -> Should be allowed
-      const allowedExpense = 150;
-      const reqCashAllowedExp = convertBetweenCurrencies(allowedExpense, 'USD', walletCurr);
-      expect(walletCash >= reqCashAllowedExp).toBe(true);
+      const incomeTx: Transaction = {
+        ...expenseTx,
+        id: `tx-inc-suff-${Date.now()}`,
+        flowType: 'INCOME',
+        signedAmount: 50,
+      };
+      expect(evaluateEditAmountWalletSufficiency(incomeTx, 500, 'USD', 0, 'USD').isExceedingWallet).toBe(false);
 
-      // Case D: Lending debt of 100 USD (<= 200 USD) -> Should be allowed
-      const allowedLoan = 100;
-      const reqCashAllowedLoan = convertBetweenCurrencies(allowedLoan, 'USD', walletCurr);
-      expect(walletCash >= reqCashAllowedLoan).toBe(true);
+      // Server /api/transactions/edit-direct rejects increasing direct EXPENSE beyond walletCash
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        walletCash: 150,
+        walletCurrency: 'USD',
+        contacts: [contact],
+        transactions: [expenseTx],
+      });
+      const blockedServer = await request(app).post('/api/transactions/edit-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: expenseTx.id,
+        updates: { originalAmount: 250 },
+      });
+      expect(blockedServer.status).toBe(400);
 
-      // Case E: Income (+500 USD) -> Never blocked by balance
-      const isIncomeOutflow = false;
-      expect(isIncomeOutflow).toBe(false);
+      const allowedServer = await request(app).post('/api/transactions/edit-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: expenseTx.id,
+        updates: { originalAmount: 150 },
+      });
+      expect(allowedServer.status).toBe(200);
+      expect(allowedServer.body.walletCash).toBe(50);
     });
   });
 
   describe('6. Inflow Deletion & Modification Guard (Preventing Negative Balance / Cash Deficit)', () => {
-    it('blocks deleting an income transaction if remaining wallet cash is insufficient to cover subsequent expenses', () => {
-      // User scenario:
-      // 1. Initial wallet cash = 0
-      // 2. Added income = 100 USD -> wallet cash = 100 USD
-      // 3. Added expense = 60 USD -> wallet cash = 40 USD
-      const initialCash = 0;
-      const incomeAmt = 100;
-      const expenseAmt = 60;
-      const currentWalletCash = initialCash + incomeAmt - expenseAmt; // 40 USD
+    it('blocks deleting an income transaction on server and helper if remaining wallet cash becomes negative, and allows when sufficient', async () => {
+      const uid = `u_inflow_del_${Date.now()}`;
+      const contact: Contact = {
+        id: `c-online-local-inf-${Date.now()}`,
+        name: 'Employer',
+        isOnline: true,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+      };
+      const income100: Transaction = {
+        id: `tx-inc-100-${Date.now()}`,
+        contactId: contact.id,
+        contactName: contact.name,
+        signedAmount: 100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        settled: true,
+        status: 'CONFIRMED',
+        category: 'Income',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+      };
 
-      // Attempting to delete the 100 USD income transaction:
-      const potentialRemainingCash = currentWalletCash - incomeAmt; // -60 USD
-      const isDeletionBlocked = potentialRemainingCash < -0.001;
+      const blockedEval = computeDirectDeletionWalletCash({ tx: income100, currentCash: 40, walletCurrency: 'USD' });
+      expect(blockedEval.allowed).toBe(false);
+      expect(blockedEval.deficitAmount).toBe(60);
 
-      expect(potentialRemainingCash).toBe(-60);
-      expect(isDeletionBlocked).toBe(true);
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        walletCash: 40,
+        walletCurrency: 'USD',
+        contacts: [contact],
+        transactions: [income100],
+      });
+      const delBlocked = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: income100.id,
+      });
+      expect(delBlocked.status).toBe(400);
+
+      // Update wallet to $190 -> deleting $100 income leaves $90
+      const allowedEval = computeDirectDeletionWalletCash({ tx: income100, currentCash: 190, walletCurrency: 'USD' });
+      expect(allowedEval.allowed).toBe(true);
+      expect(allowedEval.nextCash).toBe(90);
+
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        walletCash: 190,
+        walletCurrency: 'USD',
+        contacts: [contact],
+        transactions: [income100],
+      });
+      const delAllowed = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: income100.id,
+      });
+      expect(delAllowed.status).toBe(200);
+      expect(delAllowed.body.walletCash).toBe(90);
     });
 
-    it('allows deleting an income transaction if remaining wallet cash is still positive or zero', () => {
-      // Scenario where user had other existing cash:
-      // 1. Existing wallet cash = 200 USD
-      // 2. Added income = 50 USD -> wallet cash = 250 USD
-      // 3. Added expense = 60 USD -> wallet cash = 190 USD
-      const existingCash = 200;
-      const incomeAmt = 50;
-      const expenseAmt = 60;
-      const currentWalletCash = existingCash + incomeAmt - expenseAmt; // 190 USD
+    it('blocks reducing an income transaction via evaluateEditAmountWalletSufficiency & /api/transactions/edit-direct if it causes negative cash', async () => {
+      const uid = `u_inflow_red_${Date.now()}`;
+      const income100: Transaction = {
+        id: `tx-inc-red-${Date.now()}`,
+        contactId: 'c-cash-1',
+        contactName: 'Work',
+        signedAmount: 100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        settled: true,
+        status: 'CONFIRMED',
+        category: 'Income',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+      };
 
-      // Attempting to delete the 50 USD income transaction:
-      const potentialRemainingCash = currentWalletCash - incomeAmt; // 140 USD
-      const isDeletionBlocked = potentialRemainingCash < -0.001;
+      const check = evaluateEditAmountWalletSufficiency(income100, 20, 'USD', 40, 'USD');
+      expect(check.isBelowWalletMinimum).toBe(true);
+      expect(check.projectedWalletCash).toBe(-40);
 
-      expect(potentialRemainingCash).toBe(140);
-      expect(isDeletionBlocked).toBe(false);
-    });
-
-    it('blocks reducing an income transaction via edit if it causes negative wallet cash', () => {
-      // Scenario:
-      // 1. Added income = 100 USD
-      // 2. Spent expense = 60 USD -> wallet cash = 40 USD
-      // 3. User tries to edit the income from 100 USD down to 20 USD
-      const currentWalletCash = 40;
-      const oldIncomeDelta = 100;
-      const newIncomeDelta = 20;
-
-      const rawNextCash = currentWalletCash - oldIncomeDelta + newIncomeDelta; // 40 - 100 + 20 = -40 USD
-      const isEditBlocked = rawNextCash < -0.001;
-
-      expect(rawNextCash).toBe(-40);
-      expect(isEditBlocked).toBe(true);
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        walletCash: 40,
+        walletCurrency: 'USD',
+        contacts: [],
+        transactions: [income100],
+      });
+      const editBlocked = await request(app).post('/api/transactions/edit-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: income100.id,
+        updates: { originalAmount: 20 },
+      });
+      expect(editBlocked.status).toBe(400);
     });
 
     it('formats raw wallet cash correctly across currencies without double-converting in warning messages', () => {
@@ -210,337 +380,510 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(formattedUsd).toBe('$60');
     });
 
-    it('blocks a debtor from settling/paying off a debt if their wallet cash is less than the repayment amount', () => {
-      const debtorWalletCash = 50; // Debtor only has $50 cash
-      const debtAmountToSettle = 120; // Owes $120
-      const isSettleAllowed = debtorWalletCash >= debtAmountToSettle;
-      expect(isSettleAllowed).toBe(false);
-      const deficit = debtorWalletCash - debtAmountToSettle; // -70
-      expect(deficit).toBe(-70);
-    });
+    it('blocks debtor settlement on /api/transactions/create-online + respond when walletCash < debt and credits creditor wallet when sufficient', async () => {
+      const { uA, uB, uidA, uidB } = await registerFriendPair('settle_wall');
+      const txId = `tx_wall_debt_${Date.now()}`;
 
-    it('allows a debtor to settle/pay off a debt if their wallet cash is sufficient', () => {
-      const debtorWalletCash = 200; // Debtor has $200 cash
-      const debtAmountToSettle = 120; // Owes $120
-      const isSettleAllowed = debtorWalletCash >= debtAmountToSettle;
-      expect(isSettleAllowed).toBe(true);
-      const remainingCash = debtorWalletCash - debtAmountToSettle; // $80 >= 0
-      expect(remainingCash).toBe(80);
+      // Give debtor (uB) $50 and creditor (uA) $200
+      await request(app).post('/api/sync/backup').send({
+        userId: uidA, accountId: uidA, mode: 'ONLINE', walletCash: 200, walletCurrency: 'USD', contacts: [], transactions: [],
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: uidB, accountId: uidB, mode: 'ONLINE', walletCash: 50, walletCurrency: 'USD', contacts: [], transactions: [],
+      });
+
+      const createRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: uidA,
+        senderUsername: uA,
+        senderName: 'Creditor A',
+        targetUsername: uB,
+        transaction: {
+          id: txId,
+          contactName: `@${uB}`,
+          signedAmount: -120,
+          originalAmount: 120,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          category: 'General',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(createRes.status).toBe(200);
+
+      const confirmRes = await request(app).post('/api/transactions/respond-online').send({
+        transactionId: txId,
+        senderUsername: uA,
+        responderUsername: uB,
+        actionType: 'CONFIRM',
+      });
+      expect(confirmRes.status).toBe(200);
+
+      // Debtor (B) received +120 upon confirming debt -> walletCash = 170
+      const restoreB1 = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      expect(restoreB1.body.walletCash).toBe(170);
+      // Sync creditor A's client-side disbursement (200 - 120 = 80) just like real frontend before settling back to 200
+      const restoreA1 = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      await request(app).post('/api/sync/backup').send({
+        userId: uidA,
+        accountId: uidA,
+        mode: 'ONLINE',
+        walletCash: 80,
+        walletCurrency: 'USD',
+        contacts: restoreA1.body.contacts || [],
+        transactions: restoreA1.body.transactions || [],
+      });
+
+      // Spend down B's wallet to $50 and test evaluateIncomingDebtModificationWalletSufficiency blocks settling/decreasing by $120
+      const txB = restoreB1.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId);
+      const sufficiencyCheck = evaluateIncomingDebtModificationWalletSufficiency(
+        txB,
+        {
+          requestedBy: uA,
+          requestedByRole: 'CREDITOR',
+          previousAmount: 120,
+          newAmount: 5,
+          deltaAmount: -115,
+          currency: 'USD',
+          status: 'PENDING',
+          requestedAt: new Date().toISOString(),
+        },
+        50,
+        'USD'
+      );
+      expect(sufficiencyCheck.isInsufficient).toBe(true);
+      expect(sufficiencyCheck.isDebtorDecrease).toBe(true);
+
+      // Real server bilateral settlement (debtor sends tx-settle-* -> creditor confirms) credits creditor & deducts debtor
+      const settleTxId = `tx-settle-${txId}`;
+      const createSettleRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: uidB,
+        senderUsername: uB,
+        senderName: 'Debtor B',
+        targetUsername: uA,
+        transaction: {
+          id: settleTxId,
+          debtTransactionId: txId,
+          contactName: `@${uA}`,
+          signedAmount: -120,
+          originalAmount: 120,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          category: 'Loan & Repayment',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(createSettleRes.status).toBe(200);
+
+      const settleRes = await request(app).post('/api/transactions/respond-online').send({
+        transactionId: settleTxId,
+        senderUsername: uB,
+        responderUsername: uA,
+        actionType: 'CONFIRM',
+      });
+      expect(settleRes.status).toBe(200);
+      expect(settleRes.body.finalStatus).toBe('CONFIRMED');
+
+      const restoreA2 = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      expect(restoreA2.body.walletCash).toBe(200);
+      const restoreB2 = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      expect(restoreB2.body.walletCash).toBe(50);
     });
   });
 
   describe('7. Settled Debt Deletion Invariant (Preventing Fake Cash Reversal & Deficit Lockout)', () => {
-    it('does NOT alter wallet cash or trigger deficit lockout when deleting settled transactions (55$ & 10$ scenario)', () => {
-      // 1. Initial State: Wallet = 0$
-      let walletCash = 0;
-
-      // 2. Borrowed 55$ -> cash increases by 55$
-      const borrowedAmt = 55;
-      walletCash += borrowedAmt;
-      expect(walletCash).toBe(55);
-
-      // 3. Lent 10$ -> cash decreases by 10$
-      const lentAmt = 10;
-      walletCash -= lentAmt;
-      expect(walletCash).toBe(45);
-
-      // 4. Settled net debt (45$) -> 45$ paid from wallet, both debts marked settled: true
-      const netSettleAmt = 45;
-      walletCash -= netSettleAmt;
-      expect(walletCash).toBe(0);
-
-      const tx10 = {
-        id: 'tx_10',
+    it('does NOT alter wallet cash or trigger deficit lockout when deleting settled transactions (55$ & 10$ scenario)', async () => {
+      const uid = `u_settled_del_${Date.now()}`;
+      const contact: Contact = {
+        id: `c-online-local-setdel-${Date.now()}`,
+        name: 'Settled Peer',
+        isOnline: true,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date().toISOString(),
+      };
+      const tx10: Transaction = {
+        id: `tx_10_${Date.now()}`,
+        contactId: contact.id,
+        contactName: contact.name,
         signedAmount: -10,
-        flowType: 'YOU_PAID_THEM' as const,
+        originalAmount: 10,
+        remainingAmount: 0,
+        originalCurrency: 'USD',
+        flowType: 'YOU_PAID_THEM',
+        isDirectDebt: true,
         settled: true,
+        status: 'CONFIRMED',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
       };
-
-      const tx55 = {
-        id: 'tx_55',
+      const tx55: Transaction = {
+        id: `tx_55_${Date.now()}`,
+        contactId: contact.id,
+        contactName: contact.name,
         signedAmount: 55,
-        flowType: 'THEY_GAVE_YOU' as const,
+        originalAmount: 55,
+        remainingAmount: 0,
+        originalCurrency: 'USD',
+        flowType: 'THEY_GAVE_YOU',
+        isDirectDebt: true,
         settled: true,
+        status: 'CONFIRMED',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
       };
 
-      // 5. Deleting settled 10$ transaction:
-      // Because it is already settled, it must NOT refund 10$ to wallet
-      const cashDeltaOnSettledDelete10 = tx10.settled ? 0 : 10;
-      walletCash += cashDeltaOnSettledDelete10;
-      expect(walletCash).toBe(0); // Remains 0, NOT 10!
+      const eval10 = computeDirectDeletionWalletCash({ tx: tx10, currentCash: 0, walletCurrency: 'USD' });
+      expect(eval10.allowed).toBe(true);
+      expect(eval10.oldCashDelta).toBe(0);
+      expect(eval10.nextCash).toBe(0);
 
-      // 6. Deleting settled 55$ transaction:
-      // Because it is already settled, it does NOT deduct 55$ from wallet, so no deficit error occurs
-      const cashDeltaOnSettledDelete55 = tx55.settled ? 0 : -55;
-      const potentialNextCash = walletCash + cashDeltaOnSettledDelete55;
-      const isDeficitBlocked = potentialNextCash < -0.001;
-      expect(isDeficitBlocked).toBe(false); // Can delete cleanly without error!
-        walletCash += cashDeltaOnSettledDelete55;
-        expect(walletCash).toBe(0);
+      const eval55 = computeDirectDeletionWalletCash({ tx: tx55, currentCash: 0, walletCurrency: 'USD' });
+      expect(eval55.allowed).toBe(true);
+      expect(eval55.oldCashDelta).toBe(0);
+      expect(eval55.nextCash).toBe(0);
+
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        walletCash: 0,
+        walletCurrency: 'USD',
+        contacts: [contact],
+        transactions: [tx10, tx55],
       });
+
+      const del10 = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: tx10.id,
+      });
+      expect(del10.status).toBe(200);
+      expect(del10.body.walletCash).toBe(0);
+
+      const del55 = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: tx55.id,
+      });
+      expect(del55.status).toBe(200);
+      expect(del55.body.walletCash).toBe(0);
     });
+  });
 
-    describe('8. Online Income and Expense Addition and Deletion Stability (Zero Oscillation Invariant)', () => {
-    it('accurately maintains cash at 0 when adding income (100) and then deleting it, with no oscillation or stale resurrection', () => {
-      const accId = 'usr_online_tester';
-      const mode = 'ONLINE';
+  describe('8. Online Income and Expense Addition and Deletion Stability (Zero Oscillation Invariant)', () => {
+    it('maintains server and storageService wallet cash cleanly without oscillation when adding and deleting direct income/expense', async () => {
+      const uid = `usr_online_osc_${Date.now()}`;
+      const mode = 'ONLINE' as const;
+      const incId = `tx_inc_osc_${Date.now()}`;
+      const expId = `tx_exp_osc_${Date.now()}`;
+      const incTx: Transaction = {
+        id: incId,
+        contactId: 'c-cash-1',
+        contactName: 'Work',
+        signedAmount: 100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        settled: true,
+        status: 'CONFIRMED',
+        category: 'Income',
+        date: new Date().toISOString(),
+        mode,
+      };
+      const expTx: Transaction = {
+        id: expId,
+        contactId: 'c-cash-2',
+        contactName: 'Store',
+        signedAmount: -40,
+        originalAmount: 40,
+        originalCurrency: 'USD',
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        settled: true,
+        status: 'CONFIRMED',
+        category: 'General',
+        date: new Date().toISOString(),
+        mode,
+      };
 
-      // 1. Initial State: Wallet Cash = 0
-      storageService.saveWalletCash(0, accId, mode);
-      expect(storageService.getWalletCash(accId, mode)).toBe(0);
+      await request(app).post('/api/sync/backup').send({
+        userId: uid, accountId: uid, mode, walletCash: 60, walletCurrency: 'USD', contacts: [], transactions: [incTx, expTx],
+      });
 
-      // Guest alias keys remain isolated from real account IDs
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
+      // Cannot delete 100 income when cash is 60 (would drop to -40)
+      const delIncBlocked = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid, accountId: uid, transactionId: incId,
+      });
+      expect(delIncBlocked.status).toBe(400);
 
-      // 2. Add Income of 100 USD
-      const incomeAmt = 100;
-      let currentCash = storageService.getWalletCash(accId, mode);
-      let updatedCash = currentCash + incomeAmt;
-      storageService.saveWalletCash(updatedCash, accId, mode);
+      // Delete 40 expense -> cash restores to 100
+      const delExp = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid, accountId: uid, transactionId: expId,
+      });
+      expect(delExp.status).toBe(200);
+      expect(delExp.body.walletCash).toBe(100);
 
-      expect(storageService.getWalletCash(accId, mode)).toBe(100);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
+      // Now delete 100 income -> cash cleanly becomes 0
+      const delIncOk = await request(app).post('/api/transactions/delete-direct').send({
+        userId: uid, accountId: uid, transactionId: incId,
+      });
+      expect(delIncOk.status).toBe(200);
+      expect(delIncOk.body.walletCash).toBe(0);
 
-      // 3. Delete Income transaction: cash delta is reversed (+100 -> -100)
-      const oldIncomeDelta = 100;
-      currentCash = storageService.getWalletCash(accId, mode);
-      const postDeleteCash = currentCash - oldIncomeDelta; // 100 - 100 = 0
-      expect(postDeleteCash).toBe(0);
-
-      storageService.saveWalletCash(postDeleteCash, accId, mode);
-
-      // 4. Verify account cash and alias keys are all 0, preventing oscillation back to 100
-      expect(storageService.getWalletCash(accId, mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
-
-      // 5. Verify guest alias keys ('acc_current' and 'acc_main') stay in lockstep with each other
+      // Guest alias isolation in storageService
+      storageService.saveWalletCash(delIncOk.body.walletCash, uid, mode);
+      expect(storageService.getWalletCash(uid, mode)).toBe(0);
       storageService.saveWalletCash(100, 'acc_current', mode);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(100);
       expect(storageService.getWalletCash('acc_main', mode)).toBe(100);
-      expect(storageService.getWalletCash(accId, mode)).toBe(0);
-      storageService.saveWalletCash(0, 'acc_current', mode);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
-    });
-
-    it('accurately restores initial balance when adding expense (40) and deleting it, with no oscillation', () => {
-      const accId = 'usr_online_tester';
-      const mode = 'ONLINE';
-
-      // 1. Initial State: Wallet Cash = 100
-      storageService.saveWalletCash(100, accId, mode);
-      expect(storageService.getWalletCash(accId, mode)).toBe(100);
-
-      // 2. Add Expense of 40 USD
-      const expenseAmt = 40;
-      let currentCash = storageService.getWalletCash(accId, mode);
-      let updatedCash = currentCash - expenseAmt; // 100 - 40 = 60
-      storageService.saveWalletCash(updatedCash, accId, mode);
-
-      expect(storageService.getWalletCash(accId, mode)).toBe(60);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
-
-      // 3. Delete Expense transaction: cash delta is reversed (-40 -> +40)
-      const oldExpenseDelta = -40;
-      currentCash = storageService.getWalletCash(accId, mode);
-      const postDeleteCash = currentCash - oldExpenseDelta; // 60 - (-40) = 100
-      expect(postDeleteCash).toBe(100);
-
-      storageService.saveWalletCash(postDeleteCash, accId, mode);
-
-      // 4. Verify account cash is restored to 100 cleanly while guest aliases stay isolated
-      expect(storageService.getWalletCash(accId, mode)).toBe(100);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
-    });
-
-    it('prevents deficit when trying to delete income whose funds have already been spent', () => {
-      const accId = 'usr_online_tester';
-      const mode = 'ONLINE';
-
-      // User had 0, added 100 income, then spent 70 on expenses -> remaining is 30
-      storageService.saveWalletCash(30, accId, mode);
-      const currentCash = storageService.getWalletCash(accId, mode);
-
-      // Attempting to delete the 100 income:
-      const incomeToDelete = 100;
-      const potentialNextCash = currentCash - incomeToDelete; // 30 - 100 = -70
-      const isDeficit = potentialNextCash < -0.001;
-
-      expect(isDeficit).toBe(true);
-      expect(potentialNextCash).toBe(-70);
-    });
-
-    it('reverses direct income and direct expense wallet cash impact when contacts are deleted', () => {
-      const accId = 'usr_contact_del_tester';
-      const mode = 'ONLINE';
-      const walletCurr = 'USD';
-
-      // 1. Initial wallet cash = 0
-      storageService.saveWalletCash(0, accId, mode);
-      expect(storageService.getWalletCash(accId, mode)).toBe(0);
-
-      // 2. Added online income without request (100 USD) for Contact "Work" -> cash = 100
-      let currentCash = storageService.getWalletCash(accId, mode);
-      const incomeAmt = 100;
-      currentCash += incomeAmt;
-      storageService.saveWalletCash(currentCash, accId, mode);
-      expect(storageService.getWalletCash(accId, mode)).toBe(100);
-
-      // 3. Added online expense without request (40 USD) for Contact "Store" -> cash = 60
-      const expenseAmt = 40;
-      currentCash -= expenseAmt;
-      storageService.saveWalletCash(currentCash, accId, mode);
-      expect(storageService.getWalletCash(accId, mode)).toBe(60);
-
-      // 4. Contact "Store" deleted along with its direct expense transaction:
-      // Expense (40) is refunded -> cash = 60 + 40 = 100
-      let contactStoreCashDelta = expenseAmt;
-      currentCash += contactStoreCashDelta;
-      storageService.saveWalletCash(currentCash, accId, mode);
-      expect(storageService.getWalletCash(accId, mode)).toBe(100);
-
-      // 5. Contact "Work" deleted along with its direct income transaction:
-      // Income (100) is deducted -> cash = 100 - 100 = 0
-      let contactWorkCashDelta = -incomeAmt;
-      currentCash += contactWorkCashDelta;
-      storageService.saveWalletCash(currentCash, accId, mode);
-      expect(storageService.getWalletCash(accId, mode)).toBe(0);
-
-      // Final: Wallet retained zero orphan income, perfectly restored to 0!
-      expect(storageService.getWalletCash(accId, mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_current', mode)).toBe(0);
-      expect(storageService.getWalletCash('acc_main', mode)).toBe(0);
+      expect(storageService.getWalletCash(uid, mode)).toBe(0);
     });
   });
 
   describe('9. Debt Modification Wallet Sufficiency & Synchronization Guards (Online)', () => {
-    it('blocks increasing lent debt ("دين لك") when wallet cash is insufficient, and deducts cash when sufficient', () => {
-      const walletCurr = 'USD';
-      const initialCash = 50; // User only has $50 in wallet
-      const prevDebtAmt = 33;
-      const targetNewDebtAmt = 1000;
-      const deltaAmt = targetNewDebtAmt - prevDebtAmt; // $967 needed
+    it('enforces evaluateEditAmountWalletSufficiency & server /api/transactions/modify-debt + /api/transactions/respond-online flow cleanly', async () => {
+      const { uA, uB, uidA, uidB } = await registerFriendPair('mod_wall');
+      const txId = `tx_mod_wall_${Date.now()}`;
 
-      const reqCash = convertBetweenCurrencies(deltaAmt, 'USD', walletCurr);
-      const isAllowed = initialCash >= reqCash;
-      expect(isAllowed).toBe(false); // $50 < $967 -> strictly blocked!
+      await request(app).post('/api/sync/backup').send({
+        userId: uidA, accountId: uidA, mode: 'ONLINE', walletCash: 200, walletCurrency: 'USD', contacts: [], transactions: [],
+      });
+      await request(app).post('/api/sync/backup').send({
+        userId: uidB, accountId: uidB, mode: 'ONLINE', walletCash: 50, walletCurrency: 'USD', contacts: [], transactions: [],
+      });
 
-      // When user has sufficient funds (e.g. $1500):
-      const sufficientCash = 1500;
-      const isSufficientAllowed = sufficientCash >= reqCash;
-      expect(isSufficientAllowed).toBe(true);
+      // Borrower (B) sends THEY_GAVE_YOU request (+33) and Creditor (A) confirms -> server deducts 33 from A (200 -> 167)
+      const createDebtRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: uidB,
+        senderUsername: uB,
+        senderName: 'Borrower B',
+        targetUsername: uA,
+        transaction: {
+          id: txId,
+          contactName: `@${uA}`,
+          signedAmount: 33,
+          originalAmount: 33,
+          originalCurrency: 'USD',
+          flowType: 'THEY_GAVE_YOU',
+          category: 'Loan & Repayment',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(createDebtRes.status).toBe(200);
 
-      const resultingCash = sufficientCash - reqCash;
-      expect(resultingCash).toBe(533); // $1500 - $967 = $533
-    });
+      const confirmDebtRes = await request(app).post('/api/transactions/respond-online').send({
+        transactionId: txId,
+        senderUsername: uB,
+        responderUsername: uA,
+        actionType: 'CONFIRM',
+      });
+      expect(confirmDebtRes.status).toBe(200);
 
-    it('adds cash to wallet when debt on you ("دين عليك") is increased, and deducts cash when decreased with deficit check', () => {
-      const walletCurr = 'USD';
-      let userWalletCash = 200;
+      const restoreA = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const txA = restoreA.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId);
+      expect(txA).toBeDefined();
+      expect(restoreA.body.walletCash).toBe(167); // 200 - 33
 
-      // 1. Increasing debt on you: user borrowed $100 more (from $200 to $300)
-      const borrowedIncrease = 100;
-      userWalletCash += borrowedIncrease;
-      expect(userWalletCash).toBe(300);
+      // Creditor only has $50 -> cannot increase debt from 33 to 1000 (+967)
+      const sufBlocked = evaluateEditAmountWalletSufficiency(txA, 1000, 'USD', 50, 'USD');
+      expect(sufBlocked.isExceedingWallet).toBe(true);
+      expect(sufBlocked.maxAllowedAmount).toBe(83);
 
-      // 2. Decreasing debt on you: user adjusts debt from $300 to $200 (-$100)
-      const decreaseDelta = 100;
-      // If user has $300, $100 can be safely deducted:
-      const canAffordDecrease = userWalletCash >= decreaseDelta;
-      expect(canAffordDecrease).toBe(true);
-      userWalletCash -= decreaseDelta;
-      expect(userWalletCash).toBe(200);
+      // Creditor with $167 CAN increase 33 -> 100 (+67) and debtor accepts
+      const propRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 100,
+        currency: 'USD',
+      });
+      expect(propRes.status).toBe(200);
 
-      // 3. If user spent the money and only has $20 left:
-      userWalletCash = 20;
-      const attemptDecrease = 100; // Requires deducting $100
-      const isDeficitBlocked = userWalletCash < attemptDecrease;
-      expect(isDeficitBlocked).toBe(true); // $20 < $100 -> BLOCKED!
+      const accRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uB,
+        counterpartyUsername: uA,
+        actionType: 'ACCEPT',
+      });
+      expect(accRes.status).toBe(200);
+
+      const afterA = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const afterB = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      expect(afterA.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId).originalAmount).toBe(100);
+      expect(afterB.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId).originalAmount).toBe(100);
     });
   });
 
   describe('10. Zero Fake Partial Repayment Invariant on Debt Increase', () => {
-    it('accurately sets remainingAmount equal to originalAmount when increasing debt with zero repayments, preventing fake "سداد جزئي"', () => {
-      const prevDebt: {
-        originalAmount: number;
-        remainingAmount?: number;
-        signedAmount: number;
-        repaymentHistory?: any[];
-      } = {
-        originalAmount: 33,
-        remainingAmount: 33,
-        signedAmount: -33,
-        repaymentHistory: [],
-      };
+    it('keeps remainingAmount equal to originalAmount on zero-repayment increase via server modify-debt, and tracks real partial repayments accurately', async () => {
+      const { uA, uB, uidA } = await registerFriendPair('fake_rep');
+      const txId = `tx_fake_rep_${Date.now()}`;
 
-      const newAmount = 1000;
+      await request(app).post('/api/sync/backup').send({
+        userId: uidA, accountId: uidA, mode: 'ONLINE', walletCash: 2000, walletCurrency: 'USD', contacts: [], transactions: [],
+      });
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: uidA,
+        senderUsername: uA,
+        senderName: 'Creditor A',
+        targetUsername: uB,
+        transaction: {
+          id: txId,
+          contactName: `@${uB}`,
+          signedAmount: -33,
+          originalAmount: 33,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          category: 'Loan & Repayment',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      const conf10 = await request(app).post('/api/transactions/respond-online').send({
+        transactionId: txId,
+        senderUsername: uA,
+        responderUsername: uB,
+        actionType: 'CONFIRM',
+      });
+      expect(conf10.status).toBe(200);
 
-      // Actual repayment calculation:
-      const actualRepaid = Array.isArray(prevDebt.repaymentHistory)
-        ? prevDebt.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || 0), 0)
-        : 0;
-      expect(actualRepaid).toBe(0);
+      // Increase from 33 -> 1000 via server bilateral modification
+      await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 1000,
+        currency: 'USD',
+      });
+      await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uB,
+        counterpartyUsername: uA,
+        actionType: 'ACCEPT',
+      });
 
-      const nextTotalOrig = newAmount;
-      const nextRemaining = Math.max(0, Math.round((newAmount - actualRepaid) * 100) / 100);
+      const afterInc = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const incTx = afterInc.body.transactions.find((t: any) => t.id === txId);
+      expect(incTx.originalAmount).toBe(1000);
+      expect(incTx.remainingAmount).toBe(1000);
+      expect(incTx.repaymentHistory || []).toHaveLength(0);
 
-      expect(nextTotalOrig).toBe(1000);
-      expect(nextRemaining).toBe(1000);
+      // Record a real $20 partial repayment -> remainingAmount becomes 980
+      const repRes = await request(app).post('/api/transactions/partial-repayment').send({
+        debtTransactionId: txId,
+        payerUsername: uB,
+        recipientUsername: uA,
+        paymentAmount: 20,
+        currency: 'USD',
+      });
+      expect(repRes.status).toBe(200);
+      expect(repRes.body.remainingAmount).toBe(980);
 
-      // Crucial invariant: remainingAmount is NOT less than originalAmount!
-      const isPartialRepayment = nextRemaining < nextTotalOrig;
-      expect(isPartialRepayment).toBe(false); // Never marks "سداد جزئي"!
-    });
-
-    it('correctly accounts for actual recorded repayments when debt is modified', () => {
-      const prevDebtWithRepayment = {
-        originalAmount: 100,
-        remainingAmount: 80,
-        signedAmount: -100,
-        repaymentHistory: [{ paidAmount: 20, date: '2026-11-01' }],
-      };
-
-      const newAmount = 200;
-      const actualRepaid = prevDebtWithRepayment.repaymentHistory.reduce((sum, r) => sum + Number(r.paidAmount || 0), 0);
-      expect(actualRepaid).toBe(20);
-
-      const nextTotalOrig = newAmount;
-      const nextRemaining = Math.max(0, Math.round((newAmount - actualRepaid) * 100) / 100);
-
-      expect(nextTotalOrig).toBe(200);
-      expect(nextRemaining).toBe(180); // 200 - 20 = 180 remaining
-      expect(nextRemaining < nextTotalOrig).toBe(true); // Legitimately partial repayment because $20 was actually paid!
+      // Subsequent increase 1000 -> 1200 preserves actual $20 repayment -> remainingAmount = 1180
+      await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 1200,
+        currency: 'USD',
+      });
+      await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uB,
+        counterpartyUsername: uA,
+        actionType: 'ACCEPT',
+      });
+      const afterSecondInc = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const secondTx = afterSecondInc.body.transactions.find((t: any) => t.id === txId);
+      expect(secondTx.originalAmount).toBe(1200);
+      expect(secondTx.remainingAmount).toBe(1180);
     });
   });
 
   describe('11. Direct Cashflow Type Lock Invariant', () => {
-    it('locks cashflow type so income and expense transactions cannot be reversed during edit', () => {
-      const incomeTx = { id: 'tx_inc_1', flowType: 'INCOME', signedAmount: 100 };
-      const expenseTx = { id: 'tx_exp_1', flowType: 'EXPENSE', signedAmount: -50 };
+    it('locks cashflow flowType & sign on /api/transactions/edit-direct so INCOME cannot flip to EXPENSE and EXPENSE cannot flip to INCOME', async () => {
+      const uid = `u_flow_lock_${Date.now()}`;
+      const incId = `tx_inc_lock_${Date.now()}`;
+      const expId = `tx_exp_lock_${Date.now()}`;
+      const incomeTx: Transaction = {
+        id: incId,
+        contactId: 'c-cash-1',
+        contactName: 'Salary',
+        signedAmount: 100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        flowType: 'INCOME',
+        isDirectCashflow: true,
+        settled: true,
+        status: 'CONFIRMED',
+        category: 'Income',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+      };
+      const expenseTx: Transaction = {
+        id: expId,
+        contactId: 'c-cash-2',
+        contactName: 'Coffee',
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        settled: true,
+        status: 'CONFIRMED',
+        category: 'General',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+      };
 
-      // Simulating edit logic:
-      const editIncomeAttempt: any = { newFlowType: 'EXPENSE' };
-      const resolvedIncomeType = incomeTx.flowType === 'INCOME'
-        ? 'INCOME'
-        : incomeTx.flowType === 'EXPENSE'
-        ? 'EXPENSE'
-        : (incomeTx.signedAmount >= 0 ? 'INCOME' : 'EXPENSE');
+      await request(app).post('/api/sync/backup').send({
+        userId: uid,
+        accountId: uid,
+        mode: 'ONLINE',
+        walletCash: 50,
+        walletCurrency: 'USD',
+        contacts: [],
+        transactions: [incomeTx, expenseTx],
+      });
 
-      expect(resolvedIncomeType).toBe('INCOME'); // Blocked reversing to EXPENSE!
+      const editIncAttempt = await request(app).post('/api/transactions/edit-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: incId,
+        updates: { originalAmount: 120, flowType: 'EXPENSE', signedAmount: -120 },
+      });
+      expect(editIncAttempt.status).toBe(200);
 
-      const editExpenseAttempt: any = { newFlowType: 'INCOME' };
-      const resolvedExpenseType = expenseTx.flowType === 'INCOME'
-        ? 'INCOME'
-        : expenseTx.flowType === 'EXPENSE'
-        ? 'EXPENSE'
-        : (expenseTx.signedAmount >= 0 ? 'INCOME' : 'EXPENSE');
+      const editExpAttempt = await request(app).post('/api/transactions/edit-direct').send({
+        userId: uid,
+        accountId: uid,
+        transactionId: expId,
+        updates: { originalAmount: 30, flowType: 'INCOME', signedAmount: 30 },
+      });
+      expect(editExpAttempt.status).toBe(200);
 
-      expect(resolvedExpenseType).toBe('EXPENSE'); // Blocked reversing to INCOME!
+      const afterRes = await request(app).post('/api/sync/restore').send({ userId: uid, accountId: uid, mode: 'ONLINE' });
+      const incAfter = afterRes.body.transactions.find((t: any) => t.id === incId);
+      const expAfter = afterRes.body.transactions.find((t: any) => t.id === expId);
+      expect(incAfter.flowType).toBe('INCOME');
+      expect(incAfter.signedAmount).toBe(120);
+      expect(expAfter.flowType).toBe('EXPENSE');
+      expect(expAfter.signedAmount).toBe(-30);
     });
   });
 

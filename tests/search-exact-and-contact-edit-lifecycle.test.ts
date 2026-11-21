@@ -1,6 +1,12 @@
 import { Contact, Transaction } from '../src/types';
-import { matchesContact, matchesTransaction, normalizeSearchString, tokenizeSearchText } from '../src/utils/searchUtils';
-import { calculateContactDebtMetrics, isTransactionAssociatedWithContact } from '../src/utils/debtMatching';
+import { matchesContact, matchesTransaction } from '../src/utils/searchUtils';
+import {
+  applyContactUpdateToState,
+  isTransactionAssociatedWithContact,
+} from '../src/utils/debtMatching';
+import { mergeServerAndLocalContacts } from '../src/utils/ledgerMerge';
+import { resolveContactAvatar } from '../src/utils/avatarColors';
+import { storageService } from '../src/services/storageService';
 
 describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', () => {
   describe('1. Search Precision: Space Boundaries & Disambiguation (e.g., أحمد١ vs أحمد١٥)', () => {
@@ -193,49 +199,44 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', 
         },
       ];
 
-      // Simulate contact update to "أحمد الجديد"
+      // Simulate contact update to "أحمد الجديد" via production applyContactUpdateToState
       const updatedContactPayload: Contact = {
         ...initialContact,
         name: 'أحمد الجديد',
         notes: 'ملاحظة محدثة',
       };
 
-      // Execute update logic matching handleUpdateContact
-      const oldContact = initialContact;
-      const oldId = oldContact.id;
-      const oldName = oldContact.name;
-
-      const updatedTxs = initialTxs.map((tx) => {
-        const txCId = String(tx.contactId || '').trim().toLowerCase();
-        const txCName = (tx.contactName || '').trim();
-        const isMatch =
-          (oldId && txCId === String(oldId).trim().toLowerCase()) ||
-          txCName === oldName ||
-          isTransactionAssociatedWithContact(tx, oldContact);
-
-        if (isMatch) {
-          return {
-            ...tx,
-            contactName: updatedContactPayload.name,
-            contactId: updatedContactPayload.id,
-          };
-        }
-        return tx;
+      const updateRes = applyContactUpdateToState({
+        contacts: [initialContact],
+        transactions: initialTxs,
+        updatedContact: updatedContactPayload,
       });
+
+      expect(updateRes.blockedSelfName).toBe(false);
+      const updatedTxs = updateRes.transactions;
+      const updatedContact = updateRes.contacts[0];
 
       // Verify that all transactions are now bound to "أحمد الجديد" and have contactId
       expect(updatedTxs.every((t) => t.contactName === 'أحمد الجديد')).toBe(true);
       expect(updatedTxs.every((t) => t.contactId === 'c-online-local-101')).toBe(true);
 
-      // Verify metrics calculation on updated contact with updated transactions
-      const metrics = calculateContactDebtMetrics(updatedContactPayload, updatedTxs);
-      expect(metrics.netBalanceUSD).toBe(-150);
-      expect(metrics.totalGivenUSD).toBe(0);
-      expect(metrics.totalPaidUSD).toBe(150);
+      // Verify recalculated metrics on updated contact
+      expect(updatedContact.netBalanceUSD).toBe(-150);
+      expect(updatedContact.totalGivenUSD).toBe(0);
+      expect(updatedContact.totalPaidUSD).toBe(150);
 
       // Verify transaction association
-      expect(isTransactionAssociatedWithContact(updatedTxs[0], updatedContactPayload)).toBe(true);
-      expect(isTransactionAssociatedWithContact(updatedTxs[1], updatedContactPayload)).toBe(true);
+      expect(isTransactionAssociatedWithContact(updatedTxs[0], updatedContact)).toBe(true);
+      expect(isTransactionAssociatedWithContact(updatedTxs[1], updatedContact)).toBe(true);
+
+      // Verify self-username shield inside applyContactUpdateToState
+      const selfBlocked = applyContactUpdateToState({
+        contacts: [initialContact],
+        transactions: initialTxs,
+        updatedContact: { ...initialContact, name: '@ahmad_dev' },
+        authUsername: 'ahmad_dev',
+      });
+      expect(selfBlocked.blockedSelfName).toBe(true);
     });
 
     it('editing local contact in ONLINE mode preserves transactions and never zeroes out balance', () => {
@@ -272,35 +273,33 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', 
         name: 'محل الخضار المركزي',
       };
 
-      const updatedOnlineTxs = onlineTxs.map((tx) => {
-        const isMatch =
-          tx.contactId === initialOnlineContact.id ||
-          tx.contactName === initialOnlineContact.name ||
-          isTransactionAssociatedWithContact(tx, initialOnlineContact);
-
-        if (isMatch) {
-          return {
-            ...tx,
-            contactName: updatedOnlineContact.name,
-            contactId: updatedOnlineContact.id,
-          };
-        }
-        return tx;
+      const res = applyContactUpdateToState({
+        contacts: [initialOnlineContact],
+        transactions: onlineTxs,
+        updatedContact: updatedOnlineContact,
       });
 
-      expect(updatedOnlineTxs[0].contactName).toBe('محل الخضار المركزي');
-      expect(updatedOnlineTxs[0].contactId).toBe('c-online-local-202');
-
-      const metrics = calculateContactDebtMetrics(updatedOnlineContact, updatedOnlineTxs);
-      expect(metrics.netBalanceUSD).toBe(-80);
-      expect(isTransactionAssociatedWithContact(updatedOnlineTxs[0], updatedOnlineContact)).toBe(true);
+      expect(res.blockedSelfName).toBe(false);
+      expect(res.transactions[0].contactName).toBe('محل الخضار المركزي');
+      expect(res.transactions[0].contactId).toBe('c-online-local-202');
+      expect(res.contacts[0].netBalanceUSD).toBe(-80);
+      expect(isTransactionAssociatedWithContact(res.transactions[0], res.contacts[0])).toBe(true);
     });
   });
 
   describe('3. Contact Avatar Photo Persistence & Zero-Flicker Invariants (Online)', () => {
     const mockAvatarBase64 = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD...custom-mock-image...';
 
-    it('local contact with custom avatarImage preserves the image during contact updates', () => {
+    it('local contact with custom avatarImage preserves image through storageService and applyContactUpdateToState', () => {
+      const store: Record<string, string> = {};
+      if (typeof (global as any).localStorage === 'undefined') {
+        (global as any).localStorage = {
+          getItem: (k: string) => (k in store ? store[k] : null),
+          setItem: (k: string, v: string) => { store[k] = String(v); },
+          removeItem: (k: string) => { delete store[k]; },
+          clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
+        };
+      }
       const initialContact: Contact = {
         id: 'c-online-pic-1',
         name: 'سامي الخياط',
@@ -314,17 +313,21 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', 
         totalPaidUSD: 0,
       };
 
-      const updatedWithImage: Contact = {
-        ...initialContact,
-        avatarImage: mockAvatarBase64,
-        customColorSet: true,
-      };
+      const res = applyContactUpdateToState({
+        contacts: [initialContact],
+        transactions: [],
+        updatedContact: { ...initialContact, avatarImage: mockAvatarBase64, customColorSet: true },
+      });
+      storageService.saveContacts(res.contacts, 'acc_pic_test', 'ONLINE');
+      const reloaded = storageService.getContacts('acc_pic_test', 'ONLINE');
+      const resolved = resolveContactAvatar(reloaded[0]);
 
-      expect(updatedWithImage.avatarImage).toBe(mockAvatarBase64);
-      expect(updatedWithImage.customColorSet).toBe(true);
+      expect(reloaded[0].avatarImage).toBe(mockAvatarBase64);
+      expect(reloaded[0].customColorSet).toBe(true);
+      expect(resolved.avatarImage).toBe(mockAvatarBase64);
     });
 
-    it('smart merge preserves local contact avatarImage when server restoreLedger returns contacts without avatarImage', () => {
+    it('mergeServerAndLocalContacts preserves local contact avatarImage when server restore returns contacts without avatarImage', () => {
       const localContact: Contact = {
         id: 'c-online-pic-1',
         name: 'سامي الخياط',
@@ -340,11 +343,6 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', 
         totalPaidUSD: 0,
       };
 
-      const localContactsMap = new Map<string, Contact>();
-      localContactsMap.set(localContact.id, localContact);
-      localContactsMap.set(localContact.name.toLowerCase(), localContact);
-
-      // Server restore returns contact without avatarImage (e.g. from older key or stripped sync)
       const serverRestoredContact: Contact = {
         id: 'c-online-pic-1',
         name: 'سامي الخياط',
@@ -358,18 +356,20 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', 
         totalPaidUSD: 0,
       };
 
-      const localMatch = localContactsMap.get(serverRestoredContact.id) || localContactsMap.get(serverRestoredContact.name.toLowerCase());
-      const effectiveAvatar = serverRestoredContact.avatarImage || localMatch?.avatarImage;
+      const merged = mergeServerAndLocalContacts({
+        serverContacts: [serverRestoredContact],
+        localContacts: [localContact],
+        deletedKeys: [],
+        unfriendedPeers: [],
+        archivedKeys: [],
+      });
 
-      const mergedContact: Contact = {
-        ...serverRestoredContact,
-        avatarImage: effectiveAvatar,
-      };
-
-      expect(mergedContact.avatarImage).toBe(mockAvatarBase64);
+      expect(merged.contacts).toHaveLength(1);
+      expect(merged.contacts[0].avatarImage).toBe(mockAvatarBase64);
+      expect(resolveContactAvatar(merged.contacts[0]).avatarImage).toBe(mockAvatarBase64);
     });
 
-    it('online mode preserves avatarImage during pollLedger and never flickers', () => {
+    it('mergeServerAndLocalContacts and resolveContactAvatar preserve avatarImage during pollLedger updates', () => {
       const localOnlineContact: Contact = {
         id: 'c-online-local-55',
         name: 'صيدلية النور',
@@ -378,15 +378,12 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', 
         isOnlineLocal: true,
         avatarImage: mockAvatarBase64,
         createdAt: '2026-11-05T10:00:00Z',
+        updatedAt: '2026-11-05T10:05:00Z',
         netBalanceUSD: 0,
         totalGivenUSD: 0,
         totalPaidUSD: 0,
       };
 
-      const localContactsMap = new Map<string, Contact>();
-      localContactsMap.set(localOnlineContact.id, localOnlineContact);
-
-      // Incoming raw contacts from poll without avatarImage
       const pollIncoming: Contact[] = [
         {
           id: 'c-online-local-55',
@@ -398,18 +395,21 @@ describe('Search Word-Boundary & Contact Update Lifecycle Invariants (Online)', 
           totalGivenUSD: 0,
           totalPaidUSD: 0,
           createdAt: '2026-11-05T10:00:00Z',
+          updatedAt: '2026-11-05T10:01:00Z',
         },
       ];
 
-      const reconciled = pollIncoming.map((c) => {
-        const localMatch = localContactsMap.get(c.id);
-        return {
-          ...c,
-          avatarImage: c.avatarImage || localMatch?.avatarImage,
-        };
+      const mergedPoll = mergeServerAndLocalContacts({
+        serverContacts: pollIncoming,
+        localContacts: [localOnlineContact],
+        deletedKeys: [],
+        unfriendedPeers: [],
+        archivedKeys: [],
       });
 
-      expect(reconciled[0].avatarImage).toBe(mockAvatarBase64);
+      expect(mergedPoll.contacts).toHaveLength(1);
+      expect(mergedPoll.contacts[0].avatarImage).toBe(mockAvatarBase64);
+      expect(resolveContactAvatar(mergedPoll.contacts[0]).avatarImage).toBe(mockAvatarBase64);
     });
   });
 });

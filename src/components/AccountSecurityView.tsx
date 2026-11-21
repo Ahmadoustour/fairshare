@@ -73,6 +73,9 @@ interface AccountSecurityViewProps {
   onShowToast: (msg: string) => void;
   lang: Language;
   autoOpenVerifyEmail?: boolean;
+  initialSection?: 'PROFILE' | 'ACCOUNTS' | 'SECURITY';
+  initialEditingPassword?: boolean;
+  initialEditingProfile?: boolean;
 }
 
 export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
@@ -93,11 +96,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   onShowToast,
   lang,
   autoOpenVerifyEmail,
+  initialSection = 'PROFILE',
+  initialEditingPassword = false,
+  initialEditingProfile = false,
 }) => {
   const isArabic = lang === 'ar';
 
   // Sub-tabs inside Account & Security
-  const [activeSection, setActiveSection] = useState<'PROFILE' | 'ACCOUNTS' | 'SECURITY'>('PROFILE');
+  const [activeSection, setActiveSection] = useState<'PROFILE' | 'ACCOUNTS' | 'SECURITY'>(initialSection);
 
   // Profile Edit State
   const [showLogoutModal, setShowLogoutModal] = useState(false);
@@ -220,7 +226,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(isArabic ? 'تعذر تصدير النسخة الاحتياطية' : 'Could not export backup');
     }
   };
-  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [isEditingProfile, setIsEditingProfile] = useState(initialEditingProfile);
   const [name, setName] = useState(activeAccount.name || '');
   const [phone, setPhone] = useState(activeAccount.phone || '');
   const [age, setAge] = useState<string>(activeAccount.age ? String(activeAccount.age) : '');
@@ -325,7 +331,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   }, [verifyResendCooldown, authUser?.id, authUser?.email]);
 
   // Password Change State
-  const [isEditingPassword, setIsEditingPassword] = useState(false);
+  const [isEditingPassword, setIsEditingPassword] = useState(Boolean(initialEditingPassword));
   const [passwordChangeTab, setPasswordChangeTab] = useState<'DIRECT' | 'FORGOT_OTP'>('DIRECT');
   // Direct method
   const [oldPasswordInput, setOldPasswordInput] = useState('');
