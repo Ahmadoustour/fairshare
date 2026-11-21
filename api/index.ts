@@ -6079,6 +6079,7 @@ async function purgeExpiredUnverifiedAccounts(): Promise<void> {
 export const activeResolvingTransactions = new Set<string>();
 export const activeEditingTransactions = new Set<string>();
 export const recentlyResolvedTransactions = new Map<string, number>();
+export const recentlySettledTransactions = new Map<string, number>();
 export const recentlyEditedTransactions = new Map<string, number>();
 export const activeRegistrationLocks = new Set<string>();
 
@@ -7199,6 +7200,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   activeResolvingTransactions.clear();
   activeEditingTransactions.clear();
   recentlyResolvedTransactions.clear();
+  recentlySettledTransactions.clear();
   activeRegistrationLocks.clear();
   checkAvailBotStrikes.clear();
   registrationHandshakeTokens.clear();
@@ -22228,7 +22230,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
   }
 
   // 1. ATOMIC MUTEX LOCK: If already processing or recently settled, reject concurrent attempts with 409 Conflict
-  if (activeResolvingTransactions.has(cleanTxId) || recentlyResolvedTransactions.has(cleanTxId)) {
+  if (activeResolvingTransactions.has(cleanTxId) || recentlySettledTransactions.has(cleanTxId)) {
     return res.status(409).json({
       success: false,
       conflict: true,
@@ -22304,7 +22306,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
 
   // Acquire atomic lock
   activeResolvingTransactions.add(cleanTxId);
-  recentlyResolvedTransactions.set(cleanTxId, Date.now());
+  recentlySettledTransactions.set(cleanTxId, Date.now());
 
   // Small yield so parallel requests in Promise.all detect active resolution immediately
   await new Promise((resolve) => setTimeout(resolve, 40));
@@ -22396,8 +22398,9 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التصفية' });
   } finally {
     activeResolvingTransactions.delete(cleanTxId);
-    recentlyResolvedTransactions.set(cleanTxId, Date.now());
-    setTimeout(() => recentlyResolvedTransactions.delete(cleanTxId), 60000);
+    recentlySettledTransactions.set(cleanTxId, Date.now());
+    const t = setTimeout(() => recentlySettledTransactions.delete(cleanTxId), 60000);
+    if (typeof (t as any)?.unref === 'function') (t as any).unref();
   }
 });
 

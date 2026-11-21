@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import request from 'supertest';
 import { app } from '../api/index.ts';
 import {
@@ -19,6 +20,37 @@ import {
   getRegisteredUsersList,
   reconcileLocalUserRegistries,
 } from '../src/services/apiService.ts';
+
+function computeTestTotpCode(secretBase32: string, stepOffset = 0): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const clean = secretBase32.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i++) {
+    const idx = alphabet.indexOf(clean[i]);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  const key = Buffer.from(bytes);
+  const counter = Math.floor(Date.now() / 1000 / 30) + stepOffset;
+  const buf = Buffer.alloc(8);
+  buf.writeBigInt64BE(BigInt(counter));
+  const hmac = crypto.createHmac('sha1', key).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code = (
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff)
+  ) % 1000000;
+  return code.toString().padStart(6, '0');
+}
 
 const targetUrl = process.env.TEST_TARGET_URL?.trim();
 const server = targetUrl ? targetUrl.replace(/\/$/, '') : app;
@@ -2139,13 +2171,15 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
     it('prevents AccountList from stealing a username already taken by an existing registered user', async () => {
       // testUserA already registered
+      const otherOwnerId = `owner_other_${timestamp}`;
+      const imposterSubId = `sub_acc_dup_${timestamp}`;
       const syncAttempt = await request(server)
         .post('/api/sync/accounts')
         .send({
-          userId: `owner_other_${timestamp}`,
+          userId: otherOwnerId,
           accounts: [
             {
-              id: `sub_acc_dup_${timestamp}`,
+              id: imposterSubId,
               name: 'Duplicate Username Imposter',
               username: testUserA.username,
               mode: 'ONLINE',
@@ -2155,27 +2189,45 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       expect(syncAttempt.status).toBe(200);
 
-      // Verify that the imposter was NOT granted access or ownership
+      // Verify the stolen sub-account was dropped from the attacker's persisted accounts list
+      const getOtherAccs = await request(server)
+        .post('/api/sync/get-accounts')
+        .send({ userId: otherOwnerId });
+      expect(getOtherAccs.status).toBe(200);
+      expect((getOtherAccs.body.accounts || []).some((a: any) => a.id === imposterSubId || a.username === testUserA.username)).toBe(false);
+
+      // Verify resolve-identifier still resolves the username exclusively to testUserA
+      const resolveOrig = await request(server)
+        .post('/api/auth/resolve-identifier')
+        .send({ identifier: testUserA.username });
+      expect(resolveOrig.status).toBe(200);
+      expect(resolveOrig.body.id).toBe(testUserA.id);
+
+      // Verify that the imposter did not free or claim username availability
       const checkAvail = await request(server)
         .post('/api/auth/check-availability')
         .send({
           username: testUserA.username,
-          userId: `owner_other_${timestamp}`,
+          userId: otherOwnerId,
         });
       expect(checkAvail.body.usernameTaken).toBe(true);
     });
 
     it('prevents AccountList from stealing a username already taken by another sub-account in a different AccountList', async () => {
       const uniqueSubUser = `shared_sub_target_${timestamp}`;
+      const firstOwnerId = `owner_first_${timestamp}`;
+      const secondOwnerId = `owner_second_${timestamp}`;
+      const firstSubId = `sub_1_${timestamp}`;
+      const secondSubId = `sub_2_${timestamp}`;
 
       // 1. First user registers this sub-account
       const firstSync = await request(server)
         .post('/api/sync/accounts')
         .send({
-          userId: `owner_first_${timestamp}`,
+          userId: firstOwnerId,
           accounts: [
             {
-              id: `sub_1_${timestamp}`,
+              id: firstSubId,
               name: 'First Sub Account',
               username: uniqueSubUser,
               mode: 'ONLINE',
@@ -2188,10 +2240,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const secondSync = await request(server)
         .post('/api/sync/accounts')
         .send({
-          userId: `owner_second_${timestamp}`,
+          userId: secondOwnerId,
           accounts: [
             {
-              id: `sub_2_${timestamp}`,
+              id: secondSubId,
               name: 'Second Sub Account',
               username: uniqueSubUser,
               mode: 'ONLINE',
@@ -2199,6 +2251,18 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           ],
         });
       expect(secondSync.status).toBe(200);
+
+      // Verify first owner kept the sub-account while second owner's duplicate was omitted
+      const firstList = await request(server).post('/api/sync/get-accounts').send({ userId: firstOwnerId });
+      expect((firstList.body.accounts || []).some((a: any) => a.id === firstSubId && a.username === uniqueSubUser)).toBe(true);
+
+      const secondList = await request(server).post('/api/sync/get-accounts').send({ userId: secondOwnerId });
+      expect((secondList.body.accounts || []).some((a: any) => a.id === secondSubId || a.username === uniqueSubUser)).toBe(false);
+
+      // Verify identifier ownership points exclusively to the first sub-account
+      const resolvedSub = await request(server).post('/api/auth/resolve-identifier').send({ identifier: uniqueSubUser });
+      expect(resolvedSub.status).toBe(200);
+      expect(resolvedSub.body.id).toBe(firstSubId);
 
       // 3. Normal registration cannot take this sub-account username
       const hijackAttempt = await request(server)
@@ -2907,14 +2971,12 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     it('creates account in Accounts List (_accounts_list) and completes verification lifecycle', async () => {
       await request(server).post('/api/test/reset');
 
-      // Sync sub-account into Accounts List
+      // Sync sub-account into Accounts List via the real /api/sync/accounts endpoint
       const syncRes = await request(server)
-        .post('/api/sync-ledgers')
+        .post('/api/sync/accounts')
         .send({
           userId: cycleUser.id,
-          accountId: 'accounts_list',
-          mode: 'ONLINE',
-          transactions: [
+          accounts: [
             {
               id: cycleSubAcct.id,
               name: cycleSubAcct.name,
@@ -2924,11 +2986,16 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               mode: 'ONLINE',
             },
           ],
-          contacts: [],
-          walletCash: 0,
         });
 
       expect([200, 201]).toContain(syncRes.status);
+      expect(syncRes.body.success).toBe(true);
+
+      const savedAccountsRes = await request(server)
+        .post('/api/sync/get-accounts')
+        .send({ userId: cycleUser.id });
+      expect(savedAccountsRes.status).toBe(200);
+      expect((savedAccountsRes.body.accounts || []).some((a: any) => a.id === cycleSubAcct.id)).toBe(true);
 
       // Availability check for Accounts List sub-account must NOT be taken for its owner
       const subAvail = await request(server)
@@ -4061,10 +4128,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('rejects weak passwords in batch accounts list creation, direct change, and OTP reset', async () => {
-      // 1. Weak password in accounts list creation
+      // 1. Weak password in accounts list creation (strip test privileges to enforce production validation without x-check-password-strength)
       const resSync = await request(server)
         .post('/api/sync/accounts')
-        .set('x-check-password-strength', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: 'usr_owner_pwd',
           accounts: [
@@ -4441,6 +4508,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       }
 
       // 6th sub-account creation from the same device within 24h MUST be rejected with HTTP 429
+      const sixthId = `acc_sub_6_${Date.now()}`;
       const overLimitRes = await request(server)
         .post('/api/sync/accounts')
         .set('X-Forwarded-For', devIp)
@@ -4450,7 +4518,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           userId: ownerId,
           accounts: [
             {
-              id: `acc_sub_6_${Date.now()}`,
+              id: sixthId,
               name: 'Sub Account 6',
               username: `sub_6_${Date.now()}`,
               email: `sub_6_${Date.now()}@gmail.com`,
@@ -4460,18 +4528,58 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(overLimitRes.status).toBe(429);
       expect(overLimitRes.body.success).toBe(false);
       expect(overLimitRes.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+
+      // Verify 6th account was NOT persisted
+      const storedAfterLimit = await request(server).post('/api/sync/get-accounts').send({ userId: ownerId });
+      expect((storedAfterLimit.body.accounts || []).some((a: any) => a.id === sixthId)).toBe(false);
     });
 
     // 5. Financial Cool-Down Period (24 hours / 1 full day freeze on sensitive financial transactions)
     it('applies a 24-hour (1 full day) cool-down freezing sensitive online financial transactions after password change', async () => {
-      const uCool = `cool_${Date.now()}`;
+      const tsCool = Date.now();
+      const uCool = `cool_${tsCool}`;
       const eCool = `${uCool}@gmail.com`;
+      const uPartner = `coolpartner_${tsCool}`;
       const reg = await request(server)
         .post('/api/auth/register-init')
         .send({ username: uCool, email: eCool, password: 'F@irSh@re#2026!Str0ng', name: 'Cool Down User' });
       const coolUserId = reg.body.user.id;
+      const regPartner = await request(server)
+        .post('/api/auth/register-init')
+        .send({ username: uPartner, email: `${uPartner}@gmail.com`, password: 'F@irSh@re#2026!Str0ng', name: 'Cool Partner' });
+      const partnerId = regPartner.body.user.id;
 
-      // Change password
+      // Establish mutual friendship & fund wallet before password change
+      const fr1 = await request(server).post('/api/friends/send-request').send({ senderUserId: coolUserId, senderUsername: uCool, targetUsername: uPartner });
+      expect(fr1.status).toBe(200);
+      const fr2 = await request(server).post('/api/friends/send-request').send({ senderUserId: partnerId, senderUsername: uPartner, targetUsername: uCool });
+      expect(fr2.status).toBe(200);
+      await request(server).post('/api/sync/backup').send({
+        userId: coolUserId, accountId: coolUserId, mode: 'ONLINE', walletCash: 2000, walletCurrency: 'USD', contacts: [], transactions: [],
+      });
+
+      // Baseline transaction BEFORE password change succeeds (HTTP 200)
+      const beforeTx = await request(server)
+        .post('/api/transactions/create-online')
+        .set('x-check-friends', 'true')
+        .set('x-check-financial-cooldown', 'true')
+        .send({
+          senderUserId: coolUserId,
+          senderUsername: uCool,
+          targetUsername: uPartner,
+          transaction: {
+            id: `tx_before_cool_${tsCool}`,
+            originalAmount: 100,
+            signedAmount: -100,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(beforeTx.status).toBe(200);
+
+      // Change password -> activates 24h cool-down
       const chPass = await request(server)
         .post('/api/auth/change-password')
         .send({
@@ -4482,19 +4590,23 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
       expect(chPass.status).toBe(200);
 
-      // Attempt sensitive financial transaction during cool-down period
+      // Attempt sensitive financial transaction with valid friend during cool-down period -> MUST freeze (403)
       const txAttempt = await request(server)
         .post('/api/transactions/create-online')
+        .set('x-check-friends', 'true')
         .set('x-check-financial-cooldown', 'true')
         .send({
           senderUserId: coolUserId,
           senderUsername: uCool,
-          targetUsername: 'some_partner',
+          targetUsername: uPartner,
           transaction: {
-            id: `tx_${Date.now()}`,
+            id: `tx_during_cool_${tsCool}`,
             originalAmount: 500,
-            signedAmount: 500,
+            signedAmount: -500,
             originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
           },
         });
       expect(txAttempt.status).toBe(403);
@@ -4535,6 +4647,30 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(badEnable.status).toBe(400);
       expect(badEnable.body.success).toBe(false);
+
+      // Enables 2FA with valid RFC 6238 TOTP code and enforces 2FA on login
+      const validCode1 = computeTestTotpCode(setup1.body.secret);
+      const okEnable = await request(server).post('/api/auth/2fa/enable').send({
+        userId: reg1.body.user.id,
+        secret: setup1.body.secret,
+        totpCode: validCode1,
+      });
+      expect(okEnable.status).toBe(200);
+      expect(okEnable.body.twoFactorEnabled).toBe(true);
+
+      const loginNeeds2fa = await request(server).post('/api/auth/login').send({
+        identifier: u2fa1,
+        password: 'F@irSh@re#2026!Str0ng',
+      });
+      expect(loginNeeds2fa.body.requires2FA).toBe(true);
+
+      const loginWithTotp = await request(server).post('/api/auth/login').send({
+        identifier: u2fa1,
+        password: 'F@irSh@re#2026!Str0ng',
+        totpCode: computeTestTotpCode(setup1.body.secret),
+      });
+      expect(loginWithTotp.status).toBe(200);
+      expect(loginWithTotp.body.success).toBe(true);
     });
 
     // 7. Universal Honeypot on ALL 5 Core Scopes (HTTP 403 & isBot: true)
@@ -6250,24 +6386,39 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(botChRes.body.challengeId).toBeTruthy();
 
       const chPrompt = botChRes.body?.prompt;
-      if (chPrompt && chPrompt.includes('+')) {
-        const [p1, p2] = chPrompt.split('+').map((s: string) => Number(s.trim()));
-        const expectedAns = p1 + p2;
+      expect(typeof chPrompt).toBe('string');
+      expect(chPrompt).toContain('+');
 
-        const chVerifyRes = await request(server).post('/api/auth/verify-bot-challenge').send({
-          challengeId: botChRes.body.challengeId,
-          answer: expectedAns,
-        });
-        expect(chVerifyRes.status).toBe(200);
-        expect(chVerifyRes.body.verified).toBe(true);
+      const [p1, p2] = chPrompt.split('+').map((s: string) => Number(s.trim()));
+      const expectedAns = p1 + p2;
+      expect(Number.isFinite(expectedAns)).toBe(true);
 
-        // Replay attempt on same challenge must fail
-        const chReplayRes = await request(server).post('/api/auth/verify-bot-challenge').send({
-          challengeId: botChRes.body.challengeId,
-          answer: expectedAns,
-        });
-        expect(chReplayRes.status).toBe(400);
-      }
+      // Wrong answer must be rejected before valid attempt
+      const chWrongRes = await request(server).post('/api/auth/verify-bot-challenge').send({
+        challengeId: botChRes.body.challengeId,
+        answer: expectedAns + 999,
+      });
+      expect(chWrongRes.status).toBe(400);
+
+      // Fresh challenge for valid solve + replay rejection
+      const botChRes2 = await request(server).get('/api/auth/bot-challenge');
+      expect(botChRes2.status).toBe(200);
+      const [q1, q2] = String(botChRes2.body.prompt).split('+').map((s: string) => Number(s.trim()));
+      const ans2 = q1 + q2;
+
+      const chVerifyRes = await request(server).post('/api/auth/verify-bot-challenge').send({
+        challengeId: botChRes2.body.challengeId,
+        answer: ans2,
+      });
+      expect(chVerifyRes.status).toBe(200);
+      expect(chVerifyRes.body.verified).toBe(true);
+
+      // Replay attempt on same challenge must fail
+      const chReplayRes = await request(server).post('/api/auth/verify-bot-challenge').send({
+        challengeId: botChRes2.body.challengeId,
+        answer: ans2,
+      });
+      expect(chReplayRes.status).toBe(400);
     });
   });
 
@@ -6520,10 +6671,46 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(reuseResetHistW1.status).toBe(400);
       expect(reuseResetHistW1.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
-      // Suggestion 3: 2FA / TOTP Lifecycle (Setup, Verify/Enable, and Disable)
+      // Suggestion 3: 2FA / TOTP Lifecycle (Setup, Verify/Enable, Login Check, and Disable)
       const regTotp = await request(server).post('/api/auth/2fa/setup').send({ userId: regGridId });
       expect(regTotp.status).toBe(200);
       expect(regTotp.body.secret).toBeTruthy();
+
+      const badRegEnable = await request(server).post('/api/auth/2fa/enable').send({
+        userId: regGridId,
+        secret: regTotp.body.secret,
+        totpCode: '000000',
+      });
+      expect(badRegEnable.status).toBe(400);
+
+      const regEnable2fa = await request(server).post('/api/auth/2fa/enable').send({
+        userId: regGridId,
+        secret: regTotp.body.secret,
+        totpCode: computeTestTotpCode(regTotp.body.secret),
+      });
+      expect(regEnable2fa.status).toBe(200);
+      expect(regEnable2fa.body.twoFactorEnabled).toBe(true);
+
+      const regChallengeLogin = await request(server).post('/api/auth/login').send({
+        identifier: regGridUser.username,
+        password: 'ResetDone#RegPass2026!',
+      });
+      expect(regChallengeLogin.body.requires2FA).toBe(true);
+
+      const regBadTotpLogin = await request(server).post('/api/auth/login').send({
+        identifier: regGridUser.username,
+        password: 'ResetDone#RegPass2026!',
+        totpCode: '000000',
+      });
+      expect(regBadTotpLogin.status).toBe(401);
+
+      const regGoodTotpLogin = await request(server).post('/api/auth/login').send({
+        identifier: regGridUser.username,
+        password: 'ResetDone#RegPass2026!',
+        totpCode: computeTestTotpCode(regTotp.body.secret),
+      });
+      expect(regGoodTotpLogin.status).toBe(200);
+      expect(regGoodTotpLogin.body.success).toBe(true);
 
       const disable2fa = await request(server).post('/api/auth/2fa/disable').send({
         userId: regGridId,
@@ -6531,6 +6718,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(disable2fa.status).toBe(200);
       expect(disable2fa.body.success).toBe(true);
+      expect(disable2fa.body.twoFactorEnabled).toBe(false);
 
       // Suggestion 4: Cloud Vault Ledger Backup (/api/sync/backup)
       const backupRes = await request(server).post('/api/sync/backup').send({
@@ -6697,10 +6885,32 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(reuseResetHistW2.status).toBe(400);
       expect(reuseResetHistW2.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
-      // Suggestion 3: 2FA / TOTP Lifecycle for sub-account
+      // Suggestion 3: 2FA / TOTP Lifecycle for sub-account (Setup, Enable, Login Check, Disable)
       const subTotp = await request(server).post('/api/auth/2fa/setup').send({ userId: subGridUser.id });
       expect(subTotp.status).toBe(200);
       expect(subTotp.body.secret).toBeTruthy();
+
+      const subEnable2fa = await request(server).post('/api/auth/2fa/enable').send({
+        userId: subGridUser.id,
+        secret: subTotp.body.secret,
+        totpCode: computeTestTotpCode(subTotp.body.secret),
+      });
+      expect(subEnable2fa.status).toBe(200);
+      expect(subEnable2fa.body.twoFactorEnabled).toBe(true);
+
+      const subChallengeLogin = await request(server).post('/api/auth/login').send({
+        identifier: subGridUser.username,
+        password: 'ResetDone#SubPass2026!',
+      });
+      expect(subChallengeLogin.body.requires2FA).toBe(true);
+
+      const subTotpLogin = await request(server).post('/api/auth/login').send({
+        identifier: subGridUser.username,
+        password: 'ResetDone#SubPass2026!',
+        totpCode: computeTestTotpCode(subTotp.body.secret),
+      });
+      expect(subTotpLogin.status).toBe(200);
+      expect(subTotpLogin.body.success).toBe(true);
 
       const disable2fa = await request(server).post('/api/auth/2fa/disable').send({
         userId: subGridUser.id,
@@ -6708,6 +6918,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(disable2fa.status).toBe(200);
       expect(disable2fa.body.success).toBe(true);
+      expect(disable2fa.body.twoFactorEnabled).toBe(false);
 
       // Suggestion 4: Cloud Vault Ledger Backup (/api/sync/backup)
       const backupRes = await request(server).post('/api/sync/backup').send({
@@ -6895,12 +7106,34 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(reuseResetHist3B.status).toBe(400);
       expect(reuseResetHist3B.body.error).toMatch(/آخر 3 كلمات مرور/i);
 
-      // Suggestion 3: 2FA Setup strictly isolated and unique
+      // Suggestion 3: 2FA Setup, Enable & Disable strictly isolated and unique between Sub A & Sub B
       const totpA = await request(server).post('/api/auth/2fa/setup').send({ userId: subA.id });
       const totpB = await request(server).post('/api/auth/2fa/setup').send({ userId: subB.id });
       expect(totpA.status).toBe(200);
       expect(totpB.status).toBe(200);
       expect(totpA.body.secret).not.toBe(totpB.body.secret);
+
+      const enableA = await request(server).post('/api/auth/2fa/enable').send({
+        userId: subA.id,
+        secret: totpA.body.secret,
+        totpCode: computeTestTotpCode(totpA.body.secret),
+      });
+      expect(enableA.status).toBe(200);
+      const loginSubAChallenge = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: subA.username,
+        password: 'ResetDone#Sub3APass!',
+      });
+      expect(loginSubAChallenge.body.requires2FA).toBe(true);
+      const loginSubBStillNo2fa = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: subB.username,
+        password: 'ResetDone#Sub3BPass!',
+      });
+      expect(loginSubBStillNo2fa.status).toBe(200);
+      expect(loginSubBStillNo2fa.body.requires2FA).not.toBe(true);
+      await request(server).post('/api/auth/2fa/disable').send({
+        userId: subA.id,
+        password: 'ResetDone#Sub3APass!',
+      });
 
       // Suggestion 4: Isolated Cloud Vault Ledger Backups
       const backupA = await request(server).post('/api/sync/backup').send({
@@ -8029,23 +8262,46 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
 
       it('survives simulated SMTP timeout with HTTP 504 and SMTP failure with HTTP 502 with zero server crashes', async () => {
+        const toEmail = `timeout_test_${Date.now()}@fairshare-test.org`;
+        const toUser = `usr_to_${Date.now()}`;
         const timeoutRes = await request(server)
           .post('/api/auth/send-verification-otp')
-          .send({ email: `timeout_test_${Date.now()}@fairshare-test.org`, userId: `usr_to_${Date.now()}` })
+          .send({ email: toEmail, userId: toUser })
           .set('x-simulate-smtp-timeout', 'true')
           .set('x-bypass-cooldown', 'true');
 
         expect(timeoutRes.status).toBe(504);
+        expect(timeoutRes.body.success).toBe(false);
         expect(timeoutRes.body.timeout).toBe(true);
+        expect(timeoutRes.body.code).toBeUndefined();
 
+        const failEmail = `fail_test_${Date.now()}@fairshare-test.org`;
+        const failUser = `usr_fl_${Date.now()}`;
         const failureRes = await request(server)
           .post('/api/auth/send-verification-otp')
-          .send({ email: `fail_test_${Date.now()}@fairshare-test.org`, userId: `usr_fl_${Date.now()}` })
+          .send({ email: failEmail, userId: failUser })
           .set('x-simulate-smtp-failure', 'true')
           .set('x-bypass-cooldown', 'true');
 
         expect(failureRes.status).toBe(502);
+        expect(failureRes.body.success).toBe(false);
         expect(failureRes.body.smtpError).toBe(true);
+        expect(failureRes.body.code).toBeUndefined();
+
+        // Recovery: subsequent healthy OTP send on normal transport succeeds and verifies cleanly
+        const recoverSend = await request(server)
+          .post('/api/auth/send-verification-otp')
+          .send({ email: failEmail, userId: failUser })
+          .set('x-bypass-cooldown', 'true');
+        expect(recoverSend.status).toBe(200);
+        expect(recoverSend.body.success).toBe(true);
+        const recCode = await fetchTestOtp(failEmail, recoverSend.body?.code);
+        expect(recCode).toBeTruthy();
+        const recoverConf = await request(server)
+          .post('/api/auth/confirm-verify-email-otp')
+          .send({ email: failEmail, userId: failUser, otp: recCode });
+        expect(recoverConf.status).toBe(200);
+        expect(recoverConf.body.success).toBe(true);
       });
 
       it('generates isolated single-transaction WhatsApp share messages symmetrically across WAY 1, WAY 2, WAY 3, and WAY 4 without bulk dumping', () => {
@@ -8805,7 +9061,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     describe('21. The 5 New Core Invariants Across The 4 Ways Matrix (فحوصات تجريبية شاملة)', () => {
-      const invTs = Date.now();
+      let invTs = Date.now();
       let regAUser: any;
       let regBUser: any;
       let subAAcc: UserAccount;
@@ -8814,25 +9070,29 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       let regBId: string;
       let waysList: Array<{ name: string; cred: string; deb: string; credUserId: string; debUserId: string }>;
 
-      beforeAll(async () => {
+      beforeEach(async () => {
+        invTs = Date.now() + Math.floor(Math.random() * 1000000);
+        const invSfx = `${invTs.toString().slice(-6)}_${Math.random().toString(36).slice(2, 5)}`;
         // Register Online A
         regAUser = {
-          username: `u_inv_ra_${invTs.toString().slice(-6)}`,
-          email: `u_inv_ra_${invTs}@fairshare-test.org`,
+          username: `u_inv_ra_${invSfx}`,
+          email: `u_inv_ra_${invTs}_${invSfx}@fairshare-test.org`,
           password: 'Pass#Secure2026!RegA',
           name: 'Unit Reg User A',
         };
         const regARes = await request(server).post('/api/auth/register-init').send(regAUser);
+        expect([200, 201]).toContain(regARes.status);
         regAId = regARes.body?.user?.id || regAUser.username;
 
         // Register Online B
         regBUser = {
-          username: `u_inv_rb_${invTs.toString().slice(-6)}`,
-          email: `u_inv_rb_${invTs}@fairshare-test.org`,
+          username: `u_inv_rb_${invSfx}`,
+          email: `u_inv_rb_${invTs}_${invSfx}@fairshare-test.org`,
           password: 'Pass#Secure2026!RegB',
           name: 'Unit Reg User B',
         };
         const regBRes = await request(server).post('/api/auth/register-init').send(regBUser);
+        expect([200, 201]).toContain(regBRes.status);
         regBId = regBRes.body?.user?.id || regBUser.username;
 
         // Sub Accounts A and B under Owner
@@ -8840,8 +9100,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         subAAcc = {
           id: `acc_unit_sa_${invTs}`,
           name: 'Unit Sub User A',
-          username: `u_inv_sa_${invTs.toString().slice(-6)}`,
-          email: `u_inv_sa_${invTs}@fairshare-test.org`,
+          username: `u_inv_sa_${invSfx}`,
+          email: `u_inv_sa_${invTs}_${invSfx}@fairshare-test.org`,
           avatarColor: 'from-emerald-500 to-teal-600',
           createdAt: new Date().toISOString(),
           mode: 'ONLINE',
@@ -8850,17 +9110,18 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         subBAcc = {
           id: `acc_unit_sb_${invTs}`,
           name: 'Unit Sub User B',
-          username: `u_inv_sb_${invTs.toString().slice(-6)}`,
-          email: `u_inv_sb_${invTs}@fairshare-test.org`,
+          username: `u_inv_sb_${invSfx}`,
+          email: `u_inv_sb_${invTs}_${invSfx}@fairshare-test.org`,
           avatarColor: 'from-teal-500 to-cyan-600',
           createdAt: new Date().toISOString(),
           mode: 'ONLINE',
           emailVerified: true,
         };
-        await request(server).post('/api/sync/accounts').send({
+        const syncSubRes = await request(server).post('/api/sync/accounts').send({
           userId: ownerId,
           accounts: [subAAcc, subBAcc],
         });
+        expect(syncSubRes.status).toBe(200);
 
         waysList = [
           { name: 'WAY 1 (Online <-> Online)', cred: regAUser.username, deb: regBUser.username, credUserId: regAId, debUserId: regBId },
@@ -8868,6 +9129,25 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           { name: 'WAY 3 (Online <-> Sub)', cred: regAUser.username, deb: subAAcc.username, credUserId: regAId, debUserId: subAAcc.id },
           { name: 'WAY 4 (Sub <-> Online)', cred: subAAcc.username, deb: regAUser.username, credUserId: subAAcc.id, debUserId: regAId },
         ];
+
+        // Establish real mutual friendships across all 4 matrix pairs and fund creditor/debtor wallets
+        for (const [u1, id1, u2, id2] of [
+          [regAUser.username, regAId, regBUser.username, regBId],
+          [subAAcc.username, subAAcc.id, subBAcc.username, subBAcc.id],
+          [regAUser.username, regAId, subAAcc.username, subAAcc.id],
+        ] as Array<[string, string, string, string]>) {
+          const frA = await request(server).post('/api/friends/send-request').send({ senderUserId: id1, senderUsername: u1, targetUsername: u2 });
+          expect(frA.status).toBe(200);
+          expect(frA.body.fakeSuccess).not.toBe(true);
+          const frB = await request(server).post('/api/friends/send-request').send({ senderUserId: id2, senderUsername: u2, targetUsername: u1 });
+          expect(frB.status).toBe(200);
+          expect(frB.body.autoAccepted).toBe(true);
+        }
+        for (const uid of [regAId, regBId, subAAcc.id, subBAcc.id]) {
+          await request(server).post('/api/sync/backup').send({
+            userId: uid, accountId: uid, mode: 'ONLINE', walletCash: 5000, walletCurrency: 'USD', contacts: [], transactions: [],
+          });
+        }
       });
 
       test('Invariant 1: Single Settlement Endpoint Shield across 4 Ways (/api/ledger/settle & /api/transactions/settle)', async () => {
@@ -8893,9 +9173,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           expect(fakeRes.status).toBe(404);
           expect(fakeRes.body.success).toBe(false);
 
-          // 3. Settle existing transaction between parties (HTTP 200)
+          // 3. Create as PENDING_APPROVAL then CONFIRM via respond-online before settling
           const txId = `tx_unit_c1_w${i}_${invTs}`;
-          const crRes = await request(server).post('/api/transactions/create-online').send({
+          const crRes = await request(server).post('/api/transactions/create-online').set('x-check-friends', 'true').send({
+            senderUserId: w.credUserId,
             senderUsername: w.cred,
             targetUsername: w.deb,
             transaction: {
@@ -8903,10 +9184,21 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               signedAmount: -200,
               originalAmount: 200,
               originalCurrency: 'USD',
-              status: 'CONFIRMED',
+              flowType: 'YOU_PAID_THEM',
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
             },
           });
           expect(crRes.status).toBe(200);
+
+          const confRes = await request(server).post('/api/transactions/respond-online').send({
+            transactionId: txId,
+            senderUsername: w.cred,
+            responderUsername: w.deb,
+            actionType: 'CONFIRM',
+          });
+          expect(confRes.status).toBe(200);
+          expect(confRes.body.finalStatus).toBe('CONFIRMED');
 
           const settleRes = await request(server).post(endpoint).send({
             transactionId: txId,
@@ -8935,7 +9227,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         for (let i = 0; i < waysList.length; i++) {
           const w = waysList[i];
           const txId = `tx_unit_c2_w${i}_${invTs}`;
-          const crRes = await request(server).post('/api/transactions/create-online').send({
+          const crRes = await request(server).post('/api/transactions/create-online').set('x-check-friends', 'true').send({
+            senderUserId: w.credUserId,
             senderUsername: w.cred,
             targetUsername: w.deb,
             transaction: {
@@ -8943,10 +9236,20 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               signedAmount: -300,
               originalAmount: 300,
               originalCurrency: 'USD',
-              status: 'CONFIRMED',
+              flowType: 'YOU_PAID_THEM',
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
             },
           });
           expect(crRes.status).toBe(200);
+
+          const confRes = await request(server).post('/api/transactions/respond-online').send({
+            transactionId: txId,
+            senderUsername: w.cred,
+            responderUsername: w.deb,
+            actionType: 'CONFIRM',
+          });
+          expect(confRes.status).toBe(200);
 
           // 1. Negative amount (-50) -> 400
           const negRes = await request(server).post('/api/transactions/partial-repayment').send({
@@ -8987,19 +9290,37 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         for (let i = 0; i < waysList.length; i++) {
           const w = waysList[i];
           const cashflowTxId = `tx_unit_c3_w${i}_${invTs}`;
-          const crRes = await request(server).post('/api/transactions/create-online').send({
-            senderUsername: w.cred,
-            targetUsername: w.deb,
-            transaction: {
-              id: cashflowTxId,
-              signedAmount: 0,
-              originalAmount: 150,
-              originalCurrency: 'USD',
-              isDirectCashflow: true,
-              status: 'CONFIRMED',
-            },
+          // Store a real direct cashflow entry in the account ledger (preserving existing transactions)
+          const prevRes = await request(server).post('/api/sync/restore').send({
+            userId: w.debUserId, accountId: w.debUserId, mode: 'ONLINE',
           });
-          expect(crRes.status).toBe(200);
+          const prevTxs = Array.isArray(prevRes.body?.transactions) ? prevRes.body.transactions : [];
+          const prevContacts = Array.isArray(prevRes.body?.contacts) ? prevRes.body.contacts : [];
+          const directCfTx = {
+            id: cashflowTxId,
+            contactId: 'c-cash-1',
+            contactName: 'Direct Expense',
+            signedAmount: -150,
+            originalAmount: 150,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            settled: true,
+            status: 'CONFIRMED',
+            category: 'General',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+          };
+          const bkRes = await request(server).post('/api/sync/backup').send({
+            userId: w.debUserId,
+            accountId: w.debUserId,
+            mode: 'ONLINE',
+            walletCash: typeof prevRes.body?.walletCash === 'number' ? prevRes.body.walletCash : 5000,
+            walletCurrency: 'USD',
+            contacts: prevContacts,
+            transactions: [...prevTxs, directCfTx],
+          });
+          expect(bkRes.status).toBe(200);
 
           const extRes = await request(server).post('/api/transactions/extend-debt').send({
             transactionId: cashflowTxId,
@@ -9017,7 +9338,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         for (let i = 0; i < waysList.length; i++) {
           const w = waysList[i];
           const noExtTxId = `tx_unit_c4_w${i}_${invTs}`;
-          const crRes = await request(server).post('/api/transactions/create-online').send({
+          const crRes = await request(server).post('/api/transactions/create-online').set('x-check-friends', 'true').send({
+            senderUserId: w.credUserId,
             senderUsername: w.cred,
             targetUsername: w.deb,
             transaction: {
@@ -9025,10 +9347,20 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               signedAmount: -220,
               originalAmount: 220,
               originalCurrency: 'USD',
-              status: 'CONFIRMED',
+              flowType: 'YOU_PAID_THEM',
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
             },
           });
           expect(crRes.status).toBe(200);
+
+          const confRes = await request(server).post('/api/transactions/respond-online').send({
+            transactionId: noExtTxId,
+            senderUsername: w.cred,
+            responderUsername: w.deb,
+            actionType: 'CONFIRM',
+          });
+          expect(confRes.status).toBe(200);
 
           // ACCEPT on non-existent pending extension
           const accRes = await request(server).post('/api/transactions/extend-debt').send({

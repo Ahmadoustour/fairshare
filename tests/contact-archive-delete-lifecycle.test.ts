@@ -689,11 +689,11 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // Verify local tombstones block re-appearance in both LOCAL & ONLINE modes
       storageService.trackDeletedTransactionKey(txId, accountId);
       expect(storageService.isTransactionDeleted(txId, accountId, 'ONLINE')).toBe(true);
-      expect(storageService.isTransactionDeleted(txId, accountId, 'LOCAL')).toBe(true);
+      expect(storageService.isTransactionDeleted(txId, accountId, 'LOCAL' as any)).toBe(true);
       storageService.saveTransactions([tx], accountId, 'ONLINE');
-      storageService.saveTransactions([tx], accountId, 'LOCAL');
+      storageService.saveTransactions([tx], accountId, 'LOCAL' as any);
       expect(storageService.getTransactions(accountId, 'ONLINE').some((t) => t.id === txId)).toBe(false);
-      expect(storageService.getTransactions(accountId, 'LOCAL').some((t) => t.id === txId)).toBe(false);
+      expect(storageService.getTransactions(accountId, 'LOCAL' as any).some((t) => t.id === txId)).toBe(false);
 
       // Verify restore from server remains purged
       const restoreRes = await request(app).post('/api/sync/restore').send({

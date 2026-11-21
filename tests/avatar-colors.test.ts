@@ -99,6 +99,7 @@ describe('Unified Avatar Color Palette & Rendering Consistency', () => {
       name: 'Avatar Tester',
       avatarColor: DEFAULT_AVATAR_COLOR,
       createdAt: new Date().toISOString(),
+      mode: 'ONLINE',
     };
     const sampleContact: Contact = {
       id: 'c-online-local-av1',
@@ -145,7 +146,7 @@ describe('Unified Avatar Color Palette & Rendering Consistency', () => {
         onUpdateAccount: () => {},
         onSwitchAccount: () => {},
         onDeleteAccount: () => {},
-        security: { lockType: 'NONE', biometricsEnabled: false, lockTimeoutSeconds: 0, isLocked: false },
+        security: { isEnabled: false, method: 'none', biometricsEnabled: false, hideBalances: false },
         onSaveSecurity: () => {},
         onLogout: () => {},
         contacts: [sampleContact],

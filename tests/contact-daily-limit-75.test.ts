@@ -508,6 +508,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
         onClose: () => {},
         onAddTransaction: () => {},
         contacts: [],
+        transactions: [],
         lang: 'ar',
         currencyCode: 'USD',
         walletCash: 500,

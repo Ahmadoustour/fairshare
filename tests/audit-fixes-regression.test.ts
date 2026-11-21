@@ -900,15 +900,18 @@ describe('Audit Fixes Regression Suite', () => {
         name: 'EditDirect Owner', username: uOwner, email: `${uOwner}@example.com`, password: 'Password123!',
       });
       const uid = reg.body.user.id;
-      const txId = `tx_edir_${ts}`;
+      const expTxId = `tx_edir_exp_${ts}`;
+      const incTxId = `tx_edir_inc_${ts}`;
 
       await request(app).post('/api/sync/backup').send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
+        walletCash: 50,
+        walletCurrency: 'USD',
         transactions: [
           {
-            id: txId,
+            id: expTxId,
             contactName: 'Cafe',
             isDirectCashflow: true,
             flowType: 'EXPENSE',
@@ -919,29 +922,58 @@ describe('Audit Fixes Regression Suite', () => {
             date: new Date().toISOString(),
             status: 'CONFIRMED',
           },
+          {
+            id: incTxId,
+            contactName: 'Client',
+            isDirectCashflow: true,
+            flowType: 'INCOME',
+            signedAmount: 10,
+            originalAmount: 10,
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            status: 'CONFIRMED',
+          },
         ],
         contacts: [],
       });
 
-      const editRes = await request(app).post('/api/transactions/edit-direct').send({
+      const editExpRes = await request(app).post('/api/transactions/edit-direct').send({
         userId: uid,
         username: uOwner,
-        transactionId: txId,
+        transactionId: expTxId,
         updates: {
           originalAmount: 75,
           originalCurrency: 'SAR', // 75 SAR = 20 USD
-          flowType: 'INCOME',
         },
       });
-      expect(editRes.status).toBe(200);
+      expect(editExpRes.status).toBe(200);
+
+      const editIncRes = await request(app).post('/api/transactions/edit-direct').send({
+        userId: uid,
+        username: uOwner,
+        transactionId: incTxId,
+        updates: {
+          originalAmount: 75,
+          originalCurrency: 'SAR', // 75 SAR = 20 USD
+        },
+      });
+      expect(editIncRes.status).toBe(200);
 
       const rest = await request(app).post('/api/sync/restore').send({ userId: uid, mode: 'ONLINE' });
-      const edited = (rest.body.transactions || []).find((t: any) => t.id === txId);
-      expect(edited).toBeDefined();
-      expect(edited.originalAmount).toBe(75);
-      expect(edited.originalCurrency).toBe('SAR');
-      expect(edited.flowType).toBe('INCOME');
-      expect(edited.signedAmount).toBe(20);
+      const editedExp = (rest.body.transactions || []).find((t: any) => t.id === expTxId);
+      expect(editedExp).toBeDefined();
+      expect(editedExp.originalAmount).toBe(75);
+      expect(editedExp.originalCurrency).toBe('SAR');
+      expect(editedExp.flowType).toBe('EXPENSE');
+      expect(editedExp.signedAmount).toBe(-20);
+
+      const editedInc = (rest.body.transactions || []).find((t: any) => t.id === incTxId);
+      expect(editedInc).toBeDefined();
+      expect(editedInc.originalAmount).toBe(75);
+      expect(editedInc.originalCurrency).toBe('SAR');
+      expect(editedInc.flowType).toBe('INCOME');
+      expect(editedInc.signedAmount).toBe(20);
     });
 
     it('computes actualRepaid accurately in baseCurr during modify-debt CASE A unilateral currency switch & decrease', async () => {
