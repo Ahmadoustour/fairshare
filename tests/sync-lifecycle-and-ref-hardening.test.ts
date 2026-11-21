@@ -629,6 +629,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     expect(appSrc).toContain('syncCurrentLedgerRef.current');
     expect(appSrc).toContain('res.deletedTransactionIds');
     expect(appSrc).toContain('storageService.getFriends(curAcc.id)');
+    expect(appSrc).toContain('activeAccountEpochRef.current');
 
     const editModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/EditContactModal.tsx'), 'utf8');
     expect(editModalSrc).toContain("avatarImage: avatarImage || ''");

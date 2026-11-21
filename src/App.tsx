@@ -298,6 +298,7 @@ export default function App() {
   contactsRef.current = contacts;
   const activeAccountIdRef = useRef<string>(activeAccount?.id || '');
   activeAccountIdRef.current = activeAccount?.id || '';
+  const activeAccountEpochRef = useRef<number>(0);
   const deletedTxIdsRef = useRef<Set<string>>(
     new Set(storageService.getDeletedTransactionKeys(activeAccount?.id))
   );
@@ -317,10 +318,12 @@ export default function App() {
     actionOrPromise: Promise<T> | (() => Promise<T>),
     cooldownMs: number = 2500
   ): Promise<T> => {
+    const mutEpoch = activeAccountEpochRef.current;
     inFlightMutationsRef.current += 1;
     mutationCooldownUntilRef.current = Date.now() + cooldownMs + 1000;
     const promise = typeof actionOrPromise === 'function' ? actionOrPromise() : actionOrPromise;
     return promise.finally(() => {
+      if (mutEpoch !== activeAccountEpochRef.current) return;
       inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
       mutationCooldownUntilRef.current = Date.now() + cooldownMs;
       if (
@@ -2217,7 +2220,8 @@ export default function App() {
     if (!acc || !acc.id) return;
     // Save & flush any queued backups for the outgoing account BEFORE clearing local refs/UI
     const prevAccId = activeAccountIdRef.current;
-    if (prevAccId && prevAccId !== acc.id && !deletedAccountIdsRef.current.has(prevAccId)) {
+    const isSwitchingAccount = Boolean(prevAccId && prevAccId !== acc.id);
+    if (isSwitchingAccount && !deletedAccountIdsRef.current.has(prevAccId)) {
       storageService.saveContacts(contactsRef.current || [], prevAccId, 'ONLINE');
       storageService.saveTransactions(transactionsRef.current || [], prevAccId, 'ONLINE');
       storageService.saveWalletCash(currentWalletCashRef.current ?? 0, prevAccId, 'ONLINE');
@@ -2226,6 +2230,14 @@ export default function App() {
     } else if (prevAccId && !deletedAccountIdsRef.current.has(prevAccId)) {
       flushPendingBackupsNow();
     }
+
+    if (isSwitchingAccount) {
+      activeAccountEpochRef.current += 1;
+      inFlightMutationsRef.current = 0;
+      mutationCooldownUntilRef.current = 0;
+      lastLocalWalletCashMutationRef.current = 0;
+    }
+    const loadEpoch = activeAccountEpochRef.current;
 
     // Zero State Bleed: Clear screen immediately to prevent any residual bleed from previous account
     setContacts([]);
@@ -2318,7 +2330,9 @@ export default function App() {
     activeAccountRef.current = acc;
     activeAccountIdRef.current = acc.id;
     currentWalletCashRef.current = accCash;
-    lastLocalWalletCashMutationRef.current = Date.now();
+    if (pendingUnloadAcc && typeof pendingUnloadAcc.walletCash === 'number') {
+      lastLocalWalletCashMutationRef.current = Date.now();
+    }
     const initialNextAccSettings: AppSettings = {
       ...settingsRef.current,
       ...accSettings,
@@ -2338,7 +2352,7 @@ export default function App() {
         accountId: acc.id,
         mode: acc.mode,
       }).then((res) => {
-        if (activeAccountIdRef.current !== acc.id) {
+        if (activeAccountIdRef.current !== acc.id || loadEpoch !== activeAccountEpochRef.current) {
           return;
         }
         if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
@@ -2533,6 +2547,7 @@ export default function App() {
           }
         }
       }).catch(() => {}).finally(() => {
+        if (activeAccountIdRef.current !== acc.id || loadEpoch !== activeAccountEpochRef.current) return;
         initialRestoreCompletedRef.current = true;
         if (
           pendingPostRestoreSyncRef.current &&
@@ -3514,6 +3529,7 @@ export default function App() {
         broadcastRealtimeSync();
         return;
       }
+      const mutEpoch = activeAccountEpochRef.current;
       inFlightMutationsRef.current += 1;
       mutationCooldownUntilRef.current = Date.now() + 2500;
       const allDeletedTxs = Array.from(
@@ -3563,6 +3579,7 @@ export default function App() {
 
       apiService.backupLedger(backupPayload)
         .then((res) => {
+          if (mutEpoch !== activeAccountEpochRef.current) return;
           if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
             forcedLogoutHandlerRef.current(res.error);
             return;
@@ -3604,6 +3621,7 @@ export default function App() {
           }
         })
         .catch((e) => {
+          if (mutEpoch !== activeAccountEpochRef.current) return;
           console.warn('[Backup ledger warning]', e);
           const stillLoggedIn = Boolean(authUserRef.current || apiService.getCurrentSession()?.user);
           if (
@@ -3615,6 +3633,7 @@ export default function App() {
           }
         })
         .finally(() => {
+          if (mutEpoch !== activeAccountEpochRef.current) return;
           inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
           mutationCooldownUntilRef.current = Date.now() + 1800;
         });
@@ -4091,6 +4110,7 @@ export default function App() {
 
     if (isOnline && (!isDirect || isRequestCashflow) && !isDirectDebt) {
       if (authUser) {
+        const mutEpoch = activeAccountEpochRef.current;
         inFlightMutationsRef.current += 1;
         mutationCooldownUntilRef.current = Date.now() + 3000;
         apiService
@@ -4102,6 +4122,7 @@ export default function App() {
             transaction: newTx,
           })
           .then((res) => {
+            if (mutEpoch !== activeAccountEpochRef.current) return;
             if (res && res.success === false) {
               // Server rejected transaction (e.g. quotaExceeded / notFriends / selfTransaction / invalidDueDate): revert optimistic entry + wallet cash
               const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
@@ -4128,9 +4149,11 @@ export default function App() {
             }
           })
           .catch(() => {
+            if (mutEpoch !== activeAccountEpochRef.current) return;
             syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
           })
           .finally(() => {
+            if (mutEpoch !== activeAccountEpochRef.current) return;
             inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
             mutationCooldownUntilRef.current = Date.now() + 2000;
           });
@@ -8697,6 +8720,7 @@ export default function App() {
         : '';
 
     if (activeAccount.mode === 'ONLINE' && authUser && counterTarget) {
+      const mutEpoch = activeAccountEpochRef.current;
       inFlightMutationsRef.current += 1;
       mutationCooldownUntilRef.current = Date.now() + 3000;
       apiService.respondOnlineTransaction({
@@ -8708,6 +8732,7 @@ export default function App() {
         currency: targetTx?.originalCurrency || currencyCode,
         reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender') : undefined),
       }).then((res) => {
+        if (mutEpoch !== activeAccountEpochRef.current) return;
         if (res && res.conflict && actionType === 'CONFIRM') {
           // Counterparty had already cancelled the transaction before this confirmation attempt!
           const currentAccTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
@@ -8745,8 +8770,10 @@ export default function App() {
           broadcastRealtimeSync();
         }
       }).catch(() => {
+        if (mutEpoch !== activeAccountEpochRef.current) return;
         syncCurrentLedger(contactsRef.current, transactionsRef.current, nextWalletCash, nextSettingsForSync);
       }).finally(() => {
+        if (mutEpoch !== activeAccountEpochRef.current) return;
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
         mutationCooldownUntilRef.current = Date.now() + 2000;
       });
@@ -10001,6 +10028,9 @@ export default function App() {
         loadAccountLedger(nextActive);
         setNotifications(notificationService.getNotifications(nextActive.id));
       } else {
+        activeAccountEpochRef.current += 1;
+        inFlightMutationsRef.current = 0;
+        mutationCooldownUntilRef.current = 0;
         authUserRef.current = null;
         activeAccountIdRef.current = nextActive.id;
         deletedTxIdsRef.current = new Set();
@@ -10471,6 +10501,9 @@ export default function App() {
 
   // Point 2: Comprehensive Online Vault Purge on Logout
   const handleLogout = () => {
+    activeAccountEpochRef.current += 1;
+    inFlightMutationsRef.current = 0;
+    mutationCooldownUntilRef.current = 0;
     const logoutAuthId = authUserRef.current?.id || authUser?.id;
     const logoutAccId = activeAccountIdRef.current || activeAccount?.id;
     flushPendingBackupsNow();

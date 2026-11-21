@@ -1,20 +1,9 @@
 {
   "deletedUserIds": [
-    "usr-b4f9e487-c76c-4b3a-9bf3-7690ef56e8fc",
-    "usr-128b8bf5-7df6-4070-ab4c-f4fe98d2e7fa",
-    "usr-e36b9d2b-544e-4978-a5ad-4b5b8c75ec17",
-    "usr-4c2c7588-016b-4ad6-bfbf-1e2fe11bedb6",
-    "usr-ced6ffd7-63c8-4386-94b4-e05ed3692ac3"
+    "usr-1ea829f9-8603-453e-97f7-db2764590bde"
   ],
   "revokedTokens": [
-    "tok_usr-b4f9e487-c76c-4b3a-9bf3-7690ef56e8fc_1795197685941",
-    "tok_usr-b4f9e487-c76c-4b3a-9bf3-7690ef56e8fc_1795197692906",
-    "tok_usr-128b8bf5-7df6-4070-ab4c-f4fe98d2e7fa_1795197685918",
-    "tok_usr-128b8bf5-7df6-4070-ab4c-f4fe98d2e7fa_1795197690638",
-    "tok_usr-e36b9d2b-544e-4978-a5ad-4b5b8c75ec17_1795197685891",
-    "tok_usr-4c2c7588-016b-4ad6-bfbf-1e2fe11bedb6_1795197685965",
-    "tok_usr-4c2c7588-016b-4ad6-bfbf-1e2fe11bedb6_1795197694744",
-    "tok_usr-ced6ffd7-63c8-4386-94b4-e05ed3692ac3_1795197685888",
-    "tok_usr-ced6ffd7-63c8-4386-94b4-e05ed3692ac3_1795197685897"
+    "tok_usr-1ea829f9-8603-453e-97f7-db2764590bde_1795258924316",
+    "tok_usr-1ea829f9-8603-453e-97f7-db2764590bde_1795258944080"
   ]
 }
