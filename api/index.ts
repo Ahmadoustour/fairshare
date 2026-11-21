@@ -14737,7 +14737,18 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
 
                 let stableId = prev.id;
                 let stableSign = (prev.signedAmount || 0) < 0 ? -1 : 1;
-                let stableContact = prev.contactName;
+                const pickCustomContact = (rawName: any, peerHandle: string): string => {
+                  const raw = String(rawName || '').trim();
+                  if (!raw) return '';
+                  const low = raw.toLowerCase();
+                  const clean = low.replace(/^@+/, '');
+                  if (low === 'حسابي' || low === 'my account' || raw.startsWith('@')) return '';
+                  if (peerHandle && clean === peerHandle) return '';
+                  return raw;
+                };
+                const peerHandle = isSender ? tUser : (isTarget ? sUser : '');
+                const customContact = pickCustomContact(effectiveTx.contactName, peerHandle) || pickCustomContact(prev.contactName, peerHandle);
+                let stableContact = customContact || prev.contactName;
 
                 if (isSender) {
                   const nonMirror = !prev.id.startsWith('tx_mirror_') ? prev : (!effectiveTx.id.startsWith('tx_mirror_') ? effectiveTx : null);
@@ -14745,14 +14756,14 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
                     stableId = nonMirror.id;
                     if (nonMirror.signedAmount !== undefined) stableSign = nonMirror.signedAmount < 0 ? -1 : 1;
                   }
-                  if (tUser) stableContact = `@${tUser}`;
+                  if (!customContact && tUser) stableContact = `@${tUser}`;
                 } else if (isTarget) {
                   stableId = prev.id || effectiveTx.id;
                   const mirror = prev.id.startsWith('tx_mirror_') ? prev : (effectiveTx.id.startsWith('tx_mirror_') ? effectiveTx : null);
                   if (mirror && mirror.signedAmount !== undefined) {
                     stableSign = mirror.signedAmount < 0 ? -1 : 1;
                   }
-                  if (sUser) stableContact = `@${sUser}`;
+                  if (!customContact && sUser) stableContact = `@${sUser}`;
                 }
 
                 const targetBase = Math.abs(effectiveTx.signedAmount !== undefined ? effectiveTx.signedAmount : (effectiveTx.originalAmount || Math.abs(prev.signedAmount || 0)));
@@ -15537,6 +15548,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
 
           const newUser: any = {
             id: acc.id,
+            parentUserId: String(acc.id).trim().toLowerCase() !== String(userId).trim().toLowerCase() ? String(userId).trim() : undefined,
             username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${Date.now()}`),
             email: accEmail,
             passwordHash: acc.password || acc.passwordHash || '',
@@ -17618,6 +17630,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           (transaction.status === 'CONFIRMED' &&
             !transaction.dueDate &&
             (Boolean(transaction.isDirectCashflow) || transaction.flowType === 'INCOME' || transaction.flowType === 'EXPENSE')),
+        mode: transaction.mode || 'ONLINE',
         status: transaction.status || 'PENDING_APPROVAL',
         isImmutable: transaction.isImmutable !== undefined ? Boolean(transaction.isImmutable) : false,
         note: transaction.note ? `[من @${cleanSenderUser}] ${transaction.note}` : `[معاملة من @${cleanSenderUser}]`,
@@ -17747,6 +17760,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         if (!sEntry.transactions.some((t: any) => t.id === transaction.id || t.originalTxId === transaction.id)) {
           sEntry.transactions.unshift({
             ...transaction,
+            mode: transaction.mode || 'ONLINE',
+            status: transaction.status || 'PENDING_APPROVAL',
             senderUsername: cleanSenderUser,
             targetUsername: cleanTargetUser,
             ...(sender?.id ? { senderUserId: sender.id } : {}),
@@ -17939,7 +17954,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
         // 1. Guard against modifying / deleting / rejecting an already finalized (CONFIRMED or REJECTED) transaction
         let foundTargetTx: any = null;
-    const targetLooksLikeSettle = cleanTxId.startsWith('tx-settle-') || cleanTxId.includes('settle');
+    const targetLooksLikeSettle = cleanTxId.startsWith('tx-settle-');
     const matchesInitialTx = (tx: any): boolean => {
       if (!tx) return false;
       if (!targetLooksLikeSettle && isServerSettlementTx(tx) && tx.id !== cleanTxId) {
@@ -18747,8 +18762,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           foundTargetTx.type === 'SETTLEMENT' ||
           foundTargetTx.subType === 'SETTLEMENT' ||
           foundTargetTx.isSettlementClaim ||
-          (foundTargetTx.id && (String(foundTargetTx.id).startsWith('tx-settle-') || String(foundTargetTx.id).includes('settle'))) ||
-          (cleanTxId && (cleanTxId.startsWith('tx-settle-') || cleanTxId.includes('settle'))) ||
+          (foundTargetTx.id && String(foundTargetTx.id).startsWith('tx-settle-')) ||
+          (cleanTxId && cleanTxId.startsWith('tx-settle-')) ||
           (foundTargetTx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل|سداد كامل/i.test(foundTargetTx.note))
         )
       );
@@ -18756,7 +18771,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       if (isSettlementConfirmation) {
         const settleAmt = Math.abs(Number(amount || foundTargetTx.originalAmount || foundTargetTx.signedAmount || 0));
         const settlePayCurr = String(foundTargetTx.originalCurrency || foundTargetTx.currency || 'USD').toUpperCase();
-        const debtTargetId = foundTargetTx.debtTransactionId || (cleanTxId.includes('settle') ? foundTargetTx.originalTxId : null) || foundTargetTx.originalTxId;
+        const debtTargetId = foundTargetTx.debtTransactionId || (cleanTxId.startsWith('tx-settle-') ? foundTargetTx.originalTxId : null) || foundTargetTx.originalTxId;
         const payerUser = cleanSender;
         const recipientUser = cleanResponder;
         const payerObj = users.find((u) => {
@@ -23461,7 +23476,17 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
     );
 
     let matchedSubAccount: any = null;
-    if (!matchedUser) {
+    let parentUser: any = null;
+    const directParentId = String((matchedUser as any)?.parentUserId || '').trim().toLowerCase();
+    if (directParentId && directParentId !== cleanUser) {
+      await getUsersByKeys([directParentId]);
+      parentUser = getUsers().find(
+        (u) =>
+          String(u.id || '').trim().toLowerCase() === directParentId ||
+          String(u.username || '').trim().toLowerCase() === directParentId
+      ) || null;
+    }
+    if (!matchedUser || (!matchedUser.pinCode && !matchedUser.patternPath && !parentUser)) {
       const scopedLedgers = await getUserLedgers([cleanUser]);
       const allLedgers = { ...getLedgers(), ...scopedLedgers };
       for (const [k, lEntry] of Object.entries(allLedgers)) {
@@ -23475,7 +23500,18 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
         if (foundSub) {
           matchedSubAccount = foundSub;
           const parentUid = k.replace(/_accounts_list$/, '').toLowerCase();
-          matchedUser = users.find((u) => String(u.id || '').trim().toLowerCase() === parentUid || String(u.username || '').trim().toLowerCase() === parentUid);
+          if (parentUid && parentUid !== cleanUser) {
+            await getUsersByKeys([parentUid]);
+            const refreshedUsers = getUsers();
+            parentUser = refreshedUsers.find(
+              (u) =>
+                String(u.id || '').trim().toLowerCase() === parentUid ||
+                String(u.username || '').trim().toLowerCase() === parentUid
+            ) || null;
+            if (!matchedUser && parentUser) {
+              matchedUser = parentUser;
+            }
+          }
           break;
         }
       }
@@ -23489,7 +23525,24 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       });
     }
 
-    // Verify PIN, Pattern, or Biometric confirmation against stored user security settings when configured
+    // Verify PIN, Pattern, or Biometric confirmation against stored user/sub-account security settings (falling back to parent account)
+    const expectedPin =
+      matchedSubAccount?.pinCode && String(matchedSubAccount.pinCode).trim()
+        ? String(matchedSubAccount.pinCode).trim()
+        : matchedUser?.pinCode && String(matchedUser.pinCode).trim()
+        ? String(matchedUser.pinCode).trim()
+        : parentUser?.pinCode && String(parentUser.pinCode).trim()
+        ? String(parentUser.pinCode).trim()
+        : undefined;
+    const expectedPattern =
+      Array.isArray(matchedSubAccount?.patternPath) && matchedSubAccount.patternPath.length >= 3
+        ? matchedSubAccount.patternPath
+        : Array.isArray(matchedUser?.patternPath) && matchedUser!.patternPath.length >= 3
+        ? matchedUser!.patternPath
+        : Array.isArray(parentUser?.patternPath) && parentUser.patternPath.length >= 3
+        ? parentUser.patternPath
+        : undefined;
+
     let isAuthorized = false;
 
     if (biometricVerified === true) {
@@ -23497,17 +23550,17 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
     } else if (pinCode !== undefined && pinCode !== null && String(pinCode).trim() !== '') {
       const cleanPin = String(pinCode).trim();
       if (/^\d{4,}$/.test(cleanPin)) {
-        if (matchedUser?.pinCode) {
-          isAuthorized = cleanPin === String(matchedUser.pinCode).trim();
+        if (expectedPin) {
+          isAuthorized = cleanPin === expectedPin;
         } else {
           isAuthorized = true;
         }
       }
     } else if (Array.isArray(patternPath) && patternPath.length >= 3) {
-      if (Array.isArray(matchedUser?.patternPath) && matchedUser!.patternPath.length >= 3) {
+      if (Array.isArray(expectedPattern) && expectedPattern.length >= 3) {
         isAuthorized =
-          patternPath.length === matchedUser!.patternPath.length &&
-          patternPath.every((v, idx) => Number(v) === Number(matchedUser!.patternPath![idx]));
+          patternPath.length === expectedPattern.length &&
+          patternPath.every((v, idx) => Number(v) === Number(expectedPattern[idx]));
       } else {
         isAuthorized = true;
       }

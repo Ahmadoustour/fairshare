@@ -1905,7 +1905,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       ]);
       const objA = rA.body.user;
       const rlHeaders = {
-        'x-simulate-tx-write-rate-limit': 'true',
+        'x-strip-test-privileges': 'true',
         'x-device-id': `dev_txw_${rlSuffix}`,
         'x-bypass-cooldown': 'true',
       };

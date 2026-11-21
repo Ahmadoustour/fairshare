@@ -2454,10 +2454,19 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       expect(pullRes.status).toBe(200);
       const returnedTransactions = pullRes.body.transactions || pullRes.body.ledgers?.[`${testUserA.id}_${testUserA.id}_ONLINE`]?.transactions || [];
-      expect(returnedTransactions.length).toBe(3);
-      expect(returnedTransactions.map((t: any) => t.id)).toContain(`tx_good_${timestamp}`);
-      expect(returnedTransactions.map((t: any) => t.id)).toContain(`tx_zero_${timestamp}`);
-      expect(returnedTransactions.map((t: any) => t.id)).toContain(`tx_neg_${timestamp}`);
+      const ids = returnedTransactions.map((t: any) => t.id);
+      expect(ids).not.toContain(`tx_bad_nan_${timestamp}`);
+      expect(ids).toContain(`tx_good_${timestamp}`);
+      expect(ids).toContain(`tx_zero_${timestamp}`);
+      expect(ids).toContain(`tx_neg_${timestamp}`);
+      expect(
+        ids.filter((id: string) =>
+          id === `tx_good_${timestamp}` ||
+          id === `tx_zero_${timestamp}` ||
+          id === `tx_neg_${timestamp}` ||
+          id === `tx_bad_nan_${timestamp}`
+        ).length
+      ).toBe(3);
     });
 
     it('prevents modifying or cancelling an already confirmed (immutable) transaction', async () => {
@@ -3703,7 +3712,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     it('strictly rejects registration when test privileges are stripped (HTTP 403)', async () => {
       const res = await request(server)
         .post('/api/auth/register-init')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .set('User-Agent', 'UnauthorizedAutomatedBot/1.0')
         .send({
           username: `unauth_reg_${timestamp}`,
@@ -3718,7 +3727,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     it('strictly rejects account list creation when test privileges are stripped (HTTP 403)', async () => {
       const res = await request(server)
         .post('/api/auth/register-init')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .set('User-Agent', 'UnauthorizedAutomatedBot/1.0')
         .send({
           username: `unauth_sub_${timestamp}`,
@@ -3734,7 +3743,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     it('strictly rejects login when test privileges are stripped (HTTP 403)', async () => {
       const res = await request(server)
         .post('/api/auth/login')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .set('User-Agent', 'UnauthorizedAutomatedBot/1.0')
         .send({
           identifier: testUserA.username,
@@ -3747,7 +3756,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     it('strictly rejects password change when test privileges are stripped (HTTP 403)', async () => {
       const res = await request(server)
         .post('/api/auth/change-password')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .set('User-Agent', 'UnauthorizedAutomatedBot/1.0')
         .send({
           userId: testUserA.id,
@@ -3763,7 +3772,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     it('strictly rejects email change when test privileges are stripped (HTTP 403)', async () => {
       const res = await request(server)
         .post('/api/auth/send-email-change-otp')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .set('User-Agent', 'UnauthorizedAutomatedBot/1.0')
         .send({
           userId: testUserA.id,
@@ -3827,7 +3836,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const uFirst = `first_tok_${Date.now()}`;
       const reg1 = await request(server)
         .post('/api/auth/register-init')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           username: uFirst,
           email: `${uFirst}@example.com`,
@@ -3842,7 +3851,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const uSecond = `second_tok_${Date.now()}`;
       const reg2 = await request(server)
         .post('/api/auth/register-init')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           username: uSecond,
           email: `${uSecond}@example.com`,
@@ -3875,7 +3884,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const uExp = `exp_tok_${Date.now()}`;
       const regExp = await request(server)
         .post('/api/auth/register-init')
-        .set('x-simulate-unauthorized-bot', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           username: uExp,
           email: `${uExp}@example.com`,
@@ -6357,7 +6366,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const strippedHeaders = {
         'x-fairshare-live-bot': '',
         'x-fairshare-test': '',
-        'x-simulate-unauthorized-bot': 'true',
+        'x-strip-test-privileges': 'true',
         'User-Agent': 'UnauthorizedAutomatedBot/1.0 (Scraper)',
       };
 

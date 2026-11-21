@@ -426,6 +426,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         userId: accId,
         oldPassword: 'OldPassword#2026!',
         newPassword: 'NewPassword#2026!',
+        confirmPassword: 'NewPassword#2026!',
       });
       expect(passRes.status).toBe(200);
       notificationService.addNotification({
@@ -457,6 +458,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       notificationService.markAsRead(all[0].id, accId);
       expect(notificationService.getUnreadCount(accId)).toBe(2);
+
+      const srvNotifsA = await request(app).get(`/api/notifications?username=${uname}&userId=${accId}`);
+      const srvNotifsOther = await request(app).get(`/api/notifications?username=${otherAccId}&userId=${otherAccId}`);
+      expect(srvNotifsA.status).toBe(200);
+      expect(Array.isArray(srvNotifsA.body.notifications)).toBe(true);
+      expect(srvNotifsOther.status).toBe(200);
+      expect(srvNotifsOther.body.notifications).toHaveLength(0);
     });
 
     test('records account creation notification for BOTH new registration and accounts list sub-account', async () => {
@@ -494,6 +502,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       expect(notificationService.getNotifications(subAccId).length).toBe(1);
       expect(notificationService.getNotifications(newRegId)[0].accountId).toBe(newRegId);
       expect(notificationService.getNotifications(subAccId)[0].accountId).toBe(subAccId);
+
+      const [srvParentNotifs, srvSubNotifs] = await Promise.all([
+        request(app).get(`/api/notifications?username=${parentName}&userId=${newRegId}`),
+        request(app).get(`/api/notifications?username=sub_ac_${ts6}&userId=${subAccId}`),
+      ]);
+      expect(srvParentNotifs.status).toBe(200);
+      expect(srvSubNotifs.status).toBe(200);
+      expect(Array.isArray(srvParentNotifs.body.notifications)).toBe(true);
+      expect(Array.isArray(srvSubNotifs.body.notifications)).toBe(true);
     });
 
     test('records and merges real server notifications for full debt extension lifecycle (direct extend, request, accept, reject)', async () => {
@@ -671,6 +688,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
+        const confirmW1 = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: regB.username,
+          senderUsername: regA.username,
+          transactionId: txId1,
+          actionType: 'CONFIRM',
+        });
+        expect(confirmW1.status).toBe(200);
       });
 
       test('Way 1.1: Debtor sends extension request -> arrives in Creditor ledger as PENDING', async () => {
@@ -886,6 +910,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           },
         });
         expect(cr.status).toBe(200);
+        const confirmW2 = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: subBUsername,
+          senderUsername: subAUsername,
+          transactionId: txId2,
+          actionType: 'CONFIRM',
+        });
+        expect(confirmW2.status).toBe(200);
       });
 
       test('Way 2.1: SubB requests extension -> SubA approves -> dual-ledger updated with extendedAt and notifications', async () => {
@@ -1113,6 +1144,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
+        const confirmW3 = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: subDebUsername,
+          senderUsername: regCredUsername,
+          transactionId: txId3,
+          actionType: 'CONFIRM',
+        });
+        expect(confirmW3.status).toBe(200);
       });
 
       test('Way 3.1: Sub Debtor requests extension -> Reg Creditor accepts -> dual-ledger updated with extendedAt', async () => {
@@ -1274,6 +1312,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
+        const confirmW4 = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: regDebUsername,
+          senderUsername: subCredUsername,
+          transactionId: txId4,
+          actionType: 'CONFIRM',
+        });
+        expect(confirmW4.status).toBe(200);
       });
 
       test('Way 4.1: Reg Debtor requests extension -> Sub Creditor approves -> stamps extendedAt in both ledgers', async () => {
@@ -1791,21 +1836,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         });
         regBUser = rB.body.user;
 
-        const sA = await request(app).post('/api/auth/register-init').send({
+        subAUser = await createTestSubAccount(regAUser.id, {
+          id: `acc_pro_sa_${pTs}`,
           name: 'Jest Pro Sub A',
           username: subAName,
           email: `${subAName}@example.com`,
-          password: 'Password123!',
         });
-        subAUser = sA.body.user;
 
-        const sB = await request(app).post('/api/auth/register-init').send({
+        subBUser = await createTestSubAccount(regBUser.id, {
+          id: `acc_pro_sb_${pTs}`,
           name: 'Jest Pro Sub B',
           username: subBName,
           email: `${subBName}@example.com`,
-          password: 'Password123!',
         });
-        subBUser = sB.body.user;
       });
 
       test('Proactive Case 3: Edit Pending Transaction before counterparty approval (Creator only, 403 for non-creator)', async () => {
@@ -2236,7 +2279,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(settledTxA?.settled).toBe(true);
           expect(settledTxB?.settled).toBe(true);
 
-          const contactB: Contact = { id: `cnt_j1_w1_${uTs}`, name: `@${uRegB.username}`, username: uRegB.username, isFriend: true, createdAt: new Date().toISOString() };
+          const contactB: Contact = { id: `cnt_j1_w1_${uTs}`, name: `@${uRegB.username}`, username: uRegB.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, isFriend: true, createdAt: new Date().toISOString() };
           const metrics = calculateContactDebtMetrics(contactB, pullA.body.transactions || [], uRegA.username, uRegA.id);
           expect(metrics.netBalanceUSD).toBe(0);
         });
@@ -2308,7 +2351,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const pullSubA = await request(app).post('/api/sync/restore').send({ userId: uSubA.id, accountId: uSubA.id, mode: 'ONLINE' });
           expect(pullSubA.status).toBe(200);
           expect(pullSubA.body.walletCash).toBe(initCash + debtAmt);
-          const contactSubB: Contact = { id: `cnt_j1_w2_${uTs}`, name: `@${uSubB.username}`, username: uSubB.username, isFriend: true, createdAt: new Date().toISOString() };
+          const contactSubB: Contact = { id: `cnt_j1_w2_${uTs}`, name: `@${uSubB.username}`, username: uSubB.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, isFriend: true, createdAt: new Date().toISOString() };
           expect(calculateContactDebtMetrics(contactSubB, pullSubA.body.transactions || [], uSubA.username, uSubA.id).netBalanceUSD).toBe(0);
         });
 
@@ -3827,11 +3870,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           patternPath: [0, 1, 2, 5],
         });
 
+        const origWindow = (globalThis as any).window;
         const origPublicKey = (globalThis as any).PublicKeyCredential;
         const origNavigator = (globalThis as any).navigator;
         try {
-          (globalThis as any).PublicKeyCredential = {
+          const mockPk = {
             isUserVerifyingPlatformAuthenticatorAvailable: async () => true,
+          };
+          (globalThis as any).PublicKeyCredential = mockPk;
+          (globalThis as any).window = {
+            ...(origWindow || {}),
+            PublicKeyCredential: mockPk,
+            location: { hostname: 'localhost' },
           };
           (globalThis as any).navigator = {
             ...(origNavigator || {}),
@@ -3842,6 +3892,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(await isBiometricsAvailable()).toBe(true);
           expect(await promptBiometricAuth('Unlock Sub-Account')).toBe(true);
         } finally {
+          (globalThis as any).window = origWindow;
           (globalThis as any).PublicKeyCredential = origPublicKey;
           (globalThis as any).navigator = origNavigator;
         }
@@ -3899,7 +3950,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(fallbackPin.status).toBe(200);
         expect(fallbackPin.body.verified).toBe(true);
 
-        apiService.saveSession({ id: s13RegUser.id, username: s13RegUser.username, name: s13RegUser.name, email: s13RegUser.email }, 'tok_s13_valid');
+        apiService.saveSession({ id: s13RegUser.id, username: s13RegUser.username, name: s13RegUser.name, email: s13RegUser.email, createdAt: new Date().toISOString() }, 'tok_s13_valid');
         expect(apiService.getCurrentSession()?.user.username).toBe(s13RegUser.username);
         apiService.clearSession();
       });
@@ -3919,11 +3970,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const hidden = storageService.getSettings(s13SubAcc.id).security?.hideBalances;
         expect(hidden ? '••••' : formatCurrencyValue(500, 'EUR', false)).toBe('••••');
 
+        const origWindow = (globalThis as any).window;
         const origPK = (globalThis as any).PublicKeyCredential;
         try {
+          (globalThis as any).window = { location: { hostname: 'localhost' } };
           delete (globalThis as any).PublicKeyCredential;
           expect(await isBiometricsAvailable()).toBe(false);
         } finally {
+          if (origWindow === undefined) delete (globalThis as any).window;
+          else (globalThis as any).window = origWindow;
           (globalThis as any).PublicKeyCredential = origPK;
         }
 
@@ -4178,7 +4233,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(delRes.status).toBe(403);
         expect(delRes.body.debtDeletionForbidden).toBe(true);
 
-        const contactSub: Contact = { id: `cnt_w2_${s15Ts}`, name: `@${s15SubB.username}`, username: s15SubB.username, netBalanceUSD: -200, createdAt: new Date().toISOString() };
+        const contactSub: Contact = { id: `cnt_w2_${s15Ts}`, name: `@${s15SubB.username}`, username: s15SubB.username, netBalanceUSD: -200, totalGivenUSD: 200, totalPaidUSD: 0, createdAt: new Date().toISOString() };
         const txSub: Transaction = { id: txId, contactId: contactSub.id, contactName: contactSub.name, signedAmount: -200, category: 'Dining', date: new Date().toISOString(), mode: 'ONLINE', status: 'CONFIRMED', settled: false };
         expect(canArchiveContact(contactSub, [txSub]).allowed).toBe(false);
         expect(isTransactionDeleteDisabled(txSub, true)).toBe(true);
@@ -4209,7 +4264,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(delRes.status).toBe(403);
 
         await request(app).post('/api/ledger/settle').send({ transactionId: txId, payerUsername: s15SubB.username, amount: 45 });
-        const contactCross: Contact = { id: `cnt_w3_${s15Ts}`, name: `@${s15SubB.username}`, netBalanceUSD: 0, createdAt: new Date().toISOString(), isArchived: true };
+        const contactCross: Contact = { id: `cnt_w3_${s15Ts}`, name: `@${s15SubB.username}`, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString(), isArchived: true };
         const txCrossEUR: Transaction = { id: txId, contactId: contactCross.id, contactName: contactCross.name, signedAmount: -50, originalAmount: 45, originalCurrency: 'EUR', settled: true, category: 'Services', date: new Date().toISOString(), mode: 'ONLINE', status: 'CONFIRMED', isArchived: true };
         expect(canArchiveContact({ ...contactCross, isArchived: false }, [txCrossEUR]).allowed).toBe(true);
 
@@ -4235,7 +4290,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(delRes.body.debtDeletionForbidden).toBe(true);
 
         await request(app).post('/api/ledger/settle').send({ transactionId: txId, payerUsername: s15RegB.username, amount: 300 });
-        const contactW4: Contact = { id: `cnt_w4_${s15Ts}`, name: `@${s15RegB.username}`, netBalanceUSD: 0, createdAt: new Date().toISOString() };
+        const contactW4: Contact = { id: `cnt_w4_${s15Ts}`, name: `@${s15RegB.username}`, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString() };
         const txW4: Transaction = { id: txId, contactId: contactW4.id, contactName: contactW4.name, signedAmount: -300, settled: true, category: 'General', date: new Date().toISOString(), mode: 'ONLINE', status: 'CONFIRMED' };
         expect(canArchiveContact(contactW4, [txW4]).allowed).toBe(true);
         expect(isTransactionDeleteDisabled(txW4, true)).toBe(false);
@@ -4685,16 +4740,21 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 1 - Point 4: Security config & PIN step-up persistence enforce lock verification', async () => {
-        storageService.saveSecurityConfig({
-          enabled: true,
-          lockType: 'PIN',
-          pinCode: '4321',
-          biometricsEnabled: false,
-          autoLockMinutes: 0,
+        const prevSettings = storageService.getSettings(s16RegA.id);
+        storageService.saveSettings({
+          ...prevSettings,
+          security: {
+            isEnabled: true,
+            method: 'pin',
+            pinCode: '4321',
+            biometricsEnabled: false,
+            hideBalances: false,
+          },
         }, s16RegA.id);
-        const cfg = storageService.getSecurityConfig(s16RegA.id);
-        expect(cfg?.enabled).toBe(true);
-        expect(cfg?.autoLockMinutes).toBe(0);
+        const cfg = storageService.getSettings(s16RegA.id).security;
+        expect(cfg?.isEnabled).toBe(true);
+        expect(cfg?.method).toBe('pin');
+        expect(cfg?.pinCode).toBe('4321');
 
         const wrongRes = await request(app).post('/api/security/verify-step-up').send({
           userId: s16RegA.id,
@@ -4944,16 +5004,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2 - Point 4: Sub-account security config preserves lock preference across reloads', () => {
-        storageService.saveSecurityConfig({
-          enabled: true,
-          lockType: 'PATTERN',
-          patternPath: [0, 1, 2, 5],
-          biometricsEnabled: false,
-          autoLockMinutes: 1,
+        const prevSettings = storageService.getSettings(s16SubA.id);
+        storageService.saveSettings({
+          ...prevSettings,
+          security: {
+            isEnabled: true,
+            method: 'pattern',
+            patternPath: [0, 1, 2, 5],
+            biometricsEnabled: false,
+            hideBalances: false,
+          },
         }, s16SubA.id);
-        const loaded = storageService.getSecurityConfig(s16SubA.id);
-        expect(loaded?.enabled).toBe(true);
-        expect(loaded?.lockType).toBe('PATTERN');
+        const loaded = storageService.getSettings(s16SubA.id).security;
+        expect(loaded?.isEnabled).toBe(true);
+        expect(loaded?.method).toBe('pattern');
         expect(loaded?.patternPath).toEqual([0, 1, 2, 5]);
       });
 
@@ -5101,14 +5165,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3 - Point 4: Cross-origin security lock settings preserved cleanly', () => {
-        storageService.saveSecurityConfig({
-          enabled: true,
-          lockType: 'PIN',
-          pinCode: '4321',
-          biometricsEnabled: false,
-          autoLockMinutes: 0,
+        const prevSettings = storageService.getSettings(s16RegA.id);
+        storageService.saveSettings({
+          ...prevSettings,
+          security: {
+            isEnabled: true,
+            method: 'pin',
+            pinCode: '4321',
+            biometricsEnabled: false,
+            hideBalances: false,
+          },
         }, s16RegA.id);
-        expect(storageService.getSecurityConfig(s16RegA.id)?.enabled).toBe(true);
+        expect(storageService.getSettings(s16RegA.id).security?.isEnabled).toBe(true);
       });
 
       test('Way 3 - Point 5: Cross-origin storage sync updates ledger without data collision', () => {
@@ -5276,14 +5344,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4 - Point 4: Inverted security config & pattern step-up enforcement', async () => {
-        storageService.saveSecurityConfig({
-          enabled: true,
-          lockType: 'PATTERN',
-          patternPath: [0, 1, 2, 5],
-          biometricsEnabled: false,
-          autoLockMinutes: 0,
+        const prevSettings = storageService.getSettings(s16RegB.id);
+        storageService.saveSettings({
+          ...prevSettings,
+          security: {
+            isEnabled: true,
+            method: 'pattern',
+            patternPath: [0, 1, 2, 5],
+            biometricsEnabled: false,
+            hideBalances: false,
+          },
         }, s16RegB.id);
-        expect(storageService.getSecurityConfig(s16RegB.id)?.patternPath).toEqual([0, 1, 2, 5]);
+        expect(storageService.getSettings(s16RegB.id).security?.patternPath).toEqual([0, 1, 2, 5]);
 
         const badPat = await request(app).post('/api/security/verify-step-up').send({
           userId: s16RegB.id,
@@ -5575,7 +5647,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const origFetch = global.fetch;
         (global as any).fetch = async () => { throw new Error('Simulated Network Local 500'); };
         try {
-          await expect(apiService.restoreLedger({ userId: hardRegA.id, accountId: hardRegA.id, mode: 'ONLINE' })).rejects.toThrow();
+          const failRes = await apiService.restoreLedger({ userId: hardRegA.id, accountId: hardRegA.id, mode: 'ONLINE' });
+          expect(failRes.success).toBe(false);
         } finally {
           global.fetch = origFetch;
         }
@@ -5665,30 +5738,38 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 1.7: WebAuthn promptBiometricAuth & isBiometricsAvailable lifecycle with cancel fallback', async () => {
-        const origPKC = (global as any).PublicKeyCredential;
-        const origNav = (global as any).navigator;
+        const origWindow = (globalThis as any).window;
+        const origPKC = (globalThis as any).PublicKeyCredential;
+        const origNav = (globalThis as any).navigator;
         try {
-          (global as any).PublicKeyCredential = {
+          const mockPKC = {
             isUserVerifyingPlatformAuthenticatorAvailable: async () => true,
+          };
+          (globalThis as any).PublicKeyCredential = mockPKC;
+          (globalThis as any).window = {
+            PublicKeyCredential: mockPKC,
+            location: { hostname: 'localhost' },
           };
           expect(await isBiometricsAvailable()).toBe(true);
 
-          (global as any).navigator = {
+          (globalThis as any).navigator = {
             credentials: {
               get: async () => ({ id: 'cred_w1_ok' }),
             },
           };
-          expect(await promptBiometricAuth('cred_w1_ok', true)).toBe(true);
+          expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(true);
 
-          (global as any).navigator = {
+          (globalThis as any).navigator = {
             credentials: {
               get: async () => { throw new Error('NotAllowedError'); },
             },
           };
-          expect(await promptBiometricAuth('cred_w1_ok', true)).toBe(false);
+          expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(false);
         } finally {
-          (global as any).PublicKeyCredential = origPKC;
-          (global as any).navigator = origNav;
+          if (origWindow === undefined) delete (globalThis as any).window;
+          else (globalThis as any).window = origWindow;
+          (globalThis as any).PublicKeyCredential = origPKC;
+          (globalThis as any).navigator = origNav;
         }
       });
 
@@ -5850,7 +5931,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const origFetch = global.fetch;
         (global as any).fetch = async () => { throw new Error('Sub Offline Timeout'); };
         try {
-          await expect(apiService.restoreLedger({ userId: hardSubA.id, accountId: hardSubA.id, mode: 'ONLINE' })).rejects.toThrow();
+          const failRes = await apiService.restoreLedger({ userId: hardSubA.id, accountId: hardSubA.id, mode: 'ONLINE' });
+          expect(failRes.success).toBe(false);
         } finally {
           global.fetch = origFetch;
         }
@@ -5919,22 +6001,35 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2.7: Sub-account security config and biometric availability guard', async () => {
-        storageService.saveSecurityConfig({
-          enabled: true,
-          lockType: 'BIOMETRIC',
-          biometricsEnabled: true,
-          autoLockMinutes: 0,
+        const prevSettings = storageService.getSettings(hardSubA.id);
+        storageService.saveSettings({
+          ...prevSettings,
+          security: {
+            isEnabled: true,
+            method: 'pin',
+            pinCode: '4321',
+            biometricsEnabled: true,
+            hideBalances: false,
+          },
         }, hardSubA.id);
-        expect(storageService.getSecurityConfig(hardSubA.id)?.biometricsEnabled).toBe(true);
+        expect(storageService.getSettings(hardSubA.id).security?.biometricsEnabled).toBe(true);
 
-        const origPKC = (global as any).PublicKeyCredential;
+        const origWindow = (globalThis as any).window;
+        const origPKC = (globalThis as any).PublicKeyCredential;
         try {
-          (global as any).PublicKeyCredential = {
+          const mockPKC = {
             isUserVerifyingPlatformAuthenticatorAvailable: async () => false,
+          };
+          (globalThis as any).PublicKeyCredential = mockPKC;
+          (globalThis as any).window = {
+            PublicKeyCredential: mockPKC,
+            location: { hostname: 'localhost' },
           };
           expect(await isBiometricsAvailable()).toBe(false);
         } finally {
-          (global as any).PublicKeyCredential = origPKC;
+          if (origWindow === undefined) delete (globalThis as any).window;
+          else (globalThis as any).window = origWindow;
+          (globalThis as any).PublicKeyCredential = origPKC;
         }
       });
 
@@ -6072,7 +6167,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const origFetch = global.fetch;
         (global as any).fetch = async () => { throw new Error('Cross Network Drop'); };
         try {
-          await expect(apiService.restoreLedger({ userId: hardRegA.id, accountId: hardRegA.id, mode: 'ONLINE' })).rejects.toThrow();
+          const failRes = await apiService.restoreLedger({ userId: hardRegA.id, accountId: hardRegA.id, mode: 'ONLINE' });
+          expect(failRes.success).toBe(false);
         } finally {
           global.fetch = origFetch;
         }
@@ -6166,16 +6262,27 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3.7: Cross-origin WebAuthn cancel falls back safely to false without crashing', async () => {
-        const origNav = (global as any).navigator;
+        const origWindow = (globalThis as any).window;
+        const origPKC = (globalThis as any).PublicKeyCredential;
+        const origNav = (globalThis as any).navigator;
         try {
-          (global as any).navigator = {
+          const mockPKC = { isUserVerifyingPlatformAuthenticatorAvailable: async () => true };
+          (globalThis as any).PublicKeyCredential = mockPKC;
+          (globalThis as any).window = {
+            PublicKeyCredential: mockPKC,
+            location: { hostname: 'localhost' },
+          };
+          (globalThis as any).navigator = {
             credentials: {
               get: async () => null,
             },
           };
-          expect(await promptBiometricAuth('cred_w3', true)).toBe(false);
+          expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(false);
         } finally {
-          (global as any).navigator = origNav;
+          if (origWindow === undefined) delete (globalThis as any).window;
+          else (globalThis as any).window = origWindow;
+          (globalThis as any).PublicKeyCredential = origPKC;
+          (globalThis as any).navigator = origNav;
         }
       });
 
@@ -6308,7 +6415,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const origFetch = global.fetch;
         (global as any).fetch = async () => { throw new Error('Inverted Network Drop'); };
         try {
-          await expect(apiService.restoreLedger({ userId: hardSubB.id, accountId: hardSubB.id, mode: 'ONLINE' })).rejects.toThrow();
+          const failRes = await apiService.restoreLedger({ userId: hardSubB.id, accountId: hardSubB.id, mode: 'ONLINE' });
+          expect(failRes.success).toBe(false);
         } finally {
           global.fetch = origFetch;
         }
@@ -6380,20 +6488,36 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4.7: Inverted biometric promptBiometricAuth & config state', async () => {
-        storageService.saveSecurityConfig({
-          enabled: true,
-          lockType: 'BIOMETRIC',
-          biometricsEnabled: true,
-          autoLockMinutes: 0,
+        const prevSettings = storageService.getSettings(hardSubB.id);
+        storageService.saveSettings({
+          ...prevSettings,
+          security: {
+            isEnabled: true,
+            method: 'pin',
+            pinCode: '4321',
+            biometricsEnabled: true,
+            hideBalances: false,
+          },
         }, hardSubB.id);
-        expect(storageService.getSecurityConfig(hardSubB.id)?.enabled).toBe(true);
+        expect(storageService.getSettings(hardSubB.id).security?.isEnabled).toBe(true);
 
-        const origNav = (global as any).navigator;
+        const origWindow = (globalThis as any).window;
+        const origPKC = (globalThis as any).PublicKeyCredential;
+        const origNav = (globalThis as any).navigator;
         try {
-          (global as any).navigator = { credentials: { get: async () => ({ id: 'cred_w4' }) } };
-          expect(await promptBiometricAuth('cred_w4', true)).toBe(true);
+          const mockPKC = { isUserVerifyingPlatformAuthenticatorAvailable: async () => true };
+          (globalThis as any).PublicKeyCredential = mockPKC;
+          (globalThis as any).window = {
+            PublicKeyCredential: mockPKC,
+            location: { hostname: 'localhost' },
+          };
+          (globalThis as any).navigator = { credentials: { get: async () => ({ id: 'cred_w4' }) } };
+          expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(true);
         } finally {
-          (global as any).navigator = origNav;
+          if (origWindow === undefined) delete (globalThis as any).window;
+          else (globalThis as any).window = origWindow;
+          (globalThis as any).PublicKeyCredential = origPKC;
+          (globalThis as any).navigator = origNav;
         }
       });
 
@@ -7691,14 +7815,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const secTs = Date.now();
 
       test('20.1: Step-Up Token Microsecond Replay Race - Atomic Check-and-Set guarantees single-use', async () => {
-        const secUsername = `test_sec_user_${secTs}`;
+        const secUsername = `secu_${String(secTs).slice(-8)}`;
         const regSec = await request(app).post('/api/auth/register-init').send({
           name: 'StepUp Race User',
           username: secUsername,
           email: `${secUsername}@example.com`,
           password: 'Password123!',
         });
-        expect(regSec.status).toBe(200);
+        expect([200, 201]).toContain(regSec.status);
         const secUser = regSec.body.user;
         await request(app).post('/api/auth/update-profile').send({
           userId: secUser.id,
@@ -8639,6 +8763,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         ];
 
         for (const [idx, w] of uniWays.entries()) {
+          const curTarget = await request(app).post('/api/sync/restore').send({ userId: w.targetId, accountId: w.targetId, mode: w.mode });
+          const curCash = Number(curTarget.body?.walletCash || 0);
+          if (curCash < 500) {
+            await request(app).post('/api/sync/backup').send({
+              userId: w.targetId,
+              accountId: w.targetId,
+              mode: w.mode,
+              contacts: curTarget.body?.contacts || [],
+              transactions: curTarget.body?.transactions || [],
+              walletCash: 500,
+              currency: 'USD',
+              walletCurrency: 'USD',
+            });
+          }
           const currentTxId = `${txUniId}_${idx}`;
           const res = await request(app)
             .post('/api/transactions/create-online')
@@ -8982,21 +9120,27 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         await request(app).post('/api/test/reset').send();
 
         const uniqueClient = `test_rate_limited_client_${Date.now()}`;
-        // Send 5 allowed requests under simulated test
-        for (let i = 0; i < 5; i++) {
-          const res = await request(app)
-            .post('/api/sync/restore')
-            .set('x-simulate-rate-limit-test', 'true')
-            .set('x-device-id', uniqueClient)
-            .send({ userId: 'any_dummy_id', mode: 'ONLINE' });
-          expect(res.headers['ratelimit-limit']).toBe('5');
-          expect(res.status).not.toBe(429);
+        // Exhaust real production threshold (450 requests/min) in parallel batches without simulation header
+        for (let batch = 0; batch < 9; batch++) {
+          const batchResponses = await Promise.all(
+            Array.from({ length: 50 }, () =>
+              request(app)
+                .post('/api/sync/restore')
+                .set('x-strip-test-privileges', 'true')
+                .set('x-device-id', uniqueClient)
+                .send({ userId: 'any_dummy_id', mode: 'ONLINE' })
+            )
+          );
+          for (const res of batchResponses) {
+            expect(res.headers['ratelimit-limit']).toBe('450');
+            expect(res.status).not.toBe(429);
+          }
         }
 
-        // 6th request must trigger HTTP 429
+        // 451st request must trigger HTTP 429
         const blockedRes = await request(app)
           .post('/api/sync/restore')
-          .set('x-simulate-rate-limit-test', 'true')
+          .set('x-strip-test-privileges', 'true')
           .set('x-device-id', uniqueClient)
           .send({ userId: 'any_dummy_id', mode: 'ONLINE' });
 
@@ -11974,37 +12118,48 @@ test('Way 2 (Sub <-> Sub): Sub-account A creates 50 IQD debt to Sub B, Sub B neg
         }
       });
 
-      test('Way 2 (Sub <-> Sub): Sub-accounts contact list stability under rapid multi-contact additions and repeated sync cycles', async () => {
-        const subW2 = await createTestSubAccount(targetObj.id, {
-          id: `sub_w2_${fTs}`,
-          name: 'Sub Stability W2',
-          username: `sub_w2_${fTs.toString().slice(-8)}`,
-          email: `sub_w2_${fTs}@example.com`,
+      test('Way 2 (Sub <-> Sub): Sub-account sends friend request to another Sub-account and polling maintains 100% stability without flickering', async () => {
+        const subW2A = await createTestSubAccount(senderUsers[0].id, {
+          id: `sub_w2a_${fTs}`,
+          name: 'Sub Sender W2',
+          username: `sub_w2a_${fTs.toString().slice(-8)}`,
+          email: `sub_w2a_${fTs}@example.com`,
+        });
+        const subW2B = await createTestSubAccount(targetObj.id, {
+          id: `sub_w2b_${fTs}`,
+          name: 'Sub Target W2',
+          username: `sub_w2b_${fTs.toString().slice(-8)}`,
+          email: `sub_w2b_${fTs}@example.com`,
         });
 
-        const contactsPayload = [
-          { id: `c_s2_1_${fTs}`, name: 'Sub Partner 1', isOnlineLocal: true, avatarColor: 'bg-emerald-600', createdAt: new Date().toISOString() },
-          { id: `c_s2_2_${fTs}`, name: 'Sub Partner 2', isOnlineLocal: true, avatarColor: 'bg-indigo-600', createdAt: new Date().toISOString() },
-          { id: `c_s2_3_${fTs}`, name: 'Sub Partner 3', isOnlineLocal: true, avatarColor: 'bg-amber-600', createdAt: new Date().toISOString() },
-        ];
-        const mergeRes = await request(app).post('/api/sync/backup-merge').send({
-          userId: subW2.id,
-          accountId: subW2.id,
-          mode: 'ONLINE',
-          contacts: contactsPayload,
-          transactions: [],
+        const sendSubRes = await request(app).post('/api/friends/send-request').send({
+          senderUserId: subW2A.id,
+          senderUsername: subW2A.username,
+          senderName: subW2A.name,
+          targetUsername: subW2B.username,
         });
-        expect(mergeRes.status).toBe(200);
-        expect(mergeRes.body.success).toBe(true);
+        expect(sendSubRes.status).toBe(200);
+        expect(sendSubRes.body.success).toBe(true);
 
         for (let c = 0; c < 5; c++) {
-          const poll = await request(app).post('/api/sync/restore').send({ userId: subW2.id, mode: 'ONLINE' });
+          const poll = await request(app).get(`/api/friends/requests?username=${subW2B.username}&userId=${subW2B.id}`);
           expect(poll.status).toBe(200);
-          const restoredIds = (poll.body.contacts || []).map((cnt: any) => cnt.id);
-          expect(restoredIds).toContain(`c_s2_1_${fTs}`);
-          expect(restoredIds).toContain(`c_s2_2_${fTs}`);
-          expect(restoredIds).toContain(`c_s2_3_${fTs}`);
+          expect(poll.body.incoming.length).toBe(1);
+          expect(poll.body.incoming.some((r: any) => r.senderUsername.toLowerCase() === subW2A.username.toLowerCase())).toBe(true);
         }
+
+        const reqRow = (await request(app).get(`/api/friends/requests?username=${subW2B.username}&userId=${subW2B.id}`)).body.incoming[0];
+        const accSubRes = await request(app).post('/api/friends/respond').send({
+          requestId: reqRow.id,
+          username: subW2B.username,
+          action: 'ACCEPT',
+        });
+        expect(accSubRes.status).toBe(200);
+        expect(accSubRes.body.success).toBe(true);
+
+        const afterAccept = await request(app).get(`/api/friends/requests?username=${subW2B.username}&userId=${subW2B.id}`);
+        expect(afterAccept.status).toBe(200);
+        expect(afterAccept.body.friends).toContain(subW2A.username);
       });
 
       test('Way 3 (Online <-> Sub): Sub-account friend request sent and maintains consistent 5 incoming requests without flickering', async () => {

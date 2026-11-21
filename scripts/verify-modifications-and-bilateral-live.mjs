@@ -237,7 +237,7 @@ async function runTests() {
     walletCash: 130, // 180 - 50 = 130
   });
 
-  // Attempt to edit expense from $50 to $200 (deficit: 130 - 150 = -20)
+  // Attempt to edit expense from $50 to $200 (deficit: 130 - 150 = -20) — omit client walletCash so server computes it authoritatively
   console.log('Testing modifying direct expense upwards causing deficit (< 0)...');
   const modDeficitRes = await req('/api/transactions/edit-direct', 'POST', {
     userId: userA_id,
@@ -245,14 +245,13 @@ async function runTests() {
     username: userA,
     transactionId: txExpId,
     updates: { originalAmount: 200, signedAmount: -200 },
-    walletCash: -20, // Deficit!
   });
   assert(
-    modDeficitRes.status === 400,
-    'Server strictly rejects editing transaction when wallet cash becomes negative (-20 deficit)'
+    modDeficitRes.status === 400 && (modDeficitRes.body?.insufficientWalletCash || modDeficitRes.body?.success === false),
+    'Server strictly rejects editing transaction when computed wallet cash becomes negative (-20 deficit)'
   );
 
-  // Edit expense from $50 to $100 (remaining cash: 130 - 50 = 80 >= 0)
+  // Edit expense from $50 to $100 (remaining cash: 130 - 50 = 80 >= 0) — omit client walletCash so server computes $80
   console.log('Testing modifying direct expense upwards with sufficient cash ($80 remaining)...');
   const modValidRes = await req('/api/transactions/edit-direct', 'POST', {
     userId: userA_id,
@@ -260,9 +259,13 @@ async function runTests() {
     username: userA,
     transactionId: txExpId,
     updates: { originalAmount: 100, signedAmount: -100 },
-    walletCash: 80,
   });
-  assert(modValidRes.status === 200 && modValidRes.body?.success, 'Server accepts editing expense when wallet cash remains positive ($80)');
+  assert(modValidRes.status === 200 && modValidRes.body?.success, 'Server accepts editing expense when server-computed wallet cash remains positive ($80)');
+  const afterEditA = await req('/api/sync/restore', 'POST', { userId: userA_id, mode: 'ONLINE' });
+  assert(
+    Math.abs((afterEditA.body?.walletCash ?? -1) - 80) < 0.01,
+    `Restored User A walletCash is persisted server-side as $80 after edit-direct (actual: ${afterEditA.body?.walletCash})`
+  );
 
   // 6. Confirmed Debt Modification
   console.log('\n--- Step 6: Confirmed Debt Modification (Bilateral Negotiation) ---');
@@ -277,6 +280,18 @@ async function runTests() {
   assert(
     modDebtRes.status === 200 && modDebtRes.body?.appliedImmediately,
     'Creditor unilateral debt reduction ($100 -> $60) applied immediately without debtor friction'
+  );
+  const restAfterModB = await req('/api/sync/restore', 'POST', { userId: userB_id, mode: 'ONLINE' });
+  const restAfterModA = await req('/api/sync/restore', 'POST', { userId: userA_id, mode: 'ONLINE' });
+  const modTxB = (restAfterModB.body?.transactions || []).find((t) => t.id === txLoanId || t.originalTxId === txLoanId);
+  const modTxA = (restAfterModA.body?.transactions || []).find((t) => t.id === txLoanId || t.originalTxId === txLoanId);
+  assert(
+    Boolean(modTxB) && Math.abs((modTxB.remainingAmount ?? Math.abs(modTxB.signedAmount ?? 0)) - 60) < 0.01 && !modTxB.pendingAmountModification,
+    `Creditor (User B) restored ledger reflects remainingAmount=60 & cleared pendingAmountModification (actual: ${modTxB?.remainingAmount})`
+  );
+  assert(
+    Boolean(modTxA) && Math.abs((modTxA.remainingAmount ?? Math.abs(modTxA.signedAmount ?? 0)) - 60) < 0.01 && !modTxA.pendingAmountModification,
+    `Debtor (User A) restored ledger reflects remainingAmount=60 & cleared pendingAmountModification (actual: ${modTxA?.remainingAmount})`
   );
 
   console.log('\n===============================================================');

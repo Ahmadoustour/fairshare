@@ -630,22 +630,13 @@ async function runSuite() {
         await page.waitForTimeout(150);
 
         await page.unroute('**/api/transactions/create-online');
-        const isModalStillOpen = await page.locator('form button[type="submit"]').count();
-        if (isModalStillOpen > 0) {
-          assert(!(await page.locator('form button[type="submit"]').last().isDisabled()), 'M3: Submit button unlocks cleanly after server error');
-          await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
-        } else {
-          await openDesktopQuickInput(page);
-          form = page.locator('form').last();
-          await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-          const retryFriendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
-          await retryFriendInput.fill(`@${bob.user.username}`);
-          await retryFriendInput.locator('xpath=following-sibling::button[1]').click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
-          await form.getByPlaceholder('0.00').fill('44');
-          await form.getByPlaceholder(/حساب العشاء/).fill('RetryErrorTx_M3');
-          await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
-        }
+        const retrySubmitBtn = page.locator('form button[type="submit"]').last();
+        await retrySubmitBtn.waitFor({ state: 'visible', timeout: 3000 });
+        assert(!(await retrySubmitBtn.isDisabled()), 'M3: Submit button unlocks cleanly after server 500 error without closing modal');
+        const preservedAmt = await form.getByPlaceholder('0.00').inputValue();
+        const preservedNote = await form.getByPlaceholder(/حساب العشاء/).inputValue();
+        assert(preservedAmt === '44' && preservedNote === 'RetryErrorTx_M3', `M3: Form retained amount='44' and note='RetryErrorTx_M3' across 500 error (got amt=${preservedAmt}, note=${preservedNote})`);
+        await triggerAndWaitApi(page, '/api/transactions/create-online', () => retrySubmitBtn.click());
         const retryRest = await restoreLedger(alice);
         assert(
           (retryRest.body?.transactions || []).some((t) => t.note === 'RetryErrorTx_M3'),
@@ -717,14 +708,15 @@ async function runSuite() {
         await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('20');
         const rejSubmit = form.locator('button[type="submit"]');
-        if (!(await rejSubmit.isDisabled())) {
+        const isRejSubmitAlreadyDisabled = await rejSubmit.isDisabled();
+        if (!isRejSubmitAlreadyDisabled) {
           await rejSubmit.click();
         }
-        await page.waitForTimeout(400);
-        const bodyTxt = await page.locator('body').textContent();
+        const rejLimitMsg = page.getByText(/تم بلوغ الحد الأقصى المسموح به|3 رفض|رفض متكرر/).first();
+        await rejLimitMsg.waitFor({ state: 'visible', timeout: 5000 });
         assert(
-          bodyTxt?.includes('الحد الأقصى المسموح') || bodyTxt?.includes('الحد المسموح') || bodyTxt?.includes('رفض') || bodyTxt?.includes('متكرر') || bodyTxt?.includes('حماية'),
-          'M3: 3-rejection shield warning/block enforced cleanly in UI'
+          isRejSubmitAlreadyDisabled || (await rejLimitMsg.isVisible()),
+          'M3: 3-rejection shield strictly displays unified limit block/warning and prevents submission'
         );
       } finally {
         await context.close();
@@ -1199,11 +1191,24 @@ async function runSuite() {
             note: 'BilateralApproval_M7',
             date: new Date().toISOString(),
             mode: 'ONLINE',
-            status: 'CONFIRMED',
+            status: 'PENDING_APPROVAL',
           },
         },
         { token: alice.token, bypassCooldown: true }
       );
+      const confirmM7Res = await apiReq(
+        '/api/transactions/respond-online',
+        'POST',
+        {
+          responderUsername: bob.user.username,
+          senderUsername: alice.user.username,
+          actionType: 'CONFIRM',
+          transactionId: bilatTxId,
+          amount: 200,
+        },
+        { token: bob.token, bypassCooldown: true }
+      );
+      assert(confirmM7Res.status === 200 && confirmM7Res.body?.success, 'M7: Bilateral loan confirmed via respond-online handshake');
 
       const bobRest = await restoreLedger(bob);
       const bobMirrorTx = (bobRest.body?.transactions || []).find((t) => t.id === bilatTxId || t.originalTxId === bilatTxId);
@@ -1249,10 +1254,9 @@ async function runSuite() {
         );
         await clickDesktopTab(alicePage, /سجل المعاملات/);
         const rejectModBtn = alicePage.getByRole('button', { name: /رفض/ }).first();
-        await rejectModBtn.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
-        if (await rejectModBtn.count()) {
-          await triggerAndWaitApi(alicePage, '/api/transactions/modify-debt', () => rejectModBtn.click());
-        }
+        await rejectModBtn.waitFor({ state: 'visible', timeout: 8000 });
+        assert(await rejectModBtn.isVisible(), 'M7: Creditor sees pending modification Reject button');
+        await triggerAndWaitApi(alicePage, '/api/transactions/modify-debt', () => rejectModBtn.click());
 
         const aliceCard = alicePage.locator(`#tx-${bilatTxId}`);
         await aliceCard.click();
@@ -1265,7 +1269,13 @@ async function runSuite() {
         );
 
         const updatedCardText = await aliceCard.textContent();
-        assert(Boolean(updatedCardText?.includes('175') || updatedCardText?.includes('١٧٥') || updatedCardText?.includes('تخفيض')), 'M7: Creditor unilateral waiver applied immediately without debtor approval');
+        assert(Boolean(updatedCardText?.includes('175') || updatedCardText?.includes('١٧٥')), `M7: Creditor unilateral waiver reduced remaining debt strictly to 175 without debtor approval (card: ${String(updatedCardText).slice(0, 120)})`);
+        const bobAfterWaiver = await restoreLedger(bob);
+        const bobWaivedTx = (bobAfterWaiver.body?.transactions || []).find((t) => t.id === bilatTxId || t.originalTxId === bilatTxId);
+        assert(
+          Boolean(bobWaivedTx) && Math.abs((bobWaivedTx.remainingAmount ?? Math.abs(bobWaivedTx.signedAmount ?? 0)) - 175) < 0.01,
+          `M7: Debtor mirrored ledger updated immediately to remainingAmount=175 after creditor unilateral waiver (actual: ${bobWaivedTx?.remainingAmount})`
+        );
       } finally {
         await aliceObj.context.close();
         await bobObj.context.close();
@@ -1512,7 +1522,7 @@ async function runSuite() {
         }
         await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 5000 });
 
-        // Approve biometric & verify __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ blur shield
+        // Verify __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ blur shield, then transition real lock screen visible -> hidden via ALLOW biometrics
         await page.evaluate(() => {
           window.__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ = true;
           window.dispatchEvent(new Event('blur'));
@@ -1522,12 +1532,22 @@ async function runSuite() {
 
         await page.evaluate(() => {
           window.__FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ = false;
-          localStorage.setItem('__mig_bio_outcome', 'ALLOW');
-          window.__MIGRATED_BIO_OUTCOME__ = 'ALLOW';
+          localStorage.setItem('__mig_bio_outcome', 'REJECT');
+          window.__MIGRATED_BIO_OUTCOME__ = 'REJECT';
           window.dispatchEvent(new Event('blur'));
         });
+        await page.getByText('حسابك مقفل بأمان').first().waitFor({ state: 'visible', timeout: 5000 });
+        assert(await page.getByText('حسابك مقفل بأمان').first().isVisible(), 'M9: Clearing biometric flag allows window.blur to lock SecurityLockScreen');
+
+        const bioCallsBeforeAllow = await page.evaluate(() => Number(window.__MIGRATED_BIO_CALLED__ || 0));
+        await page.evaluate(() => {
+          localStorage.setItem('__mig_bio_outcome', 'ALLOW');
+          window.__MIGRATED_BIO_OUTCOME__ = 'ALLOW';
+        });
+        await page.getByTitle('بصمة الإصبع').first().click();
         await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 6000 });
-        assert(true, 'M9: WebAuthn biometric approval unlocks SecurityLockScreen cleanly');
+        const bioCallsAfterAllow = await page.evaluate(() => Number(window.__MIGRATED_BIO_CALLED__ || 0));
+        assert(bioCallsAfterAllow > bioCallsBeforeAllow, 'M9: WebAuthn biometric approval invoked promptBiometricAuth and unlocked visible SecurityLockScreen');
       } finally {
         await context.close();
       }
