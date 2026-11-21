@@ -1548,6 +1548,9 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(sendLimitOtpRes.status === 200, 'Verification OTP generated for brute-force limit test');
 
+    const realLimitOtp = sendLimitOtpRes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(otpTargetEmail)}`)).body?.otp;
+    assert(Boolean(realLimitOtp), 'Retrieved generated OTP before verifying 5-attempt invalidation');
+
     // Send 5 incorrect OTP attempts consecutively
     for (let i = 1; i <= 5; i++) {
       await api('/api/auth/confirm-verify-email-otp', 'POST', {
@@ -1557,9 +1560,7 @@ export async function runLiveBotSuite(options = {}) {
       });
     }
 
-    // Even if real OTP is fetched, attempt MUST FAIL because the OTP was invalidated after 5 wrong tries
-    const realLimitOtp = sendLimitOtpRes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(otpTargetEmail)}`)).body?.otp;
-    assert(Boolean(realLimitOtp), 'Retrieved generated OTP before verifying 5-attempt invalidation');
+    // Even with the real OTP fetched earlier, attempt MUST FAIL because the OTP was invalidated after 5 wrong tries
     const lateValidAttempt = await api('/api/auth/confirm-verify-email-otp', 'POST', {
       email: otpTargetEmail,
       userId: `usr_limit_${ts}`,
@@ -4394,10 +4395,26 @@ export async function runLiveBotSuite(options = {}) {
     }, { 'x-bypass-cooldown': 'true' });
     assert(reuseResetHist3B.status === 400, 'Way 3: Sub B OTP reset rejects reusing recent password in last 3 history (HTTP 400)');
 
-    // Way 3 - Suggestion 3: 2FA Setup strictly isolated and unique
+    // Way 3 - Suggestion 3: 2FA Setup, Enable, Login Verification & Disable (strictly isolated and unique)
     const subTotpB = await api('/api/auth/2fa/setup', 'POST', { userId: subGridUserB.id });
-    assert(subTotpB.status === 200, 'Way 3: Second sub-account 2FA TOTP secret generated (HTTP 200)');
+    assert(subTotpB.status === 200 && Boolean(subTotpB.body?.secret), 'Way 3: Second sub-account 2FA TOTP secret generated (HTTP 200)');
     assert(subTotp.body?.secret !== subTotpB.body?.secret, 'Way 3: Sub A and Sub B have strictly unique, isolated 2FA TOTP secrets');
+
+    const badSub2faB = await api('/api/auth/2fa/verify', 'POST', { userId: subGridUserB.id, secret: subTotpB.body.secret, totpCode: '000000' });
+    assert(badSub2faB.status === 400, 'Way 3: Sub B 2FA verify rejects invalid TOTP code');
+
+    const subTotpCodeB = computeTotpFromSecret(subTotpB.body.secret);
+    const enableSub2faB = await api('/api/auth/2fa/enable', 'POST', { userId: subGridUserB.id, secret: subTotpB.body.secret, totpCode: subTotpCodeB });
+    assert(enableSub2faB.status === 200 && enableSub2faB.body?.twoFactorEnabled === true, 'Way 3: Sub B 2FA enabled & verified with live TOTP code');
+
+    const loginSubBChallenge = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: 'ResetDone#Sub3BPass!' }, { 'x-bypass-cooldown': 'true' });
+    assert(loginSubBChallenge.body?.requires2FA === true, 'Way 3: Sub B login requires 2FA code when enabled');
+
+    const loginSubBWith2fa = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: 'ResetDone#Sub3BPass!', totpCode: computeTotpFromSecret(subTotpB.body.secret) }, { 'x-bypass-cooldown': 'true' });
+    assert(loginSubBWith2fa.status === 200 && loginSubBWith2fa.body?.success === true, 'Way 3: Sub B logs in with valid live TOTP code');
+
+    const disSub2faB = await api('/api/auth/2fa/disable', 'POST', { userId: subGridUserB.id, password: 'ResetDone#Sub3BPass!' });
+    assert(disSub2faB.status === 200 && disSub2faB.body?.twoFactorEnabled === false, 'Way 3: Sub B 2FA disabled with valid account password');
 
     // Way 3 - Suggestion 4: Isolated Cloud Vault Ledger Backups
     const backupSubA = await api('/api/sync/backup', 'POST', {
@@ -6545,6 +6562,17 @@ export async function runLiveBotSuite(options = {}) {
       });
       assert(jConfirm.status === 200, `Journey 1 ${jw.label}: Debtor confirms bilateral debt`);
 
+      const credRestoreAfterConfirm = await api('/api/sync/restore', 'POST', {
+        userId: jw.credId,
+        accountId: jw.credId,
+        mode: 'ONLINE',
+      });
+      assert(
+        credRestoreAfterConfirm.status === 200 &&
+        credRestoreAfterConfirm.body?.walletCash === baseCash - jw.amt,
+        `Journey 1 ${jw.label}: Creditor walletCash decremented upon confirmation (${baseCash} -> ${baseCash - jw.amt})`
+      );
+
       const jSettle = await api('/api/ledger/settle', 'POST', {
         transactionId: jTxId,
         payerUsername: jw.debUser,
@@ -6566,12 +6594,12 @@ export async function runLiveBotSuite(options = {}) {
       const debSettledTx = (debRestoreAfter.body?.transactions || []).find((t) => t.id === jTxId || t.originalTxId === jTxId);
       assert(
         credRestoreAfter.status === 200 &&
-        credRestoreAfter.body?.walletCash === baseCash + jw.amt &&
+        credRestoreAfter.body?.walletCash === baseCash &&
         credSettledTx?.settled === true &&
         credSettledTx?.remainingAmount === 0 &&
         debSettledTx?.settled === true &&
         debSettledTx?.remainingAmount === 0,
-        `Journey 1 ${jw.label}: Creditor walletCash incremented (${baseCash} -> ${baseCash + jw.amt}) and settled=true verified on both restored ledgers`
+        `Journey 1 ${jw.label}: Creditor walletCash incremented back on settlement (${baseCash - jw.amt} -> ${baseCash}) and settled=true verified on both restored ledgers`
       );
     }
 
@@ -6848,14 +6876,14 @@ export async function runLiveBotSuite(options = {}) {
         contactName: secRegA.username,
         targetUsername: secRegA.username,
         senderUsername: secRegB.username,
-        signedAmount: paidUsdWay1,
+        signedAmount: -paidUsdWay1,
         originalAmount: paidUsdWay1,
         originalCurrency: 'USD',
         category: 'Settlement',
         date: new Date().toISOString(),
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
-        flowType: 'INCOME',
+        flowType: 'YOU_PAID_THEM',
         relatedDebtId: j11TxId1,
       },
     }, { 'x-bypass-cooldown': 'true' });
@@ -11313,13 +11341,13 @@ export async function runLiveBotSuite(options = {}) {
       'x-device-id': rateLimitDeviceId,
     };
     for (let batch = 0; batch < 9; batch++) {
-      const batchReqs = Array.from({ length: 50 }, () => api('/api/health', 'GET', null, rlHeaders));
+      const batchReqs = Array.from({ length: 50 }, () => api('/api/sync/restore', 'POST', { userId: 'any_dummy_id', mode: 'ONLINE' }, rlHeaders));
       const batchRes = await Promise.all(batchReqs);
       const hit429 = batchRes.find((res) => res.status === 429);
       assert(!hit429, `19.H.1 Rate Limiter: Requests ${(batch * 50) + 1}-${(batch + 1) * 50}/450 permitted within real 450/min window`);
     }
 
-    const rBlockedRes = await api('/api/health', 'GET', null, rlHeaders);
+    const rBlockedRes = await api('/api/sync/restore', 'POST', { userId: 'any_dummy_id', mode: 'ONLINE' }, rlHeaders);
     assert(rBlockedRes.status === 429, '19.H.1 Rate Limiter: 451st request blocked with real HTTP 429 Too Many Requests');
     assert(rBlockedRes.body?.success === false, '19.H.1 Rate Limiter: Response body indicates success: false');
     assert(Boolean(rBlockedRes.body?.retryAfter && rBlockedRes.body.retryAfter > 0), '19.H.1 Rate Limiter: retryAfter integer provided');
@@ -12892,7 +12920,9 @@ export async function runLiveBotSuite(options = {}) {
       const txD32 = (pollD32.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
       assert(
         credRej.status === 200 &&
-        txC32?.remainingAmount === 500 && txD32?.remainingAmount === 500 &&
+        txC32?.originalAmount === 500 && txD32?.originalAmount === 500 &&
+        (txC32?.remainingAmount ?? txC32?.originalAmount) === 500 &&
+        (txD32?.remainingAmount ?? txD32?.originalAmount) === 500 &&
         !txC32?.pendingAmountModification && !txD32?.pendingAmountModification,
         `19.M Check ${checkNum}: Negotiation Without Prior Edit -> Rejected by Creditor (Keeps 500 USD bilateral parity)`
       );
@@ -13029,7 +13059,9 @@ export async function runLiveBotSuite(options = {}) {
       const txD34 = (pollD34.body?.transactions || []).find((t) => t.id === txId || t.originalTxId === txId);
       assert(
         credRej.status === 200 &&
-        txC34?.remainingAmount === 450 && txD34?.remainingAmount === 450 &&
+        txC34?.originalAmount === 450 && txD34?.originalAmount === 450 &&
+        (txC34?.remainingAmount ?? txC34?.originalAmount) === 450 &&
+        (txD34?.remainingAmount ?? txD34?.originalAmount) === 450 &&
         txC34?.originalCurrency === 'SAR' && txD34?.originalCurrency === 'SAR' &&
         !txC34?.pendingAmountModification && !txD34?.pendingAmountModification,
         `19.M Check ${checkNum}: Negotiation With Prior Multi-Currency Edit -> Rejected (Keeps 450 SAR bilateral parity)`

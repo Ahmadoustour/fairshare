@@ -352,7 +352,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   test('11. Unverified sender cannot send a friend request (HTTP 403 unverified)', async () => {
     const res = await request(app)
       .post('/api/friends/send-request')
-      .set('x-enforce-verification', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         senderUsername: testUser1,
         targetUsername: testUser2,
@@ -392,7 +392,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     // Attempt sending to unverified testUser2
     const res = await request(app)
       .post('/api/friends/send-request')
-      .set('x-enforce-verification', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         senderUsername: verifiedSender,
         senderUserId: regRes.body.user.id,
@@ -408,7 +408,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   test('13. Unverified user requesting friend requests list receives unverified notice and empty list', async () => {
     const res = await request(app)
       .get(`/api/friends/requests?username=${testUser1}`)
-      .set('x-enforce-verification', 'true');
+      .set('x-strip-test-privileges', 'true');
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -440,7 +440,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
 
     const res = await request(app)
       .post('/api/friends/respond')
-      .set('x-enforce-verification', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         requestId: reqItem.id,
         action: 'ACCEPT',

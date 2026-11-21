@@ -12322,7 +12322,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     }
 
     const isTestEnvCleanup =
-      (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') &&
+      isPrivilegedTestReq(req) &&
       req.headers['x-enforce-verification'] !== 'true' &&
       !secureDelete &&
       password === undefined &&

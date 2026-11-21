@@ -1044,14 +1044,14 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       });
       expect(unfriendRes.status).toBe(200);
 
-      // Op 5: Delete direct transaction on localActive
+      // Op 5: Delete direct transaction on localActive (let server compute walletCash)
       const delTxRes = await request(app).post('/api/transactions/delete-direct').send({
         userId: me.id,
         accountId: 'acc_current',
         transactionId: txDirectToDelete.id,
-        walletCash: 100,
       });
       expect(delTxRes.status).toBe(200);
+      expect(delTxRes.body.walletCash).toBe(100);
 
       // Op 2 (delete localToDelete), Op 3 (restore friend2), Op 4 (add txDirectToAddThenKeep)
       const restoredFriend2: Contact = {

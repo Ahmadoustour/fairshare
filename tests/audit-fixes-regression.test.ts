@@ -1103,7 +1103,7 @@ describe('Audit Fixes Regression Suite', () => {
         if (i <= 6) {
           expect(res.status).toBe(200);
         } else {
-          // 6th pending (i = 7, with 6 total < 7 daily peer) hits 5 pending/peer even with x-fairshare-test when x-check-all-limits is set!
+          // 6th pending (i = 7, with 6 total < 7 daily peer) hits 5 pending/peer under production rules when x-strip-test-privileges is set!
           expect(res.status).toBe(429);
           expect(res.body.pendingLimitReached).toBe(true);
           break;

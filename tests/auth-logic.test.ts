@@ -7522,16 +7522,81 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
       expect(blockRejConfirmed.status).toBe(403);
 
-      // Cross-Way Security & Availability Invariants
+      // Cross-Way Security & Availability Invariants (2FA full enable + login + disable lifecycle)
       const regTotp = await request(server).post('/api/auth/2fa/setup').send({ userId: regId });
       expect(regTotp.status).toBe(200);
       expect(regTotp.body.secret).toBeTruthy();
+
+      const regEnable2fa4 = await request(server).post('/api/auth/2fa/enable').send({
+        userId: regId,
+        secret: regTotp.body.secret,
+        totpCode: computeTestTotpCode(regTotp.body.secret),
+      });
+      expect(regEnable2fa4.status).toBe(200);
+      expect(regEnable2fa4.body.twoFactorEnabled).toBe(true);
+
+      const regLoginChallenge4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: regUser.username,
+        password: 'ResetDone#Reg4Pass!',
+      });
+      expect(regLoginChallenge4.body.requires2FA).toBe(true);
+
+      const regLoginBad4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: regUser.username,
+        password: 'ResetDone#Reg4Pass!',
+        totpCode: '000000',
+      });
+      expect(regLoginBad4.status).toBe(401);
+
+      const regLoginGood4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: regUser.username,
+        password: 'ResetDone#Reg4Pass!',
+        totpCode: computeTestTotpCode(regTotp.body.secret),
+      });
+      expect(regLoginGood4.status).toBe(200);
+      expect(regLoginGood4.body.success).toBe(true);
+
+      const regDisable2fa4 = await request(server).post('/api/auth/2fa/disable').send({
+        userId: regId,
+        password: 'ResetDone#Reg4Pass!',
+      });
+      expect(regDisable2fa4.status).toBe(200);
+      expect(regDisable2fa4.body.twoFactorEnabled).toBe(false);
 
       const subTotp = await request(server).post('/api/auth/2fa/setup').send({ userId: subUser.id });
       expect(subTotp.status).toBe(200);
       expect(subTotp.body.secret).toBeTruthy();
 
       expect(regTotp.body.secret).not.toBe(subTotp.body.secret);
+
+      const subEnable2fa4 = await request(server).post('/api/auth/2fa/enable').send({
+        userId: subUser.id,
+        secret: subTotp.body.secret,
+        totpCode: computeTestTotpCode(subTotp.body.secret),
+      });
+      expect(subEnable2fa4.status).toBe(200);
+      expect(subEnable2fa4.body.twoFactorEnabled).toBe(true);
+
+      const subLoginChallenge4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: subUser.username,
+        password: 'ResetDone#Sub4Pass!',
+      });
+      expect(subLoginChallenge4.body.requires2FA).toBe(true);
+
+      const subLoginGood4 = await request(server).post('/api/auth/login').set('x-bypass-cooldown', 'true').send({
+        identifier: subUser.username,
+        password: 'ResetDone#Sub4Pass!',
+        totpCode: computeTestTotpCode(subTotp.body.secret),
+      });
+      expect(subLoginGood4.status).toBe(200);
+      expect(subLoginGood4.body.success).toBe(true);
+
+      const subDisable2fa4 = await request(server).post('/api/auth/2fa/disable').send({
+        userId: subUser.id,
+        password: 'ResetDone#Sub4Pass!',
+      });
+      expect(subDisable2fa4.status).toBe(200);
+      expect(subDisable2fa4.body.twoFactorEnabled).toBe(false);
 
       const availCrossSub = await request(server).post('/api/auth/check-availability').send({ username: subUser.username });
       expect(availCrossSub.body.usernameTaken).toBe(true);
@@ -9523,7 +9588,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           const oldDebtId = `tx_fifo_old_w${i}_${extTs}`;
           const newDebtId = `tx_fifo_new_w${i}_${extTs}`;
 
-          await request(server).post('/api/transactions/create-online').send({
+          const crOld = await request(server).post('/api/transactions/create-online').send({
             senderUsername: w.cred,
             targetUsername: w.deb,
             transaction: {
@@ -9532,11 +9597,19 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalAmount: 100,
               originalCurrency: 'USD',
               date: new Date(Date.now() - 3600000).toISOString(),
-              status: 'CONFIRMED',
+              status: 'PENDING_APPROVAL',
             },
           });
+          expect(crOld.status).toBe(200);
+          const confOld = await request(server).post('/api/transactions/respond-online').send({
+            responderUsername: w.deb,
+            senderUsername: w.cred,
+            transactionId: oldDebtId,
+            actionType: 'CONFIRM',
+          });
+          expect(confOld.status).toBe(200);
 
-          await request(server).post('/api/transactions/create-online').send({
+          const crNew = await request(server).post('/api/transactions/create-online').send({
             senderUsername: w.cred,
             targetUsername: w.deb,
             transaction: {
@@ -9545,9 +9618,17 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalAmount: 50,
               originalCurrency: 'USD',
               date: new Date().toISOString(),
-              status: 'CONFIRMED',
+              status: 'PENDING_APPROVAL',
             },
           });
+          expect(crNew.status).toBe(200);
+          const confNew = await request(server).post('/api/transactions/respond-online').send({
+            responderUsername: w.deb,
+            senderUsername: w.cred,
+            transactionId: newDebtId,
+            actionType: 'CONFIRM',
+          });
+          expect(confNew.status).toBe(200);
 
           // 3. Settle multi-debt with lump sum 120$ -> old (100) settled: true, new (50) remaining: 30
           const multiRes = await request(server).post('/api/transactions/settle-multi-debt').send({

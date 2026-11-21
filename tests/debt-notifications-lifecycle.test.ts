@@ -2028,30 +2028,6 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         });
         expect(createRes.status).toBe(200);
 
-        const confStep4 = await request(app).post('/api/transactions/respond-online').send({
-          responderUsername: userB.username,
-          senderUsername: subCredName,
-          transactionId: w4TxId,
-          actionType: 'CONFIRM',
-        });
-        expect(confStep4.status).toBe(200);
-
-        const confStep3 = await request(app).post('/api/transactions/respond-online').send({
-          responderUsername: subDebName,
-          senderUsername: userA.username,
-          transactionId: w3TxId,
-          actionType: 'CONFIRM',
-        });
-        expect(confStep3.status).toBe(200);
-
-        const confStep2 = await request(app).post('/api/transactions/respond-online').send({
-          responderUsername: subB_Name,
-          senderUsername: subA_Name,
-          transactionId: subTxId,
-          actionType: 'CONFIRM',
-        });
-        expect(confStep2.status).toBe(200);
-
         // 2. Non-creator attempt to edit is strictly rejected with 403 Forbidden
         const nonCreatorEdit = await request(app).post('/api/transactions/edit-pending').send({
           transactionId: pTxId,
@@ -2148,9 +2124,17 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               category: 'Loan & Repayment',
               date: new Date().toISOString(),
               mode: w.mode,
-              status: 'CONFIRMED',
+              status: 'PENDING_APPROVAL',
             },
           });
+
+          const confExtraRes = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: w.debName,
+            senderUsername: w.cred.username,
+            transactionId: w.id,
+            actionType: 'CONFIRM',
+          });
+          expect(confExtraRes.status).toBe(200);
 
           const overRes = await request(app).post('/api/transactions/partial-repayment').send({
             debtTransactionId: w.id,
@@ -2283,11 +2267,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         // Case 7: Notification deep-linking with checkDebtDeadlines + getNotifications
         const accId = `acc_p7_${Date.now()}`;
-        const pastDue = new Date(Date.now() - 86400000).toISOString();
+        const baseNowMs = Date.now();
+        const pastDue = new Date(baseNowMs - 86400000).toISOString();
         const txList: Transaction[] = [
-          { id: 'tx_dl_1', contactName: 'زيد', note: 'سداد قسط', signedAmount: -100, originalAmount: 100, originalCurrency: 'USD', category: 'General', date: new Date().toISOString(), dueDate: pastDue, settled: false, mode: 'ONLINE', status: 'CONFIRMED' },
-          { id: 'tx_dl_2', contactName: 'خالد', note: 'سلفة سفر', signedAmount: -50, originalAmount: 50, originalCurrency: 'EUR', category: 'Travel', date: new Date().toISOString(), dueDate: new Date(Date.now() + 86400000 * 5).toISOString(), settled: false, mode: 'ONLINE', status: 'CONFIRMED' },
-          { id: 'tx_dl_3', contactName: 'عمر', note: 'مكتمل', signedAmount: -80, originalAmount: 80, originalCurrency: 'USD', category: 'General', date: new Date().toISOString(), dueDate: pastDue, settled: true, mode: 'ONLINE', status: 'CONFIRMED' },
+          { id: 'tx_dl_1', contactName: 'زيد', note: 'سداد قسط', signedAmount: -100, originalAmount: 100, originalCurrency: 'USD', category: 'General', date: new Date(baseNowMs).toISOString(), dueDate: pastDue, settled: false, mode: 'ONLINE', status: 'CONFIRMED' },
+          { id: 'tx_dl_2', contactName: 'خالد', note: 'سلفة سفر', signedAmount: -50, originalAmount: 50, originalCurrency: 'EUR', category: 'Travel', date: new Date(baseNowMs - 1000).toISOString(), dueDate: new Date(baseNowMs + 86400000 * 5).toISOString(), settled: false, mode: 'ONLINE', status: 'CONFIRMED' },
+          { id: 'tx_dl_3', contactName: 'عمر', note: 'مكتمل', signedAmount: -80, originalAmount: 80, originalCurrency: 'USD', category: 'General', date: new Date(baseNowMs - 2000).toISOString(), dueDate: pastDue, settled: true, mode: 'ONLINE', status: 'CONFIRMED' },
         ];
         notificationService.checkDebtDeadlines(txList, accId, undefined, true);
         const dlNotifs = notificationService.getNotifications(accId);
@@ -3028,7 +3013,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const initDue = new Date(Date.now() + 7 * 86400000).toISOString();
           const txIdW1 = `tx_ext_j10_w1_${uTs}`;
 
-          // 1. Reg A creates online transaction with initial due date
+          // 1. Reg A creates online transaction with initial due date & Reg B confirms
           const createRes = await request(app)
             .post('/api/transactions/create-online')
             .set('x-bypass-cooldown', 'true')
@@ -3045,10 +3030,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 category: 'Loans',
                 type: 'GIVE',
                 dueDate: initDue,
+                status: 'PENDING_APPROVAL',
                 note: 'Debt with due date for extension test',
               },
             });
           expect(createRes.status).toBe(200);
+
+          const confJ10W1 = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: uRegB.username,
+            senderUsername: uRegA.username,
+            transactionId: txIdW1,
+            actionType: 'CONFIRM',
+          });
+          expect(confJ10W1.status).toBe(200);
 
           // 2. Debtor Reg B requests extension to +14 days
           const extDue14 = new Date(Date.now() + 14 * 86400000).toISOString();
@@ -3265,7 +3259,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const initDue = new Date(Date.now() + 8 * 86400000).toISOString();
           const txIdW3 = `tx_ext_j10_w3_${uTs}`;
 
-          // Sub A creates transaction for Sub B
+          // Sub A creates transaction for Sub B & Sub B confirms
           const createRes = await request(app)
             .post('/api/transactions/create-online')
             .set('x-bypass-cooldown', 'true')
@@ -3282,10 +3276,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 category: 'General',
                 type: 'GIVE',
                 dueDate: initDue,
+                status: 'PENDING_APPROVAL',
                 note: 'Sub A to Sub B debt with extension test',
               },
             });
           expect(createRes.status).toBe(200);
+
+          const confJ10W3 = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: uSubB.username,
+            senderUsername: uSubA.username,
+            transactionId: txIdW3,
+            actionType: 'CONFIRM',
+          });
+          expect(confJ10W3.status).toBe(200);
 
           // Sub B requests extension
           const extDue = new Date(Date.now() + 15 * 86400000).toISOString();
@@ -3324,7 +3327,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const initDue = new Date(Date.now() + 10 * 86400000).toISOString();
           const txIdW4 = `tx_ext_j10_w4_${uTs}`;
 
-          // Reg A creates transaction targeting Sub B
+          // Reg A creates transaction targeting Sub B & Sub B confirms
           const createRes = await request(app)
             .post('/api/transactions/create-online')
             .set('x-bypass-cooldown', 'true')
@@ -3341,10 +3344,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 category: 'Supplies',
                 type: 'GIVE',
                 dueDate: initDue,
+                status: 'PENDING_APPROVAL',
                 note: 'Cross-origin debt transaction',
               },
             });
           expect(createRes.status).toBe(200);
+
+          const confJ10W4 = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: uSubB.username,
+            senderUsername: uRegA.username,
+            transactionId: txIdW4,
+            actionType: 'CONFIRM',
+          });
+          expect(confJ10W4.status).toBe(200);
 
           // Reg A directly extends debt across origin boundary to +25 days
           const extendedDue25 = new Date(Date.now() + 25 * 86400000).toISOString();
@@ -5861,7 +5873,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(rejRes.status).toBe(200);
         }
 
-        const blockedRes = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+        const blockedRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
           senderUserId: hardRegA.id,
           senderUsername: hardRegA.username,
           senderName: hardRegA.name,
@@ -5883,7 +5895,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(blockedRes.status).toBe(429);
         expect(blockedRes.body.rejectionShieldActive).toBe(true);
 
-        const revRes = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+        const revRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
           senderUserId: hardRegB.id,
           senderUsername: hardRegB.username,
           senderName: hardRegB.name,
@@ -6147,7 +6159,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         for (let i = 1; i <= 3; i++) {
           const txId = `tx_rej_w2_${i}_${hTs}`;
-          const cRes = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+          const cRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
             senderUserId: hardSubA.id,
             senderUsername: hardSubA.username,
             senderName: hardSubA.name,
@@ -6174,7 +6186,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             actionType: 'REJECT',
           });
         }
-        const fourth = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+        const fourth = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
           senderUserId: hardSubA.id,
           senderUsername: hardSubA.username,
           senderName: hardSubA.name,
@@ -6375,7 +6387,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 3.1: Cross-origin 3-rejection limit protects sub-account debtor from online creditor spam', async () => {
         for (let i = 1; i <= 3; i++) {
           const txId = `tx_rej_w3_${i}_${hTs}`;
-          const cRes = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+          const cRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
             senderUserId: hardRegA.id,
             senderUsername: hardRegA.username,
             senderName: hardRegA.name,
@@ -6402,7 +6414,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             actionType: 'REJECT',
           });
         }
-        const blocked = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+        const blocked = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
           senderUserId: hardRegA.id,
           senderUsername: hardRegA.username,
           senderName: hardRegA.name,
@@ -6631,7 +6643,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 4.1: Inverted 3-rejection limit blocks 4th request from sub-creditor requester', async () => {
         for (let i = 1; i <= 3; i++) {
           const txId = `tx_rej_w4_${i}_${hTs}`;
-          const cRes = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+          const cRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
             senderUserId: hardSubA.id,
             senderUsername: hardSubA.username,
             senderName: hardSubA.name,
@@ -6658,7 +6670,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             actionType: 'REJECT',
           });
         }
-        const blocked = await request(app).post('/api/transactions/create-online').set('x-check-quota', 'true').send({
+        const blocked = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
           senderUserId: hardSubA.id,
           senderUsername: hardSubA.username,
           senderName: hardSubA.name,
@@ -7125,7 +7137,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const txA = `tx_net_jest_w1_a_${s19Ts}`;
         const txB = `tx_net_jest_w1_b_${s19Ts}`;
 
-        // Reg A gives Reg B 150 USD (Reg B owes Reg A 150)
+        // Reg A gives Reg B 150 USD (Reg B owes Reg A 150) & Reg B confirms
         await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: reg1A.id,
           senderUsername: reg1A.username,
@@ -7141,11 +7153,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             category: 'Debt',
             date: new Date().toISOString(),
             mode: 'ONLINE',
-            status: 'CONFIRMED',
+            status: 'PENDING_APPROVAL',
           },
         });
+        const confNet1A = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: reg1B.username,
+          senderUsername: reg1A.username,
+          transactionId: txA,
+          actionType: 'CONFIRM',
+        });
+        expect(confNet1A.status).toBe(200);
 
-        // Reg B gives Reg A 50 USD (Reg A owes Reg B 50)
+        // Reg B gives Reg A 50 USD (Reg A owes Reg B 50) & Reg A confirms
         await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: reg1B.id,
           senderUsername: reg1B.username,
@@ -7161,9 +7180,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             category: 'Debt',
             date: new Date().toISOString(),
             mode: 'ONLINE',
-            status: 'CONFIRMED',
+            status: 'PENDING_APPROVAL',
           },
         });
+        const confNet1B = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: reg1A.username,
+          senderUsername: reg1B.username,
+          transactionId: txB,
+          actionType: 'CONFIRM',
+        });
+        expect(confNet1B.status).toBe(200);
 
         const netRes = await request(app).post('/api/debts/netting').send({
           userA: reg1A.username,
@@ -7200,9 +7226,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             category: 'Debt',
             date: new Date().toISOString(),
             mode: 'ONLINE',
-            status: 'CONFIRMED',
+            status: 'PENDING_APPROVAL',
           },
         });
+        const confNet2A = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: sub2B.username,
+          senderUsername: sub2A.username,
+          transactionId: txA,
+          actionType: 'CONFIRM',
+        });
+        expect(confNet2A.status).toBe(200);
 
         await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: sub2B.id,
@@ -7219,9 +7252,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             category: 'Debt',
             date: new Date().toISOString(),
             mode: 'ONLINE',
-            status: 'CONFIRMED',
+            status: 'PENDING_APPROVAL',
           },
         });
+        const confNet2B = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: sub2A.username,
+          senderUsername: sub2B.username,
+          transactionId: txB,
+          actionType: 'CONFIRM',
+        });
+        expect(confNet2B.status).toBe(200);
 
         const netRes = await request(app).post('/api/debts/netting').send({
           userA: sub2A.username,
@@ -7281,9 +7321,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               category: 'Debt',
               date: new Date().toISOString(),
               mode: w.mode,
-              status: 'CONFIRMED',
+              status: 'PENDING_APPROVAL',
             },
           });
+          const confTri = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: w.deb.username,
+            senderUsername: w.cred.username,
+            transactionId: triTxId,
+            actionType: 'CONFIRM',
+          });
+          expect(confTri.status).toBe(200);
 
           // Installment 1: 54 USD @ 1.08 (= 50 EUR settled, 50 EUR remaining)
           const part1 = await request(app).post('/api/transactions/tri-currency-settle').send({
@@ -7368,9 +7415,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               category: 'Debt',
               date: new Date().toISOString(),
               mode: w.mode,
-              status: 'CONFIRMED',
+              status: 'PENDING_APPROVAL',
             },
           });
+          const confOp = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: w.deb.username,
+            senderUsername: w.cred.username,
+            transactionId: opTxId,
+            actionType: 'CONFIRM',
+          });
+          expect(confOp.status).toBe(200);
 
           // 1. Overpayment strictly blocked with HTTP 400
           const overRes = await request(app).post('/api/transactions/partial-repayment').send({
@@ -7843,7 +7897,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const w = ways19_9[idx];
           const txId = `tx_mod_4way_w${idx + 1}_${s19Ts}`;
 
-          // Create & confirm $200 debt
+          // Create pending $200 debt & confirm via counterparty
           await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: w.cred.id,
             senderUsername: w.cred.username,
@@ -7860,9 +7914,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               flowType: 'YOU_PAID_THEM',
               isDirectCashflow: false,
               mode: w.mode,
-              status: 'CONFIRMED',
+              status: 'PENDING_APPROVAL',
             },
           });
+          const confModRes = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: w.deb.username,
+            senderUsername: w.cred.username,
+            transactionId: txId,
+            actionType: 'CONFIRM',
+          });
+          expect(confModRes.status).toBe(200);
 
           // 1. CREDITOR DECREASES DEBT (200 -> 150 USD): Applied IMMEDIATELY without needing debtor approval!
           const decRes = await request(app).post('/api/transactions/modify-debt').send({
@@ -8324,22 +8385,44 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('20.5: Multi-Device Active Concurrent Sessions & Live Bidirectional Sync Across The 4 Ways Matrix', async () => {
+        const secShort = String(secTs).slice(-8);
+        const parentMulti = await request(app).post('/api/auth/register-init').send({
+          username: `mp_${secShort}`,
+          email: `multi_parent_${secTs}@test-concurrent.com`,
+          password: 'StrongPass#2026!Sec',
+          name: 'Multi Device Parent',
+        });
+        expect([200, 201]).toContain(parentMulti.status);
+        const parentMultiId = parentMulti.body.user.id;
+
         const fourWaysUsers = [
-          { way: 'WAY 1 (Online <-> Online)', uName: `multi_w1_${secTs}`, uEmail: `multi_w1_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
-          { way: 'WAY 2 (Sub <-> Sub)', uName: `multi_w2_${secTs}`, uEmail: `multi_w2_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
-          { way: 'WAY 3 (Online <-> Sub)', uName: `multi_w3_${secTs}`, uEmail: `multi_w3_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
-          { way: 'WAY 4 (Sub <-> Online)', uName: `multi_w4_${secTs}`, uEmail: `multi_w4_${secTs}@test-concurrent.com`, mode: 'ONLINE' },
+          { way: 'WAY 1 (Online <-> Online)', uName: `mw1_${secShort}`, uEmail: `multi_w1_${secTs}@test-concurrent.com`, isSub: false, mode: 'ONLINE' },
+          { way: 'WAY 2 (Sub <-> Sub)', uName: `mw2_${secShort}`, uEmail: `multi_w2_${secTs}@test-concurrent.com`, isSub: true, mode: 'ONLINE' },
+          { way: 'WAY 3 (Online <-> Sub)', uName: `mw3_${secShort}`, uEmail: `multi_w3_${secTs}@test-concurrent.com`, isSub: true, mode: 'ONLINE' },
+          { way: 'WAY 4 (Sub <-> Online)', uName: `mw4_${secShort}`, uEmail: `multi_w4_${secTs}@test-concurrent.com`, isSub: true, mode: 'ONLINE' },
         ];
 
         for (const w of fourWaysUsers) {
           const uPass = 'StrongPass#2026!Sec';
-          const regRes = await request(app).post('/api/auth/register-init').send({
-            username: w.uName,
-            email: w.uEmail,
-            password: uPass,
-            name: `Multi Device ${w.way}`,
-          });
-          expect([200, 201]).toContain(regRes.status);
+          let regRes: any;
+          if (w.isSub) {
+            const subAcc = await createTestSubAccount(parentMultiId, {
+              id: `acc_${w.uName}`,
+              name: `Multi Device ${w.way}`,
+              username: w.uName,
+              email: w.uEmail,
+              password: uPass,
+            });
+            regRes = { body: { user: subAcc } };
+          } else {
+            regRes = await request(app).post('/api/auth/register-init').send({
+              username: w.uName,
+              email: w.uEmail,
+              password: uPass,
+              name: `Multi Device ${w.way}`,
+            });
+            expect([200, 201]).toContain(regRes.status);
+          }
 
           // Device 1 login
           const loginDev1 = await request(app)
@@ -8713,7 +8796,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const w = invariantWays[i];
           const txId = `tx_arb_${invTs}_${i}`;
 
-          // 1. Create debt of 100 USD
+          // 1. Create pending 100 USD debt & confirm via counterparty
           const createRes = await request(app)
             .post('/api/transactions/create-online')
             .set('x-bypass-cooldown', 'true')
@@ -8733,10 +8816,17 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 flowType: 'YOU_GAVE_THEM',
                 isDirectCashflow: false,
                 mode: w.mode,
-                status: 'CONFIRMED',
+                status: 'PENDING_APPROVAL',
               },
             });
           expect(createRes.status).toBe(200);
+          const confArb = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: w.deb,
+            senderUsername: w.cred,
+            transactionId: txId,
+            actionType: 'CONFIRM',
+          });
+          expect(confArb.status).toBe(200);
 
           // 2. Partial repayment in EUR (30 EUR at 0.92 rate)
           const pay1 = await request(app)
@@ -8879,10 +8969,17 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 flowType: 'YOU_GAVE_THEM',
                 isDirectCashflow: false,
                 mode: lw.mode,
-                status: 'CONFIRMED',
+                status: 'PENDING_APPROVAL',
               },
             });
           expect(createRes.status).toBe(200);
+          const confLeap = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: lw.deb,
+            senderUsername: lw.cred,
+            transactionId: txLeapId,
+            actionType: 'CONFIRM',
+          });
+          expect(confLeap.status).toBe(200);
 
           // Extend due date to March 29, 2028
           const extRes = await request(app)
@@ -8965,9 +9062,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 flowType: 'YOU_GAVE_THEM',
                 isDirectCashflow: false,
                 mode: fw.mode,
-                status: 'CONFIRMED',
+                status: 'PENDING_APPROVAL',
               },
             });
+          const confD1 = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: fw.deb,
+            senderUsername: fw.cred,
+            transactionId: d1Id,
+            actionType: 'CONFIRM',
+          });
+          expect(confD1.status).toBe(200);
 
           await request(app)
             .post('/api/transactions/create-online')
@@ -8988,9 +9092,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 flowType: 'YOU_GAVE_THEM',
                 isDirectCashflow: false,
                 mode: fw.mode,
-                status: 'CONFIRMED',
+                status: 'PENDING_APPROVAL',
               },
             });
+          const confD2 = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: fw.deb,
+            senderUsername: fw.cred,
+            transactionId: d2Id,
+            actionType: 'CONFIRM',
+          });
+          expect(confD2.status).toBe(200);
 
           await request(app)
             .post('/api/transactions/create-online')
@@ -9011,9 +9122,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 flowType: 'YOU_GAVE_THEM',
                 isDirectCashflow: false,
                 mode: fw.mode,
-                status: 'CONFIRMED',
+                status: 'PENDING_APPROVAL',
               },
             });
+          const confD3 = await request(app).post('/api/transactions/respond-online').send({
+            responderUsername: fw.deb,
+            senderUsername: fw.cred,
+            transactionId: d3Id,
+            actionType: 'CONFIRM',
+          });
+          expect(confD3.status).toBe(200);
 
           // Trigger two concurrent FIFO payments at the exact same millisecond:
           const [fifoRes1, fifoRes2] = await Promise.all([
@@ -12234,6 +12352,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
         expect(createRes.status).toBe(200);
 
+        const confStep2 = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: subB_Name,
+          senderUsername: subA_Name,
+          transactionId: subTxId,
+          actionType: 'CONFIRM',
+        });
+        expect(confStep2.status).toBe(200);
+
         // Sub B negotiates 50 -> 5000 IQD
         const modRes = await request(app).post('/api/transactions/modify-debt').send({
           transactionId: subTxId,
@@ -12300,6 +12426,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
         expect(createRes.status).toBe(200);
 
+        const confStep3 = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: subDebName,
+          senderUsername: userA.username,
+          transactionId: w3TxId,
+          actionType: 'CONFIRM',
+        });
+        expect(confStep3.status).toBe(200);
+
         // Sub debtor counter-proposes 5000 IQD
         const modRes = await request(app).post('/api/transactions/modify-debt').send({
           transactionId: w3TxId,
@@ -12364,6 +12498,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             },
           });
         expect(createRes.status).toBe(200);
+
+        const confStep4 = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: userB.username,
+          senderUsername: subCredName,
+          transactionId: w4TxId,
+          actionType: 'CONFIRM',
+        });
+        expect(confStep4.status).toBe(200);
 
         // Online Debtor counter-proposes 5000 IQD
         const modRes = await request(app).post('/api/transactions/modify-debt').send({

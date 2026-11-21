@@ -146,7 +146,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     };
     const r75 = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uid,
         accountId: 'acc_current',
@@ -173,7 +173,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     };
     const r76 = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uid,
         accountId: 'acc_current',
@@ -240,7 +240,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
 
     const seedRes = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({ userId: uidA, accountId: 'acc_current', mode: 'ONLINE', contacts: batch75, transactions: [], walletCash: 0 });
     expect(seedRes.status).toBe(200);
 
@@ -250,14 +250,14 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     );
     const editRes = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({ userId: uidA, accountId: 'acc_current', mode: 'ONLINE', contacts: editedBatch, transactions: [], walletCash: 0 });
     expect(editRes.status).toBe(200);
 
     // User B is completely independent and unaffected by User A's 75/75
     const userBCreate = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uidB,
         accountId: 'acc_current',
@@ -278,7 +278,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     // Delete ALL 75 contacts for User A
     const delAllRes = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -294,7 +294,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     const backdatedIso = new Date(baseNow - 72 * 60 * 60 * 1000).toISOString();
     const afterDelBlocked = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -318,7 +318,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     // Switching to sub-account also shares User A's 75/24h quota -> still blocked
     const subAccountBlocked = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uidA,
         accountId: `acc_sub_${ts}`,
@@ -339,7 +339,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     // /api/sync/backup-merge also enforces the same silent 75/24h limit
     const mergeBlocked = await request(app)
       .post('/api/sync/backup-merge')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -362,7 +362,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     baseNow += 24 * 60 * 60 * 1000 + 10000;
     const unlockedRes = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -406,7 +406,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     }));
     const s75 = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({ userId: uid1, accountId: 'acc_current', mode: 'ONLINE', contacts: locals75, transactions: [], walletCash: 0 });
     expect(s75.status).toBe(200);
 
@@ -439,7 +439,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
 
     const backupWithFriend = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uid1,
         accountId: 'acc_current',
@@ -453,7 +453,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     // Meanwhile 76th local contact is still blocked silently
     const local76Blocked = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uid1,
         accountId: 'acc_current',
@@ -562,13 +562,13 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
       isFriend: false,
       mode: 'ONLINE',
     }));
-    const r75 = await request(app).post('/api/sync/backup').set('x-check-contact-limit', 'true').send({
+    const r75 = await request(app).post('/api/sync/backup').set('x-strip-test-privileges', 'true').send({
       userId: uidA, accountId: 'acc_current', mode: 'ONLINE', contacts: locals75, transactions: [], walletCash: 0,
     });
     expect(r75.status).toBe(200);
 
     // Bypass attempt 1: custom untyped ID without c-online-local- or isOnlineLocal
-    const customBypass = await request(app).post('/api/sync/backup').set('x-check-contact-limit', 'true').send({
+    const customBypass = await request(app).post('/api/sync/backup').set('x-strip-test-privileges', 'true').send({
       userId: uidA,
       accountId: 'acc_current',
       mode: 'ONLINE',
@@ -581,7 +581,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(customBypass.body.error).toBeUndefined();
 
     // Bypass attempt 2: forged isFriend:true without an accepted friendship in friend_requests
-    const forgedFriendBypass = await request(app).post('/api/sync/backup').set('x-check-contact-limit', 'true').send({
+    const forgedFriendBypass = await request(app).post('/api/sync/backup').set('x-strip-test-privileges', 'true').send({
       userId: uidA,
       accountId: 'acc_current',
       mode: 'ONLINE',
@@ -597,7 +597,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(forgedFriendBypass.body.error).toBeUndefined();
 
     // Bypass attempt 3: backup-merge with isOnline: false must NOT slip a 76th contact into storage
-    const offlineFlagMerge = await request(app).post('/api/sync/backup-merge').set('x-check-contact-limit', 'true').send({
+    const offlineFlagMerge = await request(app).post('/api/sync/backup-merge').set('x-strip-test-privileges', 'true').send({
       userId: uidA,
       accountId: 'acc_current',
       mode: 'ONLINE',
