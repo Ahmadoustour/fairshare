@@ -726,7 +726,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(isTransactionAssociatedWithContact(txLocalB, localA)).toBe(false);
       expect(isTransactionAssociatedWithContact(txLocalB, localB)).toBe(true);
 
-      // Silent 75/24h creation quota enforcement on /api/sync/backup with x-check-contact-limit
+      // Silent 75/24h creation quota enforcement on /api/sync/backup with production rules (x-strip-test-privileges)
       const first75: Contact[] = [];
       for (let i = 1; i <= 75; i++) {
         first75.push({
@@ -745,7 +745,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       }
       const res75 = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-contact-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: user.id,
           accountId: user.id,
@@ -773,7 +773,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       };
       const res76 = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-contact-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: user.id,
           accountId: user.id,

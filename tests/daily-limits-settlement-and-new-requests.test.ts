@@ -543,17 +543,20 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       // Connect Sender <-> PeerA and Sender <-> PeerB
       for (const [peerName] of [[uPeerA], [uPeerB]]) {
-        await request(app).post('/api/friends/send-request').send({
+        const srFr = await request(app).post('/api/friends/send-request').send({
           senderUsername: uSender,
-          targetIdentifier: peerName,
+          targetUsername: peerName,
         });
+        expect(srFr.status).toBe(200);
         const reqList = await request(app).get(`/api/friends/requests?username=${peerName}`);
-        const reqId = reqList.body.incoming[0]?.id;
-        await request(app).post('/api/friends/respond').send({
+        const reqId = srFr.body?.request?.id || reqList.body.incoming[0]?.id;
+        expect(reqId).toBeTruthy();
+        const accFr = await request(app).post('/api/friends/respond').send({
           requestId: reqId,
           username: peerName,
           action: 'ACCEPT',
         });
+        expect(accFr.status).toBe(200);
       }
     });
 
@@ -606,7 +609,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         const sId = `tx-settle-d1-${i}-${ts}`;
         const sr = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-check-settlement-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
+          .set('x-forwarded-for', '198.51.100.1')
           .send({
             senderUserId: senderObj.id,
             senderUsername: uSender,
@@ -645,7 +649,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 4th settlement request on Debt 1 MUST be blocked with 429 settlementLimitReached
       const sr4 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-settlement-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.1')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -674,7 +679,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Settlement request on Debt 2 with the SAME peer MUST still succeed!
       const srDebt2 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-settlement-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.1')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -716,7 +722,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       for (let i = 1; i <= 7; i++) {
         const res = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-check-quota', 'true')
+          .set('x-strip-test-privileges', 'true')
+          .set('x-forwarded-for', '198.51.100.2')
           .send({
             senderUserId: senderObj.id,
             senderUsername: uSender,
@@ -737,12 +744,23 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
             },
           });
         expect(res.status).toBe(200);
+        // Resolve the request so max-5-pending-per-peer isn't hit before 7/24h quota (confirmed txs remain counted in 7/24h quota)
+        const acc = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: uPeerA,
+          senderUsername: uSender,
+          actionType: 'ACCEPT',
+          transactionId: `tx_quota_a_${i}_${ts}`,
+          amount: 10 + i,
+          currency: 'USD',
+        });
+        expect(acc.status).toBe(200);
       }
 
       // 8th NEW request to PeerA MUST be blocked with 429 quotaExceeded (maxDailyNewRequests: 7)
       const res8 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-quota', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.2')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -769,8 +787,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Sending a settlement request on Debt 2 to PeerA STILL works even when 7/7 new requests are exhausted!
       const settleAfterQuota = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-quota', 'true')
-        .set('x-check-settlement-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.2')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -808,7 +826,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Sending a NEW request to Peer B STILL works independently (7 slots available for Peer B)
       const resPeerB = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-quota', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.3')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -833,7 +852,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Peer A sending a NEW request back to Sender STILL works (Sender's outgoing count doesn't block Peer A)
       const resReverse = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-quota', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.3')
         .send({
           senderUserId: peerAObj.id,
           senderUsername: uPeerA,
@@ -882,7 +902,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const blockedAfterReject = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-settlement-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.4')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -937,7 +958,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         const sId = `tx-settle-d1-postacc-${i}-${ts}`;
         const sr = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-check-settlement-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
+          .set('x-forwarded-for', '198.51.100.4')
           .send({
             senderUserId: senderObj.id,
             senderUsername: uSender,
@@ -976,7 +998,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // And the 4th settlement request after the accepted modification is blocked with 429 again
       const srPostAcc4 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-settlement-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.4')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -1047,7 +1070,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           const sId = `tx-settle-m-c${cycle}-${i}-${ts}`;
           const sr = await request(app)
             .post('/api/transactions/create-online')
-            .set('x-check-settlement-limit', 'true')
+            .set('x-strip-test-privileges', 'true')
+            .set('x-forwarded-for', `198.51.100.${10 + cycle}`)
             .send({
               senderUserId: senderObj.id,
               senderUsername: uSender,
@@ -1086,7 +1110,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         // 4th attempt in the same cycle is blocked (429)
         const blocked = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-check-settlement-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
+          .set('x-forwarded-for', `198.51.100.${10 + cycle}`)
           .send({
             senderUserId: senderObj.id,
             senderUsername: uSender,
@@ -1138,7 +1163,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Immediately after Accepted Modification #3, settlement limit is reset to 0 so a new settlement succeeds
       const srAfterMod3 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-settlement-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.15')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -1327,24 +1353,28 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       });
       const shieldPeerObj = rSh.body.user;
 
-      await request(app).post('/api/friends/send-request').send({
+      const shFrSend = await request(app).post('/api/friends/send-request').send({
         senderUsername: uSender,
-        targetIdentifier: uShield,
+        targetUsername: uShield,
       });
+      expect(shFrSend.status).toBe(200);
       const shReqList = await request(app).get(`/api/friends/requests?username=${uShield}`);
-      await request(app).post('/api/friends/respond').send({
-        requestId: shReqList.body.incoming[0]?.id,
+      const shReqId = shFrSend.body?.request?.id || shReqList.body.incoming[0]?.id;
+      expect(shReqId).toBeTruthy();
+      const shFrAcc = await request(app).post('/api/friends/respond').send({
+        requestId: shReqId,
         username: uShield,
         action: 'ACCEPT',
       });
+      expect(shFrAcc.status).toBe(200);
 
       // 3 consecutive counterparty rejections
       for (let i = 1; i <= 3; i++) {
         const txId = `tx_sh_${i}_${shieldSuffix}`;
         const cr = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-check-quota', 'true')
-          .set('x-bypass-cooldown', 'true')
+          .set('x-strip-test-privileges', 'true')
+          .set('x-forwarded-for', '198.51.100.20')
           .send({
             senderUserId: senderObj.id,
             senderUsername: uSender,
@@ -1380,7 +1410,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 4th attempt MUST be blocked by 3-rejection shield
       const blockedByShield = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-quota', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.20')
         .send({
           senderUserId: senderObj.id,
           senderUsername: uSender,
@@ -1405,7 +1436,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       // Sub-account batch device limit (4 allowed, then +2 rejected cleanly so total never exceeds 5)
       const devHeaders = {
-        'x-check-device-limit': 'true',
+        'x-strip-test-privileges': 'true',
         'x-device-id': `dev_batch_${shieldSuffix}`,
         'x-forwarded-for': '203.0.113.55',
       };
@@ -1621,7 +1652,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       for (let i = 1; i <= 3; i++) {
         const ed = await request(app)
           .post('/api/transactions/edit-direct')
-          .set('x-check-pending-edit-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
           .send({
             userId: objA.id,
             username: uA,
@@ -1633,7 +1664,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const ed4 = await request(app)
         .post('/api/transactions/edit-direct')
-        .set('x-check-pending-edit-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: objA.id,
           username: uA,
@@ -1669,7 +1700,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       for (let i = 1; i <= 3; i++) {
         const ep = await request(app)
           .post('/api/transactions/edit-pending')
-          .set('x-check-pending-edit-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: pendDebtId,
             senderUsername: uA,
@@ -1679,7 +1710,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       }
       const ep4En = await request(app)
         .post('/api/transactions/edit-pending')
-        .set('x-check-pending-edit-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: pendDebtId,
           senderUsername: uA,
@@ -1888,30 +1919,47 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
     test('enforces 13/min transaction write rate limiter without exposing limit number and leaves GET routes unblocked', async () => {
       const rlSuffix = `${antiTs}_rl`;
       const uRlA = `rla_${rlSuffix}`;
-      const uRlB = `rlb_${rlSuffix}`;
-      const [rA, rB] = await Promise.all([
+      const rlPeers = [`rlb1_${rlSuffix}`, `rlb2_${rlSuffix}`, `rlb3_${rlSuffix}`];
+      const regResults = await Promise.all([
         request(app).post('/api/auth/register-init').send({
           name: 'Rate A',
           username: uRlA,
           email: `${uRlA}@fairshare-test.org`,
           password: 'Password123!',
         }),
-        request(app).post('/api/auth/register-init').send({
-          name: 'Rate B',
-          username: uRlB,
-          email: `${uRlB}@fairshare-test.org`,
-          password: 'Password123!',
-        }),
+        ...rlPeers.map((pName, idx) =>
+          request(app).post('/api/auth/register-init').send({
+            name: `Rate B${idx + 1}`,
+            username: pName,
+            email: `${pName}@fairshare-test.org`,
+            password: 'Password123!',
+          })
+        ),
       ]);
-      const objA = rA.body.user;
+      const objA = regResults[0].body.user;
+      for (const pName of rlPeers) {
+        const rlFrSend = await request(app).post('/api/friends/send-request').send({
+          senderUsername: uRlA,
+          targetUsername: pName,
+        });
+        expect(rlFrSend.status).toBe(200);
+        const rlFrAcc = await request(app).post('/api/friends/respond').send({
+          requestId: rlFrSend.body.request.id,
+          username: pName,
+          action: 'ACCEPT',
+        });
+        expect(rlFrAcc.status).toBe(200);
+      }
+
       const rlHeaders = {
         'x-strip-test-privileges': 'true',
         'x-device-id': `dev_txw_${rlSuffix}`,
         'x-bypass-cooldown': 'true',
       };
 
-      // 13 mutation requests must succeed
+      // 13 mutation requests spread across 3 peers (<=5 pending & <=5 daily per peer) must succeed
       for (let i = 1; i <= 13; i++) {
+        const targetPeer = rlPeers[Math.floor((i - 1) / 5)];
         const res = await request(app)
           .post('/api/transactions/create-online')
           .set(rlHeaders)
@@ -1919,10 +1967,10 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
             senderUserId: objA.id,
             senderUsername: uRlA,
             senderName: objA.name,
-            targetUsername: uRlB,
+            targetUsername: targetPeer,
             transaction: {
               id: `tx_rl_${i}_${rlSuffix}`,
-              contactName: `@${uRlB}`,
+              contactName: `@${targetPeer}`,
               signedAmount: -(10 + i),
               originalAmount: 10 + i,
               originalCurrency: 'USD',
@@ -1945,10 +1993,10 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           senderUserId: objA.id,
           senderUsername: uRlA,
           senderName: objA.name,
-          targetUsername: uRlB,
+          targetUsername: rlPeers[2],
           transaction: {
             id: `tx_rl_14_${rlSuffix}`,
-            contactName: `@${uRlB}`,
+            contactName: `@${rlPeers[2]}`,
             signedAmount: -99,
             originalAmount: 99,
             originalCurrency: 'USD',
@@ -1972,11 +2020,11 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           senderUserId: objA.id,
           senderUsername: uRlA,
           senderName: objA.name,
-          targetUsername: uRlB,
+          targetUsername: rlPeers[2],
           lang: 'en',
           transaction: {
             id: `tx_rl_14_en_${rlSuffix}`,
-            contactName: `@${uRlB}`,
+            contactName: `@${rlPeers[2]}`,
             signedAmount: -99,
             originalAmount: 99,
             originalCurrency: 'USD',
@@ -2018,11 +2066,14 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         }),
       ]);
       const objA = rA.body.user;
+      await request(app).post('/api/friends/send-request').send({ senderUserId: objA.id, senderUsername: uPA, senderName: objA.name, targetUsername: uPB });
+      await request(app).post('/api/friends/send-request').send({ senderUsername: uPB, targetUsername: uPA });
 
       for (let i = 1; i <= 5; i++) {
         const res = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-check-pending-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
+          .set('x-forwarded-for', '198.51.100.30')
           .send({
             senderUserId: objA.id,
             senderUsername: uPA,
@@ -2048,7 +2099,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 6th pending request to same peer MUST fail cleanly without disclosing '5'
       const res6 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-pending-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.30')
         .send({
           senderUserId: objA.id,
           senderUsername: uPA,
@@ -2086,7 +2138,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const resAfterConfirm = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-pending-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.100.30')
         .send({
           senderUserId: objA.id,
           senderUsername: uPA,
@@ -2132,12 +2185,28 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           })
         )
       );
+      await Promise.all(
+        peerNames.map(async (pName) => {
+          const fr = await request(app).post('/api/friends/send-request').send({
+            senderUsername: pName,
+            targetUsername: uGS,
+          });
+          if (fr.body?.request?.id) {
+            await request(app).post('/api/friends/respond').send({
+              requestId: fr.body.request.id,
+              username: uGS,
+              action: 'ACCEPT',
+            });
+          }
+        })
+      );
 
       for (let pIdx = 0; pIdx < 8; pIdx++) {
         for (let k = 1; k <= 5; k++) {
           const res = await request(app)
             .post('/api/transactions/create-online')
-            .set('x-check-all-limits', 'true')
+            .set('x-strip-test-privileges', 'true')
+            .set('x-forwarded-for', `198.51.101.${pIdx + 1}`)
             .send({
               senderUserId: objGS.id,
               senderUsername: uGS,
@@ -2164,7 +2233,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 41st request to a brand-new 9th peer MUST be rejected with 429 globalQuotaExceeded (and no '40' in error)
       const res41 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-all-limits', 'true')
+        .set('x-strip-test-privileges', 'true')
+        .set('x-forwarded-for', '198.51.101.99')
         .send({
           senderUserId: objGS.id,
           senderUsername: uGS,
@@ -2201,6 +2271,25 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         password: 'Password123!',
       });
       const objDir = rDir.body.user;
+      const uDirPeer = `udirp_${dirSuffix}`;
+      const rDirPeer = await request(app).post('/api/auth/register-init').send({
+        name: 'Dir Peer User',
+        username: uDirPeer,
+        email: `${uDirPeer}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      expect([200, 201]).toContain(rDirPeer.status);
+      const dirFrSend = await request(app).post('/api/friends/send-request').send({
+        senderUsername: uDir,
+        targetUsername: uDirPeer,
+      });
+      expect(dirFrSend.status).toBe(200);
+      const dirFrAcc = await request(app).post('/api/friends/respond').send({
+        requestId: dirFrSend.body.request.id,
+        username: uDirPeer,
+        action: 'ACCEPT',
+      });
+      expect(dirFrAcc.status).toBe(200);
 
       const baseDirectTx = {
         id: `tx_d_seed_0_${dirSuffix}`,
@@ -2217,7 +2306,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const seed1 = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-duplicate-guard', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2229,7 +2318,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Immediate duplicate direct transaction with different id within 10s MUST be blocked
       const dupRes = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-duplicate-guard', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2266,7 +2355,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       }
       const batch75Res = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-direct-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2278,7 +2367,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Direct transaction #76 via /api/sync/backup MUST be rejected (429) without revealing '75'
       const batch76Res = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-direct-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2306,16 +2395,16 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Direct transaction #76 via /api/transactions/create-online MUST also be rejected (429) without revealing '75'
       const onlineDir76 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-direct-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: objDir.id,
           senderUsername: uDir,
           senderName: objDir.name,
-          targetUsername: 'local_offline_peer',
+          targetUsername: uDirPeer,
           lang: 'en',
           transaction: {
             id: `tx_d_76_online_${dirSuffix}`,
-            contactName: 'Local Offline Peer',
+            contactName: uDirPeer,
             isDirectDebt: true,
             signedAmount: -250,
             originalAmount: 250,
@@ -2352,6 +2441,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         }),
       ]);
       const objCap = rCap.body.user;
+      await request(app).post('/api/friends/send-request').send({ senderUserId: objCap.id, senderUsername: uCap, senderName: objCap.name, targetUsername: uCapPeer });
+      await request(app).post('/api/friends/send-request').send({ senderUsername: uCapPeer, targetUsername: uCap });
 
       // Seed 2,000 unsettled direct debts in a single backup payload (aged > 24h so 75/24h quota is not triggered)
       const oldDate = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
@@ -2383,7 +2474,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Adding transaction #2001 via /api/transactions/create-online MUST fail with 429 activeLimitReached
       const overCapOnline = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-check-active-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: objCap.id,
           senderUsername: uCap,
@@ -2412,7 +2503,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Adding direct transaction #2001 via /api/sync/backup MUST also fail with 429 activeLimitReached
       const overCapBackup = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-active-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: objCap.id,
           accountId: objCap.id,
@@ -2552,7 +2643,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const seedFirst = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-duplicate-guard', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: userObj.id,
           accountId: userObj.id,
@@ -2569,7 +2660,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       };
       const recreateRes = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-duplicate-guard', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: userObj.id,
           accountId: userObj.id,
@@ -2609,7 +2700,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const firstMerge = await request(app)
         .post('/api/sync/backup-merge')
-        .set('x-check-all-limits', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: userObj.id,
           accountId: userObj.id,
@@ -2621,7 +2712,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Duplicate direct tx via backup-merge within 10s -> MUST be rejected (429 duplicateBlocked) and NOT persisted
       const dupMergeRes = await request(app)
         .post('/api/sync/backup-merge')
-        .set('x-check-all-limits', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: userObj.id,
           accountId: userObj.id,

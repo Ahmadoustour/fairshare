@@ -118,7 +118,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
 
     const rBatch74 = await request(app)
       .post('/api/sync/backup')
-      .set('x-check-contact-limit', 'true')
+      .set('x-strip-test-privileges', 'true')
       .send({
         userId: uid,
         accountId: 'acc_current',

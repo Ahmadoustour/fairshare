@@ -398,7 +398,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       };
       const recreateRes = await request(app)
         .post('/api/sync/backup')
-        .set('x-check-duplicate-guard', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: testUserId,
           accountId: 'acc_current',

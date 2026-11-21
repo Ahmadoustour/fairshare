@@ -614,7 +614,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       for (const amt of amounts) {
         const res = await request(app)
           .post('/api/transactions/edit-pending')
-          .set('x-check-pending-edit-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: txId,
             senderUsername: uSender,
@@ -641,7 +641,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       // 4th edit within 24h MUST be rejected with 400 pendingEditLimitReached
       const res4 = await request(app)
         .post('/api/transactions/edit-pending')
-        .set('x-check-pending-edit-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: txId,
           senderUsername: uSender,

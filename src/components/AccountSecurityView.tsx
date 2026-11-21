@@ -24,6 +24,7 @@ import {
   RotateCcw,
   Loader2,
   Download,
+  Fingerprint,
 } from 'lucide-react';
 import { UserAccount, Contact, Transaction } from '../types';
 import { SecurityConfig, storageService } from '../services/storageService';
@@ -2790,6 +2791,44 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       <Grid className="w-5 h-5" />
                       <span>{isArabic ? 'نمط النقاط (Pattern)' : 'Dot Pattern'}</span>
                     </button>
+                  </div>
+
+                  {/* Biometric Unlock Toggle (Fingerprint / Face ID) */}
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <Fingerprint className="w-5 h-5 text-emerald-500 flex-shrink-0" />
+                      <div>
+                        <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                          {isArabic ? 'فتح القفل بالبصمة' : 'Biometric Unlock'}
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {security.biometricsEnabled
+                            ? (isArabic ? 'مفعل (بصمة الإصبع / الوجه)' : 'Enabled (Fingerprint / Face ID)')
+                            : (isArabic ? 'معطل حالياً' : 'Disabled')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        aria-label={isArabic ? 'تفعيل فتح القفل بالبصمة' : 'Enable biometric unlock'}
+                        checked={Boolean(security.biometricsEnabled)}
+                        onChange={(e) => {
+                          onSaveSecurity({
+                            ...security,
+                            biometricsEnabled: e.target.checked,
+                          });
+                          onShowToast(
+                            e.target.checked
+                              ? (isArabic ? 'تم تفعيل فتح القفل بالبصمة بنجاح ✓' : 'Biometric unlock enabled ✓')
+                              : (isArabic ? 'تم إيقاف فتح القفل بالبصمة' : 'Biometric unlock disabled')
+                          );
+                        }}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
+                    </label>
                   </div>
                 </>
               )}

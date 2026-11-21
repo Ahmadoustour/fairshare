@@ -657,14 +657,14 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         targetUsername: userDebIso,
       });
       const reqList = await request(app).get(`/api/friends/requests?username=${userDebIso}`);
-      const fReqId = reqList.body?.requests?.[0]?.id;
-      if (fReqId) {
-        await request(app).post('/api/friends/respond').send({
-          requestId: fReqId,
-          responderUsername: userDebIso,
-          action: 'ACCEPT',
-        });
-      }
+      const fReqId = reqList.body?.incoming?.[0]?.id || reqList.body?.requests?.[0]?.id;
+      expect(fReqId).toBeTruthy();
+      const acceptIsoFriendRes = await request(app).post('/api/friends/respond').send({
+        requestId: fReqId,
+        responderUsername: userDebIso,
+        action: 'ACCEPT',
+      });
+      expect(acceptIsoFriendRes.status).toBe(200);
 
       // Step 1: Create Debt 1 (99 USD) and confirm
       const tx1Id = `tx-iso-99-${ts}`;

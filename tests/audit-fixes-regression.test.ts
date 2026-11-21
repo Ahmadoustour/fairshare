@@ -1039,7 +1039,7 @@ describe('Audit Fixes Regression Suite', () => {
       expect(modRes.body.remainingAmount).toBe(46);
     });
 
-    it('treats isRequestCashflow transactions identically in all client daily counters and server x-check-all-limits (even with x-fairshare-test)', async () => {
+    it('treats isRequestCashflow transactions identically in all client daily counters and server production limits', async () => {
       const now = Date.now();
       const reqCfTxs = Array.from({ length: 3 }, (_, i) => ({
         id: `tx_reqcf_${i}_${now}`,
@@ -1065,22 +1065,23 @@ describe('Audit Fixes Regression Suite', () => {
         { ...reqCfTxs[0], id: `tx_reqcf_3_${now}`, status: 'REJECTED' },
       ], { myUsername: 'me', targetUsername: 'peerX', nowMs: now })).toBe(true);
 
-      // Server: x-fairshare-test + x-check-all-limits must enforce 3/24h settlement limit AND 7/24h peer limit
+      // Server: x-strip-test-privileges enforces full production 5 pending/peer limit
       const sU = `alllim_s_${now}`;
       const tU = `alllim_t_${now}`;
-      const rS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      const rS = await request(app).post('/api/auth/register-init').send({
         name: 'AllLim S', username: sU, email: `${sU}@example.com`, password: 'Password123!',
       });
-      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      await request(app).post('/api/auth/register-init').send({
         name: 'AllLim T', username: tU, email: `${tU}@example.com`, password: 'Password123!',
       });
       const uidS = rS.body.user.id;
+      await request(app).post('/api/friends/send-request').send({ senderUserId: uidS, senderUsername: sU, senderName: 'AllLim S', targetUsername: tU });
+      await request(app).post('/api/friends/send-request').send({ senderUsername: tU, targetUsername: sU });
 
       for (let i = 1; i <= 7; i++) {
         const res = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-fairshare-test', 'true')
-          .set('x-check-all-limits', 'true')
+          .set('x-strip-test-privileges', 'true')
           .send({
             senderUserId: uidS,
             senderUsername: sU,
@@ -1201,17 +1202,19 @@ describe('Audit Fixes Regression Suite', () => {
       ).toBe(true);
     });
 
-    it('edit-pending & modify-debt honor x-check-all-limits with x-fairshare-test and preserve zero-decimal rounding', async () => {
+    it('edit-pending & modify-debt enforce production 3/24h limits and preserve zero-decimal rounding', async () => {
       const ts = Date.now();
       const sU = `r2_s_${ts}`;
       const rU = `r2_r_${ts}`;
-      const regS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      const regS = await request(app).post('/api/auth/register-init').send({
         name: 'R2 Sender', username: sU, email: `${sU}@example.com`, password: 'Password123!',
       });
-      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      await request(app).post('/api/auth/register-init').send({
         name: 'R2 Receiver', username: rU, email: `${rU}@example.com`, password: 'Password123!',
       });
       const uidS = regS.body.user.id;
+      await request(app).post('/api/friends/send-request').send({ senderUserId: uidS, senderUsername: sU, senderName: 'R2 Sender', targetUsername: rU });
+      await request(app).post('/api/friends/send-request').send({ senderUsername: rU, targetUsername: sU });
 
       const pendId1 = `tx_r2_p1_${ts}`;
       const pendId2 = `tx_r2_p2_${ts}`;
@@ -1236,12 +1239,11 @@ describe('Audit Fixes Regression Suite', () => {
         });
       }
 
-      // 3 edits allowed, 4th blocked when x-check-all-limits: true is sent even with x-fairshare-test: true
+      // 3 edits allowed, 4th blocked under x-strip-test-privileges
       for (let i = 1; i <= 4; i++) {
         const editRes = await request(app)
           .post('/api/transactions/edit-pending')
-          .set('x-fairshare-test', 'true')
-          .set('x-check-all-limits', 'true')
+          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: pendId1,
             actorUsername: sU,
@@ -1273,13 +1275,11 @@ describe('Audit Fixes Regression Suite', () => {
       expect(stillPending2).toBeDefined();
       expect(stillPending2.status).toBe('PENDING_APPROVAL');
 
-      // 3 negotiations allowed, 4th blocked via x-check-all-limits: true on confirmed pendId1
+      // 3 negotiations allowed, 4th blocked via x-strip-test-privileges on confirmed pendId1
       for (let i = 1; i <= 4; i++) {
         const modRes = await request(app)
           .post('/api/transactions/modify-debt')
-          .set('x-fairshare-test', 'true')
-          .set('x-check-all-limits', 'true')
-          .set('x-bypass-cooldown', 'true')
+          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: pendId1,
             actorUsername: sU,

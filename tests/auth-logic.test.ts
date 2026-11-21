@@ -2430,9 +2430,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(res.body.success).toBe(true);
     });
 
-    it('sanitizes sync-ledgers payload to accept zero/negative and discard NaN transactions without crashing', async () => {
+    it('sanitizes sync/backup payload to accept zero/negative and discard NaN transactions without crashing', async () => {
       const syncRes = await request(server)
-        .post('/api/sync-ledgers')
+        .post('/api/sync/backup')
         .send({
           userId: testUserA.id,
           mode: 'ONLINE',
@@ -2449,8 +2449,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       // Verify stored transactions include the 3 valid numeric ones and discards the NaN
       const pullRes = await request(server)
-        .post('/api/pull-ledgers')
-        .send({ userId: testUserA.id });
+        .post('/api/sync/restore')
+        .send({ userId: testUserA.id, mode: 'ONLINE' });
 
       expect(pullRes.status).toBe(200);
       const returnedTransactions = pullRes.body.transactions || pullRes.body.ledgers?.[`${testUserA.id}_${testUserA.id}_ONLINE`]?.transactions || [];
@@ -2668,9 +2668,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(respondRes.body.finalStatus).toBe('CONFIRMED');
     });
 
-    it('synchronizes and persists full online ledger data (/api/sync-ledgers)', async () => {
+    it('synchronizes and persists full online ledger data (/api/sync/backup)', async () => {
       const syncRes = await request(server)
-        .post('/api/sync-ledgers')
+        .post('/api/sync/backup')
         .send({
           userId: testUserA.id,
           accountId: 'acc_current',
@@ -4501,7 +4501,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           .post('/api/sync/accounts')
           .set('X-Forwarded-For', devIp)
           .set('x-device-id', devId)
-          .set('x-check-device-limit', 'true')
+          .set('x-strip-test-privileges', 'true')
           .send({
             userId: ownerId,
             accounts: [
@@ -4522,7 +4522,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/sync/accounts')
         .set('X-Forwarded-For', devIp)
         .set('x-device-id', devId)
-        .set('x-check-device-limit', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           userId: ownerId,
           accounts: [
@@ -4570,8 +4570,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Baseline transaction BEFORE password change succeeds (HTTP 200)
       const beforeTx = await request(server)
         .post('/api/transactions/create-online')
-        .set('x-check-friends', 'true')
-        .set('x-check-financial-cooldown', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: coolUserId,
           senderUsername: uCool,
@@ -4602,8 +4601,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Attempt sensitive financial transaction with valid friend during cool-down period -> MUST freeze (403)
       const txAttempt = await request(server)
         .post('/api/transactions/create-online')
-        .set('x-check-friends', 'true')
-        .set('x-check-financial-cooldown', 'true')
+        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: coolUserId,
           senderUsername: uCool,
@@ -4700,7 +4698,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(r2a.body.isBot).toBe(true);
 
       const r2b = await request(server)
-        .post('/api/sync-ledgers')
+        .post('/api/sync/backup')
         .send({ userId: 'u1', accountId: 'accounts_list', transactions: [], fax_number: '123' });
       expect(r2b.status).toBe(403);
       expect(r2b.body.isBot).toBe(true);
@@ -5005,7 +5003,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       // Verify target user ledger has only ONE mirrored transaction for this ID
       const targetLedgerRes = await request(server)
-        .get(`/api/sync-ledgers?userId=${testUserB.id}&mode=ONLINE`);
+        .get(`/api/sync/pull?userId=${testUserB.id}&mode=ONLINE`);
       if (targetLedgerRes.status === 200 && targetLedgerRes.body.transactions) {
         const mirroredMatches = targetLedgerRes.body.transactions.filter(
           (t: any) => t.originalTxId === sharedTxId
@@ -8190,7 +8188,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(okSettle[0].body.settled).toBe(true);
 
         // Verify creditor cash was increased by exactly 250 USD and not duplicated 5x
-        const checkLedgerA = await request(server).get(`/api/sync-ledgers?userId=${uSettleA}&mode=ONLINE`);
+        const checkLedgerA = await request(server).get(`/api/sync/pull?userId=${uSettleA}&mode=ONLINE`);
         expect(checkLedgerA.status).toBe(200);
         expect(checkLedgerA.body.walletCash).toBe(250);
       });
@@ -9184,7 +9182,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
           // 3. Create as PENDING_APPROVAL then CONFIRM via respond-online before settling
           const txId = `tx_unit_c1_w${i}_${invTs}`;
-          const crRes = await request(server).post('/api/transactions/create-online').set('x-check-friends', 'true').send({
+          const crRes = await request(server).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
             senderUserId: w.credUserId,
             senderUsername: w.cred,
             targetUsername: w.deb,
@@ -9236,7 +9234,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         for (let i = 0; i < waysList.length; i++) {
           const w = waysList[i];
           const txId = `tx_unit_c2_w${i}_${invTs}`;
-          const crRes = await request(server).post('/api/transactions/create-online').set('x-check-friends', 'true').send({
+          const crRes = await request(server).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
             senderUserId: w.credUserId,
             senderUsername: w.cred,
             targetUsername: w.deb,
@@ -9347,7 +9345,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         for (let i = 0; i < waysList.length; i++) {
           const w = waysList[i];
           const noExtTxId = `tx_unit_c4_w${i}_${invTs}`;
-          const crRes = await request(server).post('/api/transactions/create-online').set('x-check-friends', 'true').send({
+          const crRes = await request(server).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
             senderUserId: w.credUserId,
             senderUsername: w.cred,
             targetUsername: w.deb,

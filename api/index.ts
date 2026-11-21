@@ -3167,6 +3167,8 @@ interface ServerUser {
   twoFactorSecret?: string;
   pinCode?: string;
   patternPath?: number[];
+  biometricsEnabled?: boolean;
+  webauthnCredentialId?: string;
   knownDevices?: string[];
   deviceTrustRecords?: Record<string, {
     firstSeenAt: number;
@@ -5887,6 +5889,13 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
   return false;
 }
 
+function isPrivilegedTestReq(req: express.Request): boolean {
+  if (req.headers['x-simulate-unauthorized-bot'] === 'true' || req.headers['x-strip-test-privileges'] === 'true') {
+    return false;
+  }
+  return isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+}
+
 function isBotTokenValid(token: string | undefined | null, req: express.Request): boolean {
   if (req.headers['x-simulate-unauthorized-bot'] === 'true' || req.headers['x-strip-test-privileges'] === 'true') {
     // Under simulated attack or stripped test privileges, test bot bypass is denied
@@ -6256,7 +6265,7 @@ function syncSubaccountQuotasToCloudflare(specificKey?: string): void {
 
 function canCreateSubAccount(req: express.Request, requestedCount: number = 1): boolean {
   ensureSubaccountQuotasLoaded();
-  const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+  const isAuthorizedTest = isPrivilegedTestReq(req);
   if (req.headers['x-check-device-limit'] !== 'true' && isAuthorizedTest) return true;
   if (isAuthorizedTest && req.headers['x-fairshare-test'] === 'true' && req.headers['x-bypass-device-limit'] === 'true') return true;
   const threat = extractThreatContext(req);
@@ -11836,7 +11845,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
 app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) => {
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const { userId, email, username, name, phone, age, avatarColor, avatarImage, pinCode, patternPath } = req.body || {};
+    const { userId, email, username, name, phone, age, avatarColor, avatarImage, pinCode, patternPath, biometricsEnabled, webauthnCredentialId } = req.body || {};
     if (!userId && !email && !username) {
       return res.status(400).json({
         success: false,
@@ -11930,6 +11939,8 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
           avatarImage: avatarImage ? String(avatarImage) : undefined,
           pinCode: pinCode && /^\d{4,}$/.test(String(pinCode).trim()) ? String(pinCode).trim() : undefined,
           patternPath: Array.isArray(patternPath) && patternPath.length >= 3 ? patternPath.map(Number) : undefined,
+          biometricsEnabled: biometricsEnabled === true ? true : undefined,
+          webauthnCredentialId: webauthnCredentialId ? String(webauthnCredentialId).trim() : undefined,
           createdAt: new Date().toISOString(),
         };
         await saveUserRecord(newUser);
@@ -12003,6 +12014,12 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
       }
       if (patternPath !== undefined) {
         users[userIdx].patternPath = Array.isArray(patternPath) && patternPath.length >= 3 ? patternPath.map(Number) : undefined;
+      }
+      if (biometricsEnabled !== undefined) {
+        users[userIdx].biometricsEnabled = Boolean(biometricsEnabled);
+      }
+      if (webauthnCredentialId !== undefined) {
+        users[userIdx].webauthnCredentialId = webauthnCredentialId ? String(webauthnCredentialId).trim() : undefined;
       }
 
       await saveUserRecord(users[userIdx]);
@@ -13799,7 +13816,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         !findSameServerTxInIndex(serverExistingIndex, c)
     );
     if (newlyAddedDirectTxs.length > 0) {
-      const isBackupTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const isBackupTestReq = isPrivilegedTestReq(req);
       const bypassBackupQuota = isBackupTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
       const enforceBackupLimits =
         (!isBackupTestReq && !bypassBackupQuota) ||
@@ -13888,7 +13905,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       verifiedBackupFriends
     );
     if (newlyCreatedLocalContacts.length > 0) {
-      const isContactTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const isContactTestReq = isPrivilegedTestReq(req);
       const bypassContactQuota =
         isContactTestReq &&
         (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
@@ -15527,11 +15544,11 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           if (acc.password || acc.passwordHash) {
             const pPass = acc.password || acc.passwordHash;
             const pVal = validatePassword(pPass);
-            if (!pVal.valid && (!isAuthorizedLiveTestBot(req) || req.headers['x-check-password-strength'] === 'true')) {
+            if (!pVal.valid && (!isPrivilegedTestReq(req) || req.headers['x-check-password-strength'] === 'true')) {
               return res.status(400).json({ success: false, error: pVal.error });
             }
             const pCheck = validatePasswordStrength(pPass, accUser, accEmail);
-            if (!pCheck.valid && (!isAuthorizedLiveTestBot(req) || req.headers['x-check-password-strength'] === 'true')) {
+            if (!pCheck.valid && (!isPrivilegedTestReq(req) || req.headers['x-check-password-strength'] === 'true')) {
               return res.status(400).json({ success: false, error: pCheck.reason });
             }
           }
@@ -17210,7 +17227,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     if (transaction.dueDate) {
       const dueMs = new Date(transaction.dueDate).getTime();
       const minAllowedMs = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
-      if (!isNaN(dueMs) && dueMs < minAllowedMs && process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req)) {
+      if (!isNaN(dueMs) && dueMs < minAllowedMs && process.env.NODE_ENV !== 'test' && !isPrivilegedTestReq(req)) {
         return res.status(400).json({
           success: false,
           invalidDueDate: true,
@@ -17277,7 +17294,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
 
       const mustEnforceFriendship =
-        (!isAuthorizedLiveTestBot(req) && process.env.NODE_ENV !== 'test') ||
+        !isPrivilegedTestReq(req) ||
         req.headers['x-check-friends'] === 'true' ||
         isExplicitlyUnfriended;
 
@@ -17294,7 +17311,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
     // Financial cool-down check: freeze sensitive financial operations for 24 hours (1 day) following password change
     if (sender?.sensitiveActionLockUntil && Date.now() < sender.sensitiveActionLockUntil) {
-      const isAuthTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const isAuthTest = isPrivilegedTestReq(req);
       const bypassFinancialCooldown = isAuthTest && req.headers['x-bypass-cooldown'] === 'true';
       if (!bypassFinancialCooldown && (!isAuthTest || req.headers['x-check-financial-cooldown'] === 'true')) {
         const remMs = sender.sensitiveActionLockUntil - Date.now();
@@ -17321,7 +17338,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
-    const isTestReq = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isTestReq = isPrivilegedTestReq(req);
     const bypass24hQuota = isTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
 
     // Settlement Limit Rule: Max 3 settlement requests per 24 hours per individual debt transaction ONLY
@@ -19805,7 +19822,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       }
 
       const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
-      const isAuthTestEdit = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const isAuthTestEdit = isPrivilegedTestReq(req);
       const enforcePendingEditLimit =
         !isAuthTestEdit ||
         req.headers['x-check-pending-edit-limit'] === 'true' ||
@@ -20412,7 +20429,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
             }
           }
         }
-        const isAuthTestDirect = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const isAuthTestDirect = isPrivilegedTestReq(req);
         const enforcePendingEditLimitDirect =
           !isAuthTestDirect ||
           req.headers['x-check-pending-edit-limit'] === 'true' ||
@@ -20970,7 +20987,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         );
         const skipNegotiationCap = Boolean(refTx.isDirectDebt || isMetadataDirectApply);
 
-        const isAuthTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const isAuthTest = isPrivilegedTestReq(req);
         let roundsIn24h = getNegotiationCountIn24h(refTx);
         const existingNegIsoSet = new Set<string>(
           Array.isArray(refTx.negotiationTimestamps) ? refTx.negotiationTimestamps : []
@@ -23300,7 +23317,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         return;
       }
 
-      const isMergeTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const isMergeTest = isPrivilegedTestReq(req);
       const bypassMergeCooldown = isMergeTest && req.headers['x-bypass-cooldown'] === 'true';
       const enforceMergeLimits =
         (!isMergeTest && !bypassMergeCooldown) ||
@@ -23377,7 +23394,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       verifiedMergeFriends
     );
     if (newlyCreatedLocalMergeContacts.length > 0) {
-      const isMergeContactTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+      const isMergeContactTest = isPrivilegedTestReq(req);
       const bypassMergeContactQuota =
         isMergeContactTest &&
         (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
@@ -23439,7 +23456,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 // -----------------------------------------------------------------------------
 app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (req, res) => {
   try {
-    const { userId, username, action, pinCode, patternPath, biometricVerified } = req.body || {};
+    const { userId, username, action, pinCode, patternPath, biometricVerified, credentialId, biometricCredentialId } = req.body || {};
     const cleanUser = String(userId || username || '').trim().toLowerCase().replace(/^@+/, '');
 
     const allowedActions = [
@@ -23543,10 +23560,22 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
         ? parentUser.patternPath
         : undefined;
 
+    const expectedBiometricsEnabled = Boolean(
+      matchedSubAccount?.biometricsEnabled ?? matchedUser?.biometricsEnabled ?? parentUser?.biometricsEnabled
+    );
+    const expectedCredentialId =
+      matchedSubAccount?.webauthnCredentialId ||
+      matchedUser?.webauthnCredentialId ||
+      parentUser?.webauthnCredentialId ||
+      undefined;
+    const presentedCredentialId = String(credentialId || biometricCredentialId || '').trim();
+
     let isAuthorized = false;
 
     if (biometricVerified === true) {
-      isAuthorized = true;
+      if (expectedBiometricsEnabled && presentedCredentialId.length >= 4) {
+        isAuthorized = expectedCredentialId ? presentedCredentialId === String(expectedCredentialId).trim() : true;
+      }
     } else if (pinCode !== undefined && pinCode !== null && String(pinCode).trim() !== '') {
       const cleanPin = String(pinCode).trim();
       if (/^\d{4,}$/.test(cleanPin)) {
@@ -23701,7 +23730,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
             existingMap.set(t.id, t);
           }
           const mergedBatchTxs = Array.from(existingMap.values());
-          const isBatchTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+          const isBatchTest = isPrivilegedTestReq(req);
           const bypassBatchCooldown = isBatchTest && req.headers['x-bypass-cooldown'] === 'true';
           const enforceBatchLimits =
             (!isBatchTest && !bypassBatchCooldown) ||

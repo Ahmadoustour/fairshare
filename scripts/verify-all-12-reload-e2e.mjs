@@ -728,15 +728,15 @@ async function main() {
 
           aliceObj.errorState.allowExpectedNetworkErrors = true;
           await clickDesktopTab(alicePage, /سجل المعاملات/);
-          const bannerRace = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"]').locator('div', { hasText: 'S2_409_Race' }).first();
-          if ((await bannerRace.count()) > 0) {
-            await triggerAndWaitApi(
-              alicePage,
-              '/api/transactions/respond-online',
-              () => alicePage.locator(`#pending-tx-${raceTx.id}`).getByRole('button', { name: /إلغاء وسحب الطلب/ }).click(),
-              { anyStatus: true }
-            ).catch(() => {});
-          }
+          const pendingRaceCard = alicePage.locator(`#pending-tx-${raceTx.id}`);
+          await pendingRaceCard.waitFor({ state: 'visible', timeout: 10000 });
+          const raceCancelRes = await triggerAndWaitApi(
+            alicePage,
+            '/api/transactions/respond-online',
+            () => pendingRaceCard.getByRole('button', { name: /إلغاء وسحب الطلب/ }).click(),
+            { anyStatus: true }
+          );
+          assert(raceCancelRes.status === 409, `S2d-2: Expected 409 Conflict when withdrawing already accepted tx, got ${raceCancelRes.status}`);
 
           await verifyMultiReload15s(alicePage, async (round) => {
             await waitForAuthenticatedShell(alicePage);
@@ -749,11 +749,9 @@ async function main() {
 
           await clickDesktopTab(alicePage, /سجل المعاملات/);
           const extBannerA = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"]');
-          if ((await extBannerA.getByRole('button', { name: /رفض التمديد/ }).count()) > 0) {
-            await triggerAndWaitApi(alicePage, '/api/transactions/extend-debt', () =>
-              extBannerA.getByRole('button', { name: /رفض التمديد/ }).first().click()
-            );
-          }
+          const rejectExtBtn = extBannerA.getByRole('button', { name: /رفض التمديد/ }).first();
+          await rejectExtBtn.waitFor({ state: 'visible', timeout: 10000 });
+          await triggerAndWaitApi(alicePage, '/api/transactions/extend-debt', () => rejectExtBtn.click());
           await verifyMultiReload15s(alicePage, async (round) => {
             await waitForAuthenticatedShell(alicePage);
             const rest = await restoreLedger(alice);

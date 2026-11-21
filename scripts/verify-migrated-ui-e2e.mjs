@@ -708,15 +708,14 @@ async function runSuite() {
         await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('20');
         const rejSubmit = form.locator('button[type="submit"]');
-        const isRejSubmitAlreadyDisabled = await rejSubmit.isDisabled();
-        if (!isRejSubmitAlreadyDisabled) {
-          await rejSubmit.click();
-        }
+        await rejSubmit.click();
         const rejLimitMsg = page.getByText(/تم بلوغ الحد الأقصى المسموح به|3 رفض|رفض متكرر/).first();
         await rejLimitMsg.waitFor({ state: 'visible', timeout: 5000 });
+        assert(await rejLimitMsg.isVisible(), 'M3: 3-rejection shield strictly displays unified limit block/warning');
+        const rejAfter = await restoreLedger(alice);
         assert(
-          isRejSubmitAlreadyDisabled || (await rejLimitMsg.isVisible()),
-          'M3: 3-rejection shield strictly displays unified limit block/warning and prevents submission'
+          (rejAfter.body?.transactions || []).filter((t) => String(t.note || '').includes('Rejected') || t.originalAmount === 20).length === 3,
+          'M3: 3-rejection shield prevented creating a 4th transaction on server'
         );
       } finally {
         await context.close();
@@ -1499,17 +1498,26 @@ async function runSuite() {
         await page.getByText('ارسم النمط لفتح حسابك').waitFor({ state: 'hidden', timeout: 5000 });
         assert(true, 'M9: Pattern lock setup, visibilitychange auto-lock, wrong pattern error & valid pattern unlock verified');
 
-        // 4. WebAuthn Biometrics unlock, fallback & __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ shield
-        await page.evaluate((accId) => {
-          const perAccKey = `fairshare_settings_${accId}_ONLINE`;
-          for (const key of [perAccKey, 'fairshare_clean_settings_v1']) {
-            const s = JSON.parse(localStorage.getItem(key) || '{}');
-            s.security = { ...(s.security || {}), isEnabled: true, method: 'pin', pinCode: '5678', biometricsEnabled: true };
-            localStorage.setItem(key, JSON.stringify(s));
-          }
+        // 4. WebAuthn Biometrics toggle via real UI + fallback & __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ shield
+        // Switch back to PIN 5678 and enable Biometrics via AccountSecurityView toggle (no localStorage config shortcuts)
+        await page.getByRole('button', { name: /رمز PIN/ }).first().click();
+        for (const digit of ['5', '6', '7', '8']) {
+          await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
+        }
+        await page.waitForTimeout(300);
+        for (const digit of ['5', '6', '7', '8']) {
+          await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
+        }
+        await page.waitForTimeout(300);
+
+        const bioToggle = page.getByLabel(/تفعيل فتح القفل بالبصمة|Enable biometric unlock/).first();
+        await bioToggle.evaluate((el) => el.click());
+        await page.getByText(/مفعل \(بصمة الإصبع/).first().waitFor({ state: 'visible', timeout: 4000 });
+
+        await page.evaluate(() => {
           localStorage.setItem('__mig_bio_outcome', 'REJECT');
           window.__MIGRATED_BIO_OUTCOME__ = 'REJECT';
-        }, alice.user.id);
+        });
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.getByText('حسابك مقفل بأمان').first().waitFor({ state: 'visible', timeout: 8000 });
         await page.waitForFunction(() => Number(window.__MIGRATED_BIO_CALLED__ || 0) >= 1, null, { timeout: 5000 });
