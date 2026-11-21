@@ -62,7 +62,7 @@ function assert(cond, msg) {
   console.log(`✅ [MIGRATED E2E PASS]: ${msg}`);
 }
 
-const uidRun = `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+const uidRun = `${Date.now().toString(36).slice(-3)}${Math.random().toString(36).slice(2, 5)}`;
 let seqCounter = 0;
 function nextUid(prefix) {
   seqCounter += 1;
@@ -101,7 +101,7 @@ async function getOtpFor(email, userId) {
 
 async function registerVerifyAndLogin(username, email, password, name, deviceId = 'mig_dev_1') {
   const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name });
-  assert(reg.status === 200 || reg.status === 201, `Registered ${username}`);
+  assert(reg.status === 200 || reg.status === 201, `Registered ${username} (status=${reg.status}, err=${reg.body?.error || ''})`);
   const user = reg.body?.user;
   assert(Boolean(user?.id), `Got user.id for ${username}`);
 
@@ -1823,17 +1823,16 @@ async function runSuite() {
 
     // =========================================================================
     // M13: Foreign Currency EUR->USD Live Conversion & Settlement Cash Increment +
-    //      UTC Grace Period Shield across Reg & Sub-Account (18.I)
+    //      UTC Grace Period Shield across ALL 4 Ways (18.I)
+    //      WAY 1: Reg <-> Reg | WAY 2: Sub <-> Sub
+    //      WAY 3: Reg <-> Sub | WAY 4: Sub <-> Reg
     // =========================================================================
     {
-      console.log('\n▶ Scenario M13: EUR->USD Live FX Settlement Cash Increment & UTC Grace Period Shield (18.I - Reg & Sub-Account)');
+      console.log('\n▶ Scenario M13: EUR->USD Live FX Settlement Cash Increment & UTC Grace Period Shield (18.I - All 4 Ways)');
       const u = nextUid('m13');
       const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M13');
       const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M13');
       await makeFriends(alice, bob);
-      const restA = await restoreLedger(alice);
-      const bobCard = (restA.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
-      assert(Boolean(bobCard), 'M13: Found Bob friend card');
 
       const subAccId = `acc_sub_${u}`;
       const subUsername = `${u}_sub`;
@@ -1850,7 +1849,7 @@ async function runSuite() {
         },
         { token: alice.token }
       );
-      assert(syncSubRes.status === 200, 'M13: Sub-account synced on server');
+      assert(syncSubRes.status === 200, 'M13: Creditor Sub-account synced on server');
       const subOtpRes = await apiReq(
         '/api/auth/send-verify-email-otp',
         'POST',
@@ -1858,32 +1857,88 @@ async function runSuite() {
         { bypassCooldown: true }
       );
       const subOtp = subOtpRes.body?.code || (await getOtpFor(subEmail, subAccId));
-      assert(Boolean(subOtp), 'M13: Got verification OTP for Sub-account');
+      assert(Boolean(subOtp), 'M13: Got verification OTP for Creditor Sub-account');
       const subVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
         userId: subAccId,
         email: subEmail,
         otp: subOtp,
       });
-      assert(subVerify.status === 200 && subVerify.body?.success, 'M13: Verified email for Sub-account');
+      assert(subVerify.status === 200 && subVerify.body?.success, 'M13: Verified email for Creditor Sub-account');
+
+      const subBobId = `acc_sub_bob_${u}`;
+      const subBobUsername = `${u}_sub_bob`;
+      const subBobEmail = `${subBobUsername}@fairshare-test.org`;
+      const syncSubBobRes = await apiReq(
+        '/api/sync/accounts',
+        'POST',
+        {
+          userId: bob.user.id,
+          accounts: [
+            { id: bob.user.id, name: bob.user.name, username: bob.user.username, email: bob.user.email, mode: 'ONLINE' },
+            { id: subBobId, name: 'SubDebtor M13', username: subBobUsername, email: subBobEmail, mode: 'ONLINE' },
+          ],
+        },
+        { token: bob.token }
+      );
+      assert(syncSubBobRes.status === 200, 'M13: Debtor Sub-account synced on server');
+      const subBobOtpRes = await apiReq(
+        '/api/auth/send-verify-email-otp',
+        'POST',
+        { userId: subBobId, email: subBobEmail, username: subBobUsername },
+        { bypassCooldown: true }
+      );
+      const subBobOtp = subBobOtpRes.body?.code || (await getOtpFor(subBobEmail, subBobId));
+      assert(Boolean(subBobOtp), 'M13: Got verification OTP for Debtor Sub-account');
+      const subBobVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
+        userId: subBobId,
+        email: subBobEmail,
+        otp: subBobOtp,
+      });
+      assert(subBobVerify.status === 200 && subBobVerify.body?.success, 'M13: Verified email for Debtor Sub-account');
 
       const subAuth = {
         user: { id: subAccId, name: 'SubAccount M13', username: subUsername, email: subEmail, emailVerified: true },
         token: alice.token,
       };
+      const subBobAuth = {
+        user: { id: subBobId, name: 'SubDebtor M13', username: subBobUsername, email: subBobEmail, emailVerified: true },
+        token: bob.token,
+      };
+
+      // Establish all 4 bilateral friendships: WAY 1 (alice<->bob), WAY 2 (subAuth<->subBob), WAY 3 (alice<->subBob), WAY 4 (subAuth<->bob)
+      await makeFriends(alice, subBobAuth);
       await makeFriends(subAuth, bob);
+      await makeFriends(subAuth, subBobAuth);
+
+      const restA = await restoreLedger(alice);
+      const bobCard = (restA.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
+      const subBobCard = (restA.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === subBobUsername.toLowerCase());
+      assert(Boolean(bobCard) && Boolean(subBobCard), 'M13: Found both Reg (bob) and Sub (subBob) friend cards on Alice');
+
       const restSub = await restoreLedger(subAuth);
       const bobCardSub = (restSub.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
-      assert(Boolean(bobCardSub), 'M13: Found Bob friend card on Sub-account');
+      const subBobCardSub = (restSub.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === subBobUsername.toLowerCase());
+      assert(Boolean(bobCardSub) && Boolean(subBobCardSub), 'M13: Found both Reg (bob) and Sub (subBob) friend cards on Sub-account');
 
       const nowD = new Date();
       const todayEndUtcIso = new Date(Date.UTC(nowD.getUTCFullYear(), nowD.getUTCMonth(), nowD.getUTCDate(), 23, 59, 59, 999)).toISOString();
       const yesterdayUtcIso = new Date(Date.now() - 2 * 86400000).toISOString();
-      const eurDebtId = `tx-${u}-eur`;
-      const graceDebtId = `tx-${u}-grace`;
-      const overdueDebtId = `tx-${u}-past`;
-      const subEurDebtId = `tx-${u}-sub-eur`;
-      const subGraceDebtId = `tx-${u}-sub-grace`;
-      const subOverdueDebtId = `tx-${u}-sub-past`;
+
+      // WAY 1 (Reg <-> Reg) & WAY 3 (Reg <-> Sub) IDs
+      const eurDebtId = `tx-${u}-w1-eur`;
+      const graceDebtId = `tx-${u}-w1-grace`;
+      const overdueDebtId = `tx-${u}-w1-past`;
+      const w3EurDebtId = `tx-${u}-w3-eur`;
+      const w3GraceDebtId = `tx-${u}-w3-grace`;
+      const w3OverdueDebtId = `tx-${u}-w3-past`;
+
+      // WAY 4 (Sub <-> Reg) & WAY 2 (Sub <-> Sub) IDs
+      const subEurDebtId = `tx-${u}-w4-eur`;
+      const subGraceDebtId = `tx-${u}-w4-grace`;
+      const subOverdueDebtId = `tx-${u}-w4-past`;
+      const w2EurDebtId = `tx-${u}-w2-eur`;
+      const w2GraceDebtId = `tx-${u}-w2-grace`;
+      const w2OverdueDebtId = `tx-${u}-w2-past`;
 
       await seedLedger(alice, {
         walletCash: 1000,
@@ -1900,7 +1955,7 @@ async function runSuite() {
             remainingAmount: 100,
             flowType: 'YOU_PAID_THEM',
             category: 'Travel',
-            note: 'M13_EUR_Settled_Cash_Inc',
+            note: 'M13_W1_EUR_Settled_Cash_Inc',
             date: new Date(Date.now() - 3600000).toISOString(),
             settled: false,
             mode: 'ONLINE',
@@ -1918,7 +1973,7 @@ async function runSuite() {
             remainingAmount: 50,
             flowType: 'YOU_PAID_THEM',
             category: 'General',
-            note: 'M13_UTC_Today_Grace_Shield',
+            note: 'M13_W1_UTC_Today_Grace_Shield',
             date: new Date(Date.now() - 3600000).toISOString(),
             dueDate: todayEndUtcIso,
             settled: false,
@@ -1937,7 +1992,63 @@ async function runSuite() {
             remainingAmount: 30,
             flowType: 'YOU_PAID_THEM',
             category: 'General',
-            note: 'M13_UTC_Yesterday_Overdue',
+            note: 'M13_W1_UTC_Yesterday_Overdue',
+            date: new Date(Date.now() - 4 * 86400000).toISOString(),
+            dueDate: yesterdayUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: w3EurDebtId,
+            contactId: subBobCard.id,
+            contactName: subBobUsername,
+            targetUsername: subBobUsername,
+            senderUsername: alice.user.username,
+            signedAmount: -108.7,
+            originalAmount: 100,
+            originalCurrency: 'EUR',
+            remainingAmount: 100,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Travel',
+            note: 'M13_W3_EUR_Settled_Cash_Inc',
+            date: new Date(Date.now() - 3500000).toISOString(),
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: w3GraceDebtId,
+            contactId: subBobCard.id,
+            contactName: subBobUsername,
+            targetUsername: subBobUsername,
+            senderUsername: alice.user.username,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            remainingAmount: 50,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_W3_UTC_Today_Grace_Shield',
+            date: new Date(Date.now() - 3500000).toISOString(),
+            dueDate: todayEndUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: w3OverdueDebtId,
+            contactId: subBobCard.id,
+            contactName: subBobUsername,
+            targetUsername: subBobUsername,
+            senderUsername: alice.user.username,
+            signedAmount: -30,
+            originalAmount: 30,
+            originalCurrency: 'USD',
+            remainingAmount: 30,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_W3_UTC_Yesterday_Overdue',
             date: new Date(Date.now() - 4 * 86400000).toISOString(),
             dueDate: yesterdayUtcIso,
             settled: false,
@@ -1962,7 +2073,7 @@ async function runSuite() {
             remainingAmount: 100,
             flowType: 'YOU_PAID_THEM',
             category: 'Travel',
-            note: 'M13_Sub_EUR_Settled_Cash_Inc',
+            note: 'M13_W4_EUR_Settled_Cash_Inc',
             date: new Date(Date.now() - 3600000).toISOString(),
             settled: false,
             mode: 'ONLINE',
@@ -1980,7 +2091,7 @@ async function runSuite() {
             remainingAmount: 50,
             flowType: 'YOU_PAID_THEM',
             category: 'General',
-            note: 'M13_Sub_UTC_Today_Grace_Shield',
+            note: 'M13_W4_UTC_Today_Grace_Shield',
             date: new Date(Date.now() - 3600000).toISOString(),
             dueDate: todayEndUtcIso,
             settled: false,
@@ -1999,7 +2110,63 @@ async function runSuite() {
             remainingAmount: 30,
             flowType: 'YOU_PAID_THEM',
             category: 'General',
-            note: 'M13_Sub_UTC_Yesterday_Overdue',
+            note: 'M13_W4_UTC_Yesterday_Overdue',
+            date: new Date(Date.now() - 4 * 86400000).toISOString(),
+            dueDate: yesterdayUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: w2EurDebtId,
+            contactId: subBobCardSub.id,
+            contactName: subBobUsername,
+            targetUsername: subBobUsername,
+            senderUsername: subUsername,
+            signedAmount: -108.7,
+            originalAmount: 100,
+            originalCurrency: 'EUR',
+            remainingAmount: 100,
+            flowType: 'YOU_PAID_THEM',
+            category: 'Travel',
+            note: 'M13_W2_EUR_Settled_Cash_Inc',
+            date: new Date(Date.now() - 3500000).toISOString(),
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: w2GraceDebtId,
+            contactId: subBobCardSub.id,
+            contactName: subBobUsername,
+            targetUsername: subBobUsername,
+            senderUsername: subUsername,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            remainingAmount: 50,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_W2_UTC_Today_Grace_Shield',
+            date: new Date(Date.now() - 3500000).toISOString(),
+            dueDate: todayEndUtcIso,
+            settled: false,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+          },
+          {
+            id: w2OverdueDebtId,
+            contactId: subBobCardSub.id,
+            contactName: subBobUsername,
+            targetUsername: subBobUsername,
+            senderUsername: subUsername,
+            signedAmount: -30,
+            originalAmount: 30,
+            originalCurrency: 'USD',
+            remainingAmount: 30,
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            note: 'M13_W2_UTC_Yesterday_Overdue',
             date: new Date(Date.now() - 4 * 86400000).toISOString(),
             dueDate: yesterdayUtcIso,
             settled: false,
@@ -2027,7 +2194,7 @@ async function runSuite() {
         },
       });
       try {
-        // 1. Live FX Preview EUR -> USD inside QuickInputModal (Reg Account - WAY 1)
+        // 1. Live FX Preview EUR -> USD inside QuickInputModal (Reg Account - WAY 1 & WAY 3)
         await openDesktopQuickInput(page);
         let qForm = page.locator('form').last();
         await qForm.locator('select[title="عملة الحركة:"]').selectOption('EUR');
@@ -2038,22 +2205,25 @@ async function runSuite() {
         assert(fxUsdVal > 100, `M13 FX Preview (Reg): 100 EUR converts live in QuickInput UI to >$100 USD ($${fxUsdVal})`);
         await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
-        // 2. UTC Grace Period Shield in Transactions UI (Reg Account)
+        // 2. UTC Grace Period Shield in Transactions UI (WAY 1 Reg<->Reg & WAY 3 Reg<->Sub)
         await clickDesktopTab(page, /سجل المعاملات/);
         await page.locator(`#tx-${graceDebtId}`).waitFor({ state: 'visible', timeout: 8000 });
+        await page.locator(`#tx-${w3GraceDebtId}`).waitFor({ state: 'visible', timeout: 8000 });
         await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /بأجل/ }).click();
         await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
         await page.waitForTimeout(200);
-        assert((await page.locator(`#tx-${overdueDebtId}`).count()) === 1, 'M13 UTC Shield (Reg): Past-yesterday debt appears in Overdue filter');
-        assert((await page.locator(`#tx-${graceDebtId}`).count()) === 0, 'M13 UTC Shield (Reg): Debt due TODAY 23:59:59Z is NOT marked Overdue (grace period intact)');
+        assert((await page.locator(`#tx-${overdueDebtId}`).count()) === 1, 'M13 UTC Shield (WAY 1 Reg<->Reg): Past-yesterday debt appears in Overdue filter');
+        assert((await page.locator(`#tx-${graceDebtId}`).count()) === 0, 'M13 UTC Shield (WAY 1 Reg<->Reg): Debt due TODAY 23:59:59Z is NOT marked Overdue');
+        assert((await page.locator(`#tx-${w3OverdueDebtId}`).count()) === 1, 'M13 UTC Shield (WAY 3 Reg<->Sub): Past-yesterday debt appears in Overdue filter');
+        assert((await page.locator(`#tx-${w3GraceDebtId}`).count()) === 0, 'M13 UTC Shield (WAY 3 Reg<->Sub): Debt due TODAY 23:59:59Z is NOT marked Overdue');
         await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /الكل/ }).click();
         await page.waitForTimeout(150);
 
-        // 3. Settle €100 debt via UI and confirm Alice's USD wallet cash increments by FX-converted USD (> $100)
+        // 3. Settle €100 debt for WAY 1 (Reg<->Reg) & WAY 3 (Reg<->Sub) and confirm USD wallet cash increments by FX-converted USD
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
-        const cashBefore = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const cashBeforeW1 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
         await clickDesktopTab(page, /سجل المعاملات/);
         const eurRow = page.locator(`#tx-${eurDebtId}`);
         await eurRow.click();
@@ -2067,11 +2237,28 @@ async function runSuite() {
 
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
-        const cashAfter = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
-        const cashDelta = Math.round((cashAfter - cashBefore) * 100) / 100;
-        assert(cashDelta > 100 && Math.abs(cashDelta - fxUsdVal) < 2, `M13 EUR->USD Settlement (Reg): Alice USD wallet incremented by FX equivalent +$${cashDelta} (expected ~$${fxUsdVal})`);
+        const cashAfterW1 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const cashDeltaW1 = Math.round((cashAfterW1 - cashBeforeW1) * 100) / 100;
+        assert(cashDeltaW1 > 100 && Math.abs(cashDeltaW1 - fxUsdVal) < 2, `M13 EUR->USD Settlement (WAY 1 Reg<->Reg): USD wallet incremented by +$${cashDeltaW1} (expected ~$${fxUsdVal})`);
 
-        // 4. Switch to Sub-Account in UI & verify FX Conversion + UTC Grace Period + Settlement Cash Increment (WAY 2/3/4)
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const w3EurRow = page.locator(`#tx-${w3EurDebtId}`);
+        await w3EurRow.click();
+        await w3EurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
+        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
+        await page.waitForTimeout(350);
+
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await walletCard.waitFor({ state: 'visible', timeout: 5000 });
+        const cashAfterW3 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const cashDeltaW3 = Math.round((cashAfterW3 - cashAfterW1) * 100) / 100;
+        assert(cashDeltaW3 > 100 && Math.abs(cashDeltaW3 - fxUsdVal) < 2, `M13 EUR->USD Settlement (WAY 3 Reg<->Sub): USD wallet incremented by +$${cashDeltaW3} (expected ~$${fxUsdVal})`);
+
+        // 4. Switch to Sub-Account in UI & verify FX Conversion + UTC Grace Period + Settlement Cash Increment for WAY 4 (Sub<->Reg) & WAY 2 (Sub<->Sub)
         await clickDesktopTab(page, /الحساب والأمان/);
         await page.getByRole('button', { name: /الحسابات/ }).first().click();
         const subCard = page.locator('div.rounded-2xl.border', { hasText: `@${subUsername}` }).first();
@@ -2092,17 +2279,20 @@ async function runSuite() {
 
         await clickDesktopTab(page, /سجل المعاملات/);
         await page.locator(`#tx-${subGraceDebtId}`).waitFor({ state: 'visible', timeout: 8000 });
+        await page.locator(`#tx-${w2GraceDebtId}`).waitFor({ state: 'visible', timeout: 8000 });
         await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /بأجل/ }).click();
         await page.getByRole('button', { name: /متأخرة عن وقتها/ }).first().click();
         await page.waitForTimeout(200);
-        assert((await page.locator(`#tx-${subOverdueDebtId}`).count()) === 1, 'M13 UTC Shield (Sub-Account): Past-yesterday debt appears in Overdue filter');
-        assert((await page.locator(`#tx-${subGraceDebtId}`).count()) === 0, 'M13 UTC Shield (Sub-Account): Debt due TODAY 23:59:59Z is NOT marked Overdue');
+        assert((await page.locator(`#tx-${subOverdueDebtId}`).count()) === 1, 'M13 UTC Shield (WAY 4 Sub<->Reg): Past-yesterday debt appears in Overdue filter');
+        assert((await page.locator(`#tx-${subGraceDebtId}`).count()) === 0, 'M13 UTC Shield (WAY 4 Sub<->Reg): Debt due TODAY 23:59:59Z is NOT marked Overdue');
+        assert((await page.locator(`#tx-${w2OverdueDebtId}`).count()) === 1, 'M13 UTC Shield (WAY 2 Sub<->Sub): Past-yesterday debt appears in Overdue filter');
+        assert((await page.locator(`#tx-${w2GraceDebtId}`).count()) === 0, 'M13 UTC Shield (WAY 2 Sub<->Sub): Debt due TODAY 23:59:59Z is NOT marked Overdue');
         await page.locator('div', { hasText: 'الأجل:' }).last().getByRole('button', { name: /الكل/ }).click();
         await page.waitForTimeout(150);
 
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
-        const subCashBefore = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const subCashBeforeW4 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
         await clickDesktopTab(page, /سجل المعاملات/);
         const subEurRow = page.locator(`#tx-${subEurDebtId}`);
         await subEurRow.click();
@@ -2116,25 +2306,41 @@ async function runSuite() {
 
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await walletCard.waitFor({ state: 'visible', timeout: 5000 });
-        const subCashAfter = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
-        const subCashDelta = Math.round((subCashAfter - subCashBefore) * 100) / 100;
-        assert(subCashDelta > 100 && Math.abs(subCashDelta - subFxUsdVal) < 2, `M13 EUR->USD Settlement (Sub-Account): Sub-Account USD wallet incremented by FX equivalent +$${subCashDelta} (expected ~$${subFxUsdVal})`);
+        const subCashAfterW4 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const subCashDeltaW4 = Math.round((subCashAfterW4 - subCashBeforeW4) * 100) / 100;
+        assert(subCashDeltaW4 > 100 && Math.abs(subCashDeltaW4 - subFxUsdVal) < 2, `M13 EUR->USD Settlement (WAY 4 Sub<->Reg): Sub-Account USD wallet incremented by +$${subCashDeltaW4} (expected ~$${subFxUsdVal})`);
+
+        await clickDesktopTab(page, /سجل المعاملات/);
+        const w2EurRow = page.locator(`#tx-${w2EurDebtId}`);
+        await w2EurRow.click();
+        await w2EurRow.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+        settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
+        await settleDialog.getByRole('button', { name: 'تأكيد السداد' }).waitFor({ state: 'visible', timeout: 5000 });
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
+        await page.waitForTimeout(350);
+
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await walletCard.waitFor({ state: 'visible', timeout: 5000 });
+        const subCashAfterW2 = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
+        const subCashDeltaW2 = Math.round((subCashAfterW2 - subCashAfterW4) * 100) / 100;
+        assert(subCashDeltaW2 > 100 && Math.abs(subCashDeltaW2 - subFxUsdVal) < 2, `M13 EUR->USD Settlement (WAY 2 Sub<->Sub): Sub-Account USD wallet incremented by +$${subCashDeltaW2} (expected ~$${subFxUsdVal})`);
       } finally {
         await context.close();
       }
     }
 
     // =========================================================================
-    // M14: Dynamic Counterparty Anti-Spam Attempt Counter (1/7 -> 7/7 Cooldown
-    //      Lock -> Reset & Instant Retry across Reg & Sub-Account) (18.K)
+    // M14: Dynamic Counterparty Anti-Spam Attempt Counter (Organic UI 1/7 -> 7/7
+    //      Cooldown Lock -> Auto-Reset & Instant Retry across ALL 4 Ways) (18.K)
     // =========================================================================
     {
-      console.log('\n▶ Scenario M14: Anti-Spam Attempt Counter 1/7 -> 7/7 Cooldown Lock -> Reset & Retry (Reg & Sub-Account)');
+      console.log('\n▶ Scenario M14: Organic Anti-Spam Attempt Counter 1/7 -> 7/7 Lock -> Auto-Reset & Retry (All 4 Ways)');
       const u = nextUid('m14');
       const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice M14');
-      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M14');
-      await makeFriends(alice, bob);
-      await seedLedger(alice, { walletCash: 500 });
+      const subHost = await registerVerifyAndLogin(`${u}_host`, `${u}_host@fairshare-test.org`, TEST_PASSWORD, 'SubHost M14');
+      await seedLedger(alice, { walletCash: 1000 });
 
       const subAccId = `acc_sub_${u}`;
       const subUsername = `${u}_sub`;
@@ -2151,7 +2357,7 @@ async function runSuite() {
         },
         { token: alice.token }
       );
-      assert(syncSubRes.status === 200, 'M14: Sub-account synced on server');
+      assert(syncSubRes.status === 200, 'M14: Creditor Sub-account synced on server');
 
       const subOtpRes = await apiReq(
         '/api/auth/send-verify-email-otp',
@@ -2160,20 +2366,19 @@ async function runSuite() {
         { bypassCooldown: true }
       );
       const subOtp = subOtpRes.body?.code || (await getOtpFor(subEmail, subAccId));
-      assert(Boolean(subOtp), 'M14: Got verification OTP for Sub-account');
+      assert(Boolean(subOtp), 'M14: Got verification OTP for Creditor Sub-account');
       const subVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
         userId: subAccId,
         email: subEmail,
         otp: subOtp,
       });
-      assert(subVerify.status === 200 && subVerify.body?.success, 'M14: Verified email for Sub-account');
+      assert(subVerify.status === 200 && subVerify.body?.success, 'M14: Verified email for Creditor Sub-account');
 
       const subAuth = {
         user: { id: subAccId, name: 'SubAccount M14', username: subUsername, email: subEmail, emailVerified: true },
         token: alice.token,
       };
-      await makeFriends(subAuth, bob);
-      await seedLedger(subAuth, { walletCash: 500 });
+      await seedLedger(subAuth, { walletCash: 1000 });
 
       const { context, page } = await openAuthenticatedPage(browser, alice, {
         extraLocalStorage: {
@@ -2184,52 +2389,118 @@ async function runSuite() {
         },
       });
       try {
-        // WAY 1/3 (Reg Account): Attempt counter 1/7 remains unlocked, 7/7 locks UI across reload, reset unlocks & submits Friend Request
+        // -------------------------------------------------------------------
+        // Part A (Reg Creditor): Organic 1/7 -> 7/7 Cooldown Lock via QuickInput UI
+        // -------------------------------------------------------------------
         await page.evaluate(() => {
-          localStorage.setItem('fs_fail_user_online', '1');
+          localStorage.removeItem('fs_fail_user_online');
           localStorage.removeItem('fs_cd_anti_spam_online');
         });
         await openDesktopQuickInput(page);
         let form = page.locator('form').last();
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-        let friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
-        await friendInput.fill(`@${bob.user.username}`);
-        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        const unregAInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await unregAInput.fill(`@unreg_reg_${u}`);
+        await unregAInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('25');
-        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Reg 1/7: Submit remains ENABLED below 7 failed attempts');
-        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
-        await page.evaluate(() => {
-          localStorage.setItem('fs_fail_user_online', '7');
-          localStorage.setItem('fs_cd_anti_spam_online', String(Date.now() + 15 * 60 * 1000));
-        });
+        // 1st failed attempt -> organic increment to 1/7, button stays enabled
+        await form.locator('button[type="submit"]').click();
+        const failCount1 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
+        assert(failCount1 === '1', `M14 Reg Organic 1/7: First invalid submit recorded fs_fail_user_online="1" (got "${failCount1}")`);
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Reg Organic 1/7: Submit remains ENABLED below 7 failed attempts');
+
+        // Attempts 2..7 -> organic increment to 7/7 triggers 15-min cooldown lock immediately
+        for (let attempt = 2; attempt <= 7; attempt += 1) {
+          await form.locator('button[type="submit"]').click();
+        }
+        const failCount7 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
+        const cdActiveReg = await page.evaluate(() => Number(localStorage.getItem('fs_cd_anti_spam_online') || '0') > Date.now());
+        assert(failCount7 === '7' && cdActiveReg, `M14 Reg Organic 7/7: 7 invalid submits set fs_fail_user_online="7" and activated anti-spam cooldown`);
+        await form.getByText(/تم بلوغ الحد الأقصى المسموح/).first().waitFor({ state: 'visible', timeout: 5000 });
+        assert(await form.locator('button[type="submit"]').isDisabled(), 'M14 Reg Organic 7/7: Submit locks immediately upon 7th failed attempt');
+
+        // Verify lock persists across page.reload()
         await page.reload({ waitUntil: 'domcontentloaded' });
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         await form.getByPlaceholder('0.00').fill('25');
         await form.getByText(/تم بلوغ الحد الأقصى المسموح/).first().waitFor({ state: 'visible', timeout: 5000 });
-        assert(await form.locator('button[type="submit"]').isDisabled(), 'M14 Reg 7/7: Reaching 7 attempts locks Peer Debt Submit & displays limit banner across reload');
+        assert(await form.locator('button[type="submit"]').isDisabled(), 'M14 Reg Organic 7/7: Cooldown lock persists cleanly across page.reload()');
         await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
-        await page.evaluate(() => {
-          localStorage.removeItem('fs_fail_user_online');
-          localStorage.removeItem('fs_cd_anti_spam_online');
-        });
-        await openDesktopQuickInput(page);
+        // Dynamically register WAY 1 (New Reg Debtor) & WAY 3 (New Sub-Account Debtor) on server
+        const dynRegW1 = await registerVerifyAndLogin(`${u}_dw1`, `${u}_dw1@fairshare-test.org`, TEST_PASSWORD, 'Dyn Reg W1');
+        await makeFriends(alice, dynRegW1);
+
+        const dynSubW3Id = `acc_dw3_${u}`;
+        const dynSubW3User = `${u}_dsub3`;
+        const dynSubW3Email = `${dynSubW3User}@fairshare-test.org`;
+        const dynSubW2Id = `acc_dw2_${u}`;
+        const dynSubW2User = `${u}_dsub2`;
+        const dynSubW2Email = `${dynSubW2User}@fairshare-test.org`;
+        await apiReq(
+          '/api/sync/accounts',
+          'POST',
+          {
+            userId: subHost.user.id,
+            accounts: [
+              { id: subHost.user.id, name: subHost.user.name, username: subHost.user.username, email: subHost.user.email, mode: 'ONLINE' },
+              { id: dynSubW3Id, name: 'Dyn Sub W3', username: dynSubW3User, email: dynSubW3Email, mode: 'ONLINE' },
+              { id: dynSubW2Id, name: 'Dyn Sub W2', username: dynSubW2User, email: dynSubW2Email, mode: 'ONLINE' },
+            ],
+          },
+          { token: subHost.token }
+        );
+        for (const [sid, semail, suser] of [
+          [dynSubW3Id, dynSubW3Email, dynSubW3User],
+          [dynSubW2Id, dynSubW2Email, dynSubW2User],
+        ]) {
+          const otpR = await apiReq('/api/auth/send-verify-email-otp', 'POST', { userId: sid, email: semail, username: suser }, { bypassCooldown: true });
+          const otpC = otpR.body?.code || (await getOtpFor(semail, sid));
+          await apiReq('/api/auth/confirm-verify-email-otp', 'POST', { userId: sid, email: semail, otp: otpC });
+        }
+        const dynSubW3Auth = { user: { id: dynSubW3Id, name: 'Dyn Sub W3', username: dynSubW3User, email: dynSubW3Email, emailVerified: true }, token: subHost.token };
+        const dynSubW2Auth = { user: { id: dynSubW2Id, name: 'Dyn Sub W2', username: dynSubW2User, email: dynSubW2Email, emailVerified: true }, token: subHost.token };
+        await makeFriends(alice, dynSubW3Auth);
+
+        // Expire cooldown timer (keep fs_fail_user_online="7" to prove successful submit auto-resets it!)
+        await page.evaluate(() => localStorage.removeItem('fs_cd_anti_spam_online'));
+        await page.reload({ waitUntil: 'domcontentloaded' });
+
+        // WAY 1 (Reg Creditor -> Dynamic Reg Debtor): Submit succeeds & auto-resets fs_fail_user_online to 0
+        await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
         form = page.locator('form').last();
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
-        await friendInput.fill(`@${bob.user.username}`);
+        let friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${dynRegW1.user.username}`);
         await friendInput.locator('xpath=following-sibling::button[1]').click();
         await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('45');
-        await form.getByPlaceholder(/حساب العشاء/).fill('M14_Reg_Reset_Retry');
-        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Reg Reset (0/7): Clearing attempt counter immediately re-enables Submit');
-        await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
-        assert(true, 'M14 Reg Reset & Retry: Online transaction submitted cleanly after counter reset');
+        await form.getByPlaceholder(/حساب العشاء/).fill('M14_W1_Reg_To_DynReg');
+        const w1Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
+        assert(w1Res.status() === 200, 'M14 WAY 1 (Reg -> Dynamic Reg): Online transaction succeeded (HTTP 200)');
+        const resetAfterW1 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
+        assert(resetAfterW1 === null, `M14 WAY 1 Auto-Reset: Valid submit automatically cleared fs_fail_user_online (got ${resetAfterW1})`);
 
-        // WAY 2/4 (Switch to Sub-Account in UI & verify 1/7 -> 7/7 lock -> reset & Friend Request submit)
+        // WAY 3 (Reg Creditor -> Dynamic Sub-Account Debtor): Submit succeeds (HTTP 200)
+        await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${dynSubW3User}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('55');
+        await form.getByPlaceholder(/حساب العشاء/).fill('M14_W3_Reg_To_DynSub');
+        const w3Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
+        assert(w3Res.status() === 200, 'M14 WAY 3 (Reg -> Dynamic Sub-Account): Online transaction succeeded (HTTP 200)');
+
+        // -------------------------------------------------------------------
+        // Part B (Sub-Account Creditor): Organic 1/7 -> 7/7 Cooldown Lock + WAY 4 & WAY 2
+        // -------------------------------------------------------------------
         await clickDesktopTab(page, /الحساب والأمان/);
         await page.getByRole('button', { name: /الحسابات/ }).first().click();
         const subCard = page.locator('div.rounded-2xl.border', { hasText: `@${subUsername}` }).first();
@@ -2238,48 +2509,67 @@ async function runSuite() {
         await page.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, subAccId, { timeout: 10000 });
         await page.waitForTimeout(300);
 
-        await page.evaluate(() => {
-          localStorage.setItem('fs_fail_user_online', '1');
-          localStorage.removeItem('fs_cd_anti_spam_online');
-        });
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
-        await friendInput.fill(`@${bob.user.username}`);
-        await friendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByPlaceholder('0.00').fill('30');
-        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Sub-Account 1/7: Peer Debt Submit remains ENABLED below 7 failed attempts');
-        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
-
-        await page.evaluate(() => {
-          localStorage.setItem('fs_fail_user_online', '7');
-          localStorage.setItem('fs_cd_anti_spam_online', String(Date.now() + 15 * 60 * 1000));
-        });
-        await openDesktopQuickInput(page);
-        form = page.locator('form').last();
-        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-        await form.getByPlaceholder('0.00').fill('30');
-        await form.getByText(/تم بلوغ الحد الأقصى المسموح/).first().waitFor({ state: 'visible', timeout: 5000 });
-        assert(await form.locator('button[type="submit"]').isDisabled(), 'M14 Sub-Account 7/7: Cooldown lock enforces on switched Sub-Account');
-        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
-
-        await page.evaluate(() => {
-          localStorage.removeItem('fs_fail_user_online');
-          localStorage.removeItem('fs_cd_anti_spam_online');
-        });
-        await openDesktopQuickInput(page);
-        form = page.locator('form').last();
-        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
-        await friendInput.fill(`@${bob.user.username}`);
-        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        const unregBInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await unregBInput.fill(`@unreg_sub_${u}`);
+        await unregBInput.locator('xpath=following-sibling::button[1]').click();
         await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('30');
-        await form.getByPlaceholder(/حساب العشاء/).fill('M14_Sub_Reset_Retry');
-        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Sub-Account Reset (0/7): Counter reset immediately restores Peer Debt submission capability');
-        const subTxRes = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
-        assert(subTxRes.status() === 200, 'M14 Sub-Account Reset & Retry: Online Friend Request transaction submitted cleanly to server (HTTP 200)');
+
+        await form.locator('button[type="submit"]').click();
+        const subFail1 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
+        assert(subFail1 === '1', `M14 Sub-Account Organic 1/7: First invalid submit recorded fs_fail_user_online="1" (got "${subFail1}")`);
+        assert(!(await form.locator('button[type="submit"]').isDisabled()), 'M14 Sub-Account Organic 1/7: Peer Debt Submit remains ENABLED below 7 failed attempts');
+
+        for (let attempt = 2; attempt <= 7; attempt += 1) {
+          await form.locator('button[type="submit"]').click();
+        }
+        const subFail7 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
+        const cdActiveSub = await page.evaluate(() => Number(localStorage.getItem('fs_cd_anti_spam_online') || '0') > Date.now());
+        assert(subFail7 === '7' && cdActiveSub, 'M14 Sub-Account Organic 7/7: 7 invalid submits locked switched Sub-Account');
+        await form.getByText(/تم بلوغ الحد الأقصى المسموح/).first().waitFor({ state: 'visible', timeout: 5000 });
+        assert(await form.locator('button[type="submit"]').isDisabled(), 'M14 Sub-Account Organic 7/7: Submit disabled on 7th failed attempt');
+        await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
+
+        // Dynamically register WAY 4 (New Reg Debtor) & establish friendships for WAY 4 & WAY 2
+        const dynRegW4 = await registerVerifyAndLogin(`${u}_dw4`, `${u}_dw4@fairshare-test.org`, TEST_PASSWORD, 'Dyn Reg W4');
+        await makeFriends(subAuth, dynRegW4);
+        await makeFriends(subAuth, dynSubW2Auth);
+
+        // Expire cooldown timer (keep fs_fail_user_online="7" to verify auto-reset on real submit!)
+        await page.evaluate(() => localStorage.removeItem('fs_cd_anti_spam_online'));
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, subAccId, { timeout: 10000 });
+
+        // WAY 4 (Sub-Account Creditor -> Dynamic Reg Debtor): Submit succeeds & auto-resets fs_fail_user_online
+        await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${dynRegW4.user.username}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('35');
+        await form.getByPlaceholder(/حساب العشاء/).fill('M14_W4_Sub_To_DynReg');
+        const w4Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
+        assert(w4Res.status() === 200, 'M14 WAY 4 (Sub-Account -> Dynamic Reg): Online transaction succeeded (HTTP 200)');
+        const resetAfterW4 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
+        assert(resetAfterW4 === null, `M14 WAY 4 Auto-Reset: Valid submit automatically cleared fs_fail_user_online (got ${resetAfterW4})`);
+
+        // WAY 2 (Sub-Account Creditor -> Dynamic Sub-Account Debtor): Submit succeeds (HTTP 200)
+        await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
+        form = page.locator('form').last();
+        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+        friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+        await friendInput.fill(`@${dynSubW2User}`);
+        await friendInput.locator('xpath=following-sibling::button[1]').click();
+        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+        await form.getByPlaceholder('0.00').fill('65');
+        await form.getByPlaceholder(/حساب العشاء/).fill('M14_W2_Sub_To_DynSub');
+        const w2Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
+        assert(w2Res.status() === 200, 'M14 WAY 2 (Sub-Account -> Dynamic Sub-Account): Online transaction succeeded (HTTP 200)');
       } finally {
         await context.close();
       }

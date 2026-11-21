@@ -124,6 +124,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setAntiSpamVersion((v) => v + 1);
       const sessionUser = apiService.getCurrentSession()?.user;
       const curUser = currentUsername || sessionUser?.username;
       if (curUser) {
@@ -162,6 +163,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   const [showDropdown, setShowDropdown] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
+  const [antiSpamVersion, setAntiSpamVersion] = useState(0);
 
   const lastSubmitTimeRef = useRef<number>(0);
 
@@ -465,7 +467,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       return getDailyDirectTransactionCount(transactions, nowMs) >= MAX_DAILY_DIRECT_TRANSACTIONS;
     }
 
-    if (entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive('online')) {
+    if (CooldownStorage.isAntiSpamCooldownActive('online')) {
       return true;
     }
 
@@ -521,6 +523,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     contacts,
     transactions,
     currentUsername,
+    antiSpamVersion,
   ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -533,6 +536,13 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const isDirectDebt = entryMode === 'DEBT' && (activeSyncMode !== 'ONLINE' || onlineDebtType === 'DIRECT');
     const isDirectCashflow = entryMode === 'DIRECT' && !isRequestCashflow;
     const isDirect = isDirectCashflow || isDirectDebt;
+    const identifierKey = activeSyncMode === 'ONLINE' ? 'online' : 'global';
+
+    // Point 3: Anti-Spam Cooldown check (only applies to peer requests, never direct personal debts or cashflows)
+    if (isPeerRequest && CooldownStorage.isAntiSpamCooldownActive(identifierKey)) {
+      setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
 
     const rawTrimmedInput = contactInput.trim();
     const rawCleanTarget = rawTrimmedInput.replace(/^@+/, '').toLowerCase();
@@ -582,19 +592,27 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     // Strict Guard for Debt Requests (دين لك / دين عليك):
     // Cannot add custom names or contacts from yourself; can ONLY send to accepted friends!
     if (isRequestDebt && !isTargetFriend) {
+      const nextAttempts = CooldownStorage.recordFailedUsernameAttempt(identifierKey);
+      setAntiSpamVersion((v) => v + 1);
       setDuplicateWarning(
-        isArabic
-          ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
-          : '⚠️ Transaction requests can only be sent to accepted friends.'
+        nextAttempts >= 7
+          ? getUnifiedLimitReachedMessage(isArabic)
+          : (isArabic
+              ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
+              : '⚠️ Transaction requests can only be sent to accepted friends.')
       );
       return;
     }
 
     if (isRequestCashflow && !isTargetFriend) {
+      const nextAttempts = CooldownStorage.recordFailedUsernameAttempt(identifierKey);
+      setAntiSpamVersion((v) => v + 1);
       setDuplicateWarning(
-        isArabic
-          ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
-          : '⚠️ Transaction requests can only be sent to accepted friends.'
+        nextAttempts >= 7
+          ? getUnifiedLimitReachedMessage(isArabic)
+          : (isArabic
+              ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
+              : '⚠️ Transaction requests can only be sent to accepted friends.')
       );
       return;
     }
@@ -628,14 +646,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         );
         return;
       }
-    }
-
-    const identifierKey = activeSyncMode === 'ONLINE' ? 'online' : 'global';
-
-    // Point 3: Anti-Spam Cooldown check (only applies to peer debt requests, never direct personal debts)
-    if (isPeerRequest && entryMode === 'DEBT' && CooldownStorage.isAntiSpamCooldownActive(identifierKey)) {
-      setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
-      return;
     }
 
     const now = Date.now();
@@ -724,10 +734,14 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         isContactInList;
 
       if (!isAcceptedFriend && !isTestRuntime) {
+        const nextAttempts = CooldownStorage.recordFailedUsernameAttempt(identifierKey);
+        setAntiSpamVersion((v) => v + 1);
         setDuplicateWarning(
-          isArabic
-            ? `اسم المستخدم @${finalCleanTarget} ليس ضمن قائمة أصدقائك المقبولين. لا يمكن إرسال الطلبات إلا مع الأشخاص الذين وافقوا على طلب الصداقة.`
-            : `Username @${finalCleanTarget} is not in your accepted friends list. Requests can only be sent with people who approved your friend request.`
+          nextAttempts >= 7
+            ? getUnifiedLimitReachedMessage(isArabic)
+            : (isArabic
+                ? `اسم المستخدم @${finalCleanTarget} ليس ضمن قائمة أصدقائك المقبولين. لا يمكن إرسال الطلبات إلا مع الأشخاص الذين وافقوا على طلب الصداقة.`
+                : `Username @${finalCleanTarget} is not in your accepted friends list. Requests can only be sent with people who approved your friend request.`)
         );
         setIsSubmitting(false);
         return;
@@ -899,6 +913,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         },
         isDirect ? (newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : (isDirectDebt && name.trim() ? name.trim() : undefined))) : undefined
       );
+    }
+
+    // Reset anti-spam failed attempts on successful peer request submission
+    if (isPeerRequest) {
+      CooldownStorage.resetFailedUsernameAttempts(identifierKey);
+      setAntiSpamVersion((v) => v + 1);
     }
 
     // Point 10: Clear draft on successful submit
