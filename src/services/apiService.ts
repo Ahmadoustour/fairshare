@@ -2527,6 +2527,7 @@ export const apiService = {
     actorUsername?: string;
     counterpartyUsername?: string;
     clientRepaymentId?: string;
+    waiverTransaction?: Transaction;
   }): Promise<{
     success: boolean;
     originalAmount?: number;

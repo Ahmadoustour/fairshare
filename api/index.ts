@@ -21701,6 +21701,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       actorUsername: rawActorUsername,
       counterpartyUsername: rawCounterpartyUsername,
       clientRepaymentId: rawClientRepaymentId,
+      waiverTransaction: rawWaiverTransaction,
     } = req.body || {};
     const debtTransactionId = rawDebtId || rawTxId;
     const isCreditorWaiver = Boolean(rawIsWaiver === true);
@@ -21760,12 +21761,49 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
     }
 
+    const cleanWaiverActor = String(rawActorUsername || cleanPayer || '').trim().toLowerCase().replace(/^@+/, '');
+    const buildWaiverTxToPersist = (fallbackIso: string) => {
+      if (!isCreditorWaiver || !rawWaiverTransaction || typeof rawWaiverTransaction !== 'object' || debtTx?.isRequestCashflow) {
+        return null;
+      }
+      const rawWaiverId = String(rawWaiverTransaction.id || '').trim();
+      const waiverTxId = /^tx-waiver-/i.test(rawWaiverId) ? rawWaiverId : generateServerTxId('tx-waiver');
+      return {
+        ...rawWaiverTransaction,
+        id: waiverTxId,
+        parentDebtId: rawWaiverTransaction.parentDebtId || debtTx.id,
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        settled: true,
+        remainingAmount: 0,
+        isImmutable: true,
+        updatedAt: rawWaiverTransaction.updatedAt || fallbackIso,
+        ...(clientRepaymentId ? { repaymentId: clientRepaymentId } : {}),
+      };
+    };
+    const isWaiverActorLedgerEntry = (ledgerKey: string, entry: any): boolean => {
+      if (!cleanWaiverActor) return false;
+      const allUsers = getUsers();
+      const ownerClean = String(
+        entry?.username ||
+          allUsers.find((u) => u.id && entry?.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
+          ''
+      )
+        .trim()
+        .toLowerCase()
+        .replace(/^@+/, '');
+      if (ownerClean) return ownerClean === cleanWaiverActor;
+      return ledgerKey.toLowerCase().startsWith(`${cleanWaiverActor}_`);
+    };
+
     if (alreadyAppliedTx) {
       const syncedRem = alreadyAppliedTx.remainingAmount !== undefined ? alreadyAppliedTx.remainingAmount : 0;
       const syncedOrig = alreadyAppliedTx.originalAmount || Math.abs(alreadyAppliedTx.signedAmount || 0);
-      for (const entry of Object.values(ledgers)) {
+      const waiverRetryTx = buildWaiverTxToPersist(alreadyAppliedTx.updatedAt || new Date().toISOString());
+      for (const [ledgerKey, entry] of Object.entries(ledgers)) {
         if (!Array.isArray(entry.transactions)) continue;
         let mod = false;
+        let matchedThisEntry = false;
         for (const tx of entry.transactions) {
           if (
             tx.id === debtTransactionId ||
@@ -21783,7 +21821,21 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
             }
             tx.updatedAt = alreadyAppliedTx.updatedAt || new Date().toISOString();
             mod = true;
+            matchedThisEntry = true;
           }
+        }
+        if (
+          matchedThisEntry &&
+          waiverRetryTx &&
+          isWaiverActorLedgerEntry(ledgerKey, entry) &&
+          !entry.transactions.some(
+            (x: any) =>
+              x &&
+              (x.id === waiverRetryTx.id || (clientRepaymentId && x.repaymentId === clientRepaymentId))
+          )
+        ) {
+          entry.transactions.unshift(waiverRetryTx);
+          mod = true;
         }
         if (mod) entry.updatedAt = new Date().toISOString();
       }
@@ -21883,11 +21935,13 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
     };
 
     let latestHistory: any[] = [];
+    const waiverTxToPersist = buildWaiverTxToPersist(nowIso);
 
     // Update the debt transaction across all ledgers
-    for (const [, entry] of Object.entries(ledgers)) {
+    for (const [ledgerKey, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       let modified = false;
+      let matchedInThisEntry = false;
 
       for (const tx of entry.transactions) {
         if (tx.id === debtTransactionId || tx.originalTxId === debtTransactionId ||
@@ -21913,6 +21967,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
           }
           tx.updatedAt = nowIso;
           modified = true;
+          matchedInThisEntry = true;
 
           if (isCreditorWaiver && Array.isArray(entry.contacts)) {
             const allUsers = getUsers();
@@ -21943,6 +21998,20 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
         }
       }
 
+      if (
+        matchedInThisEntry &&
+        waiverTxToPersist &&
+        isWaiverActorLedgerEntry(ledgerKey, entry) &&
+        !entry.transactions.some(
+          (x: any) =>
+            x &&
+            (x.id === waiverTxToPersist.id || (clientRepaymentId && x.repaymentId === clientRepaymentId))
+        )
+      ) {
+        entry.transactions.unshift(waiverTxToPersist);
+        modified = true;
+      }
+
       if (modified) {
         entry.updatedAt = nowIso;
       }
@@ -21951,7 +22020,6 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
     await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     if (isCreditorWaiver) {
-      const cleanWaiverActor = String(rawActorUsername || cleanPayer || '').trim().toLowerCase().replace(/^@+/, '');
       const explicitCounter = String(rawCounterpartyUsername || recipientUsername || '').trim().toLowerCase().replace(/^@+/, '');
       let resolvedCounter = explicitCounter;
       if (!resolvedCounter || resolvedCounter === cleanWaiverActor) {

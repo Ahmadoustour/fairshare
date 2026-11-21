@@ -9496,8 +9496,9 @@ export default function App() {
     });
 
     // 2. Add balancing waiver entry only for regular debts (not dated request cashflows)
+    let waiverTxRecord: Transaction | undefined;
     if (!tx.isRequestCashflow) {
-      const waiverTx: Transaction = {
+      waiverTxRecord = {
         id: generateRandomTransactionId('tx-waiver', currentReductionTxsSnap.map((t) => t.id)),
         parentDebtId: tx.id,
         contactId: tx.contactId,
@@ -9519,7 +9520,7 @@ export default function App() {
         isImmutable: true,
         updatedAt: nowIso,
       };
-      updatedTxs = [waiverTx, ...updatedTxs];
+      updatedTxs = [waiverTxRecord, ...updatedTxs];
     }
 
     const updatedContacts = recalculateContactBalances(currentReductionContactsSnap, updatedTxs);
@@ -9543,6 +9544,7 @@ export default function App() {
           actorUsername: myClean || authUser.username,
           counterpartyUsername: counterparty,
           clientRepaymentId: waiverRepId,
+          ...(waiverTxRecord ? { waiverTransaction: waiverTxRecord } : {}),
         }).finally(() => {
           syncCurrentLedger(updatedContacts, updatedTxs);
         })

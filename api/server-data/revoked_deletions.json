@@ -1,9 +1,9 @@
 {
   "deletedUserIds": [
-    "usr-1ea829f9-8603-453e-97f7-db2764590bde"
+    "usr-8238be00-e8cb-4e60-8b9b-52a602e97787"
   ],
   "revokedTokens": [
-    "tok_usr-1ea829f9-8603-453e-97f7-db2764590bde_1795258924316",
-    "tok_usr-1ea829f9-8603-453e-97f7-db2764590bde_1795258944080"
+    "tok_usr-8238be00-e8cb-4e60-8b9b-52a602e97787_1795261509890",
+    "tok_usr-8238be00-e8cb-4e60-8b9b-52a602e97787_1795261510260"
   ]
 }
