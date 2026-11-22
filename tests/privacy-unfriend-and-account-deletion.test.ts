@@ -2581,6 +2581,49 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(lockedAfterAttempt.isArchived).toBe(true);
       expect(lockedAfterAttempt.isFormerFriendTx).toBe(true);
       expect(lockedAfterAttempt.formerFriendPeerUserId).toBe(uB.id);
+
+      // Part 2: When uA re-friends exact same peer uB (matching userId) and explicitly restores onto uB's card, unlock succeeds
+      await becomeMutualFriends(uA, uB);
+      const restoreAB2 = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      expect(restoreAB2.status).toBe(200);
+      const cardB2 = (restoreAB2.body.contacts || []).find(
+        (c: any) => String(c.username).toLowerCase() === uB.username && c.isFriend === true
+      );
+      expect(cardB2).toBeDefined();
+      expect(String(cardB2.userId).toLowerCase()).toBe(uB.id.toLowerCase());
+
+      const unlockBackup = await request(app).post('/api/sync/backup').send({
+        userId: uA.id,
+        accountId: uA.id,
+        username: uA.username,
+        mode: 'ONLINE',
+        contacts: restoreAB2.body.contacts,
+        transactions: (restoreAB2.body.transactions || []).map((t: any) =>
+          t.id === txId
+            ? {
+                ...t,
+                isArchived: false,
+                isFormerFriendTx: false,
+                formerFriendPeerUserId: undefined,
+                contactId: cardB2.id,
+              }
+            : t
+        ),
+      });
+      expect(unlockBackup.status).toBe(200);
+
+      const verifyUnlocked = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' });
+      expect(verifyUnlocked.status).toBe(200);
+      const unlockedTx = (verifyUnlocked.body.transactions || []).find((t: any) => t.id === txId);
+      expect(unlockedTx).toBeDefined();
+      expect(unlockedTx.isArchived).toBe(false);
+      expect(unlockedTx.isFormerFriendTx).toBeFalsy();
+      expect(unlockedTx.formerFriendPeerUserId).toBeUndefined();
+      expect(unlockedTx.contactId).toBe(cardB2.id);
     });
 
     it('6.4 Generates UUIDv4 IDs for accounts and transactions and isolates single-account deletion (both client switcher older-fallback & server backup independence)', async () => {

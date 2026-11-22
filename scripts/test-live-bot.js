@@ -1509,7 +1509,7 @@ export async function runLiveBotSuite(options = {}) {
       password: 'B0t#Str0ng!P@ss999',
       name: 'Unauthorized Bot',
     }, strippedHeaders);
-    assert([403, 401, 400].includes(unauthRegRes.status), 'Strictly rejects new account registration when privileges are stripped (HTTP 403 Bot Detected)');
+    assert(unauthRegRes.status === 403 && unauthRegRes.body?.isBot === true, `Strictly rejects new account registration when privileges are stripped (expected HTTP 403 isBot:true, got ${unauthRegRes.status})`);
     assert(unauthRegRes.body?.success === false, 'Registration denied without authorized credentials');
 
     // 2. Try to login when privileges are stripped -> MUST BE REJECTED (HTTP 403)
@@ -1517,7 +1517,7 @@ export async function runLiveBotSuite(options = {}) {
       identifier: testUser.username,
       password: testUser.password,
     }, strippedHeaders);
-    assert([403, 401, 400].includes(unauthLoginRes.status), 'Strictly rejects login attempt when authorized privileges are stripped (HTTP 403 Bot Detected)');
+    assert(unauthLoginRes.status === 403 && unauthLoginRes.body?.isBot === true, `Strictly rejects login attempt when authorized privileges are stripped (expected HTTP 403 isBot:true, got ${unauthLoginRes.status})`);
     assert(unauthLoginRes.body?.success === false, 'Login denied for unauthorized bot');
 
     // 3. Try to change email when privileges are stripped -> MUST BE REJECTED (HTTP 403)
@@ -1526,7 +1526,7 @@ export async function runLiveBotSuite(options = {}) {
       currentEmail: testUser.email,
       newEmail: `hacked_unauth_${ts}@example.com`,
     }, strippedHeaders);
-    assert([403, 401, 400].includes(unauthEmailRes.status), 'Strictly rejects email change attempt when authorized privileges are stripped (HTTP 403 Bot Detected)');
+    assert(unauthEmailRes.status === 403 && unauthEmailRes.body?.isBot === true, `Strictly rejects email change attempt when authorized privileges are stripped (expected HTTP 403 isBot:true, got ${unauthEmailRes.status})`);
     assert(unauthEmailRes.body?.success === false, 'Email change denied for unauthorized bot');
 
     // 4. Try to change password directly when privileges are stripped -> MUST BE REJECTED (HTTP 403)
@@ -1537,7 +1537,7 @@ export async function runLiveBotSuite(options = {}) {
       newPassword: 'H@cked#P@ssw0rd!2026',
       confirmPassword: 'H@cked#P@ssw0rd!2026',
     }, strippedHeaders);
-    assert([403, 401, 400].includes(unauthPassRes.status), 'Strictly rejects direct password change when privileges are stripped (HTTP 403 Bot Detected)');
+    assert(unauthPassRes.status === 403 && unauthPassRes.body?.isBot === true, `Strictly rejects direct password change when privileges are stripped (expected HTTP 403 isBot:true, got ${unauthPassRes.status})`);
     assert(unauthPassRes.body?.success === false, 'Direct password change denied for unauthorized bot');
 
     // 5. Try to reset password with OTP when privileges are stripped -> MUST BE REJECTED (HTTP 403)
@@ -1548,18 +1548,22 @@ export async function runLiveBotSuite(options = {}) {
       newPassword: 'H@cked#P@ssw0rd!2026',
       confirmPassword: 'H@cked#P@ssw0rd!2026',
     }, strippedHeaders);
-    assert([403, 401, 400].includes(unauthResetRes.status), 'Strictly rejects OTP password reset when privileges are stripped (HTTP 403 Bot Detected)');
+    assert(unauthResetRes.status === 403 && unauthResetRes.body?.isBot === true, `Strictly rejects OTP password reset when privileges are stripped (expected HTTP 403 isBot:true, got ${unauthResetRes.status})`);
     assert(unauthResetRes.body?.success === false, 'OTP password reset denied for unauthorized bot');
 
     // 6. Try to create account from account list when privileges are stripped -> MUST BE REJECTED (HTTP 403)
-    const unauthSubAcctRes = await api('/api/auth/register-init', 'POST', {
-      username: `unauth_sub_${ts}`,
-      email: `unauth_sub_${ts}@example.com`,
-      password: 'B0t#Str0ng!P@ss999',
-      name: 'Unauthorized Sub Account',
-      id: `acc_sub_${ts}`,
+    const unauthSubAcctRes = await api('/api/sync/accounts', 'POST', {
+      userId: testUser.id || `owner_unauth_${ts}`,
+      accounts: [{
+        id: `acc_sub_${ts}`,
+        username: `unauth_sub_${ts}`,
+        email: `unauth_sub_${ts}@example.com`,
+        password: 'B0t#Str0ng!P@ss999',
+        name: 'Unauthorized Sub Account',
+        mode: 'ONLINE',
+      }],
     }, strippedHeaders);
-    assert([403, 401, 400].includes(unauthSubAcctRes.status), 'Strictly rejects account list creation when privileges are stripped (HTTP 403 Bot Detected)');
+    assert(unauthSubAcctRes.status === 403 && unauthSubAcctRes.body?.isBot === true, `Strictly rejects account list creation when privileges are stripped (expected HTTP 403 isBot:true, got ${unauthSubAcctRes.status})`);
     assert(unauthSubAcctRes.body?.success === false, 'Account list creation denied for unauthorized bot');
 
     // D. Session Token Invalidation (Token Revocation on Password Change)
@@ -1586,7 +1590,7 @@ export async function runLiveBotSuite(options = {}) {
       confirmPassword: 'SomeNewPassword123!',
       username: tokenUser.username,
     });
-    assert([401, 400].includes(badOldPassRes.status), 'Changing password with incorrect old password rejected (HTTP 401)');
+    assert(badOldPassRes.status === 401, 'Changing password with incorrect old password rejected (HTTP 401)');
     assert(badOldPassRes.body?.success === false, 'Incorrect old password returns success: false');
 
     // Negative test: Try change password with MISMATCHED confirmPassword -> MUST BE REJECTED (HTTP 400)
@@ -1597,7 +1601,7 @@ export async function runLiveBotSuite(options = {}) {
       confirmPassword: 'DifferentConfirmPassword456!',
       username: tokenUser.username,
     });
-    assert([400, 422].includes(mismatchPassRes.status), 'Changing password with mismatched confirmation rejected (HTTP 400)');
+    assert(mismatchPassRes.status === 400, 'Changing password with mismatched confirmation rejected (HTTP 400)');
     assert(mismatchPassRes.body?.success === false, 'Mismatched passwords return success: false');
 
     // Change password via /api/auth/change-password (Valid method)
@@ -1613,7 +1617,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Validate old token -> MUST BE INVALID / 401
     const valAfterRes = await api('/api/auth/validate-session', 'POST', { token: oldSessionToken });
-    assert([401, 403].includes(valAfterRes.status), 'Old session token is invalidated and rejected (HTTP 401)');
+    assert(valAfterRes.status === 401, 'Old session token is invalidated and rejected (HTTP 401)');
 
     // E. OTP Max 5 Attempts Limit (Brute-Force Guard)
     await api('/api/test/reset', 'POST');
@@ -2069,7 +2073,7 @@ export async function runLiveBotSuite(options = {}) {
       targetUsername: testUser.username,
       transaction: { id: `tx_nan_${ts}`, originalAmount: 'NOT_A_NUMBER', signedAmount: 'INVALID', originalCurrency: 'USD' },
     });
-    assert([400, 422].includes(nanTx.status), 'Rejects transaction with NaN/invalid amounts (HTTP 400)');
+    assert(nanTx.status === 400, 'Rejects transaction with NaN/invalid amounts (HTTP 400)');
     assert(nanTx.body?.success === false, 'NaN amount returns success: false');
 
     // 4. Online User Search
@@ -2598,13 +2602,16 @@ export async function runLiveBotSuite(options = {}) {
 
     // 2. Test Live Idempotency (Rapid double-click / duplicate transaction submission)
     const idempotencyTxId = `live_idem_${ts}_${Math.random().toString(36).substring(2, 6)}`;
+    const liveIdemKey = `live_idem_key_${ts}_${Math.random().toString(36).substring(2, 6)}`;
     const idemPayload = {
+      idempotencyKey: liveIdemKey,
       senderUserId: testUser.id || 'usr_any',
       senderUsername: testUser.username,
       senderName: testUser.name,
       targetUsername: tokenUser.username,
       transaction: {
         id: idempotencyTxId,
+        idempotencyKey: liveIdemKey,
         originalAmount: 120,
         signedAmount: 120,
         originalCurrency: 'USD',
@@ -2615,14 +2622,34 @@ export async function runLiveBotSuite(options = {}) {
     };
 
     // Send first request
-    const idemRes1 = await api('/api/transactions/create-online', 'POST', idemPayload, { 'x-bypass-cooldown': 'true' });
+    const idemRes1 = await api('/api/transactions/create-online', 'POST', idemPayload, {
+      'x-bypass-cooldown': 'true',
+      'x-idempotency-key': liveIdemKey,
+    });
     assert(idemRes1.status === 200, 'First transaction creation succeeds (HTTP 200)');
     assert(idemRes1.body?.success === true, 'First transaction created successfully');
+    assert(!idemRes1.body?.isIdempotentReplay, 'First call is not flagged as replay');
 
     // Send identical second request (simulating double-tap / retry)
-    const idemRes2 = await api('/api/transactions/create-online', 'POST', idemPayload, { 'x-bypass-cooldown': 'true' });
+    const idemRes2 = await api('/api/transactions/create-online', 'POST', idemPayload, {
+      'x-bypass-cooldown': 'true',
+      'x-idempotency-key': liveIdemKey,
+    });
     assert(idemRes2.status === 200, 'Second idempotent transaction returns HTTP 200 without duplicate creation');
     assert(idemRes2.body?.success === true, 'Second idempotent call succeeds safely');
+    assert(idemRes2.body?.isIdempotentReplay === true, 'Second idempotent call hits server idempotency cache (isIdempotentReplay: true)');
+
+    const idemTargetUid = regTokRes.body?.user?.id;
+    const idemRestoreRes = await api('/api/sync/restore', 'POST', {
+      userId: idemTargetUid,
+      accountId: idemTargetUid,
+      mode: 'ONLINE',
+    });
+    assert(idemRestoreRes.status === 200, 'Restored target ledger after idempotency test');
+    const idemLedgerMatches = (idemRestoreRes.body?.transactions || []).filter(
+      (t) => t.id === idempotencyTxId || t.originalTxId === idempotencyTxId
+    );
+    assert(idemLedgerMatches.length === 1, `Target ledger contains strictly 1 mirrored transaction for idempotencyTxId (found ${idemLedgerMatches.length})`);
 
     // 3. Live Extreme Boundary & Non-Finite Amount Validation (Infinity & Missing fields)
     const infTxRes = await api('/api/transactions/create-online', 'POST', {
@@ -2637,7 +2664,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
       },
     });
-    assert([400, 422].includes(infTxRes.status), 'Rejects non-finite/Infinity transaction on live site (HTTP 400)');
+    assert(infTxRes.status === 400, 'Rejects non-finite/Infinity transaction on live site (HTTP 400)');
     assert(infTxRes.body?.success === false, 'Infinity amount returns success: false');
 
     const missTxRes = await api('/api/transactions/create-online', 'POST', {
@@ -2649,7 +2676,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
       },
     });
-    assert([400, 422].includes(missTxRes.status), 'Rejects transaction missing target username (HTTP 400)');
+    assert(missTxRes.status === 400, 'Rejects transaction missing target username (HTTP 400)');
     assert(missTxRes.body?.success === false, 'Missing target username returns success: false');
 
     // 4. Counterparty Online Confirmation & Immutability Lock
@@ -2693,7 +2720,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       reason: 'Debtor malicious modification of confirmed transaction',
     });
-    assert([403, 400].includes(cancelConfirmedRes.status), 'Debtor modification/rejection of confirmed transaction strictly forbidden (HTTP 403)');
+    assert(cancelConfirmedRes.status === 403, 'Debtor modification/rejection of confirmed transaction strictly forbidden (HTTP 403)');
     assert(cancelConfirmedRes.body?.success === false, 'Confirmed transaction is immutable against debtor');
 
     // Attempt to reject or cancel already confirmed transaction by Creditor (testUser) -> MUST BE REJECTED (HTTP 403)
@@ -2706,7 +2733,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       reason: 'Creditor unilateral modification of confirmed transaction',
     });
-    assert([403, 400].includes(creditorCancelRes.status), 'Creditor unilateral modification of confirmed transaction strictly forbidden (HTTP 403)');
+    assert(creditorCancelRes.status === 403, 'Creditor unilateral modification of confirmed transaction strictly forbidden (HTTP 403)');
     assert(creditorCancelRes.body?.success === false, 'Confirmed transaction is immutable against creditor');
 
     // 5. Counterparty Legitimate Rejection of Pending Transaction
@@ -2773,7 +2800,7 @@ export async function runLiveBotSuite(options = {}) {
       password: 'Password123!',
       name: 'Stealer Bot',
     });
-    assert([409, 400].includes(dupLiveSubReg.status), 'Rejects duplicate registration of username created in Account List (HTTP 409)');
+    assert(dupLiveSubReg.status === 409, 'Rejects duplicate registration of username created in Account List (HTTP 409)');
     assert(dupLiveSubReg.body?.success === false, 'Duplicate sub-account returns success: false');
 
     // 3. Sub-Account Verification via OTP Flow (Unverified -> Verified ONLINE)
@@ -2847,7 +2874,7 @@ export async function runLiveBotSuite(options = {}) {
       newPassword: 'BrandNew#SubPass888',
       confirmPassword: 'BrandNew#SubPass888',
     });
-    assert([401, 400].includes(liveSubBadOld.status), 'Changing sub-account password with incorrect old password rejected (HTTP 401)');
+    assert(liveSubBadOld.status === 401, 'Changing sub-account password with incorrect old password rejected (HTTP 401)');
 
     // Positive: Valid password change
     const newLiveSubPass = 'BrandNew#SubPass888';
@@ -2859,6 +2886,7 @@ export async function runLiveBotSuite(options = {}) {
       confirmPassword: newLiveSubPass,
     });
     assert(liveSubChg.status === 200, 'Sub-account password changed successfully (HTTP 200)');
+    liveSubUser.password = newLiveSubPass;
     const liveSubNewToken = liveSubChg.body?.token;
     assert(Boolean(liveSubNewToken), 'Retrieved new session token for sub-account');
 
@@ -2912,7 +2940,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       reason: 'Debtor illegal cancel attempt',
     });
-    assert([403, 400].includes(cancelSubTxRes.status), 'Confirmed sub-account transaction is immutable against Debtor (HTTP 403)');
+    assert(cancelSubTxRes.status === 403, 'Confirmed sub-account transaction is immutable against Debtor (HTTP 403)');
 
     // B. Creditor (liveSubUser) tries to cancel/reject -> MUST FAIL (HTTP 403)
     const creditorSubCancelRes = await api('/api/transactions/respond-online', 'POST', {
@@ -2924,7 +2952,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       reason: 'Creditor illegal cancel attempt',
     });
-    assert([403, 400].includes(creditorSubCancelRes.status), 'Confirmed sub-account transaction is immutable against Creditor (HTTP 403)');
+    assert(creditorSubCancelRes.status === 403, 'Confirmed sub-account transaction is immutable against Creditor (HTTP 403)');
 
     // Sub-account creates second transaction to be rejected
     const liveSubTx2Id = `live_sub_tx2_${liveSubTs}`;
@@ -2981,6 +3009,7 @@ export async function runLiveBotSuite(options = {}) {
       confirmPassword: resetSubPass,
     });
     assert(doResetSub.status === 200, 'Sub-account password reset with OTP completed (HTTP 200)');
+    liveSubUser.password = resetSubPass;
 
     // Old password fails (401)
     const oldSubPassLogin = await api('/api/auth/login', 'POST', {
@@ -2997,21 +3026,22 @@ export async function runLiveBotSuite(options = {}) {
     assert(newSubPassLogin.status === 200, 'New sub-account password logs in successfully (HTTP 200)');
 
     // 8. Live Sub-Account Email Replacement Lifecycle & Old Email Untying
+    const oldLiveSubEmail = liveSubUser.email;
     const newLiveSubEmail = `new.live.sub.${liveSubTs}@fairshare-test.org`;
     await api('/api/test/reset', 'POST');
 
     // Disposable email rejected
     const dispSubRes = await api('/api/auth/send-email-change-otp', 'POST', {
       userId: liveSubUser.id,
-      currentEmail: liveSubUser.email,
+      currentEmail: oldLiveSubEmail,
       newEmail: 'bot@mailinator.com',
     });
-    assert([400, 403].includes(dispSubRes.status), 'Disposable email rejected on sub-account email change (HTTP 400)');
+    assert(dispSubRes.status === 400, 'Disposable email rejected on sub-account email change (HTTP 400)');
 
     // Valid email change OTP
     const sendSubChange = await api('/api/auth/send-email-change-otp', 'POST', {
       userId: liveSubUser.id,
-      currentEmail: liveSubUser.email,
+      currentEmail: oldLiveSubEmail,
       newEmail: newLiveSubEmail,
     });
     assert(sendSubChange.status === 200, 'Sub-account change email OTP sent successfully (HTTP 200)');
@@ -3025,7 +3055,7 @@ export async function runLiveBotSuite(options = {}) {
 
     const verifySubChange = await api('/api/auth/verify-email-change', 'POST', {
       userId: liveSubUser.id,
-      oldEmail: liveSubUser.email,
+      oldEmail: oldLiveSubEmail,
       newEmail: newLiveSubEmail,
       otp: subChangeOtp,
     });
@@ -3033,7 +3063,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Old email cannot log in to this sub-account (401)
     const oldEmailLoginSub = await api('/api/auth/login', 'POST', {
-      identifier: liveSubUser.email,
+      identifier: oldLiveSubEmail,
       password: resetSubPass,
     });
     assert(oldEmailLoginSub.status === 401, 'Old sub-account email rejected from login (HTTP 401)');
@@ -3047,11 +3077,12 @@ export async function runLiveBotSuite(options = {}) {
 
     // Old email is freed and available on the server
     const checkSubFreed = await api('/api/auth/check-availability', 'POST', {
-      email: liveSubUser.email,
+      email: oldLiveSubEmail,
       username: `freed_live_u_${liveSubTs}`,
     });
     assert(checkSubFreed.status === 200, 'Server availability check for freed email returns 200');
     assert(checkSubFreed.body?.emailTaken === false, 'Replaced sub-account email is 100% freed for reuse');
+    liveSubUser.email = newLiveSubEmail;
 
     // 9. Live Sub-Account Multi-Currency Transactions (ALL 11 Currencies)
     const all11Currencies = ['USD', 'SAR', 'AED', 'LBP', 'EUR', 'GBP', 'EGP', 'TRY', 'INR', 'CAD', 'AUD'];
@@ -3916,14 +3947,14 @@ export async function runLiveBotSuite(options = {}) {
       identifier: liveSubUser.username,
       password: liveSubUser.password,
     }, liveSubStripHeaders);
-    assert([403, 401, 400].includes(liveSubUnauthLogin.status), 'Live sub-account login rejected when test privileges are stripped (HTTP 403 Bot Detected)');
+    assert(liveSubUnauthLogin.status === 403 && liveSubUnauthLogin.body?.isBot === true && liveSubUnauthLogin.body?.success === false, 'Live sub-account login strictly rejected with HTTP 403 isBot:true when test privileges are stripped');
 
     const liveSubUnauthEmail = await api('/api/auth/send-email-change-otp', 'POST', {
       userId: liveSubUser.id,
       currentEmail: liveSubUser.email,
       newEmail: `hacked_live_sub_${pLiveTs}@example.com`,
     }, liveSubStripHeaders);
-    assert([403, 401, 400].includes(liveSubUnauthEmail.status), 'Live sub-account email change rejected when test privileges are stripped (HTTP 403 Bot Detected)');
+    assert(liveSubUnauthEmail.status === 403 && liveSubUnauthEmail.body?.isBot === true && liveSubUnauthEmail.body?.success === false, 'Live sub-account email change strictly rejected with HTTP 403 isBot:true when test privileges are stripped');
 
     // 14. In-App Anti-Bot Security Challenge for Sub-Account
     const liveSubBotCh = await api('/api/auth/bot-challenge', 'GET');
@@ -6712,72 +6743,127 @@ export async function runLiveBotSuite(options = {}) {
     // JOURNEY 7: Large Data Vault Stress Test (4 Ways)
     // -------------------------------------------------------------------------
     log('▶ Journey 7: Large Data Vault Stress Test (4 Ways)');
-    // Stress test vault with 20 contacts and 60 transactions
-    const stressContacts = Array.from({ length: 20 }, (_, i) => ({ id: `c_stress_${i}`, name: `عميل ${i}`, balance: i * 50 }));
-    const stressTxs = Array.from({ length: 60 }, (_, i) => ({ id: `tx_stress_${i}`, amount: (i + 1) * 25, currency: 'USD' }));
-    const stressVaultData = { contacts: stressContacts, transactions: stressTxs };
-    let stressChecksum = 0;
-    const stressStr = JSON.stringify(stressVaultData);
-    for (let i = 0; i < stressStr.length; i++) {
-      stressChecksum = (stressChecksum << 5) - stressChecksum + stressStr.charCodeAt(i);
-      stressChecksum |= 0;
+    const j7StressWays = [
+      { label: 'WAY 1 (Reg A Vault)', accId: `usr_stress_w1_${ts}` },
+      { label: 'WAY 2 (Sub A Vault)', accId: `acc_stress_w2_${ts}` },
+      { label: 'WAY 3 (Reg B Vault)', accId: `usr_stress_w3_${ts}` },
+      { label: 'WAY 4 (Sub B Vault)', accId: `acc_stress_w4_${ts}` },
+    ];
+    for (let sIdx = 0; sIdx < j7StressWays.length; sIdx++) {
+      const sw = j7StressWays[sIdx];
+      const stressContacts = Array.from({ length: 20 }, (_, i) => ({
+        id: `c_stress_w${sIdx + 1}_${i}`,
+        name: `عميل ${i}`,
+        netBalanceUSD: i * 50,
+      }));
+      const stressTxs = Array.from({ length: 60 }, (_, i) => ({
+        id: `tx_stress_w${sIdx + 1}_${i}`,
+        contactId: `c_stress_w${sIdx + 1}_${i % 20}`,
+        contactName: `عميل ${i % 20}`,
+        signedAmount: -((i + 1) * 25),
+        originalAmount: (i + 1) * 25,
+        remainingAmount: (i + 1) * 25,
+        originalCurrency: 'USD',
+        category: 'General',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+      }));
+      const stressVaultData = { contacts: stressContacts, transactions: stressTxs };
+      let stressChecksum = 0;
+      const stressStr = JSON.stringify(stressVaultData);
+      for (let i = 0; i < stressStr.length; i++) {
+        stressChecksum = (stressChecksum << 5) - stressChecksum + stressStr.charCodeAt(i);
+        stressChecksum |= 0;
+      }
+      const stressBackupPayload = {
+        format: 'FAIRSHARE_BACKUP_V1',
+        timestamp: new Date().toISOString(),
+        checksum: stressChecksum,
+        data: stressVaultData,
+      };
+      const stressValidate = await api('/api/sync/validate-backup', 'POST', { backupContent: JSON.stringify(stressBackupPayload) });
+      assert(stressValidate.status === 200 && stressValidate.body?.valid === true, `Journey 7 ${sw.label}: Large Data Vault stress payload passes server checksum validation`);
+
+      const stressBackup = await api('/api/sync/backup', 'POST', {
+        userId: sw.accId,
+        accountId: sw.accId,
+        mode: 'ONLINE',
+        walletCash: 0,
+        contacts: stressContacts,
+        transactions: stressTxs,
+      });
+      assert(stressBackup.status === 200, `Journey 7 ${sw.label}: Large Data Vault (20 contacts, 60 transactions) backed up (HTTP 200)`);
+
+      const stressRestore = await api('/api/sync/restore', 'POST', {
+        userId: sw.accId,
+        accountId: sw.accId,
+        mode: 'ONLINE',
+      });
+      assert(
+        stressRestore.status === 200 &&
+        (stressRestore.body?.contacts || []).length === 20 &&
+        (stressRestore.body?.transactions || []).length === 60,
+        `Journey 7 ${sw.label}: Restored vault accurately retains 20 contacts & 60 transactions`
+      );
     }
-    const stressBackupPayload = {
-      format: 'FAIRSHARE_BACKUP_V1',
-      timestamp: new Date().toISOString(),
-      checksum: stressChecksum,
-      data: stressVaultData,
-    };
-    const stressValidate = await api('/api/sync/validate-backup', 'POST', { backupContent: JSON.stringify(stressBackupPayload) });
-    assert(stressValidate.status === 200 && stressValidate.body?.valid === true, 'Journey 7: Large Data Vault stress payload (20 contacts, 60 transactions) passes server checksum validation');
 
     // -------------------------------------------------------------------------
     // JOURNEY 8: Anti-Spam Professional Reminder Cooldown (4 Ways)
     // -------------------------------------------------------------------------
     log('▶ Journey 8: Anti-Spam Professional Reminder Cooldown (4 Ways)');
-    const remindTxId = `tx_remind_${ts}`;
-    await api('/api/transactions/create-online', 'POST', {
-      senderUserId: regInitRA.body?.user?.id,
-      senderUsername: secRegA.username,
-      senderName: secRegA.name,
-      targetUsername: secRegB.username,
-      transaction: {
-        id: remindTxId,
-        contactName: secRegB.username,
-        targetUsername: secRegB.username,
-        senderUsername: secRegA.username,
-        signedAmount: -300,
-        originalAmount: 300,
-        originalCurrency: 'USD',
-        category: 'Debt',
-        date: new Date().toISOString(),
+    const j8Ways = [
+      { label: 'WAY 1 (Reg A -> Reg B)', credId: regInitRA.body?.user?.id, credUser: secRegA.username, credName: secRegA.name, debUser: secRegB.username },
+      { label: 'WAY 2 (Sub A -> Sub B)', credId: secSubA.id, credUser: secSubA.username, credName: secSubA.name, debUser: secSubB.username },
+      { label: 'WAY 3 (Reg A -> Sub B)', credId: regInitRA.body?.user?.id, credUser: secRegA.username, credName: secRegA.name, debUser: secSubB.username },
+      { label: 'WAY 4 (Sub A -> Reg B)', credId: secSubA.id, credUser: secSubA.username, credName: secSubA.name, debUser: secRegB.username },
+    ];
+    for (let rIdx = 0; rIdx < j8Ways.length; rIdx++) {
+      const rw = j8Ways[rIdx];
+      const remindTxId = `tx_remind_w${rIdx + 1}_${ts}`;
+      const crRem = await api('/api/transactions/create-online', 'POST', {
+        senderUserId: rw.credId,
+        senderUsername: rw.credUser,
+        senderName: rw.credName,
+        targetUsername: rw.debUser,
+        transaction: {
+          id: remindTxId,
+          contactName: rw.debUser,
+          targetUsername: rw.debUser,
+          senderUsername: rw.credUser,
+          signedAmount: -300,
+          originalAmount: 300,
+          originalCurrency: 'USD',
+          category: 'Debt',
+          date: new Date().toISOString(),
+          dueDate: new Date(Date.now() + 86400000 * 2).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      }, { 'x-bypass-cooldown': 'true' });
+      assert(crRem.status === 200, `Journey 8 ${rw.label}: Debt created for reminder cooldown check`);
+      await confirmBilateralDebt(remindTxId, rw.credUser, rw.debUser);
+
+      // First reminder dispatch -> 200
+      const remindRes1 = await api('/api/transactions/send-debt-reminder', 'POST', {
+        transactionId: remindTxId,
+        senderUsername: rw.credUser,
+        targetUsername: rw.debUser,
+        amount: 300,
+        currency: 'USD',
         dueDate: new Date(Date.now() + 86400000 * 2).toISOString(),
-        mode: 'ONLINE',
-        status: 'PENDING_APPROVAL',
-      },
-    }, { 'x-bypass-cooldown': 'true' });
-    await confirmBilateralDebt(remindTxId, secRegA.username, secRegB.username);
+      });
+      assert(remindRes1.status === 200, `Journey 8 ${rw.label}: Professional polite reminder dispatched successfully`);
 
-    // First reminder dispatch
-    const remindRes1 = await api('/api/transactions/send-debt-reminder', 'POST', {
-      transactionId: remindTxId,
-      senderUsername: secRegA.username,
-      targetUsername: secRegB.username,
-      amount: 300,
-      currency: 'USD',
-      dueDate: new Date(Date.now() + 86400000 * 2).toISOString(),
-    });
-    assert(remindRes1.status === 200, 'Journey 8: Professional polite reminder dispatched successfully');
-
-    // Immediate duplicate reminder triggers cooldown rate limit
-    const remindRes2 = await api('/api/transactions/send-debt-reminder', 'POST', {
-      transactionId: remindTxId,
-      senderUsername: secRegA.username,
-      targetUsername: secRegB.username,
-      amount: 300,
-      currency: 'USD',
-    });
-    assert(remindRes2.status === 429 && remindRes2.body?.success === false, 'Journey 8: Cooldown guard blocks rapid duplicate reminder dispatches with HTTP 429');
+      // Immediate duplicate reminder triggers cooldown rate limit -> 429
+      const remindRes2 = await api('/api/transactions/send-debt-reminder', 'POST', {
+        transactionId: remindTxId,
+        senderUsername: rw.credUser,
+        targetUsername: rw.debUser,
+        amount: 300,
+        currency: 'USD',
+      });
+      assert(remindRes2.status === 429 && remindRes2.body?.success === false, `Journey 8 ${rw.label}: Cooldown guard blocks rapid duplicate reminder dispatches with HTTP 429`);
+    }
 
     // Note: Journey 9 Online Network Connectivity Guard covered in Playwright via context.setOffline(true) (M3 & Scenario 12)
 
@@ -7444,9 +7530,30 @@ export async function runLiveBotSuite(options = {}) {
     const dynW1DebUsername = `dyn_deb_w1_${ts}`;
     const dynW1DebEmail = `dyn_deb_w1_${ts}@fairshare-live.org`;
 
-    // 1. Initial attempt: check availability of non-existent user
+    // 1. Initial attempt: check availability AND send actual transaction to unregistered target -> MUST FAIL cleanly
     const dynW1Avail1 = await api('/api/check-availability', 'POST', { username: dynW1DebUsername });
     assert(dynW1Avail1.status === 200 && dynW1Avail1.body?.usernameTaken === false, 'WAY 1 Dynamic: Pre-registration availability check confirms username is not taken');
+
+    const dynW1TxInitFail = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: regInitRA.body?.user?.id || secRegA.username,
+      senderUsername: secRegA.username,
+      senderName: secRegA.name,
+      targetUsername: dynW1DebUsername,
+      transaction: {
+        id: `tx_dyn_fail_w1_${ts}`,
+        contactName: dynW1DebUsername,
+        targetUsername: dynW1DebUsername,
+        senderUsername: secRegA.username,
+        signedAmount: -200,
+        originalAmount: 200,
+        originalCurrency: 'USD',
+        category: 'Debt',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(dynW1TxInitFail.status === 403 && dynW1TxInitFail.body?.success === false && dynW1TxInitFail.body?.notFriends === true, 'WAY 1 Dynamic: Initial create-online to unregistered counterparty fails cleanly with 403');
 
     // 2. Debtor registers dynamically on server
     const dynW1RegRes = await api('/api/auth/register-init', 'POST', {
@@ -7466,7 +7573,7 @@ export async function runLiveBotSuite(options = {}) {
       { id: dynW1RegRes.body?.user?.id, username: dynW1DebUsername, email: dynW1DebEmail }
     );
 
-    // 4. Creditor re-submits transaction: succeeds and resets counter
+    // 4. Creditor re-submits transaction: succeeds and persists cleanly
     const dynW1TxRes = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRA.body?.user?.id || secRegA.username,
       senderUsername: secRegA.username,
@@ -7496,9 +7603,30 @@ export async function runLiveBotSuite(options = {}) {
     const dynW2DebUsername = `dyn_sub_w2_${ts}`;
     const dynW2DebId = `acc_dyn_sub_w2_${ts}`;
 
-    // 1. Initial attempt to unregistered sub-account fails
+    // 1. Initial attempt to unregistered sub-account fails cleanly
     const dynW2Avail1 = await api('/api/check-availability', 'POST', { username: dynW2DebUsername });
     assert(dynW2Avail1.body?.usernameTaken === false, 'WAY 2 Dynamic: Sub-account availability is false before creation');
+
+    const dynW2TxInitFail = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: parUid,
+      senderUsername: secSubA.username,
+      senderName: secSubA.name,
+      targetUsername: dynW2DebUsername,
+      transaction: {
+        id: `tx_dyn_fail_w2_${ts}`,
+        contactName: dynW2DebUsername,
+        targetUsername: dynW2DebUsername,
+        senderUsername: secSubA.username,
+        signedAmount: -125,
+        originalAmount: 125,
+        originalCurrency: 'USD',
+        category: 'Debt',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(dynW2TxInitFail.status === 403 && dynW2TxInitFail.body?.success === false && dynW2TxInitFail.body?.notFriends === true, 'WAY 2 Dynamic: Initial create-online to unregistered sub-account fails cleanly with 403');
 
     // 2. Sub-account debtor dynamically synced on server
     const dynW2Sync = await api('/api/sync/accounts', 'POST', {
@@ -7527,7 +7655,7 @@ export async function runLiveBotSuite(options = {}) {
       { id: dynW2DebId, username: dynW2DebUsername, email: `${dynW2DebUsername}@fairshare-sub.org` }
     );
 
-    // 4. Retry succeeds and resets attempts
+    // 4. Retry succeeds
     const dynW2TxRes = await api('/api/transactions/create-online', 'POST', {
       senderUserId: parUid,
       senderUsername: secSubA.username,
@@ -7557,9 +7685,30 @@ export async function runLiveBotSuite(options = {}) {
     const dynW3DebUsername = `dyn_cross_w3_${ts}`;
     const dynW3DebId = `acc_dyn_cross_w3_${ts}`;
 
-    // 1. Initial attempt fails
+    // 1. Initial attempt fails cleanly
     const dynW3Avail1 = await api('/api/check-availability', 'POST', { username: dynW3DebUsername });
     assert(dynW3Avail1.body?.usernameTaken === false, 'WAY 3 Dynamic: Pre-check confirms username is free');
+
+    const dynW3TxInitFail = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: regInitRA.body?.user?.id || secRegA.username,
+      senderUsername: secRegA.username,
+      senderName: secRegA.name,
+      targetUsername: dynW3DebUsername,
+      transaction: {
+        id: `tx_dyn_fail_w3_${ts}`,
+        contactName: dynW3DebUsername,
+        targetUsername: dynW3DebUsername,
+        senderUsername: secRegA.username,
+        signedAmount: -280,
+        originalAmount: 280,
+        originalCurrency: 'USD',
+        category: 'Services',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(dynW3TxInitFail.status === 403 && dynW3TxInitFail.body?.success === false && dynW3TxInitFail.body?.notFriends === true, 'WAY 3 Dynamic: Initial create-online to unregistered cross-origin sub-account fails cleanly with 403');
 
     // 2. Sub-account debtor registered
     const dynW3ParRes = await api('/api/auth/register-init', 'POST', {
@@ -7621,9 +7770,30 @@ export async function runLiveBotSuite(options = {}) {
     const dynW4DebUsername = `dyn_inv_w4_${ts}`;
     const dynW4DebEmail = `dyn_inv_w4_${ts}@fairshare-inv.org`;
 
-    // 1. Initial attempt fails
+    // 1. Initial attempt fails cleanly
     const dynW4Avail1 = await api('/api/check-availability', 'POST', { username: dynW4DebUsername });
     assert(dynW4Avail1.body?.usernameTaken === false, 'WAY 4 Dynamic: Target username is not taken');
+
+    const dynW4TxInitFail = await api('/api/transactions/create-online', 'POST', {
+      senderUserId: parUid,
+      senderUsername: secSubA.username,
+      senderName: secSubA.name,
+      targetUsername: dynW4DebUsername,
+      transaction: {
+        id: `tx_dyn_fail_w4_${ts}`,
+        contactName: dynW4DebUsername,
+        targetUsername: dynW4DebUsername,
+        senderUsername: secSubA.username,
+        signedAmount: -400,
+        originalAmount: 400,
+        originalCurrency: 'USD',
+        category: 'Project Funding',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    }, { 'x-bypass-cooldown': 'true' });
+    assert(dynW4TxInitFail.status === 403 && dynW4TxInitFail.body?.success === false && dynW4TxInitFail.body?.notFriends === true, 'WAY 4 Dynamic: Initial create-online to unregistered online debtor fails cleanly with 403');
 
     // 2. Debtor dynamically registers as full user
     const dynW4Reg = await api('/api/auth/register-init', 'POST', {
@@ -7890,217 +8060,140 @@ export async function runLiveBotSuite(options = {}) {
     currentSection = 'Section 18.N: Simultaneous Edit vs Settle Race Across The 4 Ways';
     log(`\n--- ${currentSection} ---`);
 
-    // -------------------------------------------------------------------------
-    // WAY 1: Online Creditor (secRegA) <---> Online Debtor (secRegB)
-    // -------------------------------------------------------------------------
-    log('▶ WAY 1: Simultaneous Edit vs Settle Race (Online Creditor <-> Online Debtor)');
-    const raceTx1Id = `tx_race_w1_${ts}`;
-    const w1CreateRaceRes = await api('/api/transactions/create-online', 'POST', {
-      senderUserId: regInitRA.body?.user?.id,
-      senderUsername: secRegA.username,
-      senderName: secRegA.name,
-      targetUsername: secRegB.username,
-      transaction: {
-        id: raceTx1Id,
-        contactName: secRegB.username,
-        targetUsername: secRegB.username,
-        senderUsername: secRegA.username,
-        signedAmount: -500,
-        originalAmount: 500,
-        originalCurrency: 'USD',
-        category: 'Loan & Repayment',
-        note: 'معاملة سباق التعديل والتسوية WAY 1',
-        date: new Date().toISOString(),
-        dueDate: new Date(Date.now() + 86400000 * 5).toISOString(),
-        mode: 'ONLINE',
-        status: 'PENDING_APPROVAL',
-      },
-    }, { 'x-bypass-cooldown': 'true' });
-    assert(w1CreateRaceRes.status === 200 && w1CreateRaceRes.body?.success === true, 'WAY 1 Race: Initial pending transaction created');
+    const liveRaceWays = [
+      { label: 'WAY 1 (Online Creditor <-> Online Debtor)', credId: regInitRA.body?.user?.id, credUser: secRegA.username, credName: secRegA.name, debId: regInitRB.body?.user?.id, debUser: secRegB.username, amt: 500, editAmt: 600 },
+      { label: 'WAY 2 (Sub Creditor <-> Sub Debtor)', credId: secSubA.id, credUser: secSubA.username, credName: secSubA.name, debId: secSubB.id, debUser: secSubB.username, amt: 400, editAmt: 450 },
+      { label: 'WAY 3 (Online Creditor <-> Sub Debtor)', credId: regInitRA.body?.user?.id, credUser: secRegA.username, credName: secRegA.name, debId: secSubA.id, debUser: secSubA.username, amt: 300, editAmt: 350 },
+      { label: 'WAY 4 (Sub Creditor <-> Online Debtor)', credId: secSubA.id, credUser: secSubA.username, credName: secSubA.name, debId: regInitRA.body?.user?.id, debUser: secRegA.username, amt: 250, editAmt: 280 },
+    ];
 
-    const [w1EditRes, w1SettleRes] = await Promise.all([
-      api('/api/transactions/edit-pending', 'POST', {
-        transactionId: raceTx1Id,
-        senderUsername: secRegA.username,
-        newAmount: 600,
-        newNote: 'تعديل متزامن لحظي 600$',
-        reason: 'simultaneous_race_edit',
-      }),
-      api('/api/transactions/respond-online', 'POST', {
-        responderUsername: secRegB.username,
-        senderUsername: secRegA.username,
-        transactionId: raceTx1Id,
-        actionType: 'CONFIRM',
-        reason: 'simultaneous_race_settle',
-      }),
-    ]);
+    for (let rwIdx = 0; rwIdx < liveRaceWays.length; rwIdx++) {
+      const rw = liveRaceWays[rwIdx];
+      log(`▶ ${rw.label}: Simultaneous Edit vs Settle Race`);
 
-    const w1OneSucceeded = (w1EditRes.status === 200 && [409, 400].includes(w1SettleRes.status)) ||
-                           (w1SettleRes.status === 200 && [409, 400].includes(w1EditRes.status));
-    assert(w1OneSucceeded, `WAY 1 Race: Competing edit vs settle handled safely (Edit: ${w1EditRes.status}, Settle: ${w1SettleRes.status})`);
-    assert(
-      Boolean(w1EditRes.body?.conflict || w1SettleRes.body?.conflict || [409, 400].includes(w1EditRes.status) || [409, 400].includes(w1SettleRes.status)),
-      'WAY 1 Race: Conflict rejection prevented Data Drift'
-    );
+      // A. Pending race: edit-pending vs respond-online CONFIRM
+      const pendRaceTxId = `tx_race_w${rwIdx + 1}_${ts}`;
+      const crPendRace = await api('/api/transactions/create-online', 'POST', {
+        senderUserId: rw.credId,
+        senderUsername: rw.credUser,
+        senderName: rw.credName,
+        targetUsername: rw.debUser,
+        transaction: {
+          id: pendRaceTxId,
+          contactName: rw.debUser,
+          targetUsername: rw.debUser,
+          senderUsername: rw.credUser,
+          signedAmount: -rw.amt,
+          originalAmount: rw.amt,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          note: `Race pending W${rwIdx + 1}`,
+          date: new Date().toISOString(),
+          dueDate: new Date(Date.now() + 86400000 * 5).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      }, { 'x-bypass-cooldown': 'true' });
+      assert(crPendRace.status === 200 && crPendRace.body?.success === true, `${rw.label}: Pending race tx created`);
 
-    // -------------------------------------------------------------------------
-    // WAY 2: Sub-Account Creditor (secSubA) <---> Sub-Account Debtor (secSubB)
-    // -------------------------------------------------------------------------
-    log('▶ WAY 2: Simultaneous Edit vs Settle Race (Sub Creditor <-> Sub Debtor)');
-    const raceTx2Id = `tx_race_w2_${ts}`;
-    const w2CreateRaceRes = await api('/api/transactions/create-online', 'POST', {
-      senderUserId: secSubA.id,
-      senderUsername: secSubA.username,
-      senderName: secSubA.name,
-      targetUsername: secSubB.username,
-      transaction: {
-        id: raceTx2Id,
-        contactName: secSubB.username,
-        targetUsername: secSubB.username,
-        senderUsername: secSubA.username,
-        signedAmount: -400,
-        originalAmount: 400,
-        originalCurrency: 'USD',
-        category: 'Loan & Repayment',
-        note: 'معاملة سباق التعديل والتسوية WAY 2',
-        date: new Date().toISOString(),
-        dueDate: new Date(Date.now() + 86400000 * 5).toISOString(),
-        mode: 'ONLINE',
-        status: 'PENDING_APPROVAL',
-      },
-    }, { 'x-bypass-cooldown': 'true' });
-    assert(w2CreateRaceRes.status === 200 && w2CreateRaceRes.body?.success === true, 'WAY 2 Race: Sub-account initial pending transaction created');
+      const [pendEditRes, pendConfRes] = await Promise.all([
+        api('/api/transactions/edit-pending', 'POST', {
+          transactionId: pendRaceTxId,
+          senderUsername: rw.credUser,
+          newAmount: rw.editAmt,
+          newNote: `Concurrent pending edit ${rw.editAmt}`,
+          reason: 'simultaneous_race_edit',
+        }),
+        api('/api/transactions/respond-online', 'POST', {
+          responderUsername: rw.debUser,
+          senderUsername: rw.credUser,
+          transactionId: pendRaceTxId,
+          actionType: 'CONFIRM',
+          reason: 'simultaneous_race_confirm',
+        }),
+      ]);
+      const pendOneWon = (pendEditRes.status === 200 && [409, 400].includes(pendConfRes.status)) ||
+                         (pendConfRes.status === 200 && [409, 400].includes(pendEditRes.status));
+      assert(pendOneWon, `${rw.label} Pending Race: One succeeded, competitor rejected (${pendEditRes.status} vs ${pendConfRes.status})`);
 
-    const [w2EditRes, w2SettleRes] = await Promise.all([
-      api('/api/transactions/edit-pending', 'POST', {
-        transactionId: raceTx2Id,
-        senderUsername: secSubA.username,
-        newAmount: 450,
-        newNote: 'تعديل فرعي متزامن 450$',
-        reason: 'simultaneous_race_edit',
-      }),
-      api('/api/transactions/respond-online', 'POST', {
-        responderUsername: secSubB.username,
-        senderUsername: secSubA.username,
-        transactionId: raceTx2Id,
-        actionType: 'CONFIRM',
-        reason: 'simultaneous_race_settle',
-      }),
-    ]);
+      const [pendPullC, pendPullD] = await Promise.all([
+        api(`/api/sync/pull?userId=${rw.credId}&mode=ONLINE`),
+        api(`/api/sync/pull?userId=${rw.debId}&mode=ONLINE`),
+      ]);
+      const pCredTx = (pendPullC.body?.transactions || []).find((t) => t.id === pendRaceTxId || t.originalTxId === pendRaceTxId);
+      const pDebTx = (pendPullD.body?.transactions || []).find((t) => t.id === pendRaceTxId || t.originalTxId === pendRaceTxId);
+      assert(
+        Boolean(pCredTx) && Boolean(pDebTx) &&
+        pCredTx.originalAmount === pDebTx.originalAmount &&
+        pCredTx.status === pDebTx.status,
+        `${rw.label} Pending Race: Zero Data Drift across creditor & debtor ledgers`
+      );
 
-    const w2OneSucceeded = (w2EditRes.status === 200 && [409, 400].includes(w2SettleRes.status)) ||
-                           (w2SettleRes.status === 200 && [409, 400].includes(w2EditRes.status));
-    assert(w2OneSucceeded, `WAY 2 Race: Sub-accounts simultaneous edit vs settle handled safely (Edit: ${w2EditRes.status}, Settle: ${w2SettleRes.status})`);
-    assert(
-      Boolean(w2EditRes.body?.conflict || w2SettleRes.body?.conflict || [409, 400].includes(w2EditRes.status) || [409, 400].includes(w2SettleRes.status)),
-      'WAY 2 Race: Sub-account conflict rejection prevented Data Drift'
-    );
+      // B. Confirmed debt race: modify-debt vs atomic /api/ledger/settle
+      const confRaceTxId = `tx_race_settle_w${rwIdx + 1}_${ts}`;
+      const crConfRace = await api('/api/transactions/create-online', 'POST', {
+        senderUserId: rw.credId,
+        senderUsername: rw.credUser,
+        senderName: rw.credName,
+        targetUsername: rw.debUser,
+        transaction: {
+          id: confRaceTxId,
+          contactName: rw.debUser,
+          targetUsername: rw.debUser,
+          senderUsername: rw.credUser,
+          signedAmount: -rw.amt,
+          originalAmount: rw.amt,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          note: `Race confirmed settle vs modify W${rwIdx + 1}`,
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      }, { 'x-bypass-cooldown': 'true' });
+      assert(crConfRace.status === 200, `${rw.label}: Confirmed race tx created`);
+      await confirmBilateralDebt(confRaceTxId, rw.credUser, rw.debUser);
 
-    // -------------------------------------------------------------------------
-    // WAY 3: Online Creditor (secRegA) <---> Sub-Account Debtor (secSubA)
-    // -------------------------------------------------------------------------
-    log('▶ WAY 3: Simultaneous Edit vs Settle Race (Online Creditor <-> Sub Debtor)');
-    const raceTx3Id = `tx_race_w3_${ts}`;
-    const w3CreateRaceRes = await api('/api/transactions/create-online', 'POST', {
-      senderUserId: regInitRA.body?.user?.id,
-      senderUsername: secRegA.username,
-      senderName: secRegA.name,
-      targetUsername: secSubA.username,
-      transaction: {
-        id: raceTx3Id,
-        contactName: secSubA.username,
-        targetUsername: secSubA.username,
-        senderUsername: secRegA.username,
-        signedAmount: -300,
-        originalAmount: 300,
-        originalCurrency: 'USD',
-        category: 'Loan & Repayment',
-        note: 'معاملة سباق التعديل والتسوية WAY 3',
-        date: new Date().toISOString(),
-        dueDate: new Date(Date.now() + 86400000 * 5).toISOString(),
-        mode: 'ONLINE',
-        status: 'PENDING_APPROVAL',
-      },
-    }, { 'x-bypass-cooldown': 'true' });
-    assert(w3CreateRaceRes.status === 200 && w3CreateRaceRes.body?.success === true, 'WAY 3 Race: Cross-origin initial pending transaction created');
+      const [modRaceRes, settleRaceRes] = await Promise.all([
+        api('/api/transactions/modify-debt', 'POST', {
+          transactionId: confRaceTxId,
+          actorUsername: rw.credUser,
+          counterpartyUsername: rw.debUser,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: rw.editAmt,
+          currency: 'USD',
+          reason: 'simultaneous_modify_vs_settle',
+        }),
+        api('/api/ledger/settle', 'POST', {
+          transactionId: confRaceTxId,
+          payerUsername: rw.debUser,
+          amount: rw.amt,
+        }),
+      ]);
 
-    const [w3EditRes, w3SettleRes] = await Promise.all([
-      api('/api/transactions/edit-pending', 'POST', {
-        transactionId: raceTx3Id,
-        senderUsername: secRegA.username,
-        newAmount: 350,
-        newNote: 'تعديل متزامن عابر للأصول 350$',
-        reason: 'simultaneous_race_edit',
-      }),
-      api('/api/transactions/respond-online', 'POST', {
-        responderUsername: secSubA.username,
-        senderUsername: secRegA.username,
-        transactionId: raceTx3Id,
-        actionType: 'CONFIRM',
-        reason: 'simultaneous_race_settle',
-      }),
-    ]);
+      const confOneWon = (modRaceRes.status === 200 && [409, 400].includes(settleRaceRes.status)) ||
+                         (settleRaceRes.status === 200 && [409, 400].includes(modRaceRes.status));
+      assert(
+        confOneWon,
+        `${rw.label} Confirmed Modify vs Settle Race: Atomic mutex blocked rival cleanly (Modify: ${modRaceRes.status}, Settle: ${settleRaceRes.status})`
+      );
 
-    const w3OneSucceeded = (w3EditRes.status === 200 && [409, 400].includes(w3SettleRes.status)) ||
-                           (w3SettleRes.status === 200 && [409, 400].includes(w3EditRes.status));
-    assert(w3OneSucceeded, `WAY 3 Race: Cross-origin simultaneous edit vs settle handled safely (Edit: ${w3EditRes.status}, Settle: ${w3SettleRes.status})`);
-    assert(
-      Boolean(w3EditRes.body?.conflict || w3SettleRes.body?.conflict || [409, 400].includes(w3EditRes.status) || [409, 400].includes(w3SettleRes.status)),
-      'WAY 3 Race: Cross-origin conflict rejection prevented Data Drift'
-    );
-
-    // -------------------------------------------------------------------------
-    // WAY 4: Sub-Account Creditor (secSubA) <---> Online Debtor (secRegA)
-    // -------------------------------------------------------------------------
-    log('▶ WAY 4: Simultaneous Edit vs Settle Race (Sub Creditor <-> Online Debtor)');
-    const raceTx4Id = `tx_race_w4_${ts}`;
-    const w4CreateRaceRes = await api('/api/transactions/create-online', 'POST', {
-      senderUserId: secSubA.id,
-      senderUsername: secSubA.username,
-      senderName: secSubA.name,
-      targetUsername: secRegA.username,
-      transaction: {
-        id: raceTx4Id,
-        contactName: secRegA.username,
-        targetUsername: secRegA.username,
-        senderUsername: secSubA.username,
-        signedAmount: -250,
-        originalAmount: 250,
-        originalCurrency: 'USD',
-        category: 'Loan & Repayment',
-        note: 'معاملة سباق التعديل والتسوية WAY 4',
-        date: new Date().toISOString(),
-        dueDate: new Date(Date.now() + 86400000 * 5).toISOString(),
-        mode: 'ONLINE',
-        status: 'PENDING_APPROVAL',
-      },
-    }, { 'x-bypass-cooldown': 'true' });
-    assert(w4CreateRaceRes.status === 200 && w4CreateRaceRes.body?.success === true, 'WAY 4 Race: Inverted initial pending transaction created');
-
-    const [w4EditRes, w4SettleRes] = await Promise.all([
-      api('/api/transactions/edit-pending', 'POST', {
-        transactionId: raceTx4Id,
-        senderUsername: secSubA.username,
-        newAmount: 280,
-        newNote: 'تعديل متزامن معكوس 280$',
-        reason: 'simultaneous_race_edit',
-      }),
-      api('/api/transactions/respond-online', 'POST', {
-        responderUsername: secRegA.username,
-        senderUsername: secSubA.username,
-        transactionId: raceTx4Id,
-        actionType: 'CONFIRM',
-        reason: 'simultaneous_race_settle',
-      }),
-    ]);
-
-    const w4OneSucceeded = (w4EditRes.status === 200 && [409, 400].includes(w4SettleRes.status)) ||
-                           (w4SettleRes.status === 200 && [409, 400].includes(w4EditRes.status));
-    assert(w4OneSucceeded, `WAY 4 Race: Inverted simultaneous edit vs settle handled safely (Edit: ${w4EditRes.status}, Settle: ${w4SettleRes.status})`);
-    assert(
-      Boolean(w4EditRes.body?.conflict || w4SettleRes.body?.conflict || [409, 400].includes(w4EditRes.status) || [409, 400].includes(w4SettleRes.status)),
-      'WAY 4 Race: Inverted conflict rejection prevented Data Drift'
-    );
+      const [confPullC, confPullD] = await Promise.all([
+        api(`/api/sync/pull?userId=${rw.credId}&mode=ONLINE`),
+        api(`/api/sync/pull?userId=${rw.debId}&mode=ONLINE`),
+      ]);
+      const cCredTx = (confPullC.body?.transactions || []).find((t) => t.id === confRaceTxId || t.originalTxId === confRaceTxId);
+      const cDebTx = (confPullD.body?.transactions || []).find((t) => t.id === confRaceTxId || t.originalTxId === confRaceTxId);
+      assert(
+        Boolean(cCredTx) && Boolean(cDebTx) &&
+        Boolean(cCredTx.settled) === Boolean(cDebTx.settled) &&
+        cCredTx.remainingAmount === cDebTx.remainingAmount &&
+        cCredTx.originalAmount === cDebTx.originalAmount &&
+        cCredTx.status === cDebTx.status &&
+        Boolean(cCredTx.pendingAmountModification?.status) === Boolean(cDebTx.pendingAmountModification?.status),
+        `${rw.label} Confirmed Modify vs Settle Race: Both ledgers match with ZERO Data Drift`
+      );
+    }
 
     log('✅ Simultaneous Edit vs Settle Race Condition Guard validated 100% across all 4 interaction origins!');
 
@@ -9270,7 +9363,7 @@ export async function runLiveBotSuite(options = {}) {
 
       const raceStatuses = [raceReg1.status, raceReg2.status].sort();
       assert([200, 201].includes(raceStatuses[0]), `${rw.name}: Simultaneous registration: exactly one succeeds`);
-      assert([400, 409].includes(raceStatuses[1]), `${rw.name}: Simultaneous registration: concurrent duplicate rejected with 409 Conflict`);
+      assert(raceStatuses[1] === 409, `${rw.name}: Simultaneous registration: concurrent duplicate rejected with 409 Conflict`);
     }
 
     // -------------------------------------------------------------------------
@@ -9402,6 +9495,17 @@ export async function runLiveBotSuite(options = {}) {
     assert(w1NetRes.body?.offsetAmount === 50, 'WAY 1 Netting: Offsetting amount is exactly 50 USD');
     assert(w1NetRes.body?.netBalance === 100, 'WAY 1 Netting: Net remaining balance is exactly 100 USD');
     assert(w1NetRes.body?.netDebtor === secRegB.username, 'WAY 1 Netting: Net debtor accurately identified as Reg B');
+    const [w1NetPullA, w1NetPullB] = await Promise.all([
+      api(`/api/sync/pull?userId=${encodeURIComponent(regInitRA.body?.user?.id)}&mode=ONLINE`),
+      api(`/api/sync/pull?userId=${encodeURIComponent(regInitRB.body?.user?.id)}&mode=ONLINE`),
+    ]);
+    assert(w1NetPullA.status === 200 && w1NetPullB.status === 200, 'WAY 1 Netting: Ledgers restored cleanly post-netting');
+    for (const txs of [w1NetPullA.body?.transactions || [], w1NetPullB.body?.transactions || []]) {
+      const nA = txs.find((t) => t.id === w1NetTxA || t.originalTxId === w1NetTxA);
+      const nB = txs.find((t) => t.id === w1NetTxB || t.originalTxId === w1NetTxB);
+      assert(nA && nA.remainingAmount === 100 && !nA.settled, 'WAY 1 Netting: Remaining debt A persisted at 100 USD on server ledger');
+      assert(nB && nB.remainingAmount === 0 && nB.settled === true, 'WAY 1 Netting: Smaller debt B fully settled in server ledger');
+    }
 
     // ▶ WAY 2 (local Creditor <---> local Debtor): Sub A <-> Sub B
     const w2NetTxA = `tx_net_w2_a_${ts}`;
@@ -9567,6 +9671,17 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(w4NetRes.status === 200 && w4NetRes.body?.offsetAmount === 100, 'WAY 4 Netting: Inverted cross-origin mutual debt offset by 100 USD');
     assert(w4NetRes.body?.netBalance === 200, 'WAY 4 Netting: Inverted cross-origin net balance preserved at 200 USD');
+    const [w4NetPullA, w4NetPullB] = await Promise.all([
+      api(`/api/sync/pull?userId=${encodeURIComponent(secSubA.id)}&mode=ONLINE`),
+      api(`/api/sync/pull?userId=${encodeURIComponent(regInitRB.body?.user?.id)}&mode=ONLINE`),
+    ]);
+    assert(w4NetPullA.status === 200 && w4NetPullB.status === 200, 'WAY 4 Netting: Ledgers restored cleanly post-netting');
+    for (const txs of [w4NetPullA.body?.transactions || [], w4NetPullB.body?.transactions || []]) {
+      const nA = txs.find((t) => t.id === w4NetTxA || t.originalTxId === w4NetTxA);
+      const nB = txs.find((t) => t.id === w4NetTxB || t.originalTxId === w4NetTxB);
+      assert(nA && nA.remainingAmount === 200 && !nA.settled, 'WAY 4 Netting: Remaining debt A persisted at 200 USD on server ledger');
+      assert(nB && nB.remainingAmount === 0 && nB.settled === true, 'WAY 4 Netting: Smaller debt B fully settled in server ledger');
+    }
 
 
     // =========================================================================
@@ -12542,18 +12657,17 @@ export async function runLiveBotSuite(options = {}) {
     assert(validCheckRes.body?.serverVerified === true, '19.L Check 11: Server confirms serverVerified: true');
     assert(validCheckRes.body?.usernameTaken === false, '19.L Check 12: Fresh candidate username marked available');
 
-    // 5. Session Quota Protection (Max 25 checks limit per session)
-    let quotaHit = false;
-    for (let i = 0; i < 26; i++) {
-      const qRes = await api('/api/auth/check-availability', 'POST', { username: `hs_chk_${i}` }, {
+    // 5. Session Quota Protection (Max 25 checks limit per session: validCheckRes already used check #1, so 24 more succeed and #26 blocks)
+    for (let i = 0; i < 24; i++) {
+      const okRes = await api('/api/auth/check-availability', 'POST', { username: `hs_chk_${i}` }, {
         'x-registration-session-token': hsToken,
       });
-      if (qRes.status === 403 && qRes.body?.limitExceeded) {
-        quotaHit = true;
-        break;
-      }
+      assert(okRes.status === 200, `19.L Check 13.${i + 2}: Handshake check #${i + 2} within 25 quota succeeds (HTTP 200)`);
     }
-    assert(quotaHit === true, '19.L Check 13: Handshake session token strictly blocked after consuming 25 checks quota (limitExceeded: true)');
+    const blocked26thRes = await api('/api/auth/check-availability', 'POST', { username: 'hs_chk_25' }, {
+      'x-registration-session-token': hsToken,
+    });
+    assert(blocked26thRes.status === 403 && blocked26thRes.body?.limitExceeded === true, '19.L Check 13: Handshake session token strictly blocked on 26th check after consuming 25 checks quota (limitExceeded: true)');
 
     // 6. Fresh Token on Page Reload Simulation
     const reloadHs = await api('/api/auth/handshake', 'GET');

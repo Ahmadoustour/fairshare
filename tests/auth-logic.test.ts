@@ -250,7 +250,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           name: 'Imposter User',
         });
 
-      expect([409, 400]).toContain(duplicateRes.status);
+      expect(duplicateRes.status).toBe(409);
       expect(duplicateRes.body.success).toBe(false);
       expect(duplicateRes.body.error).toBeDefined();
     });
@@ -266,7 +266,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           name: testUserA.name,
         });
 
-      expect([409, 400]).toContain(identicalRes.status);
+      expect(identicalRes.status).toBe(409);
       expect(identicalRes.body.success).toBe(false);
       expect(identicalRes.body.user).toBeUndefined();
       expect(identicalRes.body.token).toBeUndefined();
@@ -284,7 +284,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           name: 'Variant Name',
         });
 
-      expect([409, 400]).toContain(variationRes.status);
+      expect(variationRes.status).toBe(409);
       expect(variationRes.body.success).toBe(false);
       expect(variationRes.body.user).toBeUndefined();
       expect(variationRes.body.token).toBeUndefined();
@@ -301,7 +301,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           name: testUserA.name,
         });
 
-      expect([409, 400]).toContain(aliasRes.status);
+      expect(aliasRes.status).toBe(409);
       expect(aliasRes.body.success).toBe(false);
       expect(aliasRes.body.user).toBeUndefined();
       expect(aliasRes.body.token).toBeUndefined();
@@ -318,7 +318,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           name: 'Unique Email User',
         });
 
-      expect([409, 400]).toContain(userMatchRes.status);
+      expect(userMatchRes.status).toBe(409);
       expect(userMatchRes.body.success).toBe(false);
       expect(userMatchRes.body.user).toBeUndefined();
       expect(userMatchRes.body.token).toBeUndefined();
@@ -335,7 +335,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           name: 'Unique Username User',
         });
 
-      expect([409, 400]).toContain(emailMatchRes.status);
+      expect(emailMatchRes.status).toBe(409);
       expect(emailMatchRes.body.success).toBe(false);
       expect(emailMatchRes.body.user).toBeUndefined();
       expect(emailMatchRes.body.token).toBeUndefined();
@@ -363,7 +363,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: testUserA.password,
           name: testUserA.name,
         });
-      expect([409, 400]).toContain(subRegRes.status);
+      expect(subRegRes.status).toBe(409);
       expect(subRegRes.body.success).toBe(false);
       expect(subRegRes.body.user).toBeUndefined();
       expect(subRegRes.body.token).toBeUndefined();
@@ -1666,7 +1666,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           confirmPassword: 'BrandNewPassword123!',
         });
 
-      expect([401, 400]).toContain(res.status);
+      expect(res.status).toBe(401);
       expect(res.body.success).toBe(false);
       expect(res.body.error).toMatch(/قديمة|غير صحيحة|invalid|incorrect/i);
     });
@@ -1682,7 +1682,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           confirmPassword: testUserA.password,
         });
 
-      expect([400, 422]).toContain(res.status);
+      expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
       expect(res.body.error).toMatch(/مطابقة|different|same/i);
     });
@@ -2106,11 +2106,12 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
   // =========================================================================
   describe('6. AccountList vs Registration Mutual Isolation', () => {
     it('prevents normal registration from hijacking a username created in AccountList', async () => {
-      const subUser = `sub_exclusive_${timestamp}`;
+      const shortTs = String(timestamp).slice(-6);
+      const subUser = `sub_exclusive_${shortTs}`;
       const subEmail = `sub_exclusive_${timestamp}@example.com`;
 
       // 1. Created as sub-account in AccountList
-      await request(server)
+      const syncInitRes = await request(server)
         .post('/api/sync/accounts')
         .send({
           userId: `owner_${timestamp}_x`,
@@ -2124,6 +2125,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             },
           ],
         });
+      expect(syncInitRes.status).toBe(200);
 
       // 2. Someone tries to register a new main account with the same username
       const hijackAttempt = await request(server)
@@ -2135,15 +2137,16 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           name: 'Hijacker',
         });
 
-      expect([409, 400]).toContain(hijackAttempt.status);
+      expect(hijackAttempt.status).toBe(409);
       expect(hijackAttempt.body.success).toBe(false);
     });
 
     it('prevents normal registration from hijacking an email created in AccountList', async () => {
-      const subUser = `sub_email_iso_${timestamp}`;
+      const shortTs = String(timestamp).slice(-6);
+      const subUser = `sub_email_iso_${shortTs}`;
       const subEmail = `sub_email_iso_${timestamp}@example.com`;
 
-      await request(server)
+      const syncEmailRes = await request(server)
         .post('/api/sync/accounts')
         .send({
           userId: `owner_${timestamp}_em`,
@@ -2157,23 +2160,25 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             },
           ],
         });
+      expect(syncEmailRes.status).toBe(200);
 
       // Attempt to register with the same email
       const hijackAttempt = await request(server)
         .post('/api/auth/register-init')
         .send({
-          username: `diff_user_${timestamp}`,
+          username: `diff_user_${shortTs}`,
           email: subEmail,
           password: 'Password123!',
           name: 'Hijacker Two',
         });
 
-      expect([409, 400]).toContain(hijackAttempt.status);
+      expect(hijackAttempt.status).toBe(409);
       expect(hijackAttempt.body.success).toBe(false);
     });
 
     it('prevents normal registration from hijacking a username created in AccountList even without an email', async () => {
-      const noEmailSubUser = `no_email_sub_${timestamp}`;
+      const shortTs = String(timestamp).slice(-6);
+      const noEmailSubUser = `no_email_sub_${shortTs}`;
 
       // 1. Sub-account created in AccountList with ONLY username (no email)
       const syncRes = await request(server)
@@ -2207,7 +2212,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: 'Password123!',
           name: 'Hijacker Three',
         });
-      expect([409, 400]).toContain(hijackRes.status);
+      expect(hijackRes.status).toBe(409);
       expect(hijackRes.body.success).toBe(false);
     });
 
@@ -2256,7 +2261,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('prevents AccountList from stealing a username already taken by another sub-account in a different AccountList', async () => {
-      const uniqueSubUser = `shared_sub_target_${timestamp}`;
+      const shortTs = String(timestamp).slice(-6);
+      const uniqueSubUser = `shared_sub_target_${shortTs}`;
       const firstOwnerId = `owner_first_${timestamp}`;
       const secondOwnerId = `owner_second_${timestamp}`;
       const firstSubId = `sub_1_${timestamp}`;
@@ -2315,7 +2321,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: 'Password123!',
           name: 'Hijacker Four',
         });
-      expect([409, 400]).toContain(hijackAttempt.status);
+      expect(hijackAttempt.status).toBe(409);
       expect(hijackAttempt.body.success).toBe(false);
     });
   });
@@ -2473,6 +2479,21 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
+
+      // Verify mirrored transaction was actually created in counterparty ledger with inverted sign
+      const [senderPull, counterpartyPull] = await Promise.all([
+        request(server).post('/api/sync/restore').send({ userId: testUserA.id, mode: 'ONLINE' }),
+        request(server).post('/api/sync/restore').send({ userId: testUserB.id, mode: 'ONLINE' }),
+      ]);
+      expect(senderPull.status).toBe(200);
+      expect(counterpartyPull.status).toBe(200);
+      const senderTx = (senderPull.body.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+      const mirrorTx = (counterpartyPull.body.transactions || []).find((t: any) => t.originalTxId === txId || t.id === `tx_mirror_${txId}` || t.id === txId);
+      expect(senderTx).toBeDefined();
+      expect(mirrorTx).toBeDefined();
+      expect(mirrorTx.originalAmount).toBe(75);
+      expect(mirrorTx.signedAmount).toBe(-75);
+      expect(mirrorTx.status).toBe('PENDING_APPROVAL');
     });
 
     it('sanitizes sync/backup payload to accept zero/negative and discard NaN transactions without crashing', async () => {
@@ -2561,7 +2582,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           reason: 'Debtor malicious cancellation attempt',
         });
 
-      expect([403, 400]).toContain(debtorCancelAttempt.status);
+      expect(debtorCancelAttempt.status).toBe(403);
       expect(debtorCancelAttempt.body.success).toBe(false);
       expect(debtorCancelAttempt.body.error).toMatch(/موثقة|غير قابلة|تعديل/i);
 
@@ -2578,7 +2599,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           reason: 'Creditor unilateral modification attempt',
         });
 
-      expect([403, 400]).toContain(creditorCancelAttempt.status);
+      expect(creditorCancelAttempt.status).toBe(403);
       expect(creditorCancelAttempt.body.success).toBe(false);
       expect(creditorCancelAttempt.body.error).toMatch(/موثقة|غير قابلة|تعديل/i);
     });
@@ -3767,23 +3788,31 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: 'Password123!',
           name: 'Unauthorized Bot',
         });
-      expect([403, 400]).toContain(res.status);
+      expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
+      expect(res.body.isBot).toBe(true);
     });
 
     it('strictly rejects unauthorized bot account list creation (HTTP 403)', async () => {
       const res = await request(server)
-        .post('/api/auth/register-init')
+        .post('/api/sync/accounts')
         .set('User-Agent', 'UnauthorizedAutomatedBot/1.0')
         .send({
-          username: `unauth_sub_${timestamp}`,
-          email: `unauth_sub_${timestamp}@example.com`,
-          password: 'Password123!',
-          name: 'Unauthorized Sub Account',
-          id: `acc_sub_${timestamp}`,
+          userId: testUserA.id || `owner_unauth_${timestamp}`,
+          accounts: [
+            {
+              id: `acc_sub_${timestamp}`,
+              username: `unauth_sub_${timestamp}`,
+              email: `unauth_sub_${timestamp}@example.com`,
+              password: 'Password123!',
+              name: 'Unauthorized Sub Account',
+              mode: 'ONLINE',
+            },
+          ],
         });
-      expect([403, 400]).toContain(res.status);
+      expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
+      expect(res.body.isBot).toBe(true);
     });
 
     it('strictly rejects unauthorized bot login (HTTP 403)', async () => {
@@ -3794,8 +3823,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           identifier: testUserA.username,
           password: testUserA.password,
         });
-      expect([403, 400]).toContain(res.status);
+      expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
+      expect(res.body.isBot).toBe(true);
     });
 
     it('strictly rejects unauthorized bot password change (HTTP 403)', async () => {
@@ -3809,8 +3839,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           newPassword: 'NewPassword123!',
           confirmPassword: 'NewPassword123!',
         });
-      expect([403, 400]).toContain(res.status);
+      expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
+      expect(res.body.isBot).toBe(true);
     });
 
     it('strictly rejects unauthorized bot email change (HTTP 403)', async () => {
@@ -3821,8 +3852,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           userId: testUserA.id,
           newEmail: `new_hacked_${timestamp}@example.com`,
         });
-      expect([403, 400]).toContain(res.status);
+      expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
+      expect(res.body.isBot).toBe(true);
     });
   });
 
@@ -5089,42 +5121,107 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       await ensureFriends(testUserA, { id: idemTarget.id, username: idemTarget.username });
 
       const sharedTxId = `tx_double_tap_${Date.now()}`;
+      const idemKey = `idem_key_seq_${Date.now()}`;
       const txPayload = {
+        idempotencyKey: idemKey,
         senderUserId: testUserA.id,
         senderUsername: testUserA.username,
         senderName: testUserA.name,
         targetUsername: idemTarget.username,
         transaction: {
           id: sharedTxId,
+          idempotencyKey: idemKey,
           originalAmount: 150,
-          signedAmount: 150,
+          signedAmount: -150,
+          flowType: 'YOU_PAID_THEM',
           originalCurrency: 'USD',
           category: 'Shopping',
-          type: 'GIVE',
           note: 'Idempotency Double Tap Test',
         },
       };
 
-      // Send two identical concurrent requests simulating rapid double-tap
-      const [res1, res2] = await Promise.all([
-        request(server).post('/api/transactions/create-online').set('x-forwarded-for', '198.51.100.71').send(txPayload),
-        request(server).post('/api/transactions/create-online').set('x-forwarded-for', '198.51.100.71').send(txPayload),
-      ]);
+      // A. Sequential idempotent replay MUST hit idempotencyCache (isIdempotentReplay: true)
+      const seq1 = await request(server)
+        .post('/api/transactions/create-online')
+        .set('x-forwarded-for', '198.51.100.71')
+        .set('x-idempotency-key', idemKey)
+        .send(txPayload);
+      expect(seq1.status).toBe(200);
+      expect(seq1.body.success).toBe(true);
+      expect(seq1.body.isIdempotentReplay).toBeFalsy();
 
+      const seq2 = await request(server)
+        .post('/api/transactions/create-online')
+        .set('x-forwarded-for', '198.51.100.71')
+        .set('x-idempotency-key', idemKey)
+        .send(txPayload);
+      expect(seq2.status).toBe(200);
+      expect(seq2.body.success).toBe(true);
+      expect(seq2.body.isIdempotentReplay).toBe(true);
+
+      // B. Concurrent rapid double-tap on a second transaction MUST also create strictly 1 entry in both ledgers
+      const concurrentTxId = `tx_double_tap_conc_${Date.now()}`;
+      const concurrentIdemKey = `idem_key_conc_${Date.now()}`;
+      const concurrentPayload = {
+        idempotencyKey: concurrentIdemKey,
+        senderUserId: testUserA.id,
+        senderUsername: testUserA.username,
+        senderName: testUserA.name,
+        targetUsername: idemTarget.username,
+        transaction: {
+          id: concurrentTxId,
+          idempotencyKey: concurrentIdemKey,
+          originalAmount: 95,
+          signedAmount: -95,
+          flowType: 'YOU_PAID_THEM',
+          originalCurrency: 'USD',
+          category: 'Shopping',
+          note: 'Idempotency Concurrent Double Tap Test',
+        },
+      };
+      const [res1, res2] = await Promise.all([
+        request(server)
+          .post('/api/transactions/create-online')
+          .set('x-forwarded-for', '198.51.100.72')
+          .set('x-idempotency-key', concurrentIdemKey)
+          .set('x-bypass-cooldown', 'true')
+          .send(concurrentPayload),
+        request(server)
+          .post('/api/transactions/create-online')
+          .set('x-forwarded-for', '198.51.100.72')
+          .set('x-idempotency-key', concurrentIdemKey)
+          .set('x-bypass-cooldown', 'true')
+          .send(concurrentPayload),
+      ]);
       expect(res1.status).toBe(200);
       expect(res1.body.success).toBe(true);
       expect(res2.status).toBe(200);
       expect(res2.body.success).toBe(true);
 
-      // Verify target user ledger has only ONE mirrored transaction for this ID
+      // Unconditionally verify BOTH target and sender ledgers contain STRICTLY ONE transaction for each ID
       const targetLedgerRes = await request(server)
         .get(`/api/sync/pull?userId=${idemTarget.id}&mode=ONLINE`);
-      if (targetLedgerRes.status === 200 && targetLedgerRes.body.transactions) {
-        const mirroredMatches = targetLedgerRes.body.transactions.filter(
-          (t: any) => t.originalTxId === sharedTxId
-        );
-        expect(mirroredMatches.length).toBeLessThanOrEqual(1);
-      }
+      expect(targetLedgerRes.status).toBe(200);
+      expect(Array.isArray(targetLedgerRes.body.transactions)).toBe(true);
+      const targetSeqMatches = targetLedgerRes.body.transactions.filter(
+        (t: any) => t.id === sharedTxId || t.originalTxId === sharedTxId
+      );
+      expect(targetSeqMatches.length).toBe(1);
+      const targetConcMatches = targetLedgerRes.body.transactions.filter(
+        (t: any) => t.id === concurrentTxId || t.originalTxId === concurrentTxId
+      );
+      expect(targetConcMatches.length).toBe(1);
+
+      const senderLedgerRes = await request(server)
+        .get(`/api/sync/pull?userId=${testUserA.id}&mode=ONLINE`);
+      expect(senderLedgerRes.status).toBe(200);
+      expect(Array.isArray(senderLedgerRes.body.transactions)).toBe(true);
+      expect(
+        senderLedgerRes.body.transactions.filter((t: any) => t.id === sharedTxId || t.originalTxId === sharedTxId).length
+      ).toBe(1);
+      expect(
+        senderLedgerRes.body.transactions.filter((t: any) => t.id === concurrentTxId || t.originalTxId === concurrentTxId).length
+      ).toBe(1);
     });
 
     // 7. WhatsApp Summary Generation & URL Safety
@@ -5213,7 +5310,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: 'Password123!',
           name: 'Stealer',
         });
-      expect([409, 400]).toContain(dupReg.status);
+      expect(dupReg.status).toBe(409);
       expect(dupReg.body.success).toBe(false);
     });
 
@@ -5301,7 +5398,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           newPassword: 'BrandNew#SubPass2026',
           confirmPassword: 'BrandNew#SubPass2026',
         });
-      expect([401, 400]).toContain(badOld.status);
+      expect(badOld.status).toBe(401);
       expect(badOld.body.success).toBe(false);
 
       // Positive: Valid password change
@@ -5344,6 +5441,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
       expect(reuseRes.status).toBe(400);
       expect(reuseRes.body.success).toBe(false);
+      subAccountUser.password = newSubPass;
     });
 
     // 6. Sub-Account Financial Lifecycle (ONLINE mode) - Create, Confirm, Reject & Cool-down
@@ -5473,7 +5571,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           currency: 'USD',
           reason: 'Debtor attempting unilateral cancellation',
         });
-      expect([403, 400]).toContain(debtorCancel.status);
+      expect(debtorCancel.status).toBe(403);
       expect(debtorCancel.body.success).toBe(false);
       expect(debtorCancel.body.error).toMatch(/موثقة|غير قابلة|تعديل/i);
 
@@ -5489,7 +5587,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           currency: 'USD',
           reason: 'Creditor attempting unilateral cancellation',
         });
-      expect([403, 400]).toContain(creditorCancel.status);
+      expect(creditorCancel.status).toBe(403);
       expect(creditorCancel.body.success).toBe(false);
       expect(creditorCancel.body.error).toMatch(/موثقة|غير قابلة|تعديل/i);
     });
@@ -5537,10 +5635,12 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .send({ identifier: subAccountUser.username, password: resetSubPass });
       expect(newLogin.status).toBe(200);
       expect(newLogin.body.success).toBe(true);
+      subAccountUser.password = resetSubPass;
     });
 
     // 9. Full Email Replacement Lifecycle for Sub-Account
     it('executes full email replacement lifecycle on sub-account, disassociates old email from login, and frees old email for other users', async () => {
+      const oldSubEmail = subAccountUser.email;
       const newSubEmail = `new.sub.${subTs}@fairshare-test.org`;
       await request(server).post('/api/test/reset');
 
@@ -5549,10 +5649,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/send-email-change-otp')
         .send({
           userId: subAccountUser.id,
-          currentEmail: subAccountUser.email,
+          currentEmail: oldSubEmail,
           newEmail: 'spammer@tempmail.com',
         });
-      expect([400, 403]).toContain(dispRes.status);
+      expect(dispRes.status).toBe(400);
       expect(dispRes.body.success).toBe(false);
 
       // B. Sends change OTP for valid new email
@@ -5560,7 +5660,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/send-email-change-otp')
         .send({
           userId: subAccountUser.id,
-          currentEmail: subAccountUser.email,
+          currentEmail: oldSubEmail,
           newEmail: newSubEmail,
         });
       expect(sendChange.status).toBe(200);
@@ -5573,7 +5673,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/verify-email-change')
         .send({
           userId: subAccountUser.id,
-          oldEmail: subAccountUser.email,
+          oldEmail: oldSubEmail,
           newEmail: newSubEmail,
           otp: chgOtp,
         });
@@ -5583,22 +5683,24 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // D. Old email can no longer be used to log in to this sub-account (401)
       const oldEmailLogin = await request(server)
         .post('/api/auth/login')
-        .send({ identifier: subAccountUser.email, password: 'Reset#SubPass2026!Str0ng' });
+        .send({ identifier: oldSubEmail, password: subAccountUser.password });
       expect(oldEmailLogin.status).toBe(401);
 
       // E. New email logs in successfully (200)
       const newEmailLogin = await request(server)
         .post('/api/auth/login')
-        .send({ identifier: newSubEmail, password: 'Reset#SubPass2026!Str0ng' });
+        .send({ identifier: newSubEmail, password: subAccountUser.password });
       expect(newEmailLogin.status).toBe(200);
       expect(newEmailLogin.body.success).toBe(true);
 
       // F. The old email is completely freed on the server and can be registered by a new user/sub-account
       const checkFreed = await request(server)
         .post('/api/auth/check-availability')
-        .send({ email: subAccountUser.email, username: `freed_u_${subTs}` });
+        .send({ email: oldSubEmail, username: `freed_u_${subTs}` });
       expect(checkFreed.status).toBe(200);
       expect(checkFreed.body.emailTaken).toBe(false);
+
+      subAccountUser.email = newSubEmail;
     });
 
     // 10. All 11 Currencies Financial Transactions on Sub-Account
@@ -5606,9 +5708,14 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const all11Currencies: CurrencyCode[] = [
         'USD', 'SAR', 'AED', 'LBP', 'EUR', 'GBP', 'EGP', 'TRY', 'INR', 'CAD', 'AUD',
       ];
+      const expectedTxIds: Array<{ txId: string; curr: CurrencyCode; amt: number; expectedUsd: number }> = [];
 
       for (const curr of all11Currencies) {
         const currTxId = `tx_sub_${curr.toLowerCase()}_${subTs}`;
+        const amt = curr === 'LBP' ? 1000000 : 50;
+        const expectedUsd = convertToBase(amt, curr);
+        expectedTxIds.push({ txId: currTxId, curr, amt, expectedUsd });
+
         const txRes = await request(server)
           .post('/api/transactions/create-online')
           .set('x-bypass-cooldown', 'true')
@@ -5619,11 +5726,11 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             targetUsername: testUserA.username,
             transaction: {
               id: currTxId,
-              originalAmount: 50,
-              signedAmount: 50,
+              originalAmount: amt,
+              signedAmount: -expectedUsd,
               originalCurrency: curr,
               category: 'General',
-              type: 'GIVE',
+              flowType: 'YOU_PAID_THEM',
               note: `Sub-account ${curr} test transaction`,
             },
           });
@@ -5637,11 +5744,40 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             senderUsername: subAccountUser.username,
             actionType: 'CONFIRM',
             transactionId: currTxId,
-            amount: 50,
+            amount: amt,
             currency: curr,
           });
         expect(confRes.status).toBe(200);
         expect(confRes.body.finalStatus).toBe('CONFIRMED');
+      }
+
+      // Unconditionally pull BOTH ledgers and validate full 11-currency ledger consistency & bilateral parity
+      const [subPull, targetPull] = await Promise.all([
+        request(server).get(`/api/sync/pull?userId=${subAccountUser.id}&mode=ONLINE`),
+        request(server).get(`/api/sync/pull?userId=${testUserA.id}&mode=ONLINE`),
+      ]);
+      expect(subPull.status).toBe(200);
+      expect(targetPull.status).toBe(200);
+      const subTxs = subPull.body.transactions || [];
+      const targetTxs = targetPull.body.transactions || [];
+
+      for (const { txId, curr, amt, expectedUsd } of expectedTxIds) {
+        const subTx = subTxs.find((t: any) => t.id === txId || t.originalTxId === txId);
+        const targetTx = targetTxs.find((t: any) => t.id === txId || t.originalTxId === txId);
+        expect(subTx).toBeDefined();
+        expect(targetTx).toBeDefined();
+        expect(subTx.status).toBe('CONFIRMED');
+        expect(targetTx.status).toBe('CONFIRMED');
+        expect(subTx.originalCurrency).toBe(curr);
+        expect(targetTx.originalCurrency).toBe(curr);
+        expect(subTx.originalAmount).toBe(amt);
+        expect(targetTx.originalAmount).toBe(amt);
+        expect(subTx.remainingAmount ?? subTx.originalAmount).toBe(amt);
+        expect(targetTx.remainingAmount ?? targetTx.originalAmount).toBe(amt);
+        expect(Math.abs(Math.abs(subTx.signedAmount) - expectedUsd)).toBeLessThan(0.02);
+        expect(subTx.signedAmount).toBeLessThan(0);
+        expect(targetTx.signedAmount).toBeGreaterThan(0);
+        expect(Math.abs(subTx.signedAmount + targetTx.signedAmount)).toBeLessThan(0.02);
       }
     });
 
@@ -6459,7 +6595,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         currentEmail: subAccountUser.email,
         newEmail: 'spammer@tempmail.com',
       });
-      expect([400, 403]).toContain(dispSub.status);
+      expect(dispSub.status).toBe(400);
       expect(dispSub.body.success).toBe(false);
 
       // Weak password rejected on sub-account password change
@@ -6470,7 +6606,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         newPassword: '123',
         confirmPassword: '123',
       });
-      expect([400, 401]).toContain(weakPass.status);
+      expect(weakPass.status).toBe(400);
       expect(weakPass.body.success).toBe(false);
     });
 
@@ -6482,13 +6618,14 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         'User-Agent': 'UnauthorizedAutomatedBot/1.0 (Scraper)',
       };
 
-      // Sub-account login stripped
+      // Sub-account login stripped (using current password so only WAF 403 can pass)
       const unauthLogin = await request(server).post('/api/auth/login').set(strippedHeaders).send({
         identifier: subAccountUser.username,
         password: subAccountUser.password,
       });
-      expect([403, 401, 400]).toContain(unauthLogin.status);
+      expect(unauthLogin.status).toBe(403);
       expect(unauthLogin.body.success).toBe(false);
+      expect(unauthLogin.body.isBot).toBe(true);
 
       // Sub-account email change stripped
       const unauthEmail = await request(server).post('/api/auth/send-email-change-otp').set(strippedHeaders).send({
@@ -6496,8 +6633,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         currentEmail: subAccountUser.email,
         newEmail: `hacked_sub_${subTs}@example.com`,
       });
-      expect([403, 401, 400]).toContain(unauthEmail.status);
+      expect(unauthEmail.status).toBe(403);
       expect(unauthEmail.body.success).toBe(false);
+      expect(unauthEmail.body.isBot).toBe(true);
     });
 
     // 16. In-App Anti-Bot Challenge for Sub-Account
@@ -6707,7 +6845,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         newPassword: 'BrandNew#RegPass2026!',
         confirmPassword: 'BrandNew#RegPass2026!',
       });
-      expect([400, 401]).toContain(wrongOldPassRes.status);
+      expect(wrongOldPassRes.status).toBe(401);
 
       const validPassRes = await request(server).post('/api/auth/change-password').send({
         userId: regGridId,
@@ -6921,7 +7059,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         newPassword: 'BrandNew#SubPass2026!',
         confirmPassword: 'BrandNew#SubPass2026!',
       });
-      expect([400, 401]).toContain(wrongOldPassRes.status);
+      expect(wrongOldPassRes.status).toBe(401);
 
       const validPassRes = await request(server).post('/api/auth/change-password').send({
         userId: subGridUser.id,
@@ -8201,7 +8339,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           newPassword: 'BrandNewSecurePass#2026',
           confirmPassword: 'BrandNewSecurePass#2026',
         });
-        expect([400, 401]).toContain(badChangeRes.status);
+        expect(badChangeRes.status).toBe(401);
         expect(badChangeRes.body.success).toBe(false);
 
         // 3. Direct password change succeeds with correct old password and applies 24-hour financial cool-down
@@ -8259,7 +8397,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           newPassword: 'BrandNewSubPass#2026',
           confirmPassword: 'BrandNewSubPass#2026',
         });
-        expect([400, 401]).toContain(badSubChange.status);
+        expect(badSubChange.status).toBe(401);
         expect(badSubChange.body.success).toBe(false);
 
         // Sub-account direct password change succeeds with correct credentials
@@ -8708,6 +8846,24 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(subDebUpd.body.user.phone).toBe('+96170777888');
         expect(subDebUpd.body.user.age).toBe(33);
         expect(subDebUpd.body.user.avatarColor).toBe('from-blue-600 to-indigo-700');
+
+        // Verify persisted profile in server database via /api/auth/me
+        const [meSubCred, meSubDeb] = await Promise.all([
+          request(server).get(`/api/auth/me?userId=${encodeURIComponent(subCred.id)}`),
+          request(server).get(`/api/auth/me?userId=${encodeURIComponent(subDeb.id)}`),
+        ]);
+        expect(meSubCred.status).toBe(200);
+        expect(meSubCred.body.user.name).toBe('Sub Creditor Advanced Name');
+        expect(meSubCred.body.user.username).toBe(subCred.username);
+        expect(meSubCred.body.user.phone).toBe('+96170555666');
+        expect(meSubCred.body.user.age).toBe(40);
+        expect(meSubCred.body.user.avatarColor).toBe('from-rose-500 to-pink-600');
+        expect(meSubDeb.status).toBe(200);
+        expect(meSubDeb.body.user.name).toBe('Sub Debtor Verified Label');
+        expect(meSubDeb.body.user.username).toBe(subDeb.username);
+        expect(meSubDeb.body.user.phone).toBe('+96170777888');
+        expect(meSubDeb.body.user.age).toBe(33);
+        expect(meSubDeb.body.user.avatarColor).toBe('from-blue-600 to-indigo-700');
       });
 
       test('WAY 3: Online Creditor <---> Sub-Account Debtor Profile Update and Successful Persistence', async () => {
@@ -8767,6 +8923,19 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(debUpd.body.user.phone).toBe('+96170999000');
         expect(debUpd.body.user.age).toBe(38);
         expect(debUpd.body.user.avatarColor).toBe('from-violet-500 to-purple-700');
+
+        const [meW3Cred, meW3Deb] = await Promise.all([
+          request(server).get(`/api/auth/me?userId=${encodeURIComponent(credReg.body.user.id)}`),
+          request(server).get(`/api/auth/me?userId=${encodeURIComponent(w3SubDeb.id)}`),
+        ]);
+        expect(meW3Cred.status).toBe(200);
+        expect(meW3Cred.body.user.name).toBe('W3 Executive Creditor');
+        expect(meW3Cred.body.user.phone).toBe('+96170888999');
+        expect(meW3Cred.body.user.age).toBe(45);
+        expect(meW3Deb.status).toBe(200);
+        expect(meW3Deb.body.user.name).toBe('W3 Business Debtor');
+        expect(meW3Deb.body.user.phone).toBe('+96170999000');
+        expect(meW3Deb.body.user.age).toBe(38);
       });
 
       test('WAY 4: Sub-Account Creditor <---> Online Debtor Profile Update and Successful Persistence', async () => {
@@ -8826,6 +8995,19 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(onlDebUpd.body.user.phone).toBe('+96171654321');
         expect(onlDebUpd.body.user.age).toBe(31);
         expect(onlDebUpd.body.user.avatarColor).toBe('from-teal-400 to-emerald-600');
+
+        const [meW4Cred, meW4Deb] = await Promise.all([
+          request(server).get(`/api/auth/me?userId=${encodeURIComponent(w4SubCred.id)}`),
+          request(server).get(`/api/auth/me?userId=${encodeURIComponent(debReg.body.user.id)}`),
+        ]);
+        expect(meW4Cred.status).toBe(200);
+        expect(meW4Cred.body.user.name).toBe('W4 Super Creditor');
+        expect(meW4Cred.body.user.phone).toBe('+96171123456');
+        expect(meW4Cred.body.user.age).toBe(50);
+        expect(meW4Deb.status).toBe(200);
+        expect(meW4Deb.body.user.name).toBe('W4 Reliable Debtor');
+        expect(meW4Deb.body.user.phone).toBe('+96171654321');
+        expect(meW4Deb.body.user.age).toBe(31);
       });
     });
 
@@ -9806,7 +9988,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           // Exactly one should succeed (200/201) and the duplicate must be rejected (400/409)
           const statuses = [reg1.status, reg2.status].sort();
           expect([200, 201]).toContain(statuses[0]);
-          expect([400, 409]).toContain(statuses[1]);
+          expect(statuses[1]).toBe(409);
         }
       });
 
@@ -10679,22 +10861,63 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect([200, 201]).toContain(regNewWith1.status);
         expect(regNewWith1.body.user.email.toLowerCase()).toBe(e1.toLowerCase());
 
-        // 4C. WAY 3: Change an external user's email to vacated Email 1 (after freeing)
+        // 4C. WAY 3: Free Email 1 from new_reg1, then change an external user's email to vacated Email 1!
+        const freedHopEmail = `test_freed_hop_${sfx}@gmail.com`;
+        const sendFree1 = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: regNewWith1.body.user.id,
+          currentEmail: e1,
+          newEmail: freedHopEmail,
+          username: `new_reg1_${sfx}`,
+          isUnverified: true,
+        });
+        expect(sendFree1.status).toBe(200);
+        const otpFree1 = (await fetchTestOtp(freedHopEmail, sendFree1.body?.code)) || (await fetchTestOtp(e1));
+        const verFree1 = await request(server).post('/api/auth/verify-email-change').send({
+          userId: regNewWith1.body.user.id,
+          otp: otpFree1,
+          currentEmail: e1,
+          newEmail: freedHopEmail,
+          username: `new_reg1_${sfx}`,
+        });
+        expect(verFree1.status).toBe(200);
+        expect(verFree1.body.user.email.toLowerCase()).toBe(freedHopEmail.toLowerCase());
+
+        const check1FreedAgain = await request(server).post('/api/auth/check-availability').send({ email: e1 });
+        expect(check1FreedAgain.status).toBe(200);
+        expect(check1FreedAgain.body.emailTaken).toBe(false);
+
+        const extInitEmail = `test_ext_init_${sfx}@gmail.com`;
         const extUser = await request(server).post('/api/auth/register-init').send({
           username: `ext_user_${sfx}`,
-          email: `test_ext_init_${sfx}@gmail.com`,
+          email: extInitEmail,
           password: pwd,
           name: 'External User',
         });
         expect([200, 201]).toContain(extUser.status);
         const sendExt = await request(server).post('/api/auth/send-email-change-otp').send({
           userId: extUser.body.user.id,
-          currentEmail: `test_ext_init_${sfx}@gmail.com`,
-          newEmail: `test_freed_hop_${sfx}@gmail.com`,
+          currentEmail: extInitEmail,
+          newEmail: e1,
           username: `ext_user_${sfx}`,
           isUnverified: true,
         });
         expect(sendExt.status).toBe(200);
+        const otpExt = (await fetchTestOtp(e1, sendExt.body?.code)) || (await fetchTestOtp(extInitEmail));
+        const verExt = await request(server).post('/api/auth/verify-email-change').send({
+          userId: extUser.body.user.id,
+          otp: otpExt,
+          currentEmail: extInitEmail,
+          newEmail: e1,
+          username: `ext_user_${sfx}`,
+        });
+        expect(verExt.status).toBe(200);
+        expect(verExt.body.success).toBe(true);
+        expect(verExt.body.user.email.toLowerCase()).toBe(e1.toLowerCase());
+
+        const extLoginWithE1 = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
+        expect(extLoginWithE1.status).toBe(200);
+        const extLoginWithOld = await request(server).post('/api/auth/login').send({ identifier: extInitEmail, password: pwd });
+        expect(extLoginWithOld.status).toBe(401);
 
         // 4D. WAY 4 (Boomerang): Sub-Account created with Email 2 changes its email, freeing Email 2 again, then Main User boomerangs back to Email 2!
         const sendSubAway = await request(server).post('/api/auth/send-email-change-otp').send({
@@ -10914,7 +11137,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: pwd,
           name: 'Bad Sub Taken',
         });
-        expect([400, 409]).toContain(neg1.status);
+        expect(neg1.status).toBe(409);
 
         // [Check 8/16]: Way 2 Negative - AuthScreen registration with taken Email 5 rejected
         const neg2 = await request(server).post('/api/auth/register-init').send({
@@ -10923,7 +11146,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           password: pwd,
           name: 'Bad Auth Taken',
         });
-        expect([400, 409]).toContain(neg2.status);
+        expect(neg2.status).toBe(409);
 
         // [Check 9/16]: Way 3 Negative - Changing parent email to actively taken Email 5 rejected
         const neg3 = await request(server).post('/api/auth/send-email-change-otp')
@@ -10935,7 +11158,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             username: parUser,
             isUnverified: false,
           });
-        expect([400, 409]).toContain(neg3.status);
+        expect(neg3.status).toBe(409);
 
         // [Check 10/16]: Way 4 Negative - Sub-account boomerang to Parent's occupied email rejected
         const neg4 = await request(server).post('/api/auth/send-email-change-otp')
@@ -10947,7 +11170,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             username: subUser,
             isUnverified: false,
           });
-        expect([400, 409]).toContain(neg4.status);
+        expect(neg4.status).toBe(409);
 
         // 7. THE 4 WAYS REUSE (Origin B) WITH POST-REUSE LOGIN CHECKS
         // 4A. WAY 1 (User's Exact Issue): Create NEW sub-account in Accounts List using freed Email 2!
@@ -11183,7 +11406,21 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(check2.status).toBe(200);
         expect(check2.body.emailTaken).toBe(true);
 
-        // 4. Browser 2 tries to sync sub-account with e2 under different owner -> Srv blocks/flags or register-init 409
+        // 4. Browser 2 attempts to create sub-account in Accounts List with e2 under different owner -> strictly blocked from claiming e2
+        await request(server).post('/api/sync/accounts').send({
+          userId: owner2Id,
+          accounts: [
+            { id: sub2Id, name: 'Browser 2 Sub Impersonator', username: sub2User, email: e2, password: 'HijackPass999!', mode: 'ONLINE', emailVerified: false },
+          ],
+        });
+        const owner2ListRes = await request(server).post('/api/sync/get-accounts').send({ userId: owner2Id });
+        expect(owner2ListRes.status).toBe(200);
+        expect((owner2ListRes.body.accounts || []).some((a: any) => String(a.email || '').toLowerCase() === e2.toLowerCase())).toBe(false);
+
+        const loginCheckAfterSync2 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(loginCheckAfterSync2.status).toBe(200);
+        expect(loginCheckAfterSync2.body.user.username).toBe(sub1User);
+
         const reg2 = await request(server).post('/api/auth/register-init').send({
           username: sub2User,
           email: e2,
@@ -11320,7 +11557,22 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const postLogNew4 = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
         expect(postLogNew4.status).toBe(200);
 
-        // 3. Browser 2 sub-account attempts email change to e2 -> MUST be rejected with 409 Conflict
+        // 3. Browser 2 Accounts List attempts to create/sync a sub-account hijacking e2 -> server strictly refuses to claim e2
+        await request(server).post('/api/sync/accounts').send({
+          userId: b2OwnerId,
+          accounts: [
+            { id: b2SubId, name: 'Hijacker Sub', username: b2SubUser, email: e2, password: 'HijackPass999!', mode: 'ONLINE', emailVerified: false },
+          ],
+        });
+        const b2OwnerList = await request(server).post('/api/sync/get-accounts').send({ userId: b2OwnerId });
+        expect(b2OwnerList.status).toBe(200);
+        expect((b2OwnerList.body.accounts || []).some((a: any) => String(a.email || '').toLowerCase() === e2.toLowerCase())).toBe(false);
+
+        const verifyOwnerIsStillOnlineUser = await request(server).post('/api/auth/login').send({ identifier: e2, password: pwd });
+        expect(verifyOwnerIsStillOnlineUser.status).toBe(200);
+        expect(verifyOwnerIsStillOnlineUser.body.user.username).toBe(onlineUser);
+
+        // Browser 2 sub-account also attempts email change to e2 -> MUST be rejected with 409 Conflict
         const sendHijack = await request(server).post('/api/auth/send-email-change-otp').send({
           userId: b2SubId,
           currentEmail: `arbitrary_${sfx}@gmail.com`,
@@ -12572,20 +12824,24 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       it('26.5: Enforces session quota limit of max 25 checks per handshake token and blocks on 26th (HTTP 403)', async () => {
         const hsRes = await request(server).get('/api/auth/handshake');
-        const quotaToken = hsRes.body?.token || testHandshakeToken;
-        let quotaHit = false;
-        for (let i = 0; i < 26; i++) {
-          const qRes = await request(server)
+        expect(hsRes.status).toBe(200);
+        const quotaToken = hsRes.body?.token;
+        expect(quotaToken).toBeTruthy();
+
+        for (let i = 0; i < 25; i++) {
+          const okRes = await request(server)
             .post('/api/auth/check-availability')
             .set('x-registration-session-token', quotaToken)
             .send({ username: `quota_check_${i}` });
-
-          if (qRes.status === 403 && qRes.body?.limitExceeded) {
-            quotaHit = true;
-            break;
-          }
+          expect(okRes.status).toBe(200);
         }
-        expect(quotaHit).toBe(true);
+
+        const blocked26th = await request(server)
+          .post('/api/auth/check-availability')
+          .set('x-registration-session-token', quotaToken)
+          .send({ username: 'quota_check_25' });
+        expect(blocked26th.status).toBe(403);
+        expect(blocked26th.body?.limitExceeded).toBe(true);
       });
 
       it('26.6: Reissuing fresh handshake token on page reload restores full check quota', async () => {

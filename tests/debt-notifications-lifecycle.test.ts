@@ -2205,6 +2205,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Proactive Case 1: Partial Repayment preserves originalAmount, updates remainingAmount and preserves dueDate', async () => {
         const pTxId = `tx_jest_pcase_${pTs}`;
+        const beforePull = await request(app).get(`/api/sync/pull?userId=${regAUser.id}&mode=ONLINE`);
+        expect(beforePull.status).toBe(200);
+        const beforeTx = (beforePull.body.transactions || []).find((t: any) => t.id === pTxId || t.originalTxId === pTxId);
+        expect(beforeTx).toBeDefined();
+        expect(beforeTx.dueDate).toBeTruthy();
+
         const partialRes = await request(app).post('/api/transactions/partial-repayment').send({
           debtTransactionId: pTxId,
           payerUsername: regBName,
@@ -2218,6 +2224,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(partialRes.body.originalAmount).toBe(1000);
         expect(partialRes.body.remainingAmount).toBe(600);
         expect(partialRes.body.isSettled).toBe(false);
+
+        const [afterPullA, afterPullB] = await Promise.all([
+          request(app).get(`/api/sync/pull?userId=${regAUser.id}&mode=ONLINE`),
+          request(app).get(`/api/sync/pull?userId=${regBUser.id}&mode=ONLINE`),
+        ]);
+        expect(afterPullA.status).toBe(200);
+        expect(afterPullB.status).toBe(200);
+        const afterTxA = (afterPullA.body.transactions || []).find((t: any) => t.id === pTxId || t.originalTxId === pTxId);
+        const afterTxB = (afterPullB.body.transactions || []).find((t: any) => t.id === pTxId || t.originalTxId === pTxId);
+        expect(afterTxA).toBeDefined();
+        expect(afterTxB).toBeDefined();
+        expect(afterTxA.originalAmount).toBe(1000);
+        expect(afterTxA.remainingAmount).toBe(600);
+        expect(Boolean(afterTxA.settled)).toBe(false);
+        expect(afterTxA.dueDate).toBe(beforeTx.dueDate);
+        expect(afterTxB.remainingAmount).toBe(600);
+        expect(afterTxB.dueDate).toBe(beforeTx.dueDate);
       });
 
       test('Proactive Case 2: Over-payment is strictly rejected with 400 Bad Request across all 4 Ways (WAY 1..4) to prevent reverse phantom debts', async () => {
@@ -3377,6 +3400,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(badDateRes.status).toBe(400);
           expect(badDateRes.body.error).toContain('تاريخاً صالحاً في المستقبل');
+
+          // 7. Settlement Guard: Once debt is settled, further extension attempts MUST be blocked (HTTP 400)
+          const settleRes = await request(app).post('/api/ledger/settle').send({
+            transactionId: txIdW1,
+            payerUsername: uRegB.username,
+            amount: 300,
+          });
+          expect(settleRes.status).toBe(200);
+          expect(settleRes.body.settled).toBe(true);
+
+          const postSettleExtRes = await request(app).post('/api/transactions/extend-debt').send({
+            transactionId: txIdW1,
+            requestedBy: uRegA.username,
+            counterpartyUsername: uRegB.username,
+            actionType: 'DIRECT_EXTEND',
+            newDueDate: new Date(Date.now() + 30 * 86400000).toISOString(),
+          });
+          expect(postSettleExtRes.status).toBe(400);
+          expect(postSettleExtRes.body.success).toBe(false);
+          expect(postSettleExtRes.body.error).toContain('تصفيتها وسدادها بالفعل');
         });
 
         test('WAY 2 (Sub-Account Local & Local Isolation): Tracks overdue deadline alerts, remaining time calculation & local deadline updates', async () => {
@@ -3629,6 +3672,21 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(noPendingRes.status).toBe(400);
           expect(noPendingRes.body.error).toContain('لا يوجد طلب تمديد معلق');
+
+          const [pullExtA, pullExtB] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${uSubA.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${uSubB.id}&mode=ONLINE`),
+          ]);
+          expect(pullExtA.status).toBe(200);
+          expect(pullExtB.status).toBe(200);
+          const matchesA = (pullExtA.body.transactions || []).filter((t: any) => t.id === txIdW3 || t.originalTxId === txIdW3);
+          const matchesB = (pullExtB.body.transactions || []).filter((t: any) => t.id === txIdW3 || t.originalTxId === txIdW3);
+          expect(matchesA).toHaveLength(1);
+          expect(matchesB).toHaveLength(1);
+          expect(matchesA[0].dueDate).toBe(initDue);
+          expect(matchesB[0].dueDate).toBe(initDue);
+          expect(matchesA[0].pendingExtension?.status).not.toBe('PENDING');
+          expect(matchesB[0].pendingExtension?.status).not.toBe('PENDING');
         });
 
         test('WAY 4 (Cross-Origin New Reg <-> Sub-Account): Cross-origin direct extension succeeds with symmetrical synchronization', async () => {
@@ -3863,6 +3921,63 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const res = await request(app).post('/api/sync/validate-backup').send({ backupContent: '{"broken": true' });
         expect(res.status).toBe(400);
         expect(res.body.errorCode).toBe('CORRUPTED_OR_INCOMPATIBLE');
+
+        // Also validate a genuine checksum-signed backup AND verify full backup/restore cycle succeeds
+        const bkpTs = Date.now();
+        const bkpAccId = `usr_bkp_w1_${bkpTs}`;
+        const backupContacts = [
+          { id: `cnt_bkp_${bkpTs}`, name: 'Valid Backup Peer', netBalanceUSD: -75, totalGivenUSD: 75, totalPaidUSD: 0, createdAt: new Date().toISOString() },
+        ];
+        const backupTxs = [
+          {
+            id: `tx_bkp_${bkpTs}`,
+            contactId: `cnt_bkp_${bkpTs}`,
+            contactName: 'Valid Backup Peer',
+            signedAmount: -75,
+            originalAmount: 75,
+            remainingAmount: 75,
+            originalCurrency: 'USD',
+            category: 'Loans',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+          },
+        ];
+        const vaultData = { contacts: backupContacts, transactions: backupTxs };
+        const vaultStr = JSON.stringify(vaultData);
+        let validChecksum = 0;
+        for (let i = 0; i < vaultStr.length; i++) {
+          validChecksum = (validChecksum << 5) - validChecksum + vaultStr.charCodeAt(i);
+          validChecksum |= 0;
+        }
+        const validPayload = {
+          format: 'FAIRSHARE_BACKUP_V1',
+          timestamp: new Date().toISOString(),
+          checksum: validChecksum,
+          data: vaultData,
+        };
+        const valOk = await request(app).post('/api/sync/validate-backup').send({ backupContent: JSON.stringify(validPayload) });
+        expect(valOk.status).toBe(200);
+        expect(valOk.body.valid).toBe(true);
+
+        const backupRes = await request(app).post('/api/sync/backup').send({
+          userId: bkpAccId,
+          accountId: bkpAccId,
+          mode: 'ONLINE',
+          walletCash: 250,
+          contacts: backupContacts,
+          transactions: backupTxs,
+        });
+        expect(backupRes.status).toBe(200);
+
+        const restoreRes = await request(app).post('/api/sync/restore').send({
+          userId: bkpAccId,
+          accountId: bkpAccId,
+          mode: 'ONLINE',
+        });
+        expect(restoreRes.status).toBe(200);
+        expect(restoreRes.body.walletCash).toBe(250);
+        expect((restoreRes.body.contacts || []).some((c: any) => c.id === `cnt_bkp_${bkpTs}`)).toBe(true);
+        expect((restoreRes.body.transactions || []).some((t: any) => t.id === `tx_bkp_${bkpTs}` && t.originalAmount === 75)).toBe(true);
       });
 
       test('Way 1.3: Network boundary enforces Local independence and online connectivity requirement', async () => {
@@ -4151,7 +4266,64 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3.2: Cross-origin tampered backup is rejected and leaves active accounts uncorrupted', async () => {
-        const fakeData = { accounts: [], contacts: [] };
+        const tTs = Date.now();
+        const activeRegCred = {
+          id: `usr_tamp_reg_${tTs}`,
+          username: `tamp_reg_${tTs}`,
+          email: `tamp_reg_${tTs}@test.org`,
+          password: 'Password123!',
+          name: 'Tamper Active Reg',
+        };
+        const parTampId = `usr_tamp_par_${tTs}`;
+        await request(app).post('/api/auth/register-init').send(activeRegCred);
+        await request(app).post('/api/auth/register-init').send({
+          id: parTampId,
+          username: `tamp_par_${tTs}`,
+          email: `tamp_par_${tTs}@test.org`,
+          password: 'Password123!',
+          name: 'Tamper Parent',
+        });
+        const activeSubDeb = await createTestSubAccount(parTampId, {
+          id: `acc_tamp_sub_${tTs}`,
+          name: 'Tamper Active Sub',
+          username: `tamp_sub_${tTs}`,
+          email: `tamp_sub_${tTs}@test.org`,
+        });
+        await ensureFriends(activeRegCred, activeSubDeb);
+
+        const activeTxId = `tx_tamp_guard_${tTs}`;
+        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: activeRegCred.id,
+          senderUsername: activeRegCred.username,
+          senderName: activeRegCred.name,
+          targetUsername: activeSubDeb.username,
+          transaction: {
+            id: activeTxId,
+            contactName: `@${activeSubDeb.username}`,
+            signedAmount: -185,
+            originalAmount: 185,
+            remainingAmount: 185,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: activeSubDeb.username,
+          senderUsername: activeRegCred.username,
+          transactionId: activeTxId,
+          actionType: 'CONFIRM',
+        });
+
+        const snapCredBefore = await request(app).post('/api/sync/restore').send({ userId: activeRegCred.id, accountId: activeRegCred.id, mode: 'ONLINE' });
+        const snapSubBefore = await request(app).post('/api/sync/restore').send({ userId: activeSubDeb.id, accountId: activeSubDeb.id, mode: 'ONLINE' });
+        expect(snapCredBefore.status).toBe(200);
+        expect(snapSubBefore.status).toBe(200);
+
+        const fakeData = { accounts: [], contacts: [{ id: 'hijack', name: 'Tampered', netBalanceUSD: 999999 }] };
         const tampered = {
           format: 'FAIRSHARE_BACKUP_V1',
           checksum: 987654321,
@@ -4160,6 +4332,17 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const res = await request(app).post('/api/sync/validate-backup').send({ backupContent: JSON.stringify(tampered) });
         expect(res.status).toBe(400);
         expect(res.body.valid).not.toBe(true);
+        expect(res.body.tampered).toBe(true);
+
+        // Re-restore both active cross-origin accounts and verify zero corruption
+        const snapCredAfter = await request(app).post('/api/sync/restore').send({ userId: activeRegCred.id, accountId: activeRegCred.id, mode: 'ONLINE' });
+        const snapSubAfter = await request(app).post('/api/sync/restore').send({ userId: activeSubDeb.id, accountId: activeSubDeb.id, mode: 'ONLINE' });
+        expect(snapCredAfter.status).toBe(200);
+        expect(snapSubAfter.status).toBe(200);
+        expect((snapCredAfter.body.transactions || []).find((t: any) => t.id === activeTxId)?.originalAmount).toBe(185);
+        expect((snapSubAfter.body.transactions || []).find((t: any) => t.id === activeTxId || t.originalTxId === activeTxId)?.originalAmount).toBe(185);
+        expect(snapCredAfter.body.contacts?.length).toBe(snapCredBefore.body.contacts?.length);
+        expect(snapSubAfter.body.contacts?.length).toBe(snapSubBefore.body.contacts?.length);
       });
     });
 
@@ -8342,13 +8525,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
 
     test('WAY 1: Simultaneous Edit vs Settle Race (Online Creditor <-> Online Debtor) prevents Data Drift', async () => {
-      const txId = `tx_race_jest_w1_${raceTs}`;
+      // A. Pending race: edit-pending vs confirm
+      const txIdPending = `tx_race_jest_w1_${raceTs}`;
       const crRace1 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: reg1A.id,
         senderUsername: reg1A.username,
         targetUsername: reg1B.username,
         transaction: {
-          id: txId,
+          id: txIdPending,
           contactName: reg1B.username,
           targetUsername: reg1B.username,
           senderUsername: reg1A.username,
@@ -8361,9 +8545,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       expect(crRace1.status).toBe(200);
 
-      const [editRes, settleRes] = await Promise.all([
+      const [editRes, confRaceRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
-          transactionId: txId,
+          transactionId: txIdPending,
           senderUsername: reg1A.username,
           newAmount: 600,
           newNote: 'Concurrent Edit 600 USD',
@@ -8372,25 +8556,96 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         request(app).post('/api/transactions/respond-online').send({
           responderUsername: reg1B.username,
           senderUsername: reg1A.username,
-          transactionId: txId,
+          transactionId: txIdPending,
           actionType: 'CONFIRM',
           reason: 'concurrent_race_test',
         }),
       ]);
 
-      const oneSucceeded = (editRes.status === 200 && [409, 400].includes(settleRes.status)) ||
-                           (settleRes.status === 200 && [409, 400].includes(editRes.status));
-      expect(oneSucceeded).toBe(true);
+      const onePendingSucceeded = (editRes.status === 200 && [409, 400].includes(confRaceRes.status)) ||
+                                  (confRaceRes.status === 200 && [409, 400].includes(editRes.status));
+      expect(onePendingSucceeded).toBe(true);
+
+      const [pullPendA, pullPendB] = await Promise.all([
+        request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`),
+        request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`),
+      ]);
+      const pTxA = (pullPendA.body.transactions || []).find((t: any) => t.id === txIdPending || t.originalTxId === txIdPending);
+      const pTxB = (pullPendB.body.transactions || []).find((t: any) => t.id === txIdPending || t.originalTxId === txIdPending);
+      expect(pTxA).toBeDefined();
+      expect(pTxB).toBeDefined();
+      expect(pTxA.originalAmount).toBe(pTxB.originalAmount);
+      expect(pTxA.status).toBe(pTxB.status);
+
+      // B. Confirmed debt race: modify-debt vs atomic /api/ledger/settle
+      const txIdConfirmed = `tx_race_settle_jest_w1_${raceTs}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: reg1A.id,
+        senderUsername: reg1A.username,
+        targetUsername: reg1B.username,
+        transaction: {
+          id: txIdConfirmed,
+          contactName: reg1B.username,
+          targetUsername: reg1B.username,
+          senderUsername: reg1A.username,
+          signedAmount: -500,
+          originalAmount: 500,
+          originalCurrency: 'USD',
+          status: 'PENDING_APPROVAL',
+          mode: 'ONLINE',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: reg1B.username,
+        senderUsername: reg1A.username,
+        transactionId: txIdConfirmed,
+        actionType: 'CONFIRM',
+      });
+
+      const [modRes, settleRes] = await Promise.all([
+        request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txIdConfirmed,
+          actorUsername: reg1A.username,
+          counterpartyUsername: reg1B.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 650,
+          currency: 'USD',
+          reason: 'Concurrent Modify vs Settle',
+        }),
+        request(app).post('/api/ledger/settle').send({
+          transactionId: txIdConfirmed,
+          payerUsername: reg1B.username,
+          amount: 500,
+        }),
+      ]);
+
+      const oneConfirmedSucceeded = (modRes.status === 200 && [409, 400].includes(settleRes.status)) ||
+                                    (settleRes.status === 200 && [409, 400].includes(modRes.status));
+      expect(oneConfirmedSucceeded).toBe(true);
+
+      const [pullConfA, pullConfB] = await Promise.all([
+        request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`),
+        request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`),
+      ]);
+      const cTxA = (pullConfA.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      const cTxB = (pullConfB.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      expect(cTxA).toBeDefined();
+      expect(cTxB).toBeDefined();
+      expect(Boolean(cTxA.settled)).toBe(Boolean(cTxB.settled));
+      expect(cTxA.remainingAmount).toBe(cTxB.remainingAmount);
+      expect(cTxA.originalAmount).toBe(cTxB.originalAmount);
+      expect(cTxA.status).toBe(cTxB.status);
+      expect(Boolean(cTxA.pendingAmountModification?.status)).toBe(Boolean(cTxB.pendingAmountModification?.status));
     });
 
     test('WAY 2: Simultaneous Edit vs Settle Race (Sub-Account Creditor <-> Sub-Account Debtor) prevents Data Drift', async () => {
-      const txId = `tx_race_jest_w2_${raceTs}`;
+      const txIdPending = `tx_race_jest_w2_${raceTs}`;
       const crRace2 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: sub2A.id,
         senderUsername: sub2A.username,
         targetUsername: sub2B.username,
         transaction: {
-          id: txId,
+          id: txIdPending,
           contactName: sub2B.username,
           targetUsername: sub2B.username,
           senderUsername: sub2A.username,
@@ -8403,9 +8658,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       expect(crRace2.status).toBe(200);
 
-      const [editRes, settleRes] = await Promise.all([
+      const [editRes, confRaceRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
-          transactionId: txId,
+          transactionId: txIdPending,
           senderUsername: sub2A.username,
           newAmount: 450,
           newNote: 'Concurrent Sub Edit 450 USD',
@@ -8414,25 +8669,84 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         request(app).post('/api/transactions/respond-online').send({
           responderUsername: sub2B.username,
           senderUsername: sub2A.username,
-          transactionId: txId,
+          transactionId: txIdPending,
           actionType: 'CONFIRM',
           reason: 'concurrent_race_test',
         }),
       ]);
 
-      const oneSucceeded = (editRes.status === 200 && [409, 400].includes(settleRes.status)) ||
-                           (settleRes.status === 200 && [409, 400].includes(editRes.status));
-      expect(oneSucceeded).toBe(true);
+      const onePendingSucceeded = (editRes.status === 200 && [409, 400].includes(confRaceRes.status)) ||
+                                  (confRaceRes.status === 200 && [409, 400].includes(editRes.status));
+      expect(onePendingSucceeded).toBe(true);
+
+      const txIdConfirmed = `tx_race_settle_jest_w2_${raceTs}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: sub2A.id,
+        senderUsername: sub2A.username,
+        targetUsername: sub2B.username,
+        transaction: {
+          id: txIdConfirmed,
+          contactName: sub2B.username,
+          targetUsername: sub2B.username,
+          senderUsername: sub2A.username,
+          signedAmount: -400,
+          originalAmount: 400,
+          originalCurrency: 'USD',
+          status: 'PENDING_APPROVAL',
+          mode: 'ONLINE',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: sub2B.username,
+        senderUsername: sub2A.username,
+        transactionId: txIdConfirmed,
+        actionType: 'CONFIRM',
+      });
+
+      const [modRes, settleRes] = await Promise.all([
+        request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txIdConfirmed,
+          actorUsername: sub2A.username,
+          counterpartyUsername: sub2B.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 520,
+          currency: 'USD',
+          reason: 'Concurrent Sub Modify vs Settle',
+        }),
+        request(app).post('/api/ledger/settle').send({
+          transactionId: txIdConfirmed,
+          payerUsername: sub2B.username,
+          amount: 400,
+        }),
+      ]);
+
+      const oneConfirmedSucceeded = (modRes.status === 200 && [409, 400].includes(settleRes.status)) ||
+                                    (settleRes.status === 200 && [409, 400].includes(modRes.status));
+      expect(oneConfirmedSucceeded).toBe(true);
+
+      const [pullConfA, pullConfB] = await Promise.all([
+        request(app).get(`/api/sync/pull?userId=${sub2A.id}&mode=ONLINE`),
+        request(app).get(`/api/sync/pull?userId=${sub2B.id}&mode=ONLINE`),
+      ]);
+      const cTxA = (pullConfA.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      const cTxB = (pullConfB.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      expect(cTxA).toBeDefined();
+      expect(cTxB).toBeDefined();
+      expect(Boolean(cTxA.settled)).toBe(Boolean(cTxB.settled));
+      expect(cTxA.remainingAmount).toBe(cTxB.remainingAmount);
+      expect(cTxA.originalAmount).toBe(cTxB.originalAmount);
+      expect(cTxA.status).toBe(cTxB.status);
+      expect(Boolean(cTxA.pendingAmountModification?.status)).toBe(Boolean(cTxB.pendingAmountModification?.status));
     });
 
     test('WAY 3: Simultaneous Edit vs Settle Race (Online Creditor <-> Sub-Account Debtor) prevents Data Drift', async () => {
-      const txId = `tx_race_jest_w3_${raceTs}`;
+      const txIdPending = `tx_race_jest_w3_${raceTs}`;
       const crRace3 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: reg1A.id,
         senderUsername: reg1A.username,
         targetUsername: sub2A.username,
         transaction: {
-          id: txId,
+          id: txIdPending,
           contactName: sub2A.username,
           targetUsername: sub2A.username,
           senderUsername: reg1A.username,
@@ -8445,9 +8759,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       expect(crRace3.status).toBe(200);
 
-      const [editRes, settleRes] = await Promise.all([
+      const [editRes, confRaceRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
-          transactionId: txId,
+          transactionId: txIdPending,
           senderUsername: reg1A.username,
           newAmount: 350,
           newNote: 'Concurrent Cross Edit 350 USD',
@@ -8456,25 +8770,84 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         request(app).post('/api/transactions/respond-online').send({
           responderUsername: sub2A.username,
           senderUsername: reg1A.username,
-          transactionId: txId,
+          transactionId: txIdPending,
           actionType: 'CONFIRM',
           reason: 'concurrent_race_test',
         }),
       ]);
 
-      const oneSucceeded = (editRes.status === 200 && [409, 400].includes(settleRes.status)) ||
-                           (settleRes.status === 200 && [409, 400].includes(editRes.status));
-      expect(oneSucceeded).toBe(true);
+      const onePendingSucceeded = (editRes.status === 200 && [409, 400].includes(confRaceRes.status)) ||
+                                  (confRaceRes.status === 200 && [409, 400].includes(editRes.status));
+      expect(onePendingSucceeded).toBe(true);
+
+      const txIdConfirmed = `tx_race_settle_jest_w3_${raceTs}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: reg1A.id,
+        senderUsername: reg1A.username,
+        targetUsername: sub2A.username,
+        transaction: {
+          id: txIdConfirmed,
+          contactName: sub2A.username,
+          targetUsername: sub2A.username,
+          senderUsername: reg1A.username,
+          signedAmount: -300,
+          originalAmount: 300,
+          originalCurrency: 'USD',
+          status: 'PENDING_APPROVAL',
+          mode: 'ONLINE',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: sub2A.username,
+        senderUsername: reg1A.username,
+        transactionId: txIdConfirmed,
+        actionType: 'CONFIRM',
+      });
+
+      const [modRes, settleRes] = await Promise.all([
+        request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txIdConfirmed,
+          actorUsername: reg1A.username,
+          counterpartyUsername: sub2A.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 380,
+          currency: 'USD',
+          reason: 'Concurrent Cross Modify vs Settle',
+        }),
+        request(app).post('/api/ledger/settle').send({
+          transactionId: txIdConfirmed,
+          payerUsername: sub2A.username,
+          amount: 300,
+        }),
+      ]);
+
+      const oneConfirmedSucceeded = (modRes.status === 200 && [409, 400].includes(settleRes.status)) ||
+                                    (settleRes.status === 200 && [409, 400].includes(modRes.status));
+      expect(oneConfirmedSucceeded).toBe(true);
+
+      const [pullConfA, pullConfB] = await Promise.all([
+        request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`),
+        request(app).get(`/api/sync/pull?userId=${sub2A.id}&mode=ONLINE`),
+      ]);
+      const cTxA = (pullConfA.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      const cTxB = (pullConfB.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      expect(cTxA).toBeDefined();
+      expect(cTxB).toBeDefined();
+      expect(Boolean(cTxA.settled)).toBe(Boolean(cTxB.settled));
+      expect(cTxA.remainingAmount).toBe(cTxB.remainingAmount);
+      expect(cTxA.originalAmount).toBe(cTxB.originalAmount);
+      expect(cTxA.status).toBe(cTxB.status);
+      expect(Boolean(cTxA.pendingAmountModification?.status)).toBe(Boolean(cTxB.pendingAmountModification?.status));
     });
 
     test('WAY 4: Simultaneous Edit vs Settle Race (Sub-Account Creditor <-> Online Debtor) prevents Data Drift', async () => {
-      const txId = `tx_race_jest_w4_${raceTs}`;
+      const txIdPending = `tx_race_jest_w4_${raceTs}`;
       const crRace4 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: sub2A.id,
         senderUsername: sub2A.username,
         targetUsername: reg1A.username,
         transaction: {
-          id: txId,
+          id: txIdPending,
           contactName: reg1A.username,
           targetUsername: reg1A.username,
           senderUsername: sub2A.username,
@@ -8487,9 +8860,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       expect(crRace4.status).toBe(200);
 
-      const [editRes, settleRes] = await Promise.all([
+      const [editRes, confRaceRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
-          transactionId: txId,
+          transactionId: txIdPending,
           senderUsername: sub2A.username,
           newAmount: 280,
           newNote: 'Concurrent Inverted Edit 280 USD',
@@ -8498,15 +8871,74 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         request(app).post('/api/transactions/respond-online').send({
           responderUsername: reg1A.username,
           senderUsername: sub2A.username,
-          transactionId: txId,
+          transactionId: txIdPending,
           actionType: 'CONFIRM',
           reason: 'concurrent_race_test',
         }),
       ]);
 
-      const oneSucceeded = (editRes.status === 200 && [409, 400].includes(settleRes.status)) ||
-                           (settleRes.status === 200 && [409, 400].includes(editRes.status));
-      expect(oneSucceeded).toBe(true);
+      const onePendingSucceeded = (editRes.status === 200 && [409, 400].includes(confRaceRes.status)) ||
+                                  (confRaceRes.status === 200 && [409, 400].includes(editRes.status));
+      expect(onePendingSucceeded).toBe(true);
+
+      const txIdConfirmed = `tx_race_settle_jest_w4_${raceTs}`;
+      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: sub2A.id,
+        senderUsername: sub2A.username,
+        targetUsername: reg1A.username,
+        transaction: {
+          id: txIdConfirmed,
+          contactName: reg1A.username,
+          targetUsername: reg1A.username,
+          senderUsername: sub2A.username,
+          signedAmount: -250,
+          originalAmount: 250,
+          originalCurrency: 'USD',
+          status: 'PENDING_APPROVAL',
+          mode: 'ONLINE',
+        },
+      });
+      await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: reg1A.username,
+        senderUsername: sub2A.username,
+        transactionId: txIdConfirmed,
+        actionType: 'CONFIRM',
+      });
+
+      const [modRes, settleRes] = await Promise.all([
+        request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txIdConfirmed,
+          actorUsername: sub2A.username,
+          counterpartyUsername: reg1A.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 310,
+          currency: 'USD',
+          reason: 'Concurrent Inverted Modify vs Settle',
+        }),
+        request(app).post('/api/ledger/settle').send({
+          transactionId: txIdConfirmed,
+          payerUsername: reg1A.username,
+          amount: 250,
+        }),
+      ]);
+
+      const oneConfirmedSucceeded = (modRes.status === 200 && [409, 400].includes(settleRes.status)) ||
+                                    (settleRes.status === 200 && [409, 400].includes(modRes.status));
+      expect(oneConfirmedSucceeded).toBe(true);
+
+      const [pullConfA, pullConfB] = await Promise.all([
+        request(app).get(`/api/sync/pull?userId=${sub2A.id}&mode=ONLINE`),
+        request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`),
+      ]);
+      const cTxA = (pullConfA.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      const cTxB = (pullConfB.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
+      expect(cTxA).toBeDefined();
+      expect(cTxB).toBeDefined();
+      expect(Boolean(cTxA.settled)).toBe(Boolean(cTxB.settled));
+      expect(cTxA.remainingAmount).toBe(cTxB.remainingAmount);
+      expect(cTxA.originalAmount).toBe(cTxB.originalAmount);
+      expect(cTxA.status).toBe(cTxB.status);
+      expect(Boolean(cTxA.pendingAmountModification?.status)).toBe(Boolean(cTxB.pendingAmountModification?.status));
     });
   });
 
@@ -8650,6 +9082,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(netRes.body.netBalance).toBe(100);
         expect(netRes.body.netDebtor).toBe(reg1B.username);
         expect(netRes.body.netCreditor).toBe(reg1A.username);
+
+        const [pullNet1A, pullNet1B] = await Promise.all([
+          request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`),
+          request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`),
+        ]);
+        expect(pullNet1A.status).toBe(200);
+        expect(pullNet1B.status).toBe(200);
+        for (const txs of [pullNet1A.body.transactions || [], pullNet1B.body.transactions || []]) {
+          const foundA = txs.find((t: any) => t.id === txA || t.originalTxId === txA);
+          const foundB = txs.find((t: any) => t.id === txB || t.originalTxId === txB);
+          expect(foundA).toBeDefined();
+          expect(foundB).toBeDefined();
+          expect(foundA.remainingAmount).toBe(100);
+          expect(Boolean(foundA.settled)).toBe(false);
+          expect(foundB.remainingAmount).toBe(0);
+          expect(foundB.settled).toBe(true);
+        }
       });
 
       test('WAY 2 (Sub-Account Creditor <-> Sub-Account Debtor): Offsets mutual debts with exact balance', async () => {
@@ -8721,6 +9170,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(netRes.status).toBe(200);
         expect(netRes.body.offsetAmount).toBe(40);
         expect(netRes.body.netBalance).toBe(40);
+
+        const [pullNet2A, pullNet2B] = await Promise.all([
+          request(app).get(`/api/sync/pull?userId=${sub2A.id}&mode=ONLINE`),
+          request(app).get(`/api/sync/pull?userId=${sub2B.id}&mode=ONLINE`),
+        ]);
+        expect(pullNet2A.status).toBe(200);
+        expect(pullNet2B.status).toBe(200);
+        for (const txs of [pullNet2A.body.transactions || [], pullNet2B.body.transactions || []]) {
+          const foundA = txs.find((t: any) => t.id === txA || t.originalTxId === txA);
+          const foundB = txs.find((t: any) => t.id === txB || t.originalTxId === txB);
+          expect(foundA).toBeDefined();
+          expect(foundB).toBeDefined();
+          expect(foundA.remainingAmount).toBe(40);
+          expect(Boolean(foundA.settled)).toBe(false);
+          expect(foundB.remainingAmount).toBe(0);
+          expect(foundB.settled).toBe(true);
+        }
       });
     });
 
@@ -11885,6 +12351,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debSettledTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credTx?.settled).toBe(true);
+          expect(debSettledTx?.settled).toBe(true);
+          expect(credTx?.remainingAmount).toBe(0);
+          expect(debSettledTx?.remainingAmount).toBe(0);
+          expect(credTx?.signedAmount).toBeLessThan(0);
+          expect(debSettledTx?.signedAmount).toBeGreaterThan(0);
+          expect(credTx?.originalAmount).toBe(55);
+          expect(debSettledTx?.originalAmount).toBe(55);
+          expect(credTx?.originalCurrency).toBe('EUR');
+          expect(debSettledTx?.originalCurrency).toBe('EUR');
         });
 
         // 1.2 Without Due Date - Way 2 (Sub <-> Sub, Floating Rate, LBP 10,000,000)
@@ -11935,6 +12418,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debSettledTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credTx?.settled).toBe(true);
+          expect(debSettledTx?.settled).toBe(true);
+          expect(credTx?.remainingAmount).toBe(0);
+          expect(debSettledTx?.remainingAmount).toBe(0);
+          expect(credTx?.signedAmount).toBeLessThan(0);
+          expect(debSettledTx?.signedAmount).toBeGreaterThan(0);
+          expect(credTx?.originalAmount).toBe(10000000);
+          expect(debSettledTx?.originalAmount).toBe(10000000);
+          expect(credTx?.originalCurrency).toBe('LBP');
+          expect(debSettledTx?.originalCurrency).toBe('LBP');
         });
 
         // 1.3 Without Due Date - Way 3 (Online <-> Sub, Fixed Rate, SAR 1,500)
@@ -11984,6 +12484,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debSettledTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credTx?.settled).toBe(true);
+          expect(debSettledTx?.settled).toBe(true);
+          expect(credTx?.remainingAmount).toBe(0);
+          expect(debSettledTx?.remainingAmount).toBe(0);
+          expect(credTx?.signedAmount).toBeLessThan(0);
+          expect(debSettledTx?.signedAmount).toBeGreaterThan(0);
+          expect(credTx?.originalAmount).toBe(1500);
+          expect(debSettledTx?.originalAmount).toBe(1500);
+          expect(credTx?.originalCurrency).toBe('SAR');
+          expect(debSettledTx?.originalCurrency).toBe('SAR');
         });
 
         // 1.4 Without Due Date - Way 4 (Sub <-> Online, Floating Rate, AED 400)
@@ -12033,6 +12550,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debSettledTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credTx?.settled).toBe(true);
+          expect(debSettledTx?.settled).toBe(true);
+          expect(credTx?.remainingAmount).toBe(0);
+          expect(debSettledTx?.remainingAmount).toBe(0);
+          expect(credTx?.signedAmount).toBeLessThan(0);
+          expect(debSettledTx?.signedAmount).toBeGreaterThan(0);
+          expect(credTx?.originalAmount).toBe(400);
+          expect(debSettledTx?.originalAmount).toBe(400);
+          expect(credTx?.originalCurrency).toBe('AED');
+          expect(debSettledTx?.originalCurrency).toBe('AED');
         });
 
         // 1.5 With Due Date - Way 1 (Online <-> Online, Future Due Date, Not Expired)
@@ -12076,7 +12610,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confRes.status).toBe(200);
 
-          const remTime = getRemainingTimeText(futureDue, true);
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debConfTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credTx?.status).toBe('CONFIRMED');
+          expect(debConfTx?.status).toBe('CONFIRMED');
+          expect(credTx?.dueDate).toBe(debConfTx?.dueDate);
+          expect(credTx?.dueDate).toBeTruthy();
+
+          const remTime = getRemainingTimeText(debConfTx.dueDate, true);
           expect(remTime.isOverdue).toBe(false);
           expect(remTime.text).toContain('متبقي');
         });
@@ -12122,7 +12667,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confRes.status).toBe(200);
 
-          const remTime = getRemainingTimeText(futureDue, false);
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debConfTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credTx?.status).toBe('CONFIRMED');
+          expect(debConfTx?.status).toBe('CONFIRMED');
+          expect(credTx?.dueDate).toBe(debConfTx?.dueDate);
+          expect(credTx?.originalCurrency).toBe('GBP');
+          expect(debConfTx?.originalCurrency).toBe('GBP');
+
+          const remTime = getRemainingTimeText(debConfTx.dueDate, false);
           expect(remTime.isOverdue).toBe(false);
         });
 
@@ -12167,7 +12724,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confRes.status).toBe(200);
 
-          const remTime = getRemainingTimeText(pastDue, true);
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debConfTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credTx?.status).toBe('CONFIRMED');
+          expect(debConfTx?.status).toBe('CONFIRMED');
+          expect(credTx?.dueDate).toBe(debConfTx?.dueDate);
+          expect(credTx?.originalAmount).toBe(60);
+          expect(debConfTx?.originalAmount).toBe(60);
+          expect(Math.abs(credTx.signedAmount + debConfTx.signedAmount)).toBeLessThan(0.02);
+
+          const remTime = getRemainingTimeText(debConfTx.dueDate, true);
           expect(remTime.isOverdue).toBe(true);
           expect(remTime.text).toContain('انقضت المهلة');
         });
@@ -12533,6 +13103,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(rejRes.status).toBe(200);
           expect(rejRes.body?.finalStatus).toBe('REJECTED');
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credRejTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debRejTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credRejTx?.status).toBe('REJECTED');
+          expect(debRejTx?.status).toBe('REJECTED');
+          const credMetrics = calculateContactDebtMetrics(
+            { id: credRejTx.contactId, name: deb.username, username: deb.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [credRejTx], cred.username, cred.id
+          );
+          const debMetrics = calculateContactDebtMetrics(
+            { id: debRejTx.contactId, name: cred.username, username: cred.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [debRejTx], deb.username, deb.id
+          );
+          expect(credMetrics.netBalanceUSD).toBe(0);
+          expect(debMetrics.netBalanceUSD).toBe(0);
         });
 
         // 2.6 Multi-Edit & Reject - Way 2 (Sub <-> Sub, 250 USD -> 15M LBP -> 200 CAD -> Reject)
@@ -12592,6 +13181,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(rejRes.status).toBe(200);
           expect(rejRes.body?.finalStatus).toBe('REJECTED');
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credRejTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debRejTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credRejTx?.status).toBe('REJECTED');
+          expect(debRejTx?.status).toBe('REJECTED');
+          expect(calculateContactDebtMetrics(
+            { id: credRejTx.contactId, name: deb.username, username: deb.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [credRejTx], cred.username, cred.id
+          ).netBalanceUSD).toBe(0);
+          expect(calculateContactDebtMetrics(
+            { id: debRejTx.contactId, name: cred.username, username: cred.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [debRejTx], deb.username, deb.id
+          ).netBalanceUSD).toBe(0);
         });
 
         // 2.7 Multi-Edit & Reject - Way 3 (Online <-> Sub, 70 USD -> 6M LBP -> 100 JOD -> Reject)
@@ -12651,6 +13257,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(rejRes.status).toBe(200);
           expect(rejRes.body?.finalStatus).toBe('REJECTED');
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credRejTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debRejTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credRejTx?.status).toBe('REJECTED');
+          expect(debRejTx?.status).toBe('REJECTED');
+          expect(calculateContactDebtMetrics(
+            { id: credRejTx.contactId, name: deb.username, username: deb.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [credRejTx], cred.username, cred.id
+          ).netBalanceUSD).toBe(0);
+          expect(calculateContactDebtMetrics(
+            { id: debRejTx.contactId, name: cred.username, username: cred.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [debRejTx], deb.username, deb.id
+          ).netBalanceUSD).toBe(0);
         });
 
         // 2.8 Multi-Edit & Reject - Way 4 (Sub <-> Online, 300 USD -> 25M LBP -> 1,200 QAR -> Reject)
@@ -12710,6 +13333,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(rejRes.status).toBe(200);
           expect(rejRes.body?.finalStatus).toBe('REJECTED');
+
+          const [credAfter, debAfter] = await Promise.all([
+            request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+            request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+          ]);
+          const credRejTx = (credAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          const debRejTx = (debAfter.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
+          expect(credRejTx?.status).toBe('REJECTED');
+          expect(debRejTx?.status).toBe('REJECTED');
+          expect(calculateContactDebtMetrics(
+            { id: credRejTx.contactId, name: deb.username, username: deb.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [credRejTx], cred.username, cred.id
+          ).netBalanceUSD).toBe(0);
+          expect(calculateContactDebtMetrics(
+            { id: debRejTx.contactId, name: cred.username, username: cred.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: '' },
+            [debRejTx], deb.username, deb.id
+          ).netBalanceUSD).toBe(0);
         });
       });
 
@@ -13868,47 +14508,86 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             actionType: 'CONFIRM',
           });
 
-          // Shift 1: Raise LBP exchange rate to 100,000 (Depreciation)
-          const shift1 = await request(app).post('/api/test/set-rate').send({
-            currency: 'LBP',
-            rate: 100000,
-          });
-          expect(shift1.status).toBe(200);
-          expect(shift1.body?.newRate).toBe(100000);
+          try {
+            // Shift 1: Raise LBP exchange rate to 100,000 (Depreciation)
+            const shift1 = await request(app).post('/api/test/set-rate').send({
+              currency: 'LBP',
+              rate: 100000,
+            });
+            expect(shift1.status).toBe(200);
+            expect(shift1.body?.newRate).toBe(100000);
+            CURRENCY_CONFIG.LBP.rateFromUSD = 100000;
 
-          // Partial payment of 2,000,000 LBP at new floating rate -> remaining 8,000,000 LBP
-          const payFloat = await request(app).post('/api/transactions/partial-repayment').send({
-            debtTransactionId: txId,
-            payerUsername: deb.username,
-            paymentAmount: 2000000,
-            currency: 'LBP',
-          });
-          expect(payFloat.status).toBe(200);
-          expect(payFloat.body?.remainingAmount).toBe(8000000);
+            // Cross-currency payment of 20 USD at 100,000 -> 2,000,000 LBP deducted -> remaining 8,000,000 LBP (80 USD)
+            const payFloat = await request(app).post('/api/transactions/partial-repayment').send({
+              debtTransactionId: txId,
+              payerUsername: deb.username,
+              paymentAmount: 20,
+              currency: 'LBP',
+              paymentCurrency: 'USD',
+            });
+            expect(payFloat.status).toBe(200);
+            expect(payFloat.body?.exchangeRate).toBe(100000);
+            expect(payFloat.body?.settledAmount).toBe(2000000);
+            expect(payFloat.body?.remainingAmount).toBe(8000000);
 
-          // Verify both parties have exactly 8,000,000 LBP remaining
-          const pollCred = await request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`);
-          const pollDeb = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
-          const fTxCred = pollCred.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
-          const fTxDeb = pollDeb.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
-          expect(fTxCred.remainingAmount).toBe(8000000);
-          expect(fTxDeb.remainingAmount).toBe(8000000);
-          expect(fTxCred.originalCurrency).toBe('LBP');
-          expect(fTxDeb.originalCurrency).toBe('LBP');
+            const [pollCred1, pollDeb1] = await Promise.all([
+              request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+              request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+            ]);
+            const fTxCred1 = pollCred1.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+            const fTxDeb1 = pollDeb1.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+            expect(fTxCred1.remainingAmount).toBe(8000000);
+            expect(fTxDeb1.remainingAmount).toBe(8000000);
+            expect(fTxCred1.originalCurrency).toBe('LBP');
+            expect(fTxDeb1.originalCurrency).toBe('LBP');
+            expect(convertToBase(fTxCred1.remainingAmount, 'LBP')).toBe(80);
+            expect(convertToBase(fTxDeb1.remainingAmount, 'LBP')).toBe(80);
 
-          // Shift 2: Lower rate to 50,000 (Appreciation)
-          const shift2 = await request(app).post('/api/test/set-rate').send({
-            currency: 'LBP',
-            rate: 50000,
-          });
-          expect(shift2.status).toBe(200);
-          expect(shift2.body?.newRate).toBe(50000);
+            // Shift 2: Lower rate to 50,000 (Appreciation) BEFORE resetting rates
+            const shift2 = await request(app).post('/api/test/set-rate').send({
+              currency: 'LBP',
+              rate: 50000,
+            });
+            expect(shift2.status).toBe(200);
+            expect(shift2.body?.newRate).toBe(50000);
+            CURRENCY_CONFIG.LBP.rateFromUSD = 50000;
 
-          // Reset rates back to standard default
-          const resetRates = await request(app).post('/api/test/set-rate').send({
-            resetAll: true,
-          });
-          expect(resetRates.status).toBe(200);
+            // Cross-currency payment of 20 USD at 50,000 -> 1,000,000 LBP deducted -> remaining 7,000,000 LBP (140 USD)
+            const payFloat2 = await request(app).post('/api/transactions/partial-repayment').send({
+              debtTransactionId: txId,
+              payerUsername: deb.username,
+              paymentAmount: 20,
+              currency: 'LBP',
+              paymentCurrency: 'USD',
+            });
+            expect(payFloat2.status).toBe(200);
+            expect(payFloat2.body?.exchangeRate).toBe(50000);
+            expect(payFloat2.body?.settledAmount).toBe(1000000);
+            expect(payFloat2.body?.remainingAmount).toBe(7000000);
+
+            // Pull BOTH parties' ledgers after Shift 2 and verify identical remaining & converted USD values
+            const [pollCred2, pollDeb2] = await Promise.all([
+              request(app).get(`/api/sync/pull?userId=${cred.id}&mode=ONLINE`),
+              request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`),
+            ]);
+            const fTxCred2 = pollCred2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+            const fTxDeb2 = pollDeb2.body?.transactions?.find((t: any) => t.id === txId || t.originalTxId === txId);
+            expect(fTxCred2.remainingAmount).toBe(7000000);
+            expect(fTxDeb2.remainingAmount).toBe(7000000);
+            expect(fTxCred2.originalCurrency).toBe('LBP');
+            expect(fTxDeb2.originalCurrency).toBe('LBP');
+            expect(convertToBase(fTxCred2.remainingAmount, 'LBP')).toBe(140);
+            expect(convertToBase(fTxDeb2.remainingAmount, 'LBP')).toBe(140);
+            expect(fTxCred2.repaymentHistory?.length).toBe(2);
+            expect(fTxDeb2.repaymentHistory?.length).toBe(2);
+          } finally {
+            CURRENCY_CONFIG.LBP.rateFromUSD = 89500;
+            const resetRates = await request(app).post('/api/test/set-rate').send({
+              resetAll: true,
+            });
+            expect(resetRates.status).toBe(200);
+          }
         });
       });
     });

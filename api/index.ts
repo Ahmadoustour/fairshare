@@ -15016,9 +15016,16 @@ app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '
       finalWalletCash = userCash !== undefined ? userCash : (entryCash !== undefined ? entryCash : 0);
 
       // Self-healing: if all contacts and transactions are deleted, orphan cash from deleted direct transactions is reconciled to 0!
+      // Friend cards removed via unfriend (c-online-friend-* / unfriendedPeers) must NOT wipe walletCash.
       const activeContactsCount = Array.isArray(entry?.contacts) ? entry.contacts.length : 0;
       const activeTxsCount = Array.isArray(entry?.transactions) ? entry.transactions.length : 0;
-      if (activeContactsCount === 0 && activeTxsCount === 0 && (userDeletedTxIds.size > 0 || userDeletedContactKeys.size > 0) && !finalHasManualBaseCash) {
+      const unfriendedPeerKeySet = new Set(
+        (Array.isArray(entry?.unfriendedPeers) ? entry.unfriendedPeers : []).map((p: any) => sanitizeUsername(p)).filter(Boolean)
+      );
+      const hasNonFriendDeletedContactKey = Array.from(userDeletedContactKeys).some(
+        (k) => !k.startsWith('c-online-friend-') && !unfriendedPeerKeySet.has(k) && !(k.startsWith('c-online-') && !k.startsWith('c-online-local-'))
+      );
+      if (activeContactsCount === 0 && activeTxsCount === 0 && (userDeletedTxIds.size > 0 || hasNonFriendDeletedContactKey) && !finalHasManualBaseCash) {
         finalWalletCash = 0;
       }
 
@@ -20824,6 +20831,17 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       });
     }
 
+    activeEditingTransactions.add(cleanTxId);
+    try {
+    // Yield slightly so concurrent settle/edit requests detect the active lock before acquiring user locks
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    if (activeResolvingTransactions.has(cleanTxId)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تعارض لحظي: المعاملة قيد التصفية في هذه اللحظة (409 Conflict)',
+      });
+    }
     return await withUserLocks([cleanActor, cleanCounter, cleanTxId].filter(Boolean), async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanActor, cleanCounter].filter(Boolean));
     const beforeSnap = snapshotLedgerEntries(ledgers);
@@ -20946,7 +20964,6 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     const rawRateFromUsd = SERVER_CURRENCY_RATES_FROM_USD[baseCurr];
     const rateFromUsd = (rawRateFromUsd && rawRateFromUsd > 0) ? rawRateFromUsd : 1.0;
 
-    activeEditingTransactions.add(cleanTxId);
     try {
       if (actionType === 'PROPOSE_OR_APPLY') {
         const parsedNewAmt = Number(newAmount);
@@ -21789,6 +21806,9 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       activeEditingTransactions.delete(cleanTxId);
     }
     });
+    } finally {
+      activeEditingTransactions.delete(cleanTxId);
+    }
   } catch (err: any) {
     if (req.body?.transactionId) {
       activeEditingTransactions.delete(String(req.body.transactionId).trim());
@@ -22247,8 +22267,13 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
   }
 
-  // 1. ATOMIC MUTEX LOCK: If already processing or recently settled, reject concurrent attempts with 409 Conflict
-  if (activeResolvingTransactions.has(cleanTxId) || recentlySettledTransactions.has(cleanTxId)) {
+  // 1. ATOMIC MUTEX LOCK: If already processing, editing, or recently settled, reject concurrent attempts with 409 Conflict
+  if (
+    activeResolvingTransactions.has(cleanTxId) ||
+    activeEditingTransactions.has(cleanTxId) ||
+    isTxResolvingOrEditing(cleanTxId) ||
+    recentlySettledTransactions.has(cleanTxId)
+  ) {
     return res.status(409).json({
       success: false,
       conflict: true,
@@ -22256,80 +22281,96 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     });
   }
 
-  const preLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [payerUsername ? String(payerUsername) : ''].filter(Boolean));
-  let targetTx: any = null;
-
-  for (const entry of Object.values(preLedgers)) {
-    if (!Array.isArray(entry.transactions)) continue;
-    const found = entry.transactions.find((tx: any) =>
-      tx.id === cleanTxId ||
-      tx.originalTxId === cleanTxId ||
-      (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
-    );
-    if (found) {
-      targetTx = found;
-      break;
-    }
-  }
-
-  if (!targetTx) {
-    return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل' });
-  }
-
-  if (isServerImmutableHistoryTx(targetTx)) {
-    return res.status(403).json({
-      success: false,
-      immutableError: true,
-      error: 'لا يمكن تصفية معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
-    });
-  }
-
-  if (targetTx.settled) {
-    return res.status(409).json({
-      success: false,
-      conflict: true,
-      error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
-    });
-  }
-
-  if (targetTx.status === 'PENDING_APPROVAL') {
-    return res.status(400).json({
-      success: false,
-      error: 'لا يمكن تصفية معاملة ما زالت قيد الانتظار ولم يتم قبولها واعتمادها بعد من الطرف الآخر',
-    });
-  }
-
-  if (targetTx.status === 'REJECTED') {
-    return res.status(400).json({
-      success: false,
-      error: 'لا يمكن تصفية معاملة مرفوضة أو ملغاة',
-    });
-  }
-
-  const origAmountCheck = targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0);
-  const currentRemCheck = typeof targetTx.remainingAmount === 'number' ? targetTx.remainingAmount : origAmountCheck;
-  const targetCurrCheck = String(targetTx.originalCurrency || 'USD').toUpperCase();
-  const settleEps = isZeroDecServer(targetCurrCheck) ? 1 : 0.005;
-  if (parsedNumAmount !== undefined && parsedNumAmount > currentRemCheck + settleEps) {
-    return res.status(400).json({
-      success: false,
-      overpaymentBlocked: true,
-      exceedsDebt: true,
-      remainingAmount: currentRemCheck,
-      attemptedAmount: parsedNumAmount,
-      currency: targetCurrCheck,
-      error: `المبلغ المدخل (${parsedNumAmount} ${targetCurrCheck}) أكبر من قيمة الدين المتبقي (${currentRemCheck} ${targetCurrCheck})، يُمنع السداد الزائد وتجاوز سقف الدين`,
-    });
-  }
-
-  // Acquire atomic lock
+  // Acquire atomic lock synchronously BEFORE any async I/O
   activeResolvingTransactions.add(cleanTxId);
-  recentlySettledTransactions.set(cleanTxId, Date.now());
-
-  // Small yield so parallel requests in Promise.all detect active resolution immediately
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  let didSettle = false;
 
   try {
+    const preLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [payerUsername ? String(payerUsername) : ''].filter(Boolean));
+    let targetTx: any = null;
+
+    for (const entry of Object.values(preLedgers)) {
+      if (!Array.isArray(entry.transactions)) continue;
+      const found = entry.transactions.find((tx: any) =>
+        tx.id === cleanTxId ||
+        tx.originalTxId === cleanTxId ||
+        (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
+      );
+      if (found) {
+        targetTx = found;
+        break;
+      }
+    }
+
+    if (!targetTx) {
+      return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل' });
+    }
+
+    if (isServerImmutableHistoryTx(targetTx)) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'لا يمكن تصفية معاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+      });
+    }
+
+    if (targetTx.settled) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
+      });
+    }
+
+    if (targetTx.pendingAmountModification?.status === 'PENDING') {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict: Pending Modification)',
+      });
+    }
+
+    if (targetTx.status === 'PENDING_APPROVAL') {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن تصفية معاملة ما زالت قيد الانتظار ولم يتم قبولها واعتمادها بعد من الطرف الآخر',
+      });
+    }
+
+    if (targetTx.status === 'REJECTED') {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن تصفية معاملة مرفوضة أو ملغاة',
+      });
+    }
+
+    const origAmountCheck = targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0);
+    const currentRemCheck = typeof targetTx.remainingAmount === 'number' ? targetTx.remainingAmount : origAmountCheck;
+    const targetCurrCheck = String(targetTx.originalCurrency || 'USD').toUpperCase();
+    const settleEps = isZeroDecServer(targetCurrCheck) ? 1 : 0.005;
+    if (parsedNumAmount !== undefined && parsedNumAmount > currentRemCheck + settleEps) {
+      return res.status(400).json({
+        success: false,
+        overpaymentBlocked: true,
+        exceedsDebt: true,
+        remainingAmount: currentRemCheck,
+        attemptedAmount: parsedNumAmount,
+        currency: targetCurrCheck,
+        error: `المبلغ المدخل (${parsedNumAmount} ${targetCurrCheck}) أكبر من قيمة الدين المتبقي (${currentRemCheck} ${targetCurrCheck})، يُمنع السداد الزائد وتجاوز سقف الدين`,
+      });
+    }
+
+    // Small yield so parallel requests in Promise.all detect active resolution immediately
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    if (activeEditingTransactions.has(cleanTxId)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تعارض لحظي: المعاملة قيد التعديل المتزامن في هذه اللحظة (409 Conflict)',
+      });
+    }
+
     const settleLockKeys = Array.from(new Set([
       cleanTxId,
       payerUsername ? String(payerUsername) : '',
@@ -22339,6 +22380,33 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
 
     return await withUserLocks(settleLockKeys, async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, settleLockKeys);
+    let alreadySettledUnderLock = false;
+    let pendingModUnderLock = false;
+    for (const entry of Object.values(ledgers)) {
+      if (!Array.isArray(entry.transactions)) continue;
+      const lockedMatch = entry.transactions.find((tx: any) =>
+        tx.id === cleanTxId ||
+        tx.originalTxId === cleanTxId ||
+        (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
+      );
+      if (lockedMatch?.settled) {
+        alreadySettledUnderLock = true;
+        break;
+      }
+      if (lockedMatch?.pendingAmountModification?.status === 'PENDING') {
+        pendingModUnderLock = true;
+        break;
+      }
+    }
+    if (alreadySettledUnderLock || pendingModUnderLock) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: pendingModUnderLock
+          ? 'يوجد طلب تعديل معلق على قيمة هذا الدين ويجب البت فيه قبل التصفية (409 Conflict)'
+          : 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
+      });
+    }
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const settleAmt = parsedNumAmount !== undefined && parsedNumAmount > 0 ? Math.min(parsedNumAmount, currentRemCheck) : currentRemCheck;
 
@@ -22403,6 +22471,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u)));
     }
     await saveChangedLedgerKeys(ledgers, beforeSnap);
+    didSettle = true;
 
     return res.status(200).json({
       success: true,
@@ -22416,9 +22485,11 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التصفية' });
   } finally {
     activeResolvingTransactions.delete(cleanTxId);
-    recentlySettledTransactions.set(cleanTxId, Date.now());
-    const t = setTimeout(() => recentlySettledTransactions.delete(cleanTxId), 60000);
-    if (typeof (t as any)?.unref === 'function') (t as any).unref();
+    if (didSettle) {
+      recentlySettledTransactions.set(cleanTxId, Date.now());
+      const t = setTimeout(() => recentlySettledTransactions.delete(cleanTxId), 60000);
+      if (typeof (t as any)?.unref === 'function') (t as any).unref();
+    }
   }
 });
 

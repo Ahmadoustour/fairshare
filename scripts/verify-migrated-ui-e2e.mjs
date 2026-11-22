@@ -478,8 +478,9 @@ async function runSuite() {
         await page.locator('button[title="إضافة جهة اتصال"]').first().click();
         await page.getByPlaceholder(/مثال: أحمد/).fill(' أحمد خليل ');
         await page.locator('form').last().getByRole('button', { name: 'إضافة جهة الاتصال' }).click();
-        await page.getByText(/موجودة بالفعل مسبقاً/).first().waitFor({ state: 'visible', timeout: 4000 });
-        assert(true, 'M2: Duplicate contact name (even with surrounding whitespace) rejected cleanly in AddContactModal');
+        const dupErrEl = page.getByText(/موجودة بالفعل مسبقاً/).first();
+        await dupErrEl.waitFor({ state: 'visible', timeout: 4000 });
+        assert(await dupErrEl.isVisible(), 'M2: Duplicate contact name (even with surrounding whitespace) rejected cleanly in AddContactModal');
         await page.locator('form').last().getByRole('button', { name: 'إلغاء' }).click();
 
         // Add unique contact 'محمد علي'
@@ -658,11 +659,17 @@ async function runSuite() {
         await form.getByPlaceholder('0.00').fill('19');
         await form.getByPlaceholder(/حساب العشاء/).fill('OfflineBlockTx_M3');
         await form.locator('button[type="submit"]').click();
-        await page.getByText(/لا يوجد اتصال بالإنترنت/).first().waitFor({ state: 'visible', timeout: 5000 });
-        assert(true, 'M3: context.setOffline(true) triggers Offline Internet Guard blocking online peer request');
+        const offlineErrEl = page.getByText(/لا يوجد اتصال بالإنترنت/).first();
+        await offlineErrEl.waitFor({ state: 'visible', timeout: 5000 });
+        assert(await offlineErrEl.isVisible(), 'M3: context.setOffline(true) triggers Offline Internet Guard blocking online peer request');
         await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
         await context.setOffline(false);
         await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        const afterOfflineRest = await restoreLedger(alice);
+        assert(
+          !(afterOfflineRest.body?.transactions || []).some((t) => t.note === 'OfflineBlockTx_M3'),
+          'M3: Offline-blocked transaction OfflineBlockTx_M3 never reached or persisted on server'
+        );
 
         // 6. 7-Attempt Anti-Spam Cooldown UI Lock on Peer Request vs Direct Personal Debt Bypass
         await page.evaluate(() => {
@@ -1151,8 +1158,9 @@ async function runSuite() {
         await alicePage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, alice.user.id, { timeout: 10000 });
         await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
         const aliceBackModal = alicePage.locator('div.fixed', { hasText: 'مركز الإشعارات' }).last();
-        await aliceBackModal.locator('div.rounded-2xl.border', { hasText: new RegExp(bob.user.username) }).first().waitFor({ state: 'visible', timeout: 8000 });
-        assert(true, 'M6: Switching back to Alice in UI Account Switcher preserves Alice scoped notifications');
+        const aliceBackNotifCard = aliceBackModal.locator('div.rounded-2xl.border', { hasText: new RegExp(bob.user.username) }).first();
+        await aliceBackNotifCard.waitFor({ state: 'visible', timeout: 8000 });
+        assert(await aliceBackNotifCard.isVisible(), 'M6: Switching back to Alice in UI Account Switcher preserves Alice scoped notifications');
       } finally {
         await aliceObj.context.close();
         await bobObj.context.close();
@@ -1248,7 +1256,7 @@ async function runSuite() {
           const dbgTx = (dbgLed.body?.transactions || []).find((t) => t.id === bobMirrorTx.id);
           assert(false, `M7: Expected pending modification text on bobPage; tx=${JSON.stringify(dbgTx)}; body=${String(dbgText).slice(0, 600)}`);
         }
-        assert(true, 'M7: Debtor modification enters pending state awaiting Creditor approval');
+        assert(bobPendingVisible, 'M7: Debtor modification enters pending state awaiting Creditor approval');
 
         // Reject pending modification from Alice so Alice can test Creditor Unilateral Direct Waiver
         const alicePage = aliceObj.page;
@@ -1419,7 +1427,7 @@ async function runSuite() {
           qForm.locator('button[type="submit"]').click()
         );
         await locCard.waitFor({ state: 'visible', timeout: 5000 });
-        assert(true, 'M8: Recording a new transaction auto-unarchives archived contact back into active Contacts');
+        assert(await locCard.isVisible(), 'M8: Recording a new transaction auto-unarchives archived contact back into active Contacts');
       } finally {
         await context.close();
       }
@@ -1439,8 +1447,9 @@ async function runSuite() {
       try {
         // 1. Privacy Eye Masking
         await page.getByTitle('إخفاء الأرصدة للسرية').first().click();
-        await page.getByText('••••••').first().waitFor({ state: 'visible', timeout: 4000 });
-        assert(true, 'M9: Privacy Eye masks wallet & balances to ••••••');
+        const maskedEl = page.getByText('••••••').first();
+        await maskedEl.waitFor({ state: 'visible', timeout: 4000 });
+        assert(await maskedEl.isVisible(), 'M9: Privacy Eye masks wallet & balances to ••••••');
         await page.getByTitle('إظهار الأرصدة').first().click();
 
         // 2. PIN Lock setup + Auto-Lock on window.blur + Wrong/Right PIN
@@ -1474,7 +1483,7 @@ async function runSuite() {
           await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
         }
         await page.getByText('حسابك مقفل بأمان').waitFor({ state: 'hidden', timeout: 5000 });
-        assert(true, 'M9: PIN lock setup, window blur auto-lock, wrong PIN error & valid PIN unlock verified');
+        assert(await page.getByText('حسابك مقفل بأمان').isHidden(), 'M9: PIN lock setup, window blur auto-lock, wrong PIN error & valid PIN unlock verified');
 
         // 3. Pattern Lock setup + visibilitychange auto-lock
         await page.getByRole('button', { name: /نمط النقاط/ }).first().click();
@@ -1500,7 +1509,7 @@ async function runSuite() {
         await page.waitForTimeout(850);
         await drawPatternOnElement(page, lockGrid, [0, 1, 2, 5]);
         await page.getByText('ارسم النمط لفتح حسابك').waitFor({ state: 'hidden', timeout: 5000 });
-        assert(true, 'M9: Pattern lock setup, visibilitychange auto-lock, wrong pattern error & valid pattern unlock verified');
+        assert(await page.getByText('ارسم النمط لفتح حسابك').isHidden(), 'M9: Pattern lock setup, visibilitychange auto-lock, wrong pattern error & valid pattern unlock verified');
 
         // 4. WebAuthn Biometrics toggle via real UI + fallback & __FAIRSHARE_BIOMETRIC_AUTH_IN_PROGRESS__ shield
         // Switch back to PIN 5678 and enable Biometrics via AccountSecurityView toggle (no localStorage config shortcuts)
@@ -1593,8 +1602,9 @@ async function runSuite() {
         await form1.getByPlaceholder(/حساب العشاء/).fill('LiveTabSyncNote_M10');
         await form1.locator('button[type="submit"]').click();
 
-        await tab2.getByText('LiveTabSyncNote_M10').first().waitFor({ state: 'visible', timeout: 8000 });
-        assert(true, 'M10: Second browser tab synced new transaction live via storage event without reload');
+        const tab2SyncedEl = tab2.getByText('LiveTabSyncNote_M10').first();
+        await tab2SyncedEl.waitFor({ state: 'visible', timeout: 8000 });
+        assert(await tab2SyncedEl.isVisible(), 'M10: Second browser tab synced new transaction live via storage event without reload');
 
         // Seed an unrelated sub-account key + draft, then trigger Logout via UI
         await tab1.evaluate(() => {

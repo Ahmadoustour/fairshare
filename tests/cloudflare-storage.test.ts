@@ -336,6 +336,24 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
     expect([200, 409]).toContain(unfriendRes.status);
     expect(backupRes.status).toBe(200);
     expect(backupRes.body.success).toBe(true);
+
+    // Post-race server consistency verification: ledger backup must persist intact and friendship state must match unfriend outcome
+    const postRaceRestore = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${u1.token}`)
+      .send({ userId: u1.user.id, accountId: u1.user.id, mode: 'ONLINE' });
+    expect(postRaceRestore.status).toBe(200);
+    expect(postRaceRestore.body.walletCash).toBe(55);
+
+    const postRaceFriends = await request(app)
+      .get(`/api/friends/requests?username=${encodeURIComponent(u1.user.username)}&userId=${encodeURIComponent(u1.user.id)}`);
+    expect(postRaceFriends.status).toBe(200);
+    const stillFriends = (postRaceFriends.body.friends || postRaceFriends.body.accepted || []).some(
+      (f: any) => String(f.username || f.senderUsername || f.targetUsername || '').toLowerCase() === u2.user.username.toLowerCase()
+    );
+    if (unfriendRes.status === 200) {
+      expect(stillFriends).toBe(false);
+    }
   });
 
   it('3) Lazy migration converts legacy disk & KV blobs into split entities and clearCloudflareDatabase removes all split prefixes', async () => {
