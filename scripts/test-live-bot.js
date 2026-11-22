@@ -5563,6 +5563,10 @@ export async function runLiveBotSuite(options = {}) {
         secSubA,
         { id: regInitRA.body?.user?.id, username: secRegA.username, name: secRegA.name, email: secRegA.email }
       );
+      await ensureMutualFriends(
+        secSubB,
+        { id: regInitRB.body?.user?.id, username: secRegB.username, name: secRegB.name, email: secRegB.email }
+      );
     };
     await ensureSecMatrixFriends();
 
@@ -7087,7 +7091,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         type: 'GIVE',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(selfLendW1.status === 400 && selfLendW1.body?.selfLendingBlocked === true, 'WAY 1: Self-lending strictly blocked with 400 (sender === target)');
 
     // 2. Zero-Amount & Empty Shield
@@ -7103,7 +7107,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         type: 'GIVE',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(zeroAmtW1.status === 400 && zeroAmtW1.body?.zeroAmountBlocked === true, 'WAY 1: Zero amount transaction strictly rejected with 400');
 
     // (Foreign currency EUR->USD cash increment & UTC grace period shield migrated to verify-migrated-ui-e2e.mjs M13)
@@ -7123,7 +7127,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         type: 'GIVE',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(emojiTxW1.status === 200 && emojiTxW1.body?.success === true, 'WAY 1: Contact names and notes with Emojis (❤️, 🏡, ☕) preserved and accepted');
 
     // Note: WhatsApp URL encoding moved to Playwright UI tests (verify-migrated-ui-e2e.mjs M5)
@@ -7195,7 +7199,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         type: 'GIVE',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(selfLendW3.status === 400 && selfLendW3.body?.selfLendingBlocked === true, 'WAY 3: Cross-origin self-lending with @ prefix blocked');
 
     const zeroAmtW3 = await api('/api/transactions/create-online', 'POST', {
@@ -7210,7 +7214,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         type: 'GIVE',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(zeroAmtW3.status === 400 && zeroAmtW3.body?.zeroAmountBlocked === true, 'WAY 3: Cross-origin zero amount transaction rejected');
 
     const emojiTxW3 = await api('/api/transactions/create-online', 'POST', {
@@ -7227,7 +7231,7 @@ export async function runLiveBotSuite(options = {}) {
         originalCurrency: 'USD',
         type: 'GIVE',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(emojiTxW3.status === 200 && emojiTxW3.body?.success === true, 'WAY 3: Cross-origin emoji contact (🤝, 💼) preserved');
 
     // =========================================================================
@@ -7565,17 +7569,18 @@ export async function runLiveBotSuite(options = {}) {
       password: 'Pass#CrossDyn2026!',
     });
     assert([200, 201].includes(dynW3ParRes.status) && dynW3ParRes.body?.user?.id, 'WAY 3 Dynamic: Cross-origin parent registered');
-    await api('/api/sync/accounts', 'POST', {
+    const syncDynW3 = await api('/api/sync/accounts', 'POST', {
       userId: dynW3ParRes.body.user.id,
       accounts: [{
         id: dynW3DebId,
         name: 'Dynamic Cross Sub Debtor',
         username: dynW3DebUsername,
         email: `${dynW3DebUsername}@fairshare-cross.org`,
-        password: 'Pass#CrossDyn!',
+        password: 'Pass#CrossDyn2026!',
         mode: 'ONLINE',
       }],
     });
+    assert(syncDynW3.status === 200, 'WAY 3 Dynamic: Cross-origin sub-account synced on server');
 
     // 3. Availability check now returns true
     const dynW3Avail2 = await api('/api/check-availability', 'POST', { username: dynW3DebUsername });
@@ -10544,9 +10549,33 @@ export async function runLiveBotSuite(options = {}) {
       });
       assert(credRej.status === 200 && credRej.body?.status === 'REJECTED', `${w.name} Debtor Decrease Rejection: Creditor rejected and proposal closed`);
 
-      // 7. Debtor proposes an increase (220 -> 260 USD): Requires Creditor approval
+      // 7. Debtor proposes an increase (220 -> 260 USD) on a fresh confirmed debt (respecting 3-mod/24h per-debt limit): Requires Creditor approval
+      const modTxId2 = `tx_live_mod2_4way_w${i + 1}_${ts}`;
+      const crModRes2 = await api('/api/transactions/create-online', 'POST', {
+        senderUserId: w.credUserId,
+        senderUsername: w.cred,
+        senderName: w.cred,
+        targetUsername: w.deb,
+        transaction: {
+          id: modTxId2,
+          contactName: `@${w.deb}`,
+          signedAmount: -220,
+          originalAmount: 220,
+          remainingAmount: 220,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          isDirectCashflow: false,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
+      }, { 'x-bypass-cooldown': 'true' });
+      assert(crModRes2.status === 200, `${w.name}: Created second pending debt for debtor increase flow`);
+      await confirmBilateralDebt(modTxId2, w.cred, w.deb);
+
       const debInc = await api('/api/transactions/modify-debt', 'POST', {
-        transactionId: modTxId,
+        transactionId: modTxId2,
         actorUsername: w.deb,
         counterpartyUsername: w.cred,
         actionType: 'PROPOSE_OR_APPLY',
@@ -10559,7 +10588,7 @@ export async function runLiveBotSuite(options = {}) {
 
       // 8. Debtor self-approval blocked with 403 Forbidden
       const debSelfApp = await api('/api/transactions/modify-debt', 'POST', {
-        transactionId: modTxId,
+        transactionId: modTxId2,
         actorUsername: w.deb,
         actionType: 'ACCEPT',
       });
@@ -10567,7 +10596,7 @@ export async function runLiveBotSuite(options = {}) {
 
       // 9. Creditor approves debtor's proposed increase -> Debt becomes 260 USD
       const credAcceptInc = await api('/api/transactions/modify-debt', 'POST', {
-        transactionId: modTxId,
+        transactionId: modTxId2,
         actorUsername: w.cred,
         counterpartyUsername: w.deb,
         actionType: 'ACCEPT',

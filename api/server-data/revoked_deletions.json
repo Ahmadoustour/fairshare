@@ -1,4 +1,9 @@
 {
-  "deletedUserIds": [],
-  "revokedTokens": []
+  "deletedUserIds": [
+    "usr-c27a773a-c315-4109-9984-9e22631f323c"
+  ],
+  "revokedTokens": [
+    "tok_usr-c27a773a-c315-4109-9984-9e22631f323c_1795358356679",
+    "tok_usr-c27a773a-c315-4109-9984-9e22631f323c_1795358357150"
+  ]
 }
