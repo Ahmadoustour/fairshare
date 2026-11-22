@@ -190,10 +190,39 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
   });
 
   it('6. Blocks sending new debt or expense transactions while a settlement is pending between the same friends, but allows third parties', async () => {
-    const uniq = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const friendA = `user_fr_a_${uniq}`;
-    const friendB = `user_fr_b_${uniq}`;
-    const friendC = `user_fr_c_${uniq}`;
+    const uniq = `${String(Date.now()).slice(-7)}_${Math.random().toString(36).slice(2, 6)}`;
+    const friendA = `fa_${uniq}`;
+    const friendB = `fb_${uniq}`;
+    const friendC = `fc_${uniq}`;
+
+    const regA = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Friend A', username: friendA, email: `${friendA}@example.com`, password: 'Password123!',
+    });
+    const regB = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Friend B', username: friendB, email: `${friendB}@example.com`, password: 'Password123!',
+    });
+    const regC = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Friend C', username: friendC, email: `${friendC}@example.com`, password: 'Password123!',
+    });
+    const uidA = regA.body.user.id;
+    const uidB = regB.body.user.id;
+    const uidC = regC.body.user.id;
+    for (const [uid, em] of [
+      [uidA, `${friendA}@example.com`],
+      [uidB, `${friendB}@example.com`],
+      [uidC, `${friendC}@example.com`],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
+    const frAB = await request(app).post('/api/friends/send-request').send({ senderUserId: uidA, senderUsername: friendA, targetUsername: friendB });
+    if (frAB.body?.request?.id) {
+      await request(app).post('/api/friends/respond').send({ requestId: frAB.body.request.id, username: friendB, action: 'ACCEPT' });
+    }
+    const frAC = await request(app).post('/api/friends/send-request').send({ senderUserId: uidC, senderUsername: friendC, targetUsername: friendA });
+    if (frAC.body?.request?.id) {
+      await request(app).post('/api/friends/respond').send({ requestId: frAC.body.request.id, username: friendA, action: 'ACCEPT' });
+    }
 
     // 1. Friend A sends a settlement request to Friend B
     const settleTx = {
@@ -212,7 +241,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
       .post('/api/transactions/create-online')
       .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: friendA,
+        senderUserId: uidA,
         senderUsername: friendA,
         senderName: 'Friend A',
         targetUsername: friendB,
@@ -238,7 +267,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
       .post('/api/transactions/create-online')
       .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: friendB,
+        senderUserId: uidB,
         senderUsername: friendB,
         senderName: 'Friend B',
         targetUsername: friendA,
@@ -265,7 +294,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
       .post('/api/transactions/create-online')
       .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: friendC,
+        senderUserId: uidC,
         senderUsername: friendC,
         senderName: 'Friend C',
         targetUsername: friendA,
@@ -295,6 +324,14 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     });
     expect([200, 201]).toContain(regX.status);
     expect([200, 201]).toContain(regY.status);
+    for (const [uid, em] of [[regX.body.user.id, `${userX}@example.com`], [regY.body.user.id, `${userY}@example.com`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
+    const frXY = await request(app).post('/api/friends/send-request').send({ senderUserId: regX.body.user.id, senderUsername: userX, targetUsername: userY });
+    if (frXY.body?.request?.id) {
+      await request(app).post('/api/friends/respond').send({ requestId: frXY.body.request.id, username: userY, action: 'ACCEPT' });
+    }
 
     // Create & confirm original debt from X to Y ($100 lent by X)
     const debtId = `tx_debt_orig_${uniq}`;

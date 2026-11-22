@@ -42,9 +42,15 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
         email: `${peerUsername}@gmail.com`,
         password: 'Password123!',
       });
+    expect([200, 201]).toContain(regOwner.status);
     expect([200, 201]).toContain(regPeer.status);
 
     const ownerId = regOwner.body.user.id;
+    const peerId = regPeer.body.user.id;
+    for (const [uid, em] of [[ownerId, `${ownerUsername}@gmail.com`], [peerId, `${peerUsername}@gmail.com`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
     const localContact: Contact = {
       id: `c-online-local-iso-${ts}`,
       name: peerUsername,
@@ -150,6 +156,14 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const targetId = regTarget.body.user.id;
     const senderId = regSender.body.user.id;
+    for (const [uid, em] of [[targetId, `${targetUsername}@gmail.com`], [senderId, `${senderUsername}@gmail.com`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
+    const frT2 = await request(app).post('/api/friends/send-request').send({ senderUserId: senderId, senderUsername, targetUsername });
+    if (frT2.body?.request?.id) {
+      await request(app).post('/api/friends/respond').send({ requestId: frT2.body.request.id, username: targetUsername, action: 'ACCEPT' });
+    }
 
     const personalContact: Contact = {
       id: `c-online-local-omar-${ts}`,
@@ -272,6 +286,10 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const senderId = regSender.body.user.id;
     const accepterId = regAccepter.body.user.id;
+    for (const [uid, em] of [[senderId, `${senderUsername}@gmail.com`], [accepterId, `${accepterUsername}@gmail.com`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
 
     // Sender previously created AND deleted a local contact with the accepter's plain name
     await request(app)
@@ -396,6 +414,10 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const idA = regA.body.user.id;
     const idB = regB.body.user.id;
+    for (const [uid, em] of [[idA, `${userA}@gmail.com`], [idB, `${userB}@gmail.com`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
 
     // Both A and B have local contacts sharing the peer's name before becoming friends
     await request(app).post('/api/sync/backup').send({

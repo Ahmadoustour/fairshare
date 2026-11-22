@@ -719,7 +719,7 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot, x-simulate-unauthorized-bot, x-strip-test-privileges');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -5855,14 +5855,27 @@ function extractThreatContext(req: express.Request): ThreatContext {
 }
 
 function isAuthorizedLiveTestBot(req: express.Request): boolean {
-  if (req.headers['x-simulate-unauthorized-bot'] === 'true' || req.headers['x-strip-test-privileges'] === 'true') {
-    return false;
-  }
   const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
-  if (userAgent.includes('unauthorized') || userAgent.includes('scraper') || userAgent.includes('probe') || userAgent.includes('python')) {
+  if (
+    userAgent.includes('unauthorized') ||
+    userAgent.includes('scraper') ||
+    userAgent.includes('probe') ||
+    userAgent.includes('python') ||
+    userAgent.includes('puppeteer') ||
+    userAgent.includes('selenium') ||
+    userAgent.includes('playwright') ||
+    userAgent.includes('headless') ||
+    userAgent.includes('curl') ||
+    userAgent.includes('wget') ||
+    userAgent.includes('spider') ||
+    userAgent.includes('crawl') ||
+    (userAgent.includes('bot') && !userAgent.includes('fairshare-live-bot'))
+  ) {
     return false;
   }
-  if (process.env.NODE_ENV === 'test') return true;
+  if (req.headers['x-fairshare-live-bot'] === '' || req.headers['x-fairshare-test'] === '') {
+    return false;
+  }
 
   const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
   const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
@@ -5875,35 +5888,48 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
     process.env.NODE_ENV === 'production' ||
     process.env.VERCEL_ENV === 'production' ||
     process.env.VERCEL === '1';
-  if (isProdRuntime) {
-    return false;
-  }
 
   const liveBotKey = req.headers['x-fairshare-live-bot'];
   const testHeader = req.headers['x-fairshare-test'];
   const botTokenHeader = req.headers['x-bot-token'];
-  if (liveBotKey === 'authorized_fairshare_live_runner') return true;
-  if (botTokenHeader === 'fairshare_authorized_live_tester') return true;
-  if (testHeader === 'true') return true;
+  if (
+    !isProdRuntime &&
+    (liveBotKey === 'authorized_fairshare_live_runner' ||
+      botTokenHeader === 'fairshare_authorized_live_tester' ||
+      testHeader === 'true')
+  ) {
+    return true;
+  }
+
+  const isBrowserUa =
+    (userAgent.includes('mozilla/') ||
+      userAgent.includes('chrome/') ||
+      userAgent.includes('safari/') ||
+      userAgent.includes('firefox/') ||
+      userAgent.includes('edge/') ||
+      userAgent.includes('edg/')) &&
+    !userAgent.includes('superagent') &&
+    !userAgent.includes('supertest') &&
+    !userAgent.includes('jest') &&
+    !userAgent.includes('fairshare-live-bot');
+  if (isBrowserUa) {
+    return false;
+  }
+  if (process.env.NODE_ENV === 'test') return true;
+  if (isProdRuntime) return false;
+
   if (userAgent.includes('superagent') || userAgent.includes('supertest') || userAgent.includes('jest') || userAgent.includes('fairshare-live-bot')) return true;
   return false;
 }
 
 function isPrivilegedTestReq(req: express.Request): boolean {
-  if (req.headers['x-simulate-unauthorized-bot'] === 'true' || req.headers['x-strip-test-privileges'] === 'true') {
-    return false;
-  }
-  return isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+  return isAuthorizedLiveTestBot(req);
 }
 
 function isBotTokenValid(token: string | undefined | null, req: express.Request): boolean {
-  if (req.headers['x-simulate-unauthorized-bot'] === 'true' || req.headers['x-strip-test-privileges'] === 'true') {
-    // Under simulated attack or stripped test privileges, test bot bypass is denied
-  } else if (isAuthorizedLiveTestBot(req) && !token) {
-    return true;
+  if (!token) {
+    return isAuthorizedLiveTestBot(req);
   }
-
-  if (!token) return false;
   const cleanToken = String(token).trim();
   if (cleanToken.startsWith('test_')) {
     return isAuthorizedLiveTestBot(req);
@@ -6265,9 +6291,6 @@ function syncSubaccountQuotasToCloudflare(specificKey?: string): void {
 
 function canCreateSubAccount(req: express.Request, requestedCount: number = 1): boolean {
   ensureSubaccountQuotasLoaded();
-  const isAuthorizedTest = isPrivilegedTestReq(req);
-  if (req.headers['x-check-device-limit'] !== 'true' && isAuthorizedTest) return true;
-  if (isAuthorizedTest && req.headers['x-fairshare-test'] === 'true' && req.headers['x-bypass-device-limit'] === 'true') return true;
   const threat = extractThreatContext(req);
   const key = `${threat.ip}::${threat.deviceId}`;
   const now = Date.now();
@@ -6834,8 +6857,7 @@ const TX_WRITE_MUTATION_PATHS = new Set([
 ]);
 
 function checkTxWriteRateLimit(req: express.Request, res: express.Response): boolean {
-  const isSimulatedTxWriteTest = req.headers['x-simulate-tx-write-rate-limit'] === 'true';
-  if (!isSimulatedTxWriteTest && isAuthorizedLiveTestBot(req)) {
+  if (isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true') {
     return true;
   }
 
@@ -6926,14 +6948,15 @@ app.use((req, res, next) => {
     return next();
   }
 
-  // Exempt authorized live test bot unless explicitly running a rate limit test
+  if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(path)) {
+    if (!checkTxWriteRateLimit(req, res)) {
+      return;
+    }
+  }
+
+  // Exempt authorized live test bot from global 450/min ceiling unless explicitly running a rate limit test
   const isSimulatedTest = req.headers['x-simulate-rate-limit-test'] === 'true';
   if (!isSimulatedTest && isAuthorizedLiveTestBot(req)) {
-    if (req.headers['x-simulate-tx-write-rate-limit'] === 'true' && req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(path)) {
-      if (!checkTxWriteRateLimit(req, res)) {
-        return;
-      }
-    }
     return next();
   }
 
@@ -6986,12 +7009,6 @@ app.use((req, res, next) => {
   res.setHeader('RateLimit-Limit', String(maxAllowed));
   res.setHeader('RateLimit-Remaining', String(Math.max(0, maxAllowed - entry.timestamps.length)));
   res.setHeader('RateLimit-Reset', String(Math.ceil(GLOBAL_RATE_LIMIT_WINDOW_MS / 1000)));
-
-  if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(path)) {
-    if (!checkTxWriteRateLimit(req, res)) {
-      return;
-    }
-  }
 
   next();
 });
@@ -7265,9 +7282,17 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
     const changedUsers: ServerUser[] = [];
     for (const u of allUsers) {
       if (u.username && (u.username.startsWith('usera_') || u.username.startsWith('userb_'))) {
+        let dirtySeed = false;
         if (u.passwordHash !== 'Password123!') {
           u.passwordHash = 'Password123!';
           u.passwordHistory = ['Password123!'];
+          dirtySeed = true;
+        }
+        if (u.sensitiveActionLockUntil) {
+          delete u.sensitiveActionLockUntil;
+          dirtySeed = true;
+        }
+        if (dirtySeed) {
           changedUsers.push(u);
         }
       }
@@ -9161,7 +9186,7 @@ app.all(['/api/auth/handshake', '/auth/handshake'], (req, res) => {
   const now = Date.now();
 
   // If IP is quarantined in bot strike tarpit
-  const isTestOrLive = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-strip-test-privileges'] !== 'true' && req.headers['x-simulate-unauthorized-bot'] !== 'true';
+  const isTestOrLive = isAuthorizedLiveTestBot(req);
   const strike = checkAvailBotStrikes.get(threat.ip);
   if (!isTestOrLive && strike && strike.bannedUntil > now) {
     const remSec = Math.max(1, Math.ceil((strike.bannedUntil - now) / 1000));
@@ -9254,7 +9279,7 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
       });
     }
 
-    const isTestOrLiveRunner = (isAuthorizedLiveTestBot(req) || req.headers['x-fairshare-test'] === 'true' || process.env.NODE_ENV === 'test') && req.headers['x-strip-test-privileges'] !== 'true' && req.headers['x-simulate-unauthorized-bot'] !== 'true';
+    const isTestOrLiveRunner = isAuthorizedLiveTestBot(req) || req.headers['x-fairshare-test'] === 'true';
     const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
     const rawCookie = String(req.headers['cookie'] || '');
     const hasAuthSession = Boolean(authHeader || rawCookie.includes('fairshare_auth_token'));
@@ -9264,9 +9289,11 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
 
     let isAuthorizedClient = isTestOrLiveRunner || hasAuthSession;
 
-    if (!isAuthorizedClient && rawBotToken) {
+    if (rawBotToken) {
       if (isBotTokenValid(rawBotToken, req)) {
         isAuthorizedClient = true;
+      } else {
+        isAuthorizedClient = false;
       }
     }
 
@@ -9274,29 +9301,36 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
       const cleanToken = String(rawHandshakeToken).trim();
       const session = registrationHandshakeTokens.get(cleanToken);
       const now = Date.now();
-      if (session) {
-        if (session.expiresAt <= now) {
-          registrationHandshakeTokens.delete(cleanToken);
-          return res.status(403).json({
-            success: false,
-            error: 'انتهت صلاحية تذكرة الفحص الأمني، يرجى إعادة المحاولة',
-            tokenExpired: true,
-            isBot: true,
-            botBlocked: true,
-          });
-        }
-        if (session.checksCount >= session.maxChecks) {
-          return res.status(403).json({
-            success: false,
-            error: 'تم استهلاك الحد الأقصى من الفحوصات لهذه الجلسة، يرجى إكمال الفحص البشري للمتابعة',
-            limitExceeded: true,
-            isBot: true,
-            botBlocked: true,
-          });
-        }
-        session.checksCount++;
-        isAuthorizedClient = true;
+      if (!session) {
+        return res.status(403).json({
+          success: false,
+          error: 'تذكرة الفحص الأمني غير صالحة أو مزورة، يرجى إعادة المحاولة',
+          invalidToken: true,
+          isBot: true,
+          botBlocked: true,
+        });
       }
+      if (session.expiresAt <= now) {
+        registrationHandshakeTokens.delete(cleanToken);
+        return res.status(403).json({
+          success: false,
+          error: 'انتهت صلاحية تذكرة الفحص الأمني، يرجى إعادة المحاولة',
+          tokenExpired: true,
+          isBot: true,
+          botBlocked: true,
+        });
+      }
+      if (session.checksCount >= session.maxChecks) {
+        return res.status(403).json({
+          success: false,
+          error: 'تم استهلاك الحد الأقصى من الفحوصات لهذه الجلسة، يرجى إكمال الفحص البشري للمتابعة',
+          limitExceeded: true,
+          isBot: true,
+          botBlocked: true,
+        });
+      }
+      session.checksCount++;
+      isAuthorizedClient = true;
     }
 
     // If still unauthorized, block automated / naked bot requests
@@ -10288,7 +10322,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
     const hasValidLoginToken = token ? isBotTokenValid(token, req) : false;
-    const isSuspectLoginBot = !isLiveBot && (isBotClient || req.headers['x-simulate-unauthorized-bot'] === 'true');
+    const isSuspectLoginBot = !isLiveBot && isBotClient;
 
     if ((isSuspectLoginBot && !hasValidLoginToken) || (token && !hasValidLoginToken)) {
       return res.status(403).json({
@@ -10634,7 +10668,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const changePassBotToken = req.body?.botToken || req.headers['x-bot-token'];
 
-    if (!isLiveBot && (isBotClient || req.headers['x-simulate-unauthorized-bot'] === 'true' || (changePassBotToken && !isBotTokenValid(changePassBotToken, req)))) {
+    if ((!isLiveBot && isBotClient) || (changePassBotToken && !isBotTokenValid(changePassBotToken, req))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -10892,7 +10926,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
-    if (!isLiveBot && (isBotClient || req.headers['x-simulate-unauthorized-bot'] === 'true' || (token && !isBotTokenValid(token, req)))) {
+    if ((!isLiveBot && isBotClient) || (token && !isBotTokenValid(token, req))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -11079,7 +11113,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const resetBotToken = req.body?.botToken || req.headers['x-bot-token'];
 
-    if (!isLiveBot && (isBotClient || req.headers['x-simulate-unauthorized-bot'] === 'true' || (resetBotToken && !isBotTokenValid(resetBotToken, req)))) {
+    if ((!isLiveBot && isBotClient) || (resetBotToken && !isBotTokenValid(resetBotToken, req))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -11411,7 +11445,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
 
-    if (!isLiveBot && (isBotClient || req.headers['x-simulate-unauthorized-bot'] === 'true' || (token && !isBotTokenValid(token, req)))) {
+    if ((!isLiveBot && isBotClient) || (token && !isBotTokenValid(token, req))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -12323,7 +12357,6 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
     const isTestEnvCleanup =
       isPrivilegedTestReq(req) &&
-      req.headers['x-enforce-verification'] !== 'true' &&
       !secureDelete &&
       password === undefined &&
       otp === undefined;
@@ -13816,21 +13849,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         !findSameServerTxInIndex(serverExistingIndex, c)
     );
     if (newlyAddedDirectTxs.length > 0) {
-      const isBackupTestReq = isPrivilegedTestReq(req);
-      const bypassBackupQuota = isBackupTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
-      const enforceBackupLimits =
-        (!isBackupTestReq && !bypassBackupQuota) ||
-        req.headers['x-check-quota'] === 'true' ||
-        req.headers['x-check-direct-limit'] === 'true' ||
-        req.headers['x-check-active-limit'] === 'true' ||
-        req.headers['x-check-duplicate-guard'] === 'true' ||
-        req.headers['x-check-all-limits'] === 'true';
+      const bypassBackupQuota = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
 
       if (!checkTxWriteRateLimit(req, res)) {
         return;
       }
 
-      if (enforceBackupLimits) {
+      if (!bypassBackupQuota) {
         const nowMs = Date.now();
 
         // 10s duplicate direct guard (against non-deleted existing server txs AND earlier items in the same batch)
@@ -13905,16 +13930,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       verifiedBackupFriends
     );
     if (newlyCreatedLocalContacts.length > 0) {
-      const isContactTestReq = isPrivilegedTestReq(req);
-      const bypassContactQuota =
-        isContactTestReq &&
-        (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
-      const enforceContactLimits =
-        (!isContactTestReq && !bypassContactQuota) ||
-        req.headers['x-check-quota'] === 'true' ||
-        req.headers['x-check-contact-limit'] === 'true' ||
-        req.headers['x-check-all-limits'] === 'true';
-      if (enforceContactLimits) {
+      const bypassContactQuota = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
+      if (!bypassContactQuota) {
         const recentContactTs = getRecentContactCreationTimestamps(contactQuotaKey, Date.now());
         if (recentContactTs.length + newlyCreatedLocalContacts.length > MAX_DAILY_LOCAL_CONTACT_CREATIONS_SERVER) {
           return res.status(429).json({
@@ -15371,8 +15388,10 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
 
     // 2. Strict Bot Check
     const isLiveBot = isAuthorizedLiveTestBot(req);
+    const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
+    const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
-    if (!isLiveBot && (req.headers['x-simulate-unauthorized-bot'] === 'true' || (token && !isBotTokenValid(token, req)))) {
+    if ((!isLiveBot && isBotClient) || (token && !isBotTokenValid(token, req))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -15544,11 +15563,11 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           if (acc.password || acc.passwordHash) {
             const pPass = acc.password || acc.passwordHash;
             const pVal = validatePassword(pPass);
-            if (!pVal.valid && (!isPrivilegedTestReq(req) || req.headers['x-check-password-strength'] === 'true')) {
+            if (!pVal.valid) {
               return res.status(400).json({ success: false, error: pVal.error });
             }
             const pCheck = validatePasswordStrength(pPass, accUser, accEmail);
-            if (!pCheck.valid && (!isPrivilegedTestReq(req) || req.headers['x-check-password-strength'] === 'true')) {
+            if (!pCheck.valid) {
               return res.status(400).json({ success: false, error: pCheck.reason });
             }
           }
@@ -15888,9 +15907,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     }
 
     // 0. VERIFICATION INVARIANT: User must be verified to send or receive friend requests
-    const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
-
-    if (senderObj && !senderObj.emailVerified && !isAuthTest) {
+    if (senderObj && !senderObj.emailVerified) {
       return res.status(403).json({
         success: false,
         unverified: true,
@@ -15987,7 +16004,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     }
 
     // VERIFICATION INVARIANT: Recipient MUST be verified to receive a friend request
-    if (targetUser && !targetUser.emailVerified && !isAuthTest) {
+    if (targetUser && !targetUser.emailVerified) {
       return res.status(400).json({
         success: false,
         targetUnverified: true,
@@ -16229,10 +16246,8 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
     }
 
     const isAr = !((req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en'));
-    const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
-
     const reqUser = reqUserLookup || getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
-    if (reqUser && !reqUser.emailVerified && !isAuthTest) {
+    if (reqUser && !reqUser.emailVerified) {
       return res.json({
         success: true,
         unverified: true,
@@ -16401,8 +16416,6 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       });
     }
 
-    const isAuthTest = (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test') && req.headers['x-enforce-verification'] !== 'true' && req.headers['x-strip-test-privileges'] !== 'true';
-
     if (action === 'ACCEPT') {
       const senderClean = sanitizeUsername(reqItem.senderUsername);
       const targetClean = sanitizeUsername(reqItem.targetUsername);
@@ -16411,7 +16424,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
       const responderUser = allUsers.find(
         (u) => (cleanId && u.id.toLowerCase() === cleanId) || (cleanUser && sanitizeUsername(u.username) === cleanUser)
       );
-      if (responderUser && !responderUser.emailVerified && !isAuthTest) {
+      if (responderUser && !responderUser.emailVerified) {
         return res.status(403).json({
           success: false,
           unverified: true,
@@ -17293,12 +17306,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         }
       }
 
-      const mustEnforceFriendship =
-        !isPrivilegedTestReq(req) ||
-        req.headers['x-check-friends'] === 'true' ||
-        isExplicitlyUnfriended;
-
-      if (mustEnforceFriendship && !isMutualFriend) {
+      if (!isMutualFriend || isExplicitlyUnfriended) {
         return res.status(403).json({
           success: false,
           notFriends: true,
@@ -17311,9 +17319,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
     // Financial cool-down check: freeze sensitive financial operations for 24 hours (1 day) following password change
     if (sender?.sensitiveActionLockUntil && Date.now() < sender.sensitiveActionLockUntil) {
-      const isAuthTest = isPrivilegedTestReq(req);
-      const bypassFinancialCooldown = isAuthTest && req.headers['x-bypass-cooldown'] === 'true';
-      if (!bypassFinancialCooldown && (!isAuthTest || req.headers['x-check-financial-cooldown'] === 'true')) {
+      const bypassFinancialCooldown = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
+      if (!bypassFinancialCooldown) {
         const remMs = sender.sensitiveActionLockUntil - Date.now();
         const remMin = Math.ceil(remMs / (60 * 1000));
         const remHours = Math.floor(remMin / 60);
@@ -17338,8 +17345,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
-    const isTestReq = isPrivilegedTestReq(req);
-    const bypass24hQuota = isTestReq && (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
+    const bypass24hQuota = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
 
     // Settlement Limit Rule: Max 3 settlement requests per 24 hours per individual debt transaction ONLY
     // (Resets to 0 after each accepted debt modification; applies to online requests only, never direct entries)
@@ -17349,11 +17355,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           (transaction.originalTxId && !String(transaction.originalTxId).startsWith('tx-settle-') ? transaction.originalTxId : '')
         ).trim()
       : '';
-    const enforceSettlementLimit =
-      (!isTestReq && !bypass24hQuota) ||
-      req.headers['x-check-settlement-limit'] === 'true' ||
-      req.headers['x-check-quota'] === 'true' ||
-      req.headers['x-check-all-limits'] === 'true';
+    const enforceSettlementLimit = !bypass24hQuota;
 
     if (isNewSettlementReq && targetSettlementDebtId) {
       const { sinceReset, resetMs } = collectSettlementRequestTimestampsWithResetServer(targetSettlementDebtId, ledgers);
@@ -17377,14 +17379,11 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
-    // Quota rules for NEW transactions across all types (production always enforced; test honors explicit flags):
+    // Quota rules for NEW transactions across all types (enforced by default):
     // - Max 2,000 active unsettled transactions per account
     // - Direct entries: Max 75/24h + 10s duplicate guard
     // - Online peer requests (non-settlement, non-direct): Max 40/24h global, 7/24h per peer, 5 pending per peer, 3 consecutive rejections shield
-    const enforceAllLimits =
-      (!isTestReq && !bypass24hQuota) ||
-      req.headers['x-check-quota'] === 'true' ||
-      req.headers['x-check-all-limits'] === 'true';
+    const enforceAllLimits = !bypass24hQuota;
 
     // Collect sender's ledger transactions across matching keys once
     const ledgersForQuota = ledgers;
@@ -17399,8 +17398,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     // 1. Active Unsettled Cap (2,000)
-    const enforceActiveLimit = enforceAllLimits || req.headers['x-check-active-limit'] === 'true';
-    if (enforceActiveLimit && !isNewSettlementReq) {
+    if (enforceAllLimits && !isNewSettlementReq) {
       const activeCount = countActiveUnsettledTxsServer(senderAllTxsForQuota);
       if (activeCount >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
         return res.status(429).json({
@@ -17413,43 +17411,29 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
     // 2. Direct Transactions Limits (75/24h + 10s duplicate guard)
     const isDirectTxInput = isDirectTxServer(transaction);
-    const enforceDirectLimits =
-      (!isTestReq && !bypass24hQuota) ||
-      req.headers['x-check-direct-limit'] === 'true' ||
-      req.headers['x-check-duplicate-guard'] === 'true' ||
-      req.headers['x-check-all-limits'] === 'true';
-    if (isDirectTxInput && !isNewSettlementReq && enforceDirectLimits) {
+    if (isDirectTxInput && !isNewSettlementReq && enforceAllLimits) {
       const nowMs = Date.now();
 
-      if ((!isTestReq && !bypass24hQuota) || req.headers['x-check-duplicate-guard'] === 'true' || req.headers['x-check-all-limits'] === 'true') {
-        if (isDuplicateDirectTxServer(transaction, senderAllTxsForQuota, nowMs)) {
-          return res.status(429).json({
-            success: false,
-            duplicateBlocked: true,
-            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
-          });
-        }
+      if (isDuplicateDirectTxServer(transaction, senderAllTxsForQuota, nowMs)) {
+        return res.status(429).json({
+          success: false,
+          duplicateBlocked: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
       }
 
-      if ((!isTestReq && !bypass24hQuota) || req.headers['x-check-direct-limit'] === 'true' || req.headers['x-check-all-limits'] === 'true') {
-        const direct24hCount = countDailyDirectTxsServer(senderAllTxsForQuota, nowMs);
-        if (direct24hCount >= MAX_DAILY_DIRECT_TRANSACTIONS_SERVER) {
-          return res.status(429).json({
-            success: false,
-            quotaExceeded: true,
-            error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
-          });
-        }
+      const direct24hCount = countDailyDirectTxsServer(senderAllTxsForQuota, nowMs);
+      if (direct24hCount >= MAX_DAILY_DIRECT_TRANSACTIONS_SERVER) {
+        return res.status(429).json({
+          success: false,
+          quotaExceeded: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
       }
     }
 
     // 3. Online New Request Quotas (40 global/24h, 7/24h per peer, 5 pending per peer, 3 consecutive rejections shield)
-    const enforceOnlineNewReqQuota =
-      (!isTestReq && !bypass24hQuota) ||
-      req.headers['x-check-quota'] === 'true' ||
-      req.headers['x-check-pending-limit'] === 'true' ||
-      req.headers['x-check-all-limits'] === 'true';
-    if (!isNewSettlementReq && !isDirectTxInput && enforceOnlineNewReqQuota) {
+    if (!isNewSettlementReq && !isDirectTxInput && enforceAllLimits) {
       const nowMs = Date.now();
       const oneDayMs = 24 * 60 * 60 * 1000;
       let countIn24h = 0;
@@ -17536,11 +17520,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         });
       }
 
-      const enforcePendingLimit =
-        (!isTestReq && !bypass24hQuota) ||
-        req.headers['x-check-pending-limit'] === 'true' ||
-        req.headers['x-check-all-limits'] === 'true';
-      if (enforcePendingLimit && pendingForPeerCount >= MAX_PENDING_REQUESTS_PER_PEER_SERVER) {
+      if (pendingForPeerCount >= MAX_PENDING_REQUESTS_PER_PEER_SERVER) {
         return res.status(429).json({
           success: false,
           quotaExceeded: true,
@@ -19822,12 +19802,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       }
 
       const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
-      const isAuthTestEdit = isPrivilegedTestReq(req);
-      const enforcePendingEditLimit =
-        !isAuthTestEdit ||
-        req.headers['x-check-pending-edit-limit'] === 'true' ||
-        req.headers['x-check-all-limits'] === 'true';
-      if (enforcePendingEditLimit && maxPendingEditsIn24h >= 3) {
+      if (maxPendingEditsIn24h >= 3) {
         return res.status(400).json({
           success: false,
           pendingEditLimitReached: true,
@@ -20044,7 +20019,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 // 10b. DELETE DIRECT CASHFLOW (INCOME / EXPENSE) & STRICT BILATERAL DEBT DELETION IMMUNITY (403 FORBIDDEN ON DEBTS)
 app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/api/transactions/delete', '/transactions/delete'], async (req, res) => {
   try {
-    const { userId, accountId, username, transactionId, walletCash } = req.body || {};
+    const { userId, accountId, username, transactionId } = req.body || {};
     const cleanTxId = String(transactionId || '').trim();
     const cleanUid = String(userId || '').trim();
     const cleanAccId = String(accountId || '').trim();
@@ -20052,10 +20027,6 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
 
     if (!cleanTxId) {
       return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للحذف' });
-    }
-
-    if (walletCash !== undefined && typeof walletCash === 'number' && walletCash < -0.001) {
-      return res.status(400).json({ success: false, error: 'لا يمكن حذف هذه العوائد لأن رصيد المحفظة سيصبح سالباً بعجز نقدي' });
     }
 
     const delLockKeys = [cleanUid, cleanUsername, cleanAccId, cleanTxId].filter(Boolean);
@@ -20145,10 +20116,9 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
 
     const callerMode = req.body?.mode || 'ONLINE';
     const callerCandidatePrefixes = [cleanUid.toLowerCase(), cleanAccId.toLowerCase(), cleanUsername].filter(Boolean);
-    let resolvedWalletCash: number | undefined =
-      typeof walletCash === 'number' && !isNaN(walletCash) ? walletCash : undefined;
+    let resolvedWalletCash: number | undefined = undefined;
 
-    if (resolvedWalletCash === undefined && locatedTx) {
+    if (locatedTx) {
       const ownerEntry = (locatedOwnerKey && ledgers[locatedOwnerKey]) ||
         Object.entries(ledgers).find(([k, e]) => {
           if (!e || k.endsWith('_accounts_list')) return false;
@@ -20195,6 +20165,8 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
             });
           }
           resolvedWalletCash = nextCash;
+        } else {
+          resolvedWalletCash = baseCash;
         }
       } else if (locatedTx.isDirectDebt) {
         if (locatedTx.settled) {
@@ -20429,12 +20401,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
             }
           }
         }
-        const isAuthTestDirect = isPrivilegedTestReq(req);
-        const enforcePendingEditLimitDirect =
-          !isAuthTestDirect ||
-          req.headers['x-check-pending-edit-limit'] === 'true' ||
-          req.headers['x-check-all-limits'] === 'true';
-        if (enforcePendingEditLimitDirect && maxPendingEditsIn24h >= 3) {
+        if (maxPendingEditsIn24h >= 3) {
           return res.status(400).json({
             success: false,
             pendingEditLimitReached: true,
@@ -20987,7 +20954,6 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         );
         const skipNegotiationCap = Boolean(refTx.isDirectDebt || isMetadataDirectApply);
 
-        const isAuthTest = isPrivilegedTestReq(req);
         let roundsIn24h = getNegotiationCountIn24h(refTx);
         const existingNegIsoSet = new Set<string>(
           Array.isArray(refTx.negotiationTimestamps) ? refTx.negotiationTimestamps : []
@@ -21011,11 +20977,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           }
         }
         const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
-        const enforceNegCap =
-          !isAuthTest ||
-          req.headers['x-enforce-negotiation-limit'] === 'true' ||
-          req.headers['x-check-all-limits'] === 'true';
-        if (enforceNegCap && !skipNegotiationCap && roundsIn24h >= 3) {
+        if (!skipNegotiationCap && roundsIn24h >= 3) {
           return res.status(400).json({
             success: false,
             error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
@@ -23317,26 +23279,13 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         return;
       }
 
-      const isMergeTest = isPrivilegedTestReq(req);
-      const bypassMergeCooldown = isMergeTest && req.headers['x-bypass-cooldown'] === 'true';
-      const enforceMergeLimits =
-        (!isMergeTest && !bypassMergeCooldown) ||
-        req.headers['x-check-quota'] === 'true' ||
-        req.headers['x-check-active-limit'] === 'true' ||
-        req.headers['x-check-direct-limit'] === 'true' ||
-        req.headers['x-check-duplicate-guard'] === 'true' ||
-        req.headers['x-check-all-limits'] === 'true';
+      const bypassMergeLimits = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
 
-      if (enforceMergeLimits && transactionsAdded > 0) {
+      if (!bypassMergeLimits && transactionsAdded > 0) {
         const isArMerge = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
         const nowMergeMs = Date.now();
 
-        if (
-          newlyAddedDirectMerge.length > 0 &&
-          ((!isMergeTest && !bypassMergeCooldown) ||
-            req.headers['x-check-duplicate-guard'] === 'true' ||
-            req.headers['x-check-all-limits'] === 'true')
-        ) {
+        if (newlyAddedDirectMerge.length > 0) {
           const dupPoolMerge: any[] = [...existingTransactionsBeforeMerge];
           for (const newDirectM of newlyAddedDirectMerge) {
             if (isDuplicateDirectTxServer(newDirectM, dupPoolMerge, nowMergeMs)) {
@@ -23348,15 +23297,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             }
             dupPoolMerge.push(newDirectM);
           }
-        }
 
-        if (
-          newlyAddedDirectMerge.length > 0 &&
-          ((!isMergeTest && !bypassMergeCooldown) ||
-            req.headers['x-check-quota'] === 'true' ||
-            req.headers['x-check-direct-limit'] === 'true' ||
-            req.headers['x-check-all-limits'] === 'true')
-        ) {
           const directMergeCount = countDailyDirectTxsServer(mergedTransactionsMerge, nowMergeMs);
           if (directMergeCount > MAX_DAILY_DIRECT_TRANSACTIONS_SERVER) {
             return res.status(429).json({
@@ -23367,20 +23308,13 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
           }
         }
 
-        if (
-          (!isMergeTest && !bypassMergeCooldown) ||
-          req.headers['x-check-quota'] === 'true' ||
-          req.headers['x-check-active-limit'] === 'true' ||
-          req.headers['x-check-all-limits'] === 'true'
-        ) {
-          const activeMCount = countActiveUnsettledTxsServer(mergedTransactionsMerge);
-          if (activeMCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
-            return res.status(429).json({
-              success: false,
-              activeLimitReached: true,
-              error: isArMerge ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
-            });
-          }
+        const activeMCount = countActiveUnsettledTxsServer(mergedTransactionsMerge);
+        if (activeMCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
+          return res.status(429).json({
+            success: false,
+            activeLimitReached: true,
+            error: isArMerge ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
         }
       }
     }
@@ -23394,16 +23328,8 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       verifiedMergeFriends
     );
     if (newlyCreatedLocalMergeContacts.length > 0) {
-      const isMergeContactTest = isPrivilegedTestReq(req);
-      const bypassMergeContactQuota =
-        isMergeContactTest &&
-        (req.headers['x-bypass-cooldown'] === 'true' || req.headers['x-fairshare-test'] === 'true');
-      const enforceMergeContactLimits =
-        (!isMergeContactTest && !bypassMergeContactQuota) ||
-        req.headers['x-check-quota'] === 'true' ||
-        req.headers['x-check-contact-limit'] === 'true' ||
-        req.headers['x-check-all-limits'] === 'true';
-      if (enforceMergeContactLimits) {
+      const bypassMergeContactQuota = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
+      if (!bypassMergeContactQuota) {
         const recentMergeContactTs = getRecentContactCreationTimestamps(mergeContactQuotaKey, Date.now());
         if (recentMergeContactTs.length + newlyCreatedLocalMergeContacts.length > MAX_DAILY_LOCAL_CONTACT_CREATIONS_SERVER) {
           return res.status(429).json({
@@ -23730,13 +23656,8 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
             existingMap.set(t.id, t);
           }
           const mergedBatchTxs = Array.from(existingMap.values());
-          const isBatchTest = isPrivilegedTestReq(req);
-          const bypassBatchCooldown = isBatchTest && req.headers['x-bypass-cooldown'] === 'true';
-          const enforceBatchLimits =
-            (!isBatchTest && !bypassBatchCooldown) ||
-            req.headers['x-check-active-limit'] === 'true' ||
-            req.headers['x-check-all-limits'] === 'true';
-          if (enforceBatchLimits) {
+          const bypassBatchCooldown = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
+          if (!bypassBatchCooldown) {
             const isArBatch = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
             const activeBCount = countActiveUnsettledTxsServer(mergedBatchTxs);
             if (activeBCount > MAX_ACTIVE_UNSETTLED_TRANSACTIONS_SERVER) {
@@ -24381,7 +24302,7 @@ export default function handler(req: any, res: any) {
     // 1. CORS headers
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot, x-simulate-unauthorized-bot, x-strip-test-privileges');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot');
 
     if (req.method === 'OPTIONS') {
       return res.status(200).end();

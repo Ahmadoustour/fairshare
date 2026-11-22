@@ -4576,7 +4576,6 @@ export default function App() {
               username: authUser.username,
               transactionId: id,
               mode: activeAccount.mode,
-              walletCash: nextCash,
             });
           }).catch(() => {});
           syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
@@ -4668,7 +4667,6 @@ export default function App() {
           username: authUser.username,
           transactionId: id,
           mode: activeAccount.mode,
-          walletCash: updatedWalletCash,
         });
         if (activeAccount.mode === 'ONLINE') {
           await apiService.syncWalletCash({
@@ -6639,7 +6637,6 @@ export default function App() {
             username: authUser.username,
             transactionId: dtx.id,
             mode: activeAccount.mode,
-            walletCash: updatedWalletCash,
           })
         );
         if (activeAccount.mode === 'ONLINE') {

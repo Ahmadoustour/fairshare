@@ -48,6 +48,52 @@ if (typeof (global as any).localStorage === 'undefined') {
   };
 }
 
+let subIpSeq = 1;
+const nextUniqueIp = () => {
+  const n = subIpSeq++;
+  return `198.51.${100 + Math.floor(n / 200)}.${(n % 200) + 1}`;
+};
+
+const verifyTestUserOtp = async (email: string, userId?: string) => {
+  if (!email) return;
+  const resendRes = await request(app)
+    .post('/api/auth/resend-otp')
+    .set('x-forwarded-for', nextUniqueIp())
+    .send({ email, userId });
+  const otp = resendRes.body?._testOtp;
+  if (otp) {
+    await request(app)
+      .post('/api/auth/verify-otp')
+      .set('x-forwarded-for', nextUniqueIp())
+      .send({ email, userId, code: otp });
+  }
+};
+
+const ensureFriends = async (user1: any, user2: any) => {
+  if (!user1?.username || !user2?.username) return;
+  if (user1.email) await verifyTestUserOtp(user1.email, user1.id);
+  if (user2.email) await verifyTestUserOtp(user2.email, user2.id);
+  const fReq = await request(app)
+    .post('/api/friends/send-request')
+    .set('x-forwarded-for', nextUniqueIp())
+    .send({
+      senderUserId: user1.id,
+      senderUsername: user1.username,
+      senderName: user1.name || user1.username,
+      targetUsername: user2.username,
+    });
+  if (fReq.body?.request?.id) {
+    await request(app)
+      .post('/api/friends/respond')
+      .set('x-forwarded-for', nextUniqueIp())
+      .send({
+        requestId: fReq.body.request.id,
+        action: 'ACCEPT',
+        username: user2.username,
+      });
+  }
+};
+
 const createTestSubAccount = async (
   parentId: string,
   sub: { id: string; name: string; username: string; email: string; password?: string }
@@ -64,10 +110,14 @@ const createTestSubAccount = async (
     avatarColor: 'from-emerald-500 to-teal-600',
     createdAt: new Date().toISOString(),
   };
-  const syncRes = await request(app).post('/api/sync/accounts').send({
-    userId: parentId,
-    accounts: [acc],
-  });
+  const syncRes = await request(app)
+    .post('/api/sync/accounts')
+    .set('x-device-id', `dev_${sub.id}`)
+    .set('x-forwarded-for', nextUniqueIp())
+    .send({
+      userId: parentId,
+      accounts: [acc],
+    });
   expect(syncRes.status).toBe(200);
   expect(syncRes.body.success).toBe(true);
   return acc;
@@ -298,6 +348,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       debtorUser = debRes.body.user || { id: `usr_deb_${timestamp}`, username: `deb_${timestamp}`, name: 'Debtor User' };
 
+      await ensureFriends(creditorUser, debtorUser);
+
       testTxId = `tx_debt_${timestamp}`;
 
       // Create online transaction initiated by creditor
@@ -454,6 +506,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       expect(emailRes.status).toBe(200);
 
+      await verifyTestUserOtp(`${unameA}_new@example.com`, accId);
+      await verifyTestUserOtp(`${unameB}@example.com`, bId);
+
       // 1. User B sends friend request -> server emits FRIEND_REQUEST_RECEIVED for User A
       const fReqRes = await request(app).post('/api/friends/send-request').send({
         senderUserId: bId,
@@ -591,6 +646,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         email: `${subName}@example.com`,
       });
 
+      await verifyTestUserOtp(`${parentName}@example.com`, newRegId);
+      await verifyTestUserOtp(`${senderName}@example.com`, senderId);
+      // Sub-account initiates friendship to sender so subName never receives FRIEND_REQUEST_RECEIVED
+      await ensureFriends(
+        { id: subAccId, username: subName, name: 'Sub Account Profile' },
+        { id: senderId, username: senderName, name: 'Notif Sender', email: `${senderName}@example.com` }
+      );
+
       // Target ONLY parent account with a friend request
       const fParent = await request(app).post('/api/friends/send-request').send({
         senderUserId: senderId,
@@ -660,6 +723,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       expect([200, 201]).toContain(debRes.status);
       const cred = credRes.body.user;
       const deb = debRes.body.user;
+      await ensureFriends(cred, deb);
 
       const txId = `tx_ext_notif_${ts6}`;
       const due0 = new Date(Date.now() + 5 * 86400000).toISOString();
@@ -795,6 +859,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           password: 'Password123!',
         });
         regB = uB.body.user;
+
+        await ensureFriends(regA, regB);
 
         // Reg A lends Reg B 300 USD
         await request(app).post('/api/transactions/create-online').send({
@@ -1016,6 +1082,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: subBUsername,
           email: `${subBUsername}@example.com`,
         });
+
+        await ensureFriends(subAUser, subBUser);
 
         // Create transaction: SubA lends SubB 450 USD
         const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
@@ -1253,6 +1321,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: `${subDebUsername}@example.com`,
         });
 
+        await ensureFriends(regCredUser, subDebUser);
+
         await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: regCredUser.id,
           senderUsername: regCredUsername,
@@ -1421,6 +1491,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect([200, 201]).toContain(resB.status);
         regDebUser = resB.body.user;
 
+        await ensureFriends(subCredUser, regDebUser);
+
         await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: subCredUser.id,
           senderUsername: subCredUsername,
@@ -1559,6 +1631,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: `${u2Name}@example.com`,
           password: 'Password123!',
         });
+        await ensureFriends(r1.body.user, r2.body.user);
 
         const txId = `tx_edge_w1_${edgeTimestamp}`;
         const dueDate = new Date(Date.now() + 10 * 86400000).toISOString();
@@ -1720,12 +1793,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: subA,
           email: `${subA}@example.com`,
         });
-        await createTestSubAccount(edgePar2.body.user.id, {
+        const subBUserEdge = await createTestSubAccount(edgePar2.body.user.id, {
           id: `acc_edge_subb_${edgeTimestamp}`,
           name: 'Edge Sub B',
           username: subB,
           email: `${subB}@example.com`,
         });
+        await ensureFriends(subAUser, subBUserEdge);
 
         const txId = `tx_edge_w2_${edgeTimestamp}`;
         const dueDate = new Date(Date.now() + 8 * 86400000).toISOString();
@@ -1809,12 +1883,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: `edge_par3_${timestamp}@example.com`,
           password: 'Password123!',
         });
-        await createTestSubAccount(edgePar3.body.user.id, {
+        const subDEdge = await createTestSubAccount(edgePar3.body.user.id, {
           id: `acc_edge_subd_${edgeTimestamp}`,
           name: 'Edge Sub Debtor',
           username: subD,
           email: `${subD}@example.com`,
         });
+        await ensureFriends(rc.body.user, subDEdge);
 
         const txId = `tx_edge_w3_${edgeTimestamp}`;
 
@@ -1895,6 +1970,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: `${regD}@example.com`,
           password: 'Password123!',
         });
+        await ensureFriends(scUser, rd.body.user);
 
         const txId = `tx_edge_w4_${edgeTimestamp}`;
         const dueDate = new Date(Date.now() + 12 * 86400000).toISOString();
@@ -1997,6 +2073,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: subBName,
           email: `${subBName}@example.com`,
         });
+
+        await Promise.all([
+          ensureFriends(regAUser, regBUser),
+          ensureFriends(subAUser, subBUser),
+          ensureFriends(regAUser, subBUser),
+          ensureFriends(subAUser, regBUser),
+        ]);
       });
 
       test('Proactive Case 3: Edit Pending Transaction before counterparty approval (Creator only, 403 for non-creator)', async () => {
@@ -2351,10 +2434,24 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         // Register Parent & Sync Sub A & Sub B
         await request(app).post('/api/auth/register-init').send(uParent);
-        await request(app).post('/api/sync/accounts').send({
-          userId: uParent.id,
-          accounts: [uSubA, uSubB],
-        });
+        await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_${uParent.id}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: uParent.id,
+            accounts: [
+              { ...uSubA, emailVerified: true },
+              { ...uSubB, emailVerified: true },
+            ],
+          });
+
+        await Promise.all([
+          ensureFriends(uRegA, uRegB),
+          ensureFriends(uSubA, uSubB),
+          ensureFriends(uRegA, uSubB),
+          ensureFriends(uSubA, uRegB),
+        ]);
       });
 
       // -----------------------------------------------------------------------
@@ -3522,6 +3619,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: `s11_sub_${s11Ts}`,
           email: `s11_sub_${s11Ts}@test.org`,
         });
+        await ensureFriends(regCred, subDeb);
 
         const txId = `tx_w3_settle_${s11Ts}`;
         const crRes = await request(app)
@@ -3675,6 +3773,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         username: `s12_sb_${s12Ts}`,
         email: `s12_sb_${s12Ts}@test.org`,
       });
+      await Promise.all([
+        ensureFriends(s12RegA, s12RegB),
+        ensureFriends(s12SubA, s12SubB),
+        ensureFriends(s12RegA, s12SubB),
+        ensureFriends(s12SubA, s12RegB),
+      ]);
     });
 
     describe('WAY 1: New Reg <---> New Reg (Online Cross-Currency Settlement)', () => {
@@ -4240,8 +4344,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const uA = `ext_ra_${ts14}`;
         const uB = `ext_rb_${ts14}`;
         const regA = await request(app).post('/api/auth/register-init').send({ name: 'Ext A', username: uA, email: `${uA}@test.org`, password: 'Password#2026!' });
-        await request(app).post('/api/auth/register-init').send({ name: 'Ext B', username: uB, email: `${uB}@test.org`, password: 'Password#2026!' });
+        const regB = await request(app).post('/api/auth/register-init').send({ name: 'Ext B', username: uB, email: `${uB}@test.org`, password: 'Password#2026!' });
         const idA = regA.body.user.id;
+        await ensureFriends(regA.body.user, regB.body.user);
 
         expect(isSelfUsername(uA, { username: uA })).toBe(true);
         const selfRes = await request(app).post('/api/transactions/create-online').send({
@@ -4286,6 +4391,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         await request(app).post('/api/auth/register-init').send({ id: parId, username: `ext_par2_${ts14}`, email: `ext_par2_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 2' });
         const subA = await createTestSubAccount(parId, { id: `acc_ext_sa_${ts14}`, name: 'Sub Ext A', username: `sub_ext_a_${ts14}`, email: `sub_ext_a_${ts14}@test.org` });
         const subB = await createTestSubAccount(parId, { id: `acc_ext_sb_${ts14}`, name: 'Sub Ext B', username: `sub_ext_b_${ts14}`, email: `sub_ext_b_${ts14}@test.org` });
+        await ensureFriends(subA, subB);
 
         const selfRes = await request(app).post('/api/transactions/create-online').send({
           senderUserId: subA.id,
@@ -4325,6 +4431,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const parId = `usr_ext_par3_${ts14}`;
         await request(app).post('/api/auth/register-init').send({ id: parId, username: `ext_par3_${ts14}`, email: `ext_par3_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 3' });
         const subD = await createTestSubAccount(parId, { id: `acc_ext_sd_${ts14}`, name: 'Sub Ext D', username: `sub_ext_d_${ts14}`, email: `sub_ext_d_${ts14}@test.org` });
+        await ensureFriends(regC.body.user, subD);
 
         expect(isSelfUsername(`@${uC}`, { username: uC })).toBe(true);
         const selfRes = await request(app).post('/api/transactions/create-online').send({
@@ -4360,10 +4467,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('WAY 4 (Sub Creditor <-> New Reg Debtor): Inverted cross-origin self-lending blocked, zero-amount rejected, emojis supported', async () => {
         const ts14 = Date.now();
         const uF = `ext_rf_${ts14}`;
-        await request(app).post('/api/auth/register-init').send({ name: 'Ext F', username: uF, email: `${uF}@test.org`, password: 'Password#2026!' });
+        const regF = await request(app).post('/api/auth/register-init').send({ name: 'Ext F', username: uF, email: `${uF}@test.org`, password: 'Password#2026!' });
         const parId = `usr_ext_par4_${ts14}`;
         await request(app).post('/api/auth/register-init').send({ id: parId, username: `ext_par4_${ts14}`, email: `ext_par4_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 4' });
         const subE = await createTestSubAccount(parId, { id: `acc_ext_se_${ts14}`, name: 'Sub Ext E', username: `sub_ext_e_${ts14}`, email: `sub_ext_e_${ts14}@test.org` });
+        await ensureFriends(subE, regF.body.user);
 
         expect(isSelfUsername(`  ${subE.username}  `, { username: subE.username })).toBe(true);
         const selfRes = await request(app).post('/api/transactions/create-online').send({
@@ -4410,6 +4518,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         await request(app).post('/api/auth/register-init').send({ id: s15ParId, username: `arch_par_${s15Ts}`, email: `arch_par_${s15Ts}@test.org`, password: 'Password123!', name: 'Arch Parent' });
         s15SubA = await createTestSubAccount(s15ParId, { id: `acc_s15_sa_${s15Ts}`, name: 'Arch Sub A', username: `arch_sa_${s15Ts}`, email: `arch_sa_${s15Ts}@test.org` });
         s15SubB = await createTestSubAccount(s15ParId, { id: `acc_s15_sb_${s15Ts}`, name: 'Arch Sub B', username: `arch_sb_${s15Ts}`, email: `arch_sb_${s15Ts}@test.org` });
+        await Promise.all([
+          ensureFriends(s15RegA, s15RegB),
+          ensureFriends(s15SubA, s15SubB),
+          ensureFriends(s15RegA, s15SubB),
+          ensureFriends(s15SubA, s15RegB),
+        ]);
       });
 
       test('WAY 1 (New Reg Creditor <-> New Reg Debtor): Full Archive lifecycle, non-zero guard, archive segregation, restore & online deletion immunity', async () => {
@@ -4601,6 +4715,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 1.3: Creditor re-submits exact same username -> transaction pending & confirmed, counter resets to 0', async () => {
+        await ensureFriends(credUserObj, { username: regDebUser, name: 'Dynamic Reg Debtor', email: `${regDebUser}@example.com` });
         const txW1Id = `tx_dyn_w1_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
           senderUserId: credUserObj.id,
@@ -4648,17 +4763,22 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       beforeAll(async () => {
         // Create Creditor Sub-Account
-        await request(app).post('/api/sync/accounts').send({
-          userId: parentUserId,
-          accounts: [{
-            id: subCredId,
-            name: 'Sub Creditor',
-            username: subCredUsername,
-            email: `${subCredUsername}@fairshare.local`,
-            password: 'Pass#Sub2026!',
-            mode: 'ONLINE',
-          }],
-        });
+        await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_${subCredId}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: parentUserId,
+            accounts: [{
+              id: subCredId,
+              name: 'Sub Creditor',
+              username: subCredUsername,
+              email: `${subCredUsername}@fairshare.local`,
+              password: 'Pass#Sub2026!',
+              mode: 'ONLINE',
+              emailVerified: true,
+            }],
+          });
       });
 
       test('Way 2.1: Target sub-account unregistered -> availability is false, attempt incremented', async () => {
@@ -4674,27 +4794,33 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2.2: Sub-account debtor created on server -> availability check flips to true', async () => {
-        const syncRes = await request(app).post('/api/sync/accounts').send({
-          userId: parentUserId,
-          accounts: [
-            {
-              id: subCredId,
-              name: 'Sub Creditor',
-              username: subCredUsername,
-              email: `${subCredUsername}@fairshare.local`,
-              password: 'Pass#Sub2026!',
-              mode: 'ONLINE',
-            },
-            {
-              id: subDebId,
-              name: 'Sub Debtor',
-              username: subDebUsername,
-              email: `${subDebUsername}@fairshare.local`,
-              password: 'Pass#SubDeb2026!',
-              mode: 'ONLINE',
-            },
-          ],
-        });
+        const syncRes = await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_${subDebId}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: parentUserId,
+            accounts: [
+              {
+                id: subCredId,
+                name: 'Sub Creditor',
+                username: subCredUsername,
+                email: `${subCredUsername}@fairshare.local`,
+                password: 'Pass#Sub2026!',
+                mode: 'ONLINE',
+                emailVerified: true,
+              },
+              {
+                id: subDebId,
+                name: 'Sub Debtor',
+                username: subDebUsername,
+                email: `${subDebUsername}@fairshare.local`,
+                password: 'Pass#SubDeb2026!',
+                mode: 'ONLINE',
+                emailVerified: true,
+              },
+            ],
+          });
         expect(syncRes.status).toBe(200);
 
         const avail2 = await request(app).post('/api/check-availability').send({
@@ -4704,6 +4830,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2.3: Retry to newly synced sub-account succeeds & confirms and clears failed counter', async () => {
+        await ensureFriends(
+          { id: subCredId, username: subCredUsername, name: 'Sub Creditor' },
+          { id: subDebId, username: subDebUsername, name: 'Sub Debtor' }
+        );
         const txW2Id = `tx_dyn_w2_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
           senderUserId: parentUserId,
@@ -4768,17 +4898,22 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3.2: Counterparty registers as sub-account -> availability check returns true', async () => {
-        await request(app).post('/api/sync/accounts').send({
-          userId: `par_c3_${dTs}`,
-          accounts: [{
-            id: `acc_d3_${dTs}`,
-            name: 'Sub Debtor 3',
-            username: subDeb3User,
-            email: `${subDeb3User}@fairshare.sub`,
-            password: 'Pass#Sub3!',
-            mode: 'ONLINE',
-          }],
-        });
+        await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_d3_${dTs}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: `par_c3_${dTs}`,
+            accounts: [{
+              id: `acc_d3_${dTs}`,
+              name: 'Sub Debtor 3',
+              username: subDeb3User,
+              email: `${subDeb3User}@fairshare.sub`,
+              password: 'Pass#Sub3!',
+              mode: 'ONLINE',
+              emailVerified: true,
+            }],
+          });
 
         const avail2 = await request(app).post('/api/check-availability').send({
           username: subDeb3User,
@@ -4787,6 +4922,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3.3: Reg Creditor re-submits -> cross-origin debt created & confirmed and counter resets to 0', async () => {
+        await ensureFriends(
+          { ...cred3Obj, email: `${regCred3User}@example.com` },
+          { id: `acc_d3_${dTs}`, username: subDeb3User, name: 'Sub Debtor 3' }
+        );
         const txW3Id = `tx_dyn_w3_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
           senderUserId: cred3Obj.id,
@@ -4829,17 +4968,22 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const par4Id = `par_c4_${dTs}`;
 
       beforeAll(async () => {
-        await request(app).post('/api/sync/accounts').send({
-          userId: par4Id,
-          accounts: [{
-            id: `acc_c4_${dTs}`,
-            name: 'Sub Creditor 4',
-            username: subCred4User,
-            email: `${subCred4User}@fairshare.local`,
-            password: 'Pass#Sub4!',
-            mode: 'ONLINE',
-          }],
-        });
+        await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_c4_${dTs}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: par4Id,
+            accounts: [{
+              id: `acc_c4_${dTs}`,
+              name: 'Sub Creditor 4',
+              username: subCred4User,
+              email: `${subCred4User}@fairshare.local`,
+              password: 'Pass#Sub4!',
+              mode: 'ONLINE',
+              emailVerified: true,
+            }],
+          });
       });
 
       test('Way 4.1: Sub Creditor targets unregistered username -> fails and records attempt', async () => {
@@ -4870,6 +5014,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4.3: Sub Creditor re-submits exact username -> succeeds & confirms and clears counter to 0', async () => {
+        await ensureFriends(
+          { id: `acc_c4_${dTs}`, username: subCred4User, name: 'Sub Creditor 4' },
+          { username: regDeb4User, name: 'Dynamic Reg Debtor 4', email: `${regDeb4User}@example.com` }
+        );
         const txW4Id = `tx_dyn_w4_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
           senderUserId: par4Id,
@@ -5844,7 +5992,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         for (let i = 1; i <= 3; i++) {
           const txId = `tx_rej_w1_${i}_${hTs}`;
-          const cRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+          const cRes = await request(app).post('/api/transactions/create-online').send({
             senderUserId: hardRegA.id,
             senderUsername: hardRegA.username,
             senderName: hardRegA.name,
@@ -5873,7 +6021,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(rejRes.status).toBe(200);
         }
 
-        const blockedRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+        const blockedRes = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardRegA.id,
           senderUsername: hardRegA.username,
           senderName: hardRegA.name,
@@ -5895,7 +6043,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(blockedRes.status).toBe(429);
         expect(blockedRes.body.rejectionShieldActive).toBe(true);
 
-        const revRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+        const revRes = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardRegB.id,
           senderUsername: hardRegB.username,
           senderName: hardRegB.name,
@@ -6159,7 +6307,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         for (let i = 1; i <= 3; i++) {
           const txId = `tx_rej_w2_${i}_${hTs}`;
-          const cRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+          const cRes = await request(app).post('/api/transactions/create-online').send({
             senderUserId: hardSubA.id,
             senderUsername: hardSubA.username,
             senderName: hardSubA.name,
@@ -6186,7 +6334,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             actionType: 'REJECT',
           });
         }
-        const fourth = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+        const fourth = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardSubA.id,
           senderUsername: hardSubA.username,
           senderName: hardSubA.name,
@@ -6387,7 +6535,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 3.1: Cross-origin 3-rejection limit protects sub-account debtor from online creditor spam', async () => {
         for (let i = 1; i <= 3; i++) {
           const txId = `tx_rej_w3_${i}_${hTs}`;
-          const cRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+          const cRes = await request(app).post('/api/transactions/create-online').send({
             senderUserId: hardRegA.id,
             senderUsername: hardRegA.username,
             senderName: hardRegA.name,
@@ -6414,7 +6562,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             actionType: 'REJECT',
           });
         }
-        const blocked = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+        const blocked = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardRegA.id,
           senderUsername: hardRegA.username,
           senderName: hardRegA.name,
@@ -6643,7 +6791,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 4.1: Inverted 3-rejection limit blocks 4th request from sub-creditor requester', async () => {
         for (let i = 1; i <= 3; i++) {
           const txId = `tx_rej_w4_${i}_${hTs}`;
-          const cRes = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+          const cRes = await request(app).post('/api/transactions/create-online').send({
             senderUserId: hardSubA.id,
             senderUsername: hardSubA.username,
             senderName: hardSubA.name,
@@ -6670,7 +6818,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             actionType: 'REJECT',
           });
         }
-        const blocked = await request(app).post('/api/transactions/create-online').set('x-strip-test-privileges', 'true').send({
+        const blocked = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardSubA.id,
           senderUsername: hardSubA.username,
           senderName: hardSubA.name,
@@ -9589,7 +9737,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             Array.from({ length: 50 }, () =>
               request(app)
                 .post('/api/sync/restore')
-                .set('x-strip-test-privileges', 'true')
+                .set('x-fairshare-test', '')
                 .set('x-device-id', uniqueClient)
                 .send({ userId: 'any_dummy_id', mode: 'ONLINE' })
             )
@@ -9603,7 +9751,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // 451st request must trigger HTTP 429
         const blockedRes = await request(app)
           .post('/api/sync/restore')
-          .set('x-strip-test-privileges', 'true')
+          .set('x-fairshare-test', '')
           .set('x-device-id', uniqueClient)
           .send({ userId: 'any_dummy_id', mode: 'ONLINE' });
 

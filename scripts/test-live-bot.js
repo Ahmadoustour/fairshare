@@ -1421,7 +1421,6 @@ export async function runLiveBotSuite(options = {}) {
     const strippedHeaders = {
       'x-fairshare-live-bot': '',
       'x-fairshare-test': '',
-      'x-strip-test-privileges': 'true',
       'User-Agent': 'UnauthorizedAutomatedBot/1.0 (Scraper)',
     };
 
@@ -1776,7 +1775,7 @@ export async function runLiveBotSuite(options = {}) {
     const weakSync = await api('/api/sync/accounts', 'POST', {
       userId: ownerWeakRes.body.user.id,
       accounts: [{ id: `acc_weak_${ts}`, name: 'Weak Sub', username: `subweak_${ts}`, email: `subweak_${ts}@fairshare-test.org`, password: '123' }],
-    }, { 'x-strip-test-privileges': 'true' });
+    });
     assert(weakSync.status === 400, 'Weak password rejected during sub-account creation in accounts list (HTTP 400)');
 
     const weakChg = await api('/api/auth/change-password', 'POST', {
@@ -1890,12 +1889,12 @@ export async function runLiveBotSuite(options = {}) {
       await api('/api/sync/accounts', 'POST', {
         userId: ownerDevRes.body.user.id,
         accounts: [{ id: `acc_dev_${i}_${ts}`, name: `Sub ${i}`, username: `subdev_${i}_${ts.toString().slice(-5)}`, email: `subdev_${i}_${ts}@fairshare-test.org` }],
-      }, { 'x-device-id': testDevId, 'x-strip-test-privileges': 'true' });
+      }, { 'x-device-id': testDevId });
     }
     const sixthDev = await api('/api/sync/accounts', 'POST', {
       userId: ownerDevRes.body.user.id,
       accounts: [{ id: `acc_dev_6_${ts}`, name: 'Sub 6', username: `subdev_6_${ts.toString().slice(-5)}`, email: `subdev_6_${ts}@fairshare-test.org` }],
-    }, { 'x-device-id': testDevId, 'x-strip-test-privileges': 'true' });
+    }, { 'x-device-id': testDevId });
     assert(sixthDev.status === 429, 'Device fingerprinting blocks > 5 sub-accounts within 24h (HTTP 429)');
 
     // 4d. 2FA Independence per Account
@@ -1956,7 +1955,7 @@ export async function runLiveBotSuite(options = {}) {
       senderUsername: uHistory1.username,
       targetUsername: testUser.username,
       transaction: { id: `tx_cool_${ts}`, originalAmount: 100, signedAmount: 100, originalCurrency: 'USD', mode: 'ONLINE' },
-    }, { 'x-strip-test-privileges': 'true' });
+    });
     assert(coolTxAttempt.status === 403, 'Financial cool-down blocks sensitive operations after password change (HTTP 403)');
     assert(coolTxAttempt.body?.inCoolDown === true, 'Response flags inCoolDown: true');
     assert(coolTxAttempt.body?.freezeDurationHours === 24, 'Cool-down duration confirms 24 hours (1 full day)');
@@ -2102,7 +2101,7 @@ export async function runLiveBotSuite(options = {}) {
         flowType: 'YOU_PAID_THEM',
         mode: 'ONLINE',
       },
-    }, { 'x-strip-test-privileges': 'true' });
+    });
     assert(coolRespAttempt.status === 403 && coolRespAttempt.body?.inCoolDown === true, `Financial cool-down strictly blocks new peer transaction with 403 after password change (got status=${coolRespAttempt.status})`);
 
     // 9. Password History: Third distinct password change succeeds
@@ -3833,7 +3832,6 @@ export async function runLiveBotSuite(options = {}) {
     const liveSubStripHeaders = {
       'x-fairshare-live-bot': '',
       'x-fairshare-test': '',
-      'x-strip-test-privileges': 'true',
       'User-Agent': 'UnauthorizedAutomatedBot/1.0 (Scraper)',
     };
     const liveSubUnauthLogin = await api('/api/auth/login', 'POST', {
@@ -8659,7 +8657,7 @@ export async function runLiveBotSuite(options = {}) {
       password: 'StrongPassword123!',
       name: 'Dead Token User',
       botToken: testBotTok,
-    }, { 'x-strip-test-privileges': 'true' });
+    });
     assert(deadTokAttempt.status === 403, 'Expired bot token strictly rejected with 403 Forbidden');
     assert(deadTokAttempt.body?.isBot === true || deadTokAttempt.body?.success === false, 'Bot challenge required after token expiration');
 
@@ -11337,7 +11335,8 @@ export async function runLiveBotSuite(options = {}) {
     // 19.H.1: Global Sliding-Window Rate Limiter (Real 450 req/60s Window — No Simulation Header)
     const rateLimitDeviceId = `live_rate_dev_${ts}`;
     const rlHeaders = {
-      'x-strip-test-privileges': 'true',
+      'x-fairshare-live-bot': '',
+      'x-fairshare-test': '',
       'x-device-id': rateLimitDeviceId,
     };
     for (let batch = 0; batch < 9; batch++) {
@@ -12328,7 +12327,6 @@ export async function runLiveBotSuite(options = {}) {
     // 1. Naked Bot Probe (No Handshake Token)
     const botRes = await api('/api/auth/check-availability', 'POST', { username: `probe_bot_${hsSfx}` }, {
       'User-Agent': 'Python-Bot-Probe/1.0',
-      'x-strip-test-privileges': 'true',
       'x-fairshare-live-bot': '',
       'x-fairshare-test': '',
     });
@@ -12338,7 +12336,6 @@ export async function runLiveBotSuite(options = {}) {
 
     // 2. Forged / Fake Handshake Token
     const forgedRes = await api('/api/auth/check-availability', 'POST', { username: `attacker_${hsSfx}` }, {
-      'x-strip-test-privileges': 'true',
       'x-fairshare-live-bot': '',
       'x-fairshare-test': '',
       'x-registration-session-token': 'fs_hs_fake_tampered_attacker_token_999',

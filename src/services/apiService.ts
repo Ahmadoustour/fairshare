@@ -2410,8 +2410,7 @@ export const apiService = {
     username?: string;
     transactionId: string;
     mode?: string;
-    walletCash?: number;
-  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; message?: string; error?: string }> {
+  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; walletCash?: number; message?: string; error?: string }> {
     try {
       const res = await fetch('/api/transactions/delete-direct', {
         method: 'POST',

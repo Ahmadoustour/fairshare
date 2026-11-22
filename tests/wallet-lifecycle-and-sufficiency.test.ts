@@ -38,6 +38,10 @@ async function registerFriendPair(prefix: string) {
   expect([200, 201]).toContain(rB.status);
   const uidA = rA.body.user.id;
   const uidB = rB.body.user.id;
+  for (const [uid, em] of [[uidA, `${uA}@test.org`], [uidB, `${uB}@test.org`]]) {
+    const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+    await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+  }
 
   const fr = await request(app).post('/api/friends/send-request').send({ senderUsername: uA, targetUsername: uB });
   expect(fr.status).toBe(200);

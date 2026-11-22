@@ -498,6 +498,14 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     expect([200, 201]).toContain(r1.status);
     expect([200, 201]).toContain(r2.status);
     expect([200, 201]).toContain(r3.status);
+    for (const [uid, em] of [
+      [r1.body.user.id, `${u1}@gmail.com`],
+      [r2.body.user.id, `${u2}@gmail.com`],
+      [r3.body.user.id, `${u3}@gmail.com`],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
 
     // Case A: u1 sends to u2, u2 accepts
     await request(app).post('/api/friends/send-request').set('x-fairshare-test', 'true').send({

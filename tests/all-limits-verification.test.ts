@@ -576,7 +576,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // Rounds 1, 2, 3 within 24h MUST succeed
       const round1 = await request(app)
         .post('/api/transactions/modify-debt')
-        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: txId,
           actorUsername: user2.username,
@@ -591,7 +590,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 1000;
       const round2 = await request(app)
         .post('/api/transactions/modify-debt')
-        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: txId,
           actorUsername: user1.username,
@@ -606,7 +604,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 1000;
       const round3 = await request(app)
         .post('/api/transactions/modify-debt')
-        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: txId,
           actorUsername: user2.username,
@@ -622,7 +619,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 1000;
       const round4Blocked = await request(app)
         .post('/api/transactions/modify-debt')
-        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: txId,
           actorUsername: user1.username,
@@ -639,7 +635,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 24 * 60 * 60 * 1000 + 5000;
       const round4After24h = await request(app)
         .post('/api/transactions/modify-debt')
-        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: txId,
           actorUsername: user1.username,
@@ -662,7 +657,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         const id = i === 1 ? debtTxId : `tx_roll_${i}_${ts}`;
         const cr = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-strip-test-privileges', 'true')
           .send({
             senderUserId: user1.id,
             senderUsername: user1.username,
@@ -698,7 +692,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // 8th new request to same peer within 24h MUST fail (429)
       const eighthBlocked = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user1.id,
           senderUsername: user1.username,
@@ -725,7 +718,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         const settleId = `tx-settle-roll-${s}-${ts}`;
         const sr = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-strip-test-privileges', 'true')
           .send({
             senderUserId: user2.id,
             senderUsername: user2.username,
@@ -762,7 +754,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       const sr4Blocked = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user2.id,
           senderUsername: user2.username,
@@ -790,7 +781,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       const eighthAfter24h = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user1.id,
           senderUsername: user1.username,
@@ -814,7 +804,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       const sr4After24h = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user2.id,
           senderUsername: user2.username,
@@ -900,6 +889,11 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const user1 = r1.body.user;
       const user2 = r2.body.user;
 
+      const s1 = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: user1.id, email: `${u1Name}@example.com`, username: u1Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: `${u1Name}@example.com`, otp: await fetchTestOtp(`${u1Name}@example.com`, s1.body?.code) });
+      const s2 = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: user2.id, email: `${u2Name}@example.com`, username: u2Name });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: `${u2Name}@example.com`, otp: await fetchTestOtp(`${u2Name}@example.com`, s2.body?.code) });
+
       const fr = await request(app).post('/api/friends/send-request').send({
         senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
       });
@@ -915,7 +909,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       for (let i = 1; i <= 7; i++) {
         const cr = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-strip-test-privileges', 'true')
           .send({
             senderUserId: user1.id,
             senderUsername: u1Name,
@@ -960,7 +953,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       const eighthBackdated = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user1.id,
           senderUsername: u1Name,
@@ -987,7 +979,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const pendTxId = `tx_bd_pend_${ts}`;
       const pCr = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user1.id,
           senderUsername: u1Name,
@@ -1012,7 +1003,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       for (let e = 1; e <= 3; e++) {
         const ed = await request(app)
           .post('/api/transactions/edit-pending')
-          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: pendTxId,
             senderUsername: u1Name,
@@ -1025,7 +1015,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       }
       const fourthEditBlocked = await request(app)
         .post('/api/transactions/edit-pending')
-        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: pendTxId,
           senderUsername: u1Name,
@@ -1050,7 +1039,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         const counter = n % 2 === 1 ? u1Name : u2Name;
         const neg = await request(app)
           .post('/api/transactions/modify-debt')
-          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: pendTxId,
             actorUsername: actor,
@@ -1066,7 +1054,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       }
       const fourthNegBlocked = await request(app)
         .post('/api/transactions/modify-debt')
-        .set('x-strip-test-privileges', 'true')
         .send({
           transactionId: pendTxId,
           actorUsername: u1Name,
@@ -1141,7 +1128,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .send({ userId: uid });
         expect(expAuthorized.status).toBe(200);
 
-        // 3) Spoofed x-bypass-device-limit CANNOT bypass 5 sub-accounts/24h on /api/sync/accounts in production
+        // 3) Production enforces 5 sub-accounts/24h on /api/sync/accounts by default
         const subAccounts = Array.from({ length: 6 }, (_, i) => ({
           id: `subp_${sfx}_${i}`,
           name: `Sub ${i}`,
@@ -1150,7 +1137,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         }));
         const subBlocked = await request(app)
           .post('/api/sync/accounts')
-          .set('x-bypass-device-limit', 'true')
           .set('x-fairshare-test', 'true')
           .set('x-device-id', `prod_dev_${sfx}`)
           .send({ userId: uid, accounts: subAccounts });
@@ -1175,13 +1161,19 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .send({ name: 'Friend Quota 24h', username: senderName, email: senderEmail, password: 'Friend24h#2026!' });
       expect([200, 201]).toContain(reg.status);
       const uid = reg.body.user.id;
+      const sSender = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: uid, email: senderEmail, username: senderName });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: senderEmail, otp: await fetchTestOtp(senderEmail, sSender.body?.code) });
 
-      // Register 16 real target accounts so we test 15/24h quota (not phantom enumeration ban)
+      // Register & verify 16 real target accounts so we test 15/24h quota (not phantom enumeration ban)
       for (let i = 1; i <= 16; i++) {
         const tUser = `ft_${sfx}_${i}`;
-        await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
-          name: `Target ${i}`, username: tUser, email: `${tUser}@example.com`, password: 'Target24h#2026!',
+        const tEmail = `${tUser}@example.com`;
+        const rt = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+          name: `Target ${i}`, username: tUser, email: tEmail, password: 'Target24h#2026!',
         });
+        const tUid = rt.body.user.id;
+        const st = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: tUid, email: tEmail, username: tUser });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: tUid, email: tEmail, otp: await fetchTestOtp(tEmail, st.body?.code) });
       }
 
       // Exhaust 15 friend requests in 24h
@@ -1879,7 +1871,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         slotIds.push(pid);
         const pRes = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-strip-test-privileges', 'true')
           .send({
             senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
             transaction: {
@@ -1894,7 +1885,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // 6th pending request hits 5-pending-per-peer limit (429)
       const blocked6 = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
           transaction: {
@@ -1936,7 +1926,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // Freed slot allows a new request to succeed (200)
       const unlocked = await request(app)
         .post('/api/transactions/create-online')
-        .set('x-strip-test-privileges', 'true')
         .send({
           senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
           transaction: {

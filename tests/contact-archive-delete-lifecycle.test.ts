@@ -398,7 +398,6 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       };
       const recreateRes = await request(app)
         .post('/api/sync/backup')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -443,6 +442,14 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       });
       const sId = regSender.body.user.id;
       const tId = regTarget.body.user.id;
+      for (const [uid, em] of [[sId, `${senderUser}@gmail.com`], [tId, `${targetUser}@gmail.com`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+      const frCad = await request(app).post('/api/friends/send-request').send({ senderUserId: sId, senderUsername: senderUser, senderName: 'Req Sender', targetUsername: targetUser });
+      if (frCad.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frCad.body.request.id, username: targetUser, action: 'ACCEPT' });
+      }
 
       // Seed sender with 200 USD wallet cash, then send -50 pending lending request (150 USD left)
       await request(app).post('/api/sync/wallet-cash').send({ userId: sId, walletCash: 150, mode: 'ONLINE' });

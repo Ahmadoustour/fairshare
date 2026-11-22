@@ -857,12 +857,20 @@ describe('Audit Fixes Regression Suite', () => {
       const ts = Date.now();
       const sUser = `zdec_s_${ts}`;
       const tUser = `zdec_t_${ts}`;
-      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      const rS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'ZeroDec Sender', username: sUser, email: `${sUser}@example.com`, password: 'Password123!',
       });
-      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      const rT = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'ZeroDec Target', username: tUser, email: `${tUser}@example.com`, password: 'Password123!',
       });
+      for (const [uid, em] of [[rS.body.user.id, `${sUser}@example.com`], [rT.body.user.id, `${tUser}@example.com`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+      const frZ = await request(app).post('/api/friends/send-request').send({ senderUserId: rS.body.user.id, senderUsername: sUser, senderName: 'ZeroDec Sender', targetUsername: tUser });
+      if (frZ.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frZ.body.request.id, username: tUser, action: 'ACCEPT' });
+      }
 
       const txId = `tx_lbp_frac_${ts}`;
       const cr = await request(app)
@@ -980,12 +988,20 @@ describe('Audit Fixes Regression Suite', () => {
       const ts = Date.now();
       const cred = `modcur_c_${ts}`;
       const deb = `modcur_d_${ts}`;
-      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      const rCred = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'ModCurr Creditor', username: cred, email: `${cred}@example.com`, password: 'Password123!',
       });
-      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      const rDeb = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'ModCurr Debtor', username: deb, email: `${deb}@example.com`, password: 'Password123!',
       });
+      for (const [uid, em] of [[rCred.body.user.id, `${cred}@example.com`], [rDeb.body.user.id, `${deb}@example.com`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+      const frMod = await request(app).post('/api/friends/send-request').send({ senderUserId: rCred.body.user.id, senderUsername: cred, senderName: 'ModCurr Creditor', targetUsername: deb });
+      if (frMod.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frMod.body.request.id, username: deb, action: 'ACCEPT' });
+      }
 
       const debtId = `tx_modcur_${ts}`;
       await request(app).post('/api/transactions/create-online').send({
@@ -1065,23 +1081,29 @@ describe('Audit Fixes Regression Suite', () => {
         { ...reqCfTxs[0], id: `tx_reqcf_3_${now}`, status: 'REJECTED' },
       ], { myUsername: 'me', targetUsername: 'peerX', nowMs: now })).toBe(true);
 
-      // Server: x-strip-test-privileges enforces full production 5 pending/peer limit
+      // Server enforces 5 pending/peer limit by default
       const sU = `alllim_s_${now}`;
       const tU = `alllim_t_${now}`;
       const rS = await request(app).post('/api/auth/register-init').send({
         name: 'AllLim S', username: sU, email: `${sU}@example.com`, password: 'Password123!',
       });
-      await request(app).post('/api/auth/register-init').send({
+      const rT = await request(app).post('/api/auth/register-init').send({
         name: 'AllLim T', username: tU, email: `${tU}@example.com`, password: 'Password123!',
       });
       const uidS = rS.body.user.id;
-      await request(app).post('/api/friends/send-request').send({ senderUserId: uidS, senderUsername: sU, senderName: 'AllLim S', targetUsername: tU });
-      await request(app).post('/api/friends/send-request').send({ senderUsername: tU, targetUsername: sU });
+      const uidT = rT.body.user.id;
+      for (const [uid, em] of [[uidS, `${sU}@example.com`], [uidT, `${tU}@example.com`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+      const frRes = await request(app).post('/api/friends/send-request').send({ senderUserId: uidS, senderUsername: sU, senderName: 'AllLim S', targetUsername: tU });
+      if (frRes.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frRes.body.request.id, username: tU, action: 'ACCEPT' });
+      }
 
       for (let i = 1; i <= 7; i++) {
         const res = await request(app)
           .post('/api/transactions/create-online')
-          .set('x-strip-test-privileges', 'true')
           .send({
             senderUserId: uidS,
             senderUsername: sU,
@@ -1103,7 +1125,7 @@ describe('Audit Fixes Regression Suite', () => {
         if (i <= 6) {
           expect(res.status).toBe(200);
         } else {
-          // 6th pending (i = 7, with 6 total < 7 daily peer) hits 5 pending/peer under production rules when x-strip-test-privileges is set!
+          // 6th pending (i = 7, with 6 total < 7 daily peer) hits 5 pending/peer under default rules!
           expect(res.status).toBe(429);
           expect(res.body.pendingLimitReached).toBe(true);
           break;
@@ -1209,12 +1231,19 @@ describe('Audit Fixes Regression Suite', () => {
       const regS = await request(app).post('/api/auth/register-init').send({
         name: 'R2 Sender', username: sU, email: `${sU}@example.com`, password: 'Password123!',
       });
-      await request(app).post('/api/auth/register-init').send({
+      const regR = await request(app).post('/api/auth/register-init').send({
         name: 'R2 Receiver', username: rU, email: `${rU}@example.com`, password: 'Password123!',
       });
       const uidS = regS.body.user.id;
-      await request(app).post('/api/friends/send-request').send({ senderUserId: uidS, senderUsername: sU, senderName: 'R2 Sender', targetUsername: rU });
-      await request(app).post('/api/friends/send-request').send({ senderUsername: rU, targetUsername: sU });
+      const uidR = regR.body.user.id;
+      for (const [uid, em] of [[uidS, `${sU}@example.com`], [uidR, `${rU}@example.com`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+      const frRes = await request(app).post('/api/friends/send-request').send({ senderUserId: uidS, senderUsername: sU, senderName: 'R2 Sender', targetUsername: rU });
+      if (frRes.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frRes.body.request.id, username: rU, action: 'ACCEPT' });
+      }
 
       const pendId1 = `tx_r2_p1_${ts}`;
       const pendId2 = `tx_r2_p2_${ts}`;
@@ -1239,11 +1268,10 @@ describe('Audit Fixes Regression Suite', () => {
         });
       }
 
-      // 3 edits allowed, 4th blocked under x-strip-test-privileges
+      // 3 edits allowed, 4th blocked by default
       for (let i = 1; i <= 4; i++) {
         const editRes = await request(app)
           .post('/api/transactions/edit-pending')
-          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: pendId1,
             actorUsername: sU,
@@ -1275,11 +1303,10 @@ describe('Audit Fixes Regression Suite', () => {
       expect(stillPending2).toBeDefined();
       expect(stillPending2.status).toBe('PENDING_APPROVAL');
 
-      // 3 negotiations allowed, 4th blocked via x-strip-test-privileges on confirmed pendId1
+      // 3 negotiations allowed, 4th blocked by default on confirmed pendId1
       for (let i = 1; i <= 4; i++) {
         const modRes = await request(app)
           .post('/api/transactions/modify-debt')
-          .set('x-strip-test-privileges', 'true')
           .send({
             transactionId: pendId1,
             actorUsername: sU,
@@ -1303,9 +1330,17 @@ describe('Audit Fixes Regression Suite', () => {
       const regS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'LS Sender', username: sU, email: `${sU}@example.com`, password: 'Password123!',
       });
-      await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      const regR = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'LS Receiver', username: rU, email: `${rU}@example.com`, password: 'Password123!',
       });
+      for (const [uid, em] of [[regS.body.user.id, `${sU}@example.com`], [regR.body.user.id, `${rU}@example.com`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+      const frLs = await request(app).post('/api/friends/send-request').send({ senderUserId: regS.body.user.id, senderUsername: sU, senderName: 'LS Sender', targetUsername: rU });
+      if (frLs.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frLs.body.request.id, username: rU, action: 'ACCEPT' });
+      }
 
       const txId = `tx_ls_${ts}`;
       await request(app).post('/api/transactions/create-online').send({
@@ -1358,6 +1393,14 @@ describe('Audit Fixes Regression Suite', () => {
       const regL = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'R2 Lender', username: lendU, email: `${lendU}@example.com`, password: 'Password123!',
       });
+      for (const [uid, em] of [[regB.body.user.id, `${borrowU}@example.com`], [regL.body.user.id, `${lendU}@example.com`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+      const frW = await request(app).post('/api/friends/send-request').send({ senderUserId: regB.body.user.id, senderUsername: borrowU, senderName: 'R2 Borrower', targetUsername: lendU });
+      if (frW.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frW.body.request.id, username: lendU, action: 'ACCEPT' });
+      }
 
       // Seed lender ledger walletCash = 100 USD via backup (even though responderUser.walletCash starts undefined/0)
       await request(app).post('/api/sync/backup').send({
@@ -1414,6 +1457,12 @@ describe('Audit Fixes Regression Suite', () => {
       const regLow = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'R2 Low Lender', username: lendLowU, email: `${lendLowU}@example.com`, password: 'Password123!',
       });
+      const otpLow = await request(app).post('/api/auth/send-verification-otp').send({ email: `${lendLowU}@example.com`, userId: regLow.body.user.id });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: regLow.body.user.id, email: `${lendLowU}@example.com`, otp: otpLow.body?.code });
+      const frLow = await request(app).post('/api/friends/send-request').send({ senderUserId: regB.body.user.id, senderUsername: borrowU, senderName: 'R2 Borrower', targetUsername: lendLowU });
+      if (frLow.body?.request?.id) {
+        await request(app).post('/api/friends/respond').send({ requestId: frLow.body.request.id, username: lendLowU, action: 'ACCEPT' });
+      }
       await request(app).post('/api/sync/backup').send({
         userId: regLow.body.user.id,
         accountId: regLow.body.user.id,

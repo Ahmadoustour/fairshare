@@ -410,17 +410,25 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       senderObj = rA.body.user;
       receiverObj = rB.body.user;
 
-      await request(app).post('/api/friends/send-request').send({
+      for (const [uid, em] of [[senderObj.id, `${uSender}@fairshare-test.org`], [receiverObj.id, `${uReceiver}@fairshare-test.org`]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+
+      const frRes = await request(app).post('/api/friends/send-request').send({
         senderUsername: uSender,
-        targetIdentifier: uReceiver,
+        targetUsername: uReceiver,
       });
+      expect(frRes.status).toBe(200);
       const reqList = await request(app).get(`/api/friends/requests?username=${uReceiver}`);
-      const rId = reqList.body.incoming[0]?.id;
-      await request(app).post('/api/friends/respond').send({
+      const rId = frRes.body?.request?.id || reqList.body.incoming[0]?.id;
+      expect(rId).toBeTruthy();
+      const accRes = await request(app).post('/api/friends/respond').send({
         requestId: rId,
         username: uReceiver,
         action: 'ACCEPT',
       });
+      expect(accRes.status).toBe(200);
     });
 
     test('new tx, modification, and extension emit unified notifications ONLY to target recipient without "وتم تطبيقه بنجاح"', async () => {
@@ -614,7 +622,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       for (const amt of amounts) {
         const res = await request(app)
           .post('/api/transactions/edit-pending')
-          .set('x-strip-test-privileges', 'true')
+          
           .send({
             transactionId: txId,
             senderUsername: uSender,
@@ -641,7 +649,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       // 4th edit within 24h MUST be rejected with 400 pendingEditLimitReached
       const res4 = await request(app)
         .post('/api/transactions/edit-pending')
-        .set('x-strip-test-privileges', 'true')
+        
         .send({
           transactionId: txId,
           senderUsername: uSender,

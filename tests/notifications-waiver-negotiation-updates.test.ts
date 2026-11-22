@@ -50,6 +50,11 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     credUser = r1.body.user || { id: uCreditor, username: uCreditor, name: 'Creditor User' };
     debtUser = r2.body.user || { id: uDebtor, username: uDebtor, name: 'Debtor User' };
 
+    for (const [uid, em] of [[credUser.id, `${uCreditor}@example.com`], [debtUser.id, `${uDebtor}@example.com`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
+
     await request(app).post('/api/friends/send-request').send({
       senderUsername: uCreditor,
       targetUsername: uDebtor,
@@ -73,18 +78,22 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
   test('1. Friend request & accept notifications use exact user copy and go only to target recipient', async () => {
     const uA = `fr_a_${ts}`;
     const uB = `fr_b_${ts}`;
-    await request(app).post('/api/auth/register-init').send({
+    const rA = await request(app).post('/api/auth/register-init').send({
       username: uA,
       email: `${uA}@example.com`,
       password: 'Password123!',
       name: 'User A',
     });
-    await request(app).post('/api/auth/register-init').send({
+    const rB = await request(app).post('/api/auth/register-init').send({
       username: uB,
       email: `${uB}@example.com`,
       password: 'Password123!',
       name: 'User B',
     });
+    for (const [uid, em] of [[rA.body.user.id, `${uA}@example.com`], [rB.body.user.id, `${uB}@example.com`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
 
     await request(app).post('/api/friends/send-request').send({
       senderUsername: uA,
@@ -610,9 +619,10 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
   });
 
   test('8. Negotiate/Modify never changes PENDING_APPROVAL or REJECTED amounts directly and updates both parties only upon ACCEPT', async () => {
+    const test8Ip = { 'x-forwarded-for': '198.51.100.88' };
     // Part A: REJECTED transaction cannot be modified at all
     const rejTxId = `tx_rej_mod_block_${ts}`;
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set(test8Ip).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -631,7 +641,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const rejSetup = await request(app).post('/api/transactions/respond-online').send({
+    const rejSetup = await request(app).post('/api/transactions/respond-online').set(test8Ip).send({
       transactionId: rejTxId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -639,7 +649,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       reason: 'Rejected in test',
     });
     expect(rejSetup.status).toBe(200);
-    const modRejTx = await request(app).post('/api/transactions/modify-debt').send({
+    const modRejTx = await request(app).post('/api/transactions/modify-debt').set(test8Ip).send({
       transactionId: rejTxId,
       actorUsername: uCreditor,
       counterpartyUsername: uDebtor,
@@ -651,7 +661,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
 
     // Part B: PENDING_APPROVAL transaction never modifies amount immediately (even creditor decrease without requireApproval flag)
     const pendTxId = `tx_pend_bilateral_${ts}`;
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set(test8Ip).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -671,7 +681,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       },
     });
 
-    const propPend = await request(app).post('/api/transactions/modify-debt').send({
+    const propPend = await request(app).post('/api/transactions/modify-debt').set(test8Ip).send({
       transactionId: pendTxId,
       actorUsername: uCreditor,
       counterpartyUsername: uDebtor,
@@ -694,7 +704,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(debtBefore.originalAmount).toBe(150);
 
     // Upon ACCEPT: BOTH parties update to 120 USD and CONFIRMED
-    const accPend = await request(app).post('/api/transactions/modify-debt').send({
+    const accPend = await request(app).post('/api/transactions/modify-debt').set(test8Ip).send({
       transactionId: pendTxId,
       actorUsername: uDebtor,
       counterpartyUsername: uCreditor,

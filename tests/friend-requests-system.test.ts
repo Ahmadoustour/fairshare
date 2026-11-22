@@ -21,24 +21,39 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   const testUser1 = `ufr1_${ts}`;
   const testUser2 = `ufr2_${ts}`;
 
+  const registerUser = async (username: string, name: string, verified: boolean) => {
+    const email = `${username}@example.com`;
+    const reg = await request(app).post('/api/auth/register-init').send({
+      username,
+      email,
+      password: 'Password123!',
+      name,
+    });
+    expect([200, 201]).toContain(reg.status);
+    const user = reg.body.user;
+    if (verified && user?.id) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({
+        email,
+        userId: user.id,
+      });
+      const code = otpRes.body?.code;
+      expect(code).toBeTruthy();
+      const conf = await request(app).post('/api/auth/confirm-verify-email-otp').send({
+        userId: user.id,
+        email,
+        otp: code,
+      });
+      expect(conf.status).toBe(200);
+    }
+    return user;
+  };
+
   beforeAll(async () => {
     await request(app).post('/api/test/reset');
 
-    // Register User 1 using register-init
-    await request(app).post('/api/auth/register-init').send({
-      username: testUser1,
-      email: `${testUser1}@example.com`,
-      password: 'Password123!',
-      name: 'User One',
-    });
-
-    // Register User 2 using register-init
-    await request(app).post('/api/auth/register-init').send({
-      username: testUser2,
-      email: `${testUser2}@example.com`,
-      password: 'Password123!',
-      name: 'User Two',
-    });
+    // Register & verify User 1 and User 2 cleanly
+    await registerUser(testUser1, 'User One', true);
+    await registerUser(testUser2, 'User Two', true);
   });
 
   afterAll(async () => {
@@ -72,7 +87,8 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('3. Ghost counter & ban penalty: 5 fake username attempts trigger 24h ban (HTTP 429)', async () => {
-    const spammer = `spammer_user_${Date.now()}`;
+    const spammer = `spm_${String(Date.now()).slice(-10)}`;
+    await registerUser(spammer, 'Spammer User', true);
 
     // Send 4 fake requests
     for (let i = 1; i <= 4; i++) {
@@ -183,16 +199,12 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
 
   test('6. Daily Quota: Enforces 15 daily requests limit', async () => {
     const quotaUser = `quota_user_${Date.now()}`;
+    await registerUser(quotaUser, 'Quota User', true);
     const targetBase = `t_${Date.now()}`;
 
-    // Register target users
+    // Register and verify target users
     for (let i = 1; i <= 16; i++) {
-      await request(app).post('/api/auth/register-init').send({
-        username: `${targetBase}_${i}`,
-        email: `${targetBase}_${i}@example.com`,
-        password: 'Password123!',
-        name: `Target ${i}`,
-      });
+      await registerUser(`${targetBase}_${i}`, `Target ${i}`, true);
     }
 
     // Send 15 valid requests
@@ -224,20 +236,8 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     const sender = `nfsnd_${suffix}`;
     const receiver = `nfrcv_${suffix}`;
 
-    const reg1 = await request(app).post('/api/auth/register-init').send({
-      username: sender,
-      email: `${sender}@example.com`,
-      password: 'Password123!',
-      name: 'Sender User',
-    });
-    const reg2 = await request(app).post('/api/auth/register-init').send({
-      username: receiver,
-      email: `${receiver}@example.com`,
-      password: 'Password123!',
-      name: 'Receiver User',
-    });
-    expect([200, 201]).toContain(reg1.status);
-    expect([200, 201]).toContain(reg2.status);
+    await registerUser(sender, 'Sender User', true);
+    await registerUser(receiver, 'Receiver User', true);
 
     const sendRes = await request(app).post('/api/friends/send-request').send({
       senderUsername: sender,
@@ -350,11 +350,13 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('11. Unverified sender cannot send a friend request (HTTP 403 unverified)', async () => {
+    const unverifiedSender = `unv_s11_${Date.now()}`;
+    await registerUser(unverifiedSender, 'Unverified Sender 11', false);
+
     const res = await request(app)
       .post('/api/friends/send-request')
-      .set('x-strip-test-privileges', 'true')
       .send({
-        senderUsername: testUser1,
+        senderUsername: unverifiedSender,
         targetUsername: testUser2,
       });
 
@@ -365,38 +367,18 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('12. Cannot send a friend request to an unverified recipient (HTTP 400 targetUnverified)', async () => {
-    // Register verified sender
     const verifiedSender = `ver_sender_${Date.now()}`;
-    const regRes = await request(app).post('/api/auth/register-init').send({
-      username: verifiedSender,
-      email: `${verifiedSender}@example.com`,
-      password: 'Password123!',
-      name: 'Verified Sender',
-    });
-    expect([200, 201]).toContain(regRes.status);
+    const regUser = await registerUser(verifiedSender, 'Verified Sender', true);
+    const unverifiedTarget = `unv_t12_${Date.now()}`;
+    await registerUser(unverifiedTarget, 'Unverified Target 12', false);
 
-    // Send OTP and verify sender's email
-    const otpRes = await request(app).post('/api/auth/send-verification-otp').send({
-      email: `${verifiedSender}@example.com`,
-      userId: regRes.body.user.id,
-    });
-    const otpCode = otpRes.body?.code;
-    if (otpCode) {
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({
-        userId: regRes.body.user.id,
-        email: `${verifiedSender}@example.com`,
-        otp: otpCode,
-      });
-    }
-
-    // Attempt sending to unverified testUser2
+    // Attempt sending to unverified recipient
     const res = await request(app)
       .post('/api/friends/send-request')
-      .set('x-strip-test-privileges', 'true')
       .send({
         senderUsername: verifiedSender,
-        senderUserId: regRes.body.user.id,
-        targetUsername: testUser2,
+        senderUserId: regUser.id,
+        targetUsername: unverifiedTarget,
       });
 
     expect(res.status).toBe(400);
@@ -406,9 +388,11 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('13. Unverified user requesting friend requests list receives unverified notice and empty list', async () => {
+    const unverifiedUser = `unv_u13_${Date.now()}`;
+    await registerUser(unverifiedUser, 'Unverified 13', false);
+
     const res = await request(app)
-      .get(`/api/friends/requests?username=${testUser1}`)
-      .set('x-strip-test-privileges', 'true');
+      .get(`/api/friends/requests?username=${unverifiedUser}`);
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -418,33 +402,37 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('14. Unverified user cannot accept a friend request (HTTP 403 unverified)', async () => {
-    const senderUnv = `fr_snd14_${Date.now()}`;
-    await request(app).post('/api/auth/register-init').send({
-      username: senderUnv,
-      email: `${senderUnv}@example.com`,
-      password: 'Password123!',
-      name: 'Sender 14',
-    });
+    const verifiedSender = `fr_ver14_${Date.now()}`;
+    await registerUser(verifiedSender, 'Verified Sender 14', true);
+    const recVerified = `fr_rcv14_${Date.now()}`;
+    await registerUser(recVerified, 'Recipient 14', true);
+
     const sendRes = await request(app).post('/api/friends/send-request').send({
-      senderUsername: senderUnv,
-      targetUsername: testUser2,
+      senderUsername: verifiedSender,
+      targetUsername: recVerified,
     });
     expect(sendRes.status).toBe(200);
     expect(sendRes.body.success).toBe(true);
 
-    const requestsRes = await request(app).get(`/api/friends/requests?username=${testUser2}`);
+    const requestsRes = await request(app).get(`/api/friends/requests?username=${recVerified}`);
     const reqItem = (requestsRes.body?.incoming || []).find(
-      (r: any) => String(r.senderUsername || '').toLowerCase() === senderUnv
+      (r: any) => String(r.senderUsername || '').toLowerCase() === verifiedSender
     );
     expect(reqItem).toBeDefined();
 
+    // Mark the actual target recipient unverified so ACCEPT hits the responder email-verification guard
+    const unverifyRes = await request(app).post('/api/test/backdate-user').send({
+      username: recVerified,
+      daysAgo: 0,
+    });
+    expect(unverifyRes.status).toBe(200);
+
     const res = await request(app)
       .post('/api/friends/respond')
-      .set('x-strip-test-privileges', 'true')
       .send({
         requestId: reqItem.id,
         action: 'ACCEPT',
-        username: testUser2,
+        username: recVerified,
         lang: 'ar',
       });
 

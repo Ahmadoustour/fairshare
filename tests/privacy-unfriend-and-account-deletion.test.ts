@@ -726,7 +726,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(isTransactionAssociatedWithContact(txLocalB, localA)).toBe(false);
       expect(isTransactionAssociatedWithContact(txLocalB, localB)).toBe(true);
 
-      // Silent 75/24h creation quota enforcement on /api/sync/backup with production rules (x-strip-test-privileges)
+      // Silent 75/24h creation quota enforcement on /api/sync/backup with default production rules
       const first75: Contact[] = [];
       for (let i = 1; i <= 75; i++) {
         first75.push({
@@ -745,7 +745,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       }
       const res75 = await request(app)
         .post('/api/sync/backup')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: user.id,
           accountId: user.id,
@@ -773,7 +772,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       };
       const res76 = await request(app)
         .post('/api/sync/backup')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: user.id,
           accountId: user.id,
@@ -986,7 +984,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Wrong OTP rejected on /api/auth/delete-account
       const wrongOtpDel = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: victim.id,
           email: victim.email,
@@ -1001,7 +998,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Execute verified deletion
       const execDel = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: victim.id,
           email: victim.email,
@@ -1765,7 +1761,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Direct /api/auth/delete-account AND request-otp MUST ALSO reject with 400 (canDelete: false) when sub-account blockers remain
       const directDelBlocked = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({ userId: victim.id, email: victim.email, username: victim.username, password: victimPass, otp: '123456', secureDelete: true });
       expect(directDelBlocked.status).toBe(400);
       expect(directDelBlocked.body.canDelete).toBe(false);
@@ -1946,7 +1941,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Missing OTP -> 400 otpRequired: true
       const missingOtpDel = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({ userId: victim.id, email: victim.email, username: victim.username, password: victimPass, secureDelete: true });
       expect(missingOtpDel.status).toBe(400);
       expect(missingOtpDel.body.otpRequired).toBe(true);
@@ -1955,7 +1949,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       for (let i = 1; i <= 4; i++) {
         const badAttempt = await request(app)
           .post('/api/auth/delete-account')
-          .set('x-strip-test-privileges', 'true')
           .send({
             userId: victim.id,
             email: victim.email,
@@ -1969,7 +1962,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       }
       const fifthAttempt = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: victim.id,
           email: victim.email,
@@ -1984,7 +1976,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Even the old valid OTP is rejected now because pending OTP was purged
       const afterLockOldOtp = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: victim.id,
           email: victim.email,
@@ -2010,7 +2001,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       pendingEntry!.expiresAt = Date.now() - 1000;
       const expiredDelRes = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: victim.id,
           email: victim.email,
@@ -2028,7 +2018,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       try {
         const lockDelRes = await request(app)
           .post('/api/auth/delete-account')
-          .set('x-strip-test-privileges', 'true')
           .send({
             userId: victim.id,
             email: victim.email,
@@ -2068,7 +2057,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       const [delRace1, delRace2] = await Promise.all([
         request(app)
           .post('/api/auth/delete-account')
-          .set('x-strip-test-privileges', 'true')
           .send({
             userId: victim.id,
             email: victim.email,
@@ -2079,7 +2067,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
           }),
         request(app)
           .post('/api/auth/delete-account')
-          .set('x-strip-test-privileges', 'true')
           .send({
             userId: victim.id,
             email: victim.email,
@@ -2669,7 +2656,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
 
       const delSrvA = await request(app)
         .post('/api/auth/delete-account')
-        .set('x-strip-test-privileges', 'true')
         .send({
           userId: srvA.id,
           email: srvA.email,

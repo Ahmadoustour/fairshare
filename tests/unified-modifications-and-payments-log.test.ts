@@ -38,6 +38,24 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
       });
     expect([200, 201]).toContain(regB.status);
     userBId = regB.body.user?.id || `usr_${userB}`;
+
+    for (const [uid, em] of [[userAId, `${userA}@test.org`], [userBId, `${userB}@test.org`]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
+    const frRes = await request(app).post('/api/friends/send-request').send({
+      senderUserId: userAId,
+      senderUsername: userA,
+      senderName: 'ModLog User A',
+      targetUsername: userB,
+    });
+    if (frRes.body?.request?.id) {
+      await request(app).post('/api/friends/respond').send({
+        requestId: frRes.body.request.id,
+        username: userB,
+        action: 'ACCEPT',
+      });
+    }
   });
 
   test('1. Direct Cashflow edit records DIRECT_EDIT (APPLIED_DIRECTLY) in amountModificationHistory without consuming 24h negotiation quota', async () => {

@@ -28,9 +28,6 @@ async function req(path, method = 'GET', body = null, options = {}) {
   if (options.bypassCooldown) {
     headers['x-bypass-cooldown'] = 'true';
   }
-  if (options.stripTestPrivileges) {
-    headers['x-strip-test-privileges'] = 'true';
-  }
   if (options.token) {
     headers['Authorization'] = `Bearer ${options.token}`;
   }
@@ -675,7 +672,7 @@ async function runLiveSuite() {
         password: passA,
         otp: `00000${i}`,
         secureDelete: true,
-      }, { stripTestPrivileges: true });
+      });
       assert(badOtp.status === 401 && badOtp.body?.invalidOtp === true, `Wrong deletion OTP attempt ${i}/5 rejected with 401`);
     }
     const fifthBadOtp = await req('/api/auth/delete-account', 'POST', {
@@ -685,7 +682,7 @@ async function runLiveSuite() {
       password: passA,
       otp: '000005',
       secureDelete: true,
-    }, { stripTestPrivileges: true });
+    });
     assert(fifthBadOtp.status === 429 && fifthBadOtp.body?.otpLocked === true, '5th wrong deletion OTP locked out with 429 (otpLocked: true)');
 
     // Request fresh valid OTP and execute concurrent race check (one 200, one 409 inProgress)
@@ -701,7 +698,7 @@ async function runLiveSuite() {
         password: passA,
         otp: otp2Code,
         secureDelete: true,
-      }, { stripTestPrivileges: true }),
+      }),
       req('/api/auth/delete-account', 'POST', {
         userId: uA.id,
         email: uA.email,
@@ -709,7 +706,7 @@ async function runLiveSuite() {
         password: passA,
         otp: otp2Code,
         secureDelete: true,
-      }, { stripTestPrivileges: true }),
+      }),
     ]);
     const delStatuses = [delRace1.status, delRace2.status].sort((a, b) => a - b);
     const delLoser = delRace1.status === 409 ? delRace1 : delRace2;
