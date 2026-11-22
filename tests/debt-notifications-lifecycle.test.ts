@@ -3,7 +3,7 @@ import path from 'path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
-import { app, deepSanitize, setSecureAuthCookie } from '../api/index.ts';
+import { app, deepSanitize, setSecureAuthCookie, txWriteRateLimitStore, globalRateLimitStore } from '../api/index.ts';
 import { notificationService, getRemainingTimeText } from '../src/services/notificationService.ts';
 import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
 import { storageService, AppSettings, SecurityConfig, inMemoryStorage, safeLocalStorageSet, resetQuotaExceededState } from '../src/services/storageService.ts';
@@ -54,23 +54,38 @@ const nextUniqueIp = () => {
   return `198.51.${100 + Math.floor(n / 200)}.${(n % 200) + 1}`;
 };
 
+const otpVerificationQueues = new Map<string, Promise<void>>();
+
 const verifyTestUserOtp = async (email: string, userId?: string) => {
   if (!email) return;
-  const resendRes = await request(app)
-    .post('/api/auth/resend-otp')
-    .set('x-forwarded-for', nextUniqueIp())
-    .send({ email, userId });
-  const otp = resendRes.body?._testOtp;
-  if (otp) {
-    await request(app)
-      .post('/api/auth/verify-otp')
+  const cleanKey = email.trim().toLowerCase();
+  const prev = otpVerificationQueues.get(cleanKey) || Promise.resolve();
+  const run = prev.then(async () => {
+    const otpRes = await request(app)
+      .post('/api/auth/send-verification-otp')
       .set('x-forwarded-for', nextUniqueIp())
-      .send({ email, userId, code: otp });
-  }
+      .set('x-bypass-cooldown', 'true')
+      .send({ email, userId });
+    expect(otpRes.status).toBe(200);
+    expect(otpRes.body?.success).toBe(true);
+    const otp = otpRes.body?.code || otpRes.body?._testOtp;
+    expect(otp).toBeTruthy();
+    const confirmRes = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('x-forwarded-for', nextUniqueIp())
+      .send({ email, userId, otp });
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.body?.success).toBe(true);
+  });
+  const settled = run.catch(() => {});
+  otpVerificationQueues.set(cleanKey, settled);
+  await run;
 };
 
 const ensureFriends = async (user1: any, user2: any) => {
-  if (!user1?.username || !user2?.username) return;
+  if (!user1?.username || !user2?.username) {
+    throw new Error('ensureFriends requires user1.username and user2.username');
+  }
   if (user1.email) await verifyTestUserOtp(user1.email, user1.id);
   if (user2.email) await verifyTestUserOtp(user2.email, user2.id);
   const fReq = await request(app)
@@ -82,16 +97,42 @@ const ensureFriends = async (user1: any, user2: any) => {
       senderName: user1.name || user1.username,
       targetUsername: user2.username,
     });
-  if (fReq.body?.request?.id) {
-    await request(app)
+  if (fReq.status === 400 && fReq.body?.alreadyFriends) return;
+  if (fReq.status === 409 && fReq.body?.duplicatePending) {
+    const reqListRes = await request(app)
+      .get(`/api/friends/requests?username=${encodeURIComponent(user2.username)}${user2.id ? `&userId=${encodeURIComponent(user2.id)}` : ''}`)
+      .set('x-forwarded-for', nextUniqueIp());
+    expect(reqListRes.status).toBe(200);
+    const pendingReq = (reqListRes.body?.incoming || []).find(
+      (r: any) => String(r.senderUsername || '').toLowerCase() === String(user1.username).toLowerCase()
+    );
+    expect(pendingReq?.id).toBeTruthy();
+    const accRes = await request(app)
       .post('/api/friends/respond')
       .set('x-forwarded-for', nextUniqueIp())
       .send({
-        requestId: fReq.body.request.id,
+        requestId: pendingReq.id,
         action: 'ACCEPT',
         username: user2.username,
       });
+    expect(accRes.status).toBe(200);
+    expect(accRes.body?.success).toBe(true);
+    return;
   }
+  expect(fReq.status).toBe(200);
+  expect(fReq.body?.fakeSuccess).toBeFalsy();
+  if (fReq.body?.autoAccepted) return;
+  expect(fReq.body?.request?.id).toBeTruthy();
+  const accRes = await request(app)
+    .post('/api/friends/respond')
+    .set('x-forwarded-for', nextUniqueIp())
+    .send({
+      requestId: fReq.body.request.id,
+      action: 'ACCEPT',
+      username: user2.username,
+    });
+  expect(accRes.status).toBe(200);
+  expect(accRes.body?.success).toBe(true);
 };
 
 const createTestSubAccount = async (
@@ -126,6 +167,8 @@ const createTestSubAccount = async (
 describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell Suite', () => {
   beforeEach(() => {
     localStorage.clear();
+    txWriteRateLimitStore.clear();
+    globalRateLimitStore.clear();
   });
 
   describe('1. Debt Due Date & Remaining Time Formatter (Bilingual)', () => {
@@ -4882,7 +4925,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: `${regCred3User}@example.com`,
           password: 'Password123!',
         });
+        expect([200, 201]).toContain(reg.status);
         cred3Obj = reg.body?.user;
+        expect(cred3Obj?.id).toBeTruthy();
       });
 
       test('Way 3.1: Initially unregistered username fails check and increments attempts', async () => {
@@ -4898,7 +4943,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3.2: Counterparty registers as sub-account -> availability check returns true', async () => {
-        await request(app)
+        const syncSub3 = await request(app)
           .post('/api/sync/accounts')
           .set('x-device-id', `dev_d3_${dTs}`)
           .set('x-forwarded-for', nextUniqueIp())
@@ -4914,6 +4959,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               emailVerified: true,
             }],
           });
+        expect(syncSub3.status).toBe(200);
 
         const avail2 = await request(app).post('/api/check-availability').send({
           username: subDeb3User,
@@ -4968,7 +5014,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const par4Id = `par_c4_${dTs}`;
 
       beforeAll(async () => {
-        await request(app)
+        const syncSub4 = await request(app)
           .post('/api/sync/accounts')
           .set('x-device-id', `dev_c4_${dTs}`)
           .set('x-forwarded-for', nextUniqueIp())
@@ -4984,6 +5030,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               emailVerified: true,
             }],
           });
+        expect(syncSub4.status).toBe(200);
       });
 
       test('Way 4.1: Sub Creditor targets unregistered username -> fails and records attempt', async () => {
@@ -5094,6 +5141,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         username: `s16_subb_${s16Ts}`,
         email: `s16_subb_${s16Ts}@example.com`,
       });
+      await ensureFriends(s16RegA, s16RegB);
+      await ensureFriends(s16SubA, s16SubB);
+      await ensureFriends(s16RegA, s16SubB);
+      await ensureFriends(s16SubA, s16RegB);
     });
 
     // -----------------------------------------------------------------------
@@ -5310,13 +5361,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(canArchiveContact(settledContact, [settledTx], s16RegA.username, s16RegA.id).allowed).toBe(true);
 
         // Live server rejects direct deletion of bilateral online debt
-        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        const crImmRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: s16RegA.id,
           senderUsername: s16RegA.username,
           senderName: s16RegA.name,
           targetUsername: s16RegB.username,
           transaction: onlineTx,
         });
+        expect(crImmRes.status).toBe(200);
         const delRes = await request(app).post('/api/transactions/delete-direct').send({
           userId: s16RegA.id,
           username: s16RegA.username,
@@ -5690,12 +5742,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           },
         });
         expect(createRes.status).toBe(200);
-        await request(app).post('/api/transactions/respond-online').send({
+        const confW3Res = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: s16SubB.username,
           senderUsername: s16RegA.username,
           transactionId: txId,
           actionType: 'CONFIRM',
         });
+        expect(confW3Res.status).toBe(200);
 
         const txObj: Transaction = {
           id: txId,
@@ -5896,12 +5949,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           },
         });
         expect(createRes.status).toBe(200);
-        await request(app).post('/api/transactions/respond-online').send({
+        const confW4Res = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: s16RegB.username,
           senderUsername: s16SubA.username,
           transactionId: txId,
           actionType: 'CONFIRM',
         });
+        expect(confW4Res.status).toBe(200);
 
         const modRes = await request(app).post('/api/transactions/modify-debt').send({
           transactionId: txId,
@@ -5960,9 +6014,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         email: `hard_subb_${hTs}@example.com`,
       });
 
+      await verifyTestUserOtp(hardRegA.email, hardRegA.id);
+      await verifyTestUserOtp(hardRegB.email, hardRegB.id);
+
       const makeMutual = async (a: any, b: any) => {
-        await request(app).post('/api/friends/send-request').send({ senderUserId: a.id, senderUsername: a.username, senderName: a.name, targetUsername: b.username });
-        await request(app).post('/api/friends/send-request').send({ senderUserId: b.id, senderUsername: b.username, senderName: b.name, targetUsername: a.username });
+        await ensureFriends(a, b);
       };
       await Promise.all([
         makeMutual(hardRegA, hardRegB),
@@ -6327,12 +6383,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             },
           });
           expect(cRes.status).toBe(200);
-          await request(app).post('/api/transactions/respond-online').send({
+          const rejRes = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: hardSubB.username,
             senderUsername: hardSubA.username,
             transactionId: txId,
             actionType: 'REJECT',
           });
+          expect(rejRes.status).toBe(200);
         }
         const fourth = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardSubA.id,
@@ -6555,12 +6612,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             },
           });
           expect(cRes.status).toBe(200);
-          await request(app).post('/api/transactions/respond-online').send({
+          const rejRes = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: hardSubB.username,
             senderUsername: hardRegA.username,
             transactionId: txId,
             actionType: 'REJECT',
           });
+          expect(rejRes.status).toBe(200);
         }
         const blocked = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardRegA.id,
@@ -6608,7 +6666,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 3.3: Cross-origin multi-step partial settlement with floating market rate via live server', async () => {
         const txId = `tx_w3_flt_${hTs}`;
-        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        const crFltRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: hardRegA.id,
           senderUsername: hardRegA.username,
           senderName: hardRegA.name,
@@ -6628,12 +6686,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
-        await request(app).post('/api/transactions/respond-online').send({
+        expect(crFltRes.status).toBe(200);
+        const confFltRes = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: hardSubA.username,
           senderUsername: hardRegA.username,
           transactionId: txId,
           actionType: 'CONFIRM',
         });
+        expect(confFltRes.status).toBe(200);
         const rep = await request(app).post('/api/transactions/partial-repayment').send({
           debtTransactionId: txId,
           payerUsername: hardSubA.username,
@@ -6811,12 +6871,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             },
           });
           expect(cRes.status).toBe(200);
-          await request(app).post('/api/transactions/respond-online').send({
+          const rejRes = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: hardRegB.username,
             senderUsername: hardSubA.username,
             transactionId: txId,
             actionType: 'REJECT',
           });
+          expect(rejRes.status).toBe(200);
         }
         const blocked = await request(app).post('/api/transactions/create-online').send({
           senderUserId: hardSubA.id,
@@ -7054,11 +7115,16 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         name: 'Race Sub 2B',
         email: `rc_sub2b_${raceTs}@example.com`,
       });
+      await ensureFriends(reg1A, reg1B);
+      await ensureFriends(sub2A, sub2B);
+      await ensureFriends(reg1A, sub2B);
+      await ensureFriends(sub2A, reg1B);
+      await ensureFriends(reg1A, sub2A);
     });
 
     test('WAY 1: Simultaneous Edit vs Settle Race (Online Creditor <-> Online Debtor) prevents Data Drift', async () => {
       const txId = `tx_race_jest_w1_${raceTs}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const crRace1 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: reg1A.id,
         senderUsername: reg1A.username,
         targetUsername: reg1B.username,
@@ -7074,6 +7140,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           mode: 'ONLINE',
         },
       });
+      expect(crRace1.status).toBe(200);
 
       const [editRes, settleRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
@@ -7099,7 +7166,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     test('WAY 2: Simultaneous Edit vs Settle Race (Sub-Account Creditor <-> Sub-Account Debtor) prevents Data Drift', async () => {
       const txId = `tx_race_jest_w2_${raceTs}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const crRace2 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: sub2A.id,
         senderUsername: sub2A.username,
         targetUsername: sub2B.username,
@@ -7115,6 +7182,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           mode: 'ONLINE',
         },
       });
+      expect(crRace2.status).toBe(200);
 
       const [editRes, settleRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
@@ -7140,7 +7208,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     test('WAY 3: Simultaneous Edit vs Settle Race (Online Creditor <-> Sub-Account Debtor) prevents Data Drift', async () => {
       const txId = `tx_race_jest_w3_${raceTs}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const crRace3 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: reg1A.id,
         senderUsername: reg1A.username,
         targetUsername: sub2A.username,
@@ -7156,6 +7224,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           mode: 'ONLINE',
         },
       });
+      expect(crRace3.status).toBe(200);
 
       const [editRes, settleRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
@@ -7181,7 +7250,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     test('WAY 4: Simultaneous Edit vs Settle Race (Sub-Account Creditor <-> Online Debtor) prevents Data Drift', async () => {
       const txId = `tx_race_jest_w4_${raceTs}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const crRace4 = await request(app).post('/api/transactions/create-online').send({
         senderUserId: sub2A.id,
         senderUsername: sub2A.username,
         targetUsername: reg1A.username,
@@ -7197,6 +7266,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           mode: 'ONLINE',
         },
       });
+      expect(crRace4.status).toBe(200);
 
       const [editRes, settleRes] = await Promise.all([
         request(app).post('/api/transactions/edit-pending').send({
@@ -7235,6 +7305,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         password: 'P@ssword123#Strong',
         name: 'Section 19 Reg A',
       });
+      expect([200, 201]).toContain(uA.status);
       reg1A = uA.body.user;
 
       const uB = await request(app).post('/api/auth/register-init').send({
@@ -7243,6 +7314,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         password: 'P@ssword123#Strong',
         name: 'Section 19 Reg B',
       });
+      expect([200, 201]).toContain(uB.status);
       reg1B = uB.body.user;
 
       sub2A = await createTestSubAccount(reg1A.id, {
@@ -7258,6 +7330,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         name: 'Section 19 Sub B',
         email: `s19_sub_b_${s19Ts}@test.org`,
       });
+      await ensureFriends(reg1A, reg1B);
+      await ensureFriends(sub2A, sub2B);
+      await ensureFriends(reg1A, sub2B);
+      await ensureFriends(sub2A, reg1B);
     });
 
     describe('19.1: Bilateral Netting Engine', () => {
@@ -7286,7 +7362,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const txB = `tx_net_jest_w1_b_${s19Ts}`;
 
         // Reg A gives Reg B 150 USD (Reg B owes Reg A 150) & Reg B confirms
-        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        const crNet1A = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: reg1A.id,
           senderUsername: reg1A.username,
           senderName: reg1A.name,
@@ -7304,6 +7380,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
+        expect(crNet1A.status).toBe(200);
         const confNet1A = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: reg1B.username,
           senderUsername: reg1A.username,
@@ -7313,7 +7390,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(confNet1A.status).toBe(200);
 
         // Reg B gives Reg A 50 USD (Reg A owes Reg B 50) & Reg A confirms
-        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        const crNet1B = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: reg1B.id,
           senderUsername: reg1B.username,
           senderName: reg1B.name,
@@ -7331,6 +7408,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
+        expect(crNet1B.status).toBe(200);
         const confNet1B = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: reg1A.username,
           senderUsername: reg1B.username,
@@ -7359,7 +7437,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const txA = `tx_net_jest_w2_a_${s19Ts}`;
         const txB = `tx_net_jest_w2_b_${s19Ts}`;
 
-        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        const crNet2A = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: sub2A.id,
           senderUsername: sub2A.username,
           senderName: sub2A.name,
@@ -7377,6 +7455,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
+        expect(crNet2A.status).toBe(200);
         const confNet2A = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: sub2B.username,
           senderUsername: sub2A.username,
@@ -7385,7 +7464,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         });
         expect(confNet2A.status).toBe(200);
 
-        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        const crNet2B = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: sub2B.id,
           senderUsername: sub2B.username,
           senderName: sub2B.name,
@@ -7403,6 +7482,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             status: 'PENDING_APPROVAL',
           },
         });
+        expect(crNet2B.status).toBe(200);
         const confNet2B = await request(app).post('/api/transactions/respond-online').send({
           responderUsername: sub2A.username,
           senderUsername: sub2B.username,
@@ -7454,7 +7534,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         for (let idx = 0; idx < ways.length; idx++) {
           const w = ways[idx];
           const triTxId = `tx_tri_jest_w${idx + 1}_${s19Ts}`;
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crTri = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: w.cred.id,
             senderUsername: w.cred.username,
             senderName: w.cred.name,
@@ -7472,6 +7552,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crTri.status).toBe(200);
           const confTri = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: w.deb.username,
             senderUsername: w.cred.username,
@@ -7548,7 +7629,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         for (let idx = 0; idx < ways.length; idx++) {
           const w = ways[idx];
           const opTxId = `tx_op_jest_w${idx + 1}_${s19Ts}`;
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crOp = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: w.cred.id,
             senderUsername: w.cred.username,
             senderName: w.cred.name,
@@ -7566,6 +7647,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crOp.status).toBe(200);
           const confOp = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: w.deb.username,
             senderUsername: w.cred.username,
@@ -8043,10 +8125,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         for (let idx = 0; idx < ways19_9.length; idx++) {
           const w = ways19_9[idx];
+          const wayIp = nextUniqueIp();
           const txId = `tx_mod_4way_w${idx + 1}_${s19Ts}`;
 
           // Create pending $200 debt & confirm via counterparty
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crMod1Res = await request(app).post('/api/transactions/create-online').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             senderUserId: w.cred.id,
             senderUsername: w.cred.username,
             senderName: w.cred.name,
@@ -8065,7 +8148,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
-          const confModRes = await request(app).post('/api/transactions/respond-online').send({
+          expect(crMod1Res.status).toBe(200);
+          const confModRes = await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', wayIp).send({
             responderUsername: w.deb.username,
             senderUsername: w.cred.username,
             transactionId: txId,
@@ -8074,7 +8158,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(confModRes.status).toBe(200);
 
           // 1. CREDITOR DECREASES DEBT (200 -> 150 USD): Applied IMMEDIATELY without needing debtor approval!
-          const decRes = await request(app).post('/api/transactions/modify-debt').send({
+          const decRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
             transactionId: txId,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
@@ -8090,7 +8174,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(decRes.body.newAmount).toBe(150);
 
           // 2. CREDITOR INCREASES DEBT (150 -> 220 USD): Requires Debtor Approval!
-          const incRes = await request(app).post('/api/transactions/modify-debt').send({
+          const incRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
             transactionId: txId,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
@@ -8105,7 +8189,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(incRes.body.pendingAmountModification.newAmount).toBe(220);
 
           // 3. Self-approval by requester (Creditor) is strictly blocked with 403!
-          const selfApprove = await request(app).post('/api/transactions/modify-debt').send({
+          const selfApprove = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
             transactionId: txId,
             actorUsername: w.cred.username,
             actionType: 'ACCEPT',
@@ -8114,7 +8198,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(selfApprove.body.selfApprovalBlocked).toBe(true);
 
           // 4. Debtor APPROVES the increase -> Debt becomes 220 USD!
-          const acceptInc = await request(app).post('/api/transactions/modify-debt').send({
+          const acceptInc = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
             transactionId: txId,
             actorUsername: w.deb.username,
             counterpartyUsername: w.cred.username,
@@ -8125,7 +8209,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(acceptInc.body.newAmount).toBe(220);
 
           // 5. DEBTOR proposes a DECREASE (220 -> 180 USD): Cannot apply unilaterally -> requires Creditor approval
-          const debDecReq = await request(app).post('/api/transactions/modify-debt').send({
+          const debDecReq = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
             transactionId: txId,
             actorUsername: w.deb.username,
             counterpartyUsername: w.cred.username,
@@ -8138,7 +8222,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(debDecReq.body.requiresApproval).toBe(true);
 
           // 6. Creditor REJECTS the debtor-proposed decrease -> status REJECTED
-          const credRej = await request(app).post('/api/transactions/modify-debt').send({
+          const credRej = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
             transactionId: txId,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
@@ -8148,9 +8232,50 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(credRej.status).toBe(200);
           expect(credRej.body.status).toBe('REJECTED');
 
-          // 7. DEBTOR proposes an INCREASE (220 -> 260 USD): Debt Increase by either party requires counterparty approval!
-          const debIncReq = await request(app).post('/api/transactions/modify-debt').send({
+          // 7. 4th round within 24h on the SAME transaction is blocked by the 3/24h negotiation cap;
+          //    verify 4th-round cap, then test DEBTOR INCREASE (220 -> 260 USD) on a fresh confirmed debt!
+          const capRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
             transactionId: txId,
+            actorUsername: w.deb.username,
+            counterpartyUsername: w.cred.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: 260,
+            currency: 'USD',
+            reason: 'محاولة رابعة خلال 24 ساعة',
+          });
+          expect(capRes.status).toBe(400);
+
+          const txId2 = `tx_mod_4way_deb_inc_w${idx + 1}_${s19Ts}`;
+          const crMod2Res = await request(app).post('/api/transactions/create-online').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
+            senderUserId: w.cred.id,
+            senderUsername: w.cred.username,
+            senderName: w.cred.name,
+            targetUsername: w.deb.username,
+            transaction: {
+              id: txId2,
+              contactName: `@${w.deb.username}`,
+              signedAmount: -220,
+              originalAmount: 220,
+              originalCurrency: 'USD',
+              category: 'Loan & Repayment',
+              date: new Date().toISOString(),
+              flowType: 'YOU_PAID_THEM',
+              isDirectCashflow: false,
+              mode: w.mode,
+              status: 'PENDING_APPROVAL',
+            },
+          });
+          expect(crMod2Res.status).toBe(200);
+          const confModRes2 = await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', wayIp).send({
+            responderUsername: w.deb.username,
+            senderUsername: w.cred.username,
+            transactionId: txId2,
+            actionType: 'CONFIRM',
+          });
+          expect(confModRes2.status).toBe(200);
+
+          const debIncReq = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+            transactionId: txId2,
             actorUsername: w.deb.username,
             counterpartyUsername: w.cred.username,
             actionType: 'PROPOSE_OR_APPLY',
@@ -8164,8 +8289,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(debIncReq.body.pendingAmountModification.newAmount).toBe(260);
 
           // 8. Debtor self-approval of increase is strictly blocked with 403!
-          const debSelfApprove = await request(app).post('/api/transactions/modify-debt').send({
-            transactionId: txId,
+          const debSelfApprove = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+            transactionId: txId2,
             actorUsername: w.deb.username,
             actionType: 'ACCEPT',
           });
@@ -8173,8 +8298,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(debSelfApprove.body.selfApprovalBlocked).toBe(true);
 
           // 9. Creditor APPROVES the debtor-proposed increase -> Debt becomes 260 USD!
-          const credAcceptInc = await request(app).post('/api/transactions/modify-debt').send({
-            transactionId: txId,
+          const credAcceptInc = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+            transactionId: txId2,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
             actionType: 'ACCEPT',
@@ -8489,8 +8614,22 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const u2 = `idem_target_${secTs}`;
         const idemKey = `idemp_key_${secTs}_unique`;
 
+        const rIdem1 = await request(app).post('/api/auth/register-init').send({
+          name: 'Sender',
+          username: u1,
+          email: `${u1}@test.org`,
+          password: 'Password123!',
+        });
+        const rIdem2 = await request(app).post('/api/auth/register-init').send({
+          name: 'Target',
+          username: u2,
+          email: `${u2}@test.org`,
+          password: 'Password123!',
+        });
+        await ensureFriends(rIdem1.body.user, rIdem2.body.user);
+
         const txPayload = {
-          senderUserId: `usr_${u1}`,
+          senderUserId: rIdem1.body.user.id,
           senderUsername: u1,
           senderName: 'Sender',
           targetUsername: u2,
@@ -8706,13 +8845,27 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const u1 = `tz_user1_${secTs}`;
         const u2 = `tz_user2_${secTs}`;
 
+        const rTz1 = await request(app).post('/api/auth/register-init').send({
+          name: 'TZ Sender',
+          username: u1,
+          email: `${u1}@test.org`,
+          password: 'Password123!',
+        });
+        const rTz2 = await request(app).post('/api/auth/register-init').send({
+          name: 'TZ Target',
+          username: u2,
+          email: `${u2}@test.org`,
+          password: 'Password123!',
+        });
+        await ensureFriends(rTz1.body.user, rTz2.body.user);
+
         // +12:00 timestamp
         const datePlus12 = '2026-10-24T18:30:00+12:00';
         const resPlus = await request(app)
           .post('/api/transactions/create-online')
           .set('x-bypass-cooldown', 'true')
           .send({
-            senderUserId: `usr_${u1}`,
+            senderUserId: rTz1.body.user.id,
             senderUsername: u1,
             senderName: 'TZ Sender',
             targetUsername: u2,
@@ -8740,7 +8893,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .post('/api/transactions/create-online')
           .set('x-bypass-cooldown', 'true')
           .send({
-            senderUserId: `usr_${u1}`,
+            senderUserId: rTz1.body.user.id,
             senderUsername: u1,
             senderName: 'TZ Sender',
             targetUsername: u2,
@@ -8869,7 +9022,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             email: `${uInvCred}@test.org`,
             password: 'Password123!',
           });
+        expect([200, 201]).toContain(rInvCred.status);
         idInvCred = rInvCred.body?.user?.id;
+        expect(idInvCred).toBeTruthy();
 
         const rInvDeb = await request(app)
           .post('/api/auth/register-init')
@@ -8880,7 +9035,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             email: `${uInvDeb}@test.org`,
             password: 'Password123!',
           });
+        expect([200, 201]).toContain(rInvDeb.status);
         idInvDeb = rInvDeb.body?.user?.id;
+        expect(idInvDeb).toBeTruthy();
 
         const rFifoCred = await request(app)
           .post('/api/auth/register-init')
@@ -8891,7 +9048,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             email: `${uFifoCred}@test.org`,
             password: 'Password123!',
           });
+        expect([200, 201]).toContain(rFifoCred.status);
         idFifoCred = rFifoCred.body?.user?.id;
+        expect(idFifoCred).toBeTruthy();
 
         const rFifoDeb = await request(app)
           .post('/api/auth/register-init')
@@ -8902,7 +9061,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             email: `${uFifoDeb}@test.org`,
             password: 'Password123!',
           });
+        expect([200, 201]).toContain(rFifoDeb.status);
         idFifoDeb = rFifoDeb.body?.user?.id;
+        expect(idFifoDeb).toBeTruthy();
 
         const rAuditCred = await request(app)
           .post('/api/auth/register-init')
@@ -8913,7 +9074,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             email: `${uAuditCred}@test.org`,
             password: 'Password123!',
           });
+        expect([200, 201]).toContain(rAuditCred.status);
         idAuditCred = rAuditCred.body?.user?.id;
+        expect(idAuditCred).toBeTruthy();
 
         const rAuditDeb = await request(app)
           .post('/api/auth/register-init')
@@ -8924,7 +9087,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             email: `${uAuditDeb}@test.org`,
             password: 'Password123!',
           });
+        expect([200, 201]).toContain(rAuditDeb.status);
         idAuditDeb = rAuditDeb.body?.user?.id;
+        expect(idAuditDeb).toBeTruthy();
+
+        await ensureFriends(rInvCred.body.user, rInvDeb.body.user);
+        await ensureFriends(rFifoCred.body.user, rFifoDeb.body.user);
+        await ensureFriends(rAuditCred.body.user, rAuditDeb.body.user);
       });
 
       test('21.1: Zero-Leakage Arbitrage Cycle & Multi-Currency Conservation Across The 4 Ways Matrix', async () => {
@@ -8933,6 +9102,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const subD2 = await createTestSubAccount(idInvDeb, { id: `usr_sub_d_${invTs}`, name: `sub_d_${invTs}`, username: `sub_d_${invTs}`, email: `sub_d_${invTs}@test.org` });
         const subD3 = await createTestSubAccount(idInvDeb, { id: `usr_sub_d3_${invTs}`, name: `sub_d3_${invTs}`, username: `sub_d3_${invTs}`, email: `sub_d3_${invTs}@test.org` });
         const subC4 = await createTestSubAccount(idInvCred, { id: `usr_sub_c4_${invTs}`, name: `sub_c4_${invTs}`, username: `sub_c4_${invTs}`, email: `sub_c4_${invTs}@test.org` });
+        await ensureFriends(subC2, subD2);
+        await ensureFriends({ id: idInvCred, username: uInvCred, email: `${uInvCred}@test.org` }, subD3);
+        await ensureFriends(subC4, { id: idInvDeb, username: uInvDeb, email: `${uInvDeb}@test.org` });
         const invariantWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uInvCred, deb: uInvDeb, credId: idInvCred, debId: idInvDeb, mode: 'ONLINE' as const },
           { name: 'WAY 2 (Sub <-> Sub)', cred: subC2.username, deb: subD2.username, credId: subC2.id, debId: subD2.id, mode: 'ONLINE' as const },
@@ -9085,6 +9257,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const subLd2 = await createTestSubAccount(idInvDeb, { id: `usr_sub_ld_${invTs}`, name: `sub_ld_${invTs}`, username: `sub_ld_${invTs}`, email: `sub_ld_${invTs}@test.org` });
         const subLd3 = await createTestSubAccount(idInvDeb, { id: `usr_sub_ld3_${invTs}`, name: `sub_ld3_${invTs}`, username: `sub_ld3_${invTs}`, email: `sub_ld3_${invTs}@test.org` });
         const subLc4 = await createTestSubAccount(idInvCred, { id: `usr_sub_lc4_${invTs}`, name: `sub_lc4_${invTs}`, username: `sub_lc4_${invTs}`, email: `sub_lc4_${invTs}@test.org` });
+        await ensureFriends(subLc2, subLd2);
+        await ensureFriends({ id: idInvCred, username: uInvCred, email: `${uInvCred}@test.org` }, subLd3);
+        await ensureFriends(subLc4, { id: idInvDeb, username: uInvDeb, email: `${uInvDeb}@test.org` });
         const leapWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uInvCred, deb: uInvDeb, credId: idInvCred, debId: idInvDeb, mode: 'ONLINE' as const },
           { name: 'WAY 2 (Sub <-> Sub)', cred: subLc2.username, deb: subLd2.username, credId: subLc2.id, debId: subLd2.id, mode: 'ONLINE' as const },
@@ -9177,6 +9352,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const subFd2 = await createTestSubAccount(idFifoDeb, { id: `usr_sub_fd_${invTs}`, name: `sub_fd_${invTs}`, username: `sub_fd_${invTs}`, email: `sub_fd_${invTs}@test.org` });
         const subFd3 = await createTestSubAccount(idFifoDeb, { id: `usr_sub_fd3_${invTs}`, name: `sub_fd3_${invTs}`, username: `sub_fd3_${invTs}`, email: `sub_fd3_${invTs}@test.org` });
         const subFc4 = await createTestSubAccount(idFifoCred, { id: `usr_sub_fc4_${invTs}`, name: `sub_fc4_${invTs}`, username: `sub_fc4_${invTs}`, email: `sub_fc4_${invTs}@test.org` });
+        await ensureFriends(subFc2, subFd2);
+        await ensureFriends({ id: idFifoCred, username: uFifoCred, email: `${uFifoCred}@test.org` }, subFd3);
+        await ensureFriends(subFc4, { id: idFifoDeb, username: uFifoDeb, email: `${uFifoDeb}@test.org` });
         const fifoWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uFifoCred, deb: uFifoDeb, credId: idFifoCred, debId: idFifoDeb, mode: 'ONLINE' as const },
           { name: 'WAY 2 (Sub <-> Sub)', cred: subFc2.username, deb: subFd2.username, credId: subFc2.id, debId: subFd2.id, mode: 'ONLINE' as const },
@@ -9191,7 +9369,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const d3Id = `tx_fifo_d3_${invTs}_${i}`;
           const baseTime = Date.now() - (i * 100000);
 
-          await request(app)
+          const crD1 = await request(app)
             .post('/api/transactions/create-online')
             .set('x-bypass-cooldown', 'true')
             .send({
@@ -9213,6 +9391,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 status: 'PENDING_APPROVAL',
               },
             });
+          expect(crD1.status).toBe(200);
           const confD1 = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: fw.deb,
             senderUsername: fw.cred,
@@ -9221,7 +9400,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confD1.status).toBe(200);
 
-          await request(app)
+          const crD2 = await request(app)
             .post('/api/transactions/create-online')
             .set('x-bypass-cooldown', 'true')
             .send({
@@ -9243,6 +9422,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 status: 'PENDING_APPROVAL',
               },
             });
+          expect(crD2.status).toBe(200);
           const confD2 = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: fw.deb,
             senderUsername: fw.cred,
@@ -9251,7 +9431,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confD2.status).toBe(200);
 
-          await request(app)
+          const crD3 = await request(app)
             .post('/api/transactions/create-online')
             .set('x-bypass-cooldown', 'true')
             .send({
@@ -9273,6 +9453,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 status: 'PENDING_APPROVAL',
               },
             });
+          expect(crD3.status).toBe(200);
           const confD3 = await request(app).post('/api/transactions/respond-online').send({
             responderUsername: fw.deb,
             senderUsername: fw.cred,
@@ -9326,6 +9507,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const sub2U = await createTestSubAccount(idInvDeb, { id: `usr_sub2_${invTs}`, name: `sub2_${invTs}`, username: `sub2_${invTs}`, email: `sub2_${invTs}@test.org` });
         const sub3U = await createTestSubAccount(idInvDeb, { id: `usr_sub3_${invTs}`, name: `sub3_${invTs}`, username: `sub3_${invTs}`, email: `sub3_${invTs}@test.org` });
         const sub4U = await createTestSubAccount(idInvCred, { id: `usr_sub4_${invTs}`, name: `sub4_${invTs}`, username: `sub4_${invTs}`, email: `sub4_${invTs}@test.org` });
+        await ensureFriends(sub1U, sub2U);
+        await ensureFriends({ id: idInvCred, username: uInvCred, email: `${uInvCred}@test.org` }, sub3U);
+        await ensureFriends(sub4U, { id: idInvDeb, username: uInvDeb, email: `${uInvDeb}@test.org` });
 
         const uniWays = [
           { way: 'WAY 1 (Online <-> Online)', sender: uInvCred, senderId: idInvCred, target: uInvDeb, targetId: idInvDeb, mode: 'ONLINE' as const },
@@ -9508,6 +9692,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const subAd2 = await createTestSubAccount(idAuditDeb, { id: `usr_sub_ad_${invTs}`, name: `sub_ad_${invTs}`, username: `sub_ad_${invTs}`, email: `sub_ad_${invTs}@test.org` });
         const subAd3 = await createTestSubAccount(idAuditDeb, { id: `usr_sub_ad3_${invTs}`, name: `sub_ad3_${invTs}`, username: `sub_ad3_${invTs}`, email: `sub_ad3_${invTs}@test.org` });
         const subAc4 = await createTestSubAccount(idAuditCred, { id: `usr_sub_ac4_${invTs}`, name: `sub_ac4_${invTs}`, username: `sub_ac4_${invTs}`, email: `sub_ac4_${invTs}@test.org` });
+        await ensureFriends(subAc2, subAd2);
+        await ensureFriends({ id: idAuditCred, username: uAuditCred, email: `${uAuditCred}@test.org` }, subAd3);
+        await ensureFriends(subAc4, { id: idAuditDeb, username: uAuditDeb, email: `${uAuditDeb}@test.org` });
         const auditWays = [
           { name: 'WAY 1 (Online <-> Online)', cred: uAuditCred, deb: uAuditDeb, credId: idAuditCred, debId: idAuditDeb, mode: 'ONLINE' as const },
           { name: 'WAY 2 (Sub <-> Sub)', cred: subAc2.username, deb: subAd2.username, credId: subAc2.id, debId: subAd2.id, mode: 'ONLINE' as const },
@@ -9828,6 +10015,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: userA.email,
           password: 'Password123!',
         });
+        expect([200, 201]).toContain(regA.status);
         const userIdA = regA.body.user.id;
 
         const regB = await request(app).post('/api/auth/register-init').send({
@@ -9836,7 +10024,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: userB.email,
           password: 'Password123!',
         });
+        expect([200, 201]).toContain(regB.status);
         const userIdB = regB.body.user.id;
+        await ensureFriends(regA.body.user, regB.body.user);
 
         // 2. Sender creates an online debt transaction to Receiver
         const txId = `tx_cancel_verify_${testTs}`;
@@ -9925,19 +10115,17 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(notificationService.getNotifications(userIdB).some((n) => n.id === addedNotif.id)).toBe(false);
       });
 
-      test('22.6: Sender edits pending debt multiple times (50 -> 55 -> 60 -> 65 -> 69) and receiver approves final 69: Balances for both parties are strictly 69 without accumulation', async () => {
+      test('22.6: Sender edits pending debt multiple times (50 -> 55 -> 60 -> 69, with 4th edit capped) and receiver approves final 69: Balances for both parties are strictly 69 without accumulation', async () => {
         const ts22 = Date.now();
-        const uSender = `sender_multi_${ts22}`;
-        const uReceiver = `receiver_multi_${ts22}`;
+        const uSender = `s22m_${String(ts22).slice(-8)}`;
+        const uReceiver = `r22m_${String(ts22).slice(-8)}`;
 
-        const sendObj = {
-          id: uSender,
+        const sendObj: any = {
           username: uSender,
           name: 'Sender User',
           email: `${uSender}@test.org`,
         };
-        const recvObj = {
-          id: uReceiver,
+        const recvObj: any = {
           username: uReceiver,
           name: 'Receiver User',
           email: `${uReceiver}@test.org`,
@@ -9947,25 +10135,36 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           ...sendObj,
           password: 'P@ssword123#Strong',
         });
-        if (regSend.body?.user?.id) sendObj.id = regSend.body.user.id;
+        expect([200, 201]).toContain(regSend.status);
+        expect(regSend.body?.user?.id).toBeTruthy();
+        sendObj.id = regSend.body.user.id;
+
         const regRecv = await request(app).post('/api/auth/register-init').send({
           ...recvObj,
           password: 'P@ssword123#Strong',
         });
-        if (regRecv.body?.user?.id) recvObj.id = regRecv.body.user.id;
+        expect([200, 201]).toContain(regRecv.status);
+        expect(regRecv.body?.user?.id).toBeTruthy();
+        recvObj.id = regRecv.body.user.id;
+
+        await verifyTestUserOtp(sendObj.email, sendObj.id);
+        await verifyTestUserOtp(recvObj.email, recvObj.id);
 
         // Establish friendship
-        await request(app).post('/api/friends/send-request').send({
+        const fReq226 = await request(app).post('/api/friends/send-request').send({
           senderUsername: uSender,
-          targetIdentifier: uReceiver,
+          targetUsername: uReceiver,
         });
+        expect(fReq226.status).toBe(200);
         const reqList = await request(app).get(`/api/friends/requests?username=${uReceiver}`);
         const rId = reqList.body.incoming[0]?.id;
-        await request(app).post('/api/friends/respond').send({
+        expect(rId).toBeTruthy();
+        const fAcc226 = await request(app).post('/api/friends/respond').send({
           requestId: rId,
           username: uReceiver,
           action: 'ACCEPT',
         });
+        expect(fAcc226.status).toBe(200);
 
         // 1. Initial pending debt: 50 USD
         const debtTxId = `tx_multiedit_${Date.now()}`;
@@ -9990,9 +10189,6 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           targetUsername: uReceiver,
           transaction: txInit,
         });
-        if (createRes.status !== 200) {
-          throw new Error(`DEBUG createRes: ${createRes.status} ${JSON.stringify(createRes.body)}`);
-        }
         expect(createRes.status).toBe(200);
 
         // Sender saves contact into their ledger
@@ -10004,8 +10200,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           transactions: [txInit],
         });
 
-        // 2. Sender edits through revisions: 55, 60, 65, 69
-        const revisions = [55, 60, 65, 69];
+        // 2. Sender edits through 3 revisions (55, 60, 69) within the 24h cap; 4th edit is blocked
+        const revisions = [55, 60, 69];
         for (const rev of revisions) {
           const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: debtTxId,
@@ -10016,6 +10212,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(editRes.status).toBe(200);
           expect(editRes.body.success).toBe(true);
         }
+        const blockedEditRes = await request(app).post('/api/transactions/edit-pending').send({
+          transactionId: debtTxId,
+          senderUsername: uSender,
+          newAmount: 75,
+          newCurrency: 'USD',
+        });
+        expect(blockedEditRes.status).toBe(400);
+        expect(blockedEditRes.body.pendingEditLimitReached).toBe(true);
 
         // 3. Receiver approves the debt (latest revision: 69)
         const approveRes = await request(app).post('/api/transactions/respond-online').send({
@@ -10140,28 +10344,22 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           email: `${uSender}@example.com`,
           password: 'Password123!',
         });
+        expect([200, 201]).toContain(regA.status);
         const regB = await request(app).post('/api/auth/register-init').send({
           name: 'Receiver User',
           username: uReceiver,
           email: `${uReceiver}@example.com`,
           password: 'Password123!',
         });
+        expect([200, 201]).toContain(regB.status);
         const sObj = regA.body.user;
         const rObj = regB.body.user;
 
-        await request(app).post('/api/friends/request').send({
-          senderUsername: uSender,
-          targetUsername: uReceiver,
-        });
-        await request(app).post('/api/friends/respond').send({
-          responderUsername: uReceiver,
-          senderUsername: uSender,
-          action: 'ACCEPT',
-        });
+        await ensureFriends(sObj, rObj);
 
         // 2. Create online pending debt of 50 USD
         const txId = `tx_rev_test_${pTs}`;
-        await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        const cr228 = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
           senderUserId: sObj.id,
           senderUsername: uSender,
           senderName: sObj.name,
@@ -10179,6 +10377,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             mode: 'ONLINE',
           },
         });
+        expect(cr228.status).toBe(200);
 
         // Verify initial pending notification for receiver has amount 50
         const notifRes1 = await request(app).post('/api/notifications/poll').send({
@@ -10223,20 +10422,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // Way 1: Online <-> Online (reg-init for both)
         const w1c_name = `s23_w1c_${s23Ts}`;
         const w1d_name = `s23_w1d_${s23Ts}`;
-        const r1c = await request(app).post('/api/auth/register-init').send({
+        const r1c = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
           name: 'S23 W1 Creditor',
           username: w1c_name,
           email: `${w1c_name}@fairshare-test.org`,
           password: 'Password123!',
         });
-        const r1d = await request(app).post('/api/auth/register-init').send({
+        expect([200, 201]).toContain(r1c.status);
+        expect(r1c.body?.user?.id).toBeTruthy();
+
+        const r1d = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
           name: 'S23 W1 Debtor',
           username: w1d_name,
           email: `${w1d_name}@fairshare-test.org`,
           password: 'Password123!',
         });
-        s23_accs['w1c'] = r1c.body.user || { id: `usr_${w1c_name}`, username: w1c_name, name: 'S23 W1 Creditor' };
-        s23_accs['w1d'] = r1d.body.user || { id: `usr_${w1d_name}`, username: w1d_name, name: 'S23 W1 Debtor' };
+        expect([200, 201]).toContain(r1d.status);
+        expect(r1d.body?.user?.id).toBeTruthy();
+
+        s23_accs['w1c'] = r1c.body.user;
+        s23_accs['w1d'] = r1d.body.user;
 
         // Way 2: Sub <-> Sub (Accounts List)
         const w2c_name = `s23_w2c_${s23Ts}`;
@@ -10247,6 +10452,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: w2c_name,
           email: `${w2c_name}@fairshare-test.org`,
           password: 'Password123!',
+          emailVerified: true,
           mode: 'ONLINE',
         };
         const subW2D = {
@@ -10255,37 +10461,54 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: w2d_name,
           email: `${w2d_name}@fairshare-test.org`,
           password: 'Password123!',
+          emailVerified: true,
           mode: 'ONLINE',
         };
-        await request(app).post('/api/sync/accounts').send({
-          userId: `owner_w2_${s23Ts}`,
-          accounts: [subW2C, subW2D],
-        });
+        const syncW2Res = await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_s23_w2_${s23Ts}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: `owner_w2_${s23Ts}`,
+            accounts: [subW2C, subW2D],
+          });
+        expect(syncW2Res.status).toBe(200);
+        expect(syncW2Res.body?.success).toBe(true);
         s23_accs['w2c'] = subW2C;
         s23_accs['w2d'] = subW2D;
 
         // Way 3: Online Creditor <-> Sub Debtor
         const w3c_name = `s23_w3c_${s23Ts}`;
         const w3d_name = `s23_w3d_${s23Ts}`;
-        const r3c = await request(app).post('/api/auth/register-init').send({
+        const r3c = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
           name: 'S23 W3 Creditor Reg',
           username: w3c_name,
           email: `${w3c_name}@fairshare-test.org`,
           password: 'Password123!',
         });
+        expect([200, 201]).toContain(r3c.status);
+        expect(r3c.body?.user?.id).toBeTruthy();
+
         const subW3D = {
           id: `acc_s23_w3d_${s23Ts}`,
           name: 'S23 W3 Debtor Sub',
           username: w3d_name,
           email: `${w3d_name}@fairshare-test.org`,
           password: 'Password123!',
+          emailVerified: true,
           mode: 'ONLINE',
         };
-        await request(app).post('/api/sync/accounts').send({
-          userId: `owner_w3_${s23Ts}`,
-          accounts: [subW3D],
-        });
-        s23_accs['w3c'] = r3c.body.user || { id: `usr_${w3c_name}`, username: w3c_name, name: 'S23 W3 Creditor Reg' };
+        const syncW3Res = await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_s23_w3d_${s23Ts}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: `owner_w3_${s23Ts}`,
+            accounts: [subW3D],
+          });
+        expect(syncW3Res.status).toBe(200);
+        expect(syncW3Res.body?.success).toBe(true);
+        s23_accs['w3c'] = r3c.body.user;
         s23_accs['w3d'] = subW3D;
 
         // Way 4: Sub Creditor <-> Online Debtor
@@ -10297,20 +10520,36 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: w4c_name,
           email: `${w4c_name}@fairshare-test.org`,
           password: 'Password123!',
+          emailVerified: true,
           mode: 'ONLINE',
         };
-        await request(app).post('/api/sync/accounts').send({
-          userId: `owner_w4_${s23Ts}`,
-          accounts: [subW4C],
-        });
-        const r4d = await request(app).post('/api/auth/register-init').send({
+        const syncW4Res = await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_s23_w4c_${s23Ts}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: `owner_w4_${s23Ts}`,
+            accounts: [subW4C],
+          });
+        expect(syncW4Res.status).toBe(200);
+        expect(syncW4Res.body?.success).toBe(true);
+
+        const r4d = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
           name: 'S23 W4 Debtor Reg',
           username: w4d_name,
           email: `${w4d_name}@fairshare-test.org`,
           password: 'Password123!',
         });
+        expect([200, 201]).toContain(r4d.status);
+        expect(r4d.body?.user?.id).toBeTruthy();
+
         s23_accs['w4c'] = subW4C;
-        s23_accs['w4d'] = r4d.body.user || { id: `usr_${w4d_name}`, username: w4d_name, name: 'S23 W4 Debtor Reg' };
+        s23_accs['w4d'] = r4d.body.user;
+
+        await ensureFriends(s23_accs['w1c'], s23_accs['w1d']);
+        await ensureFriends(s23_accs['w2c'], s23_accs['w2d']);
+        await ensureFriends(s23_accs['w3c'], s23_accs['w3d']);
+        await ensureFriends(s23_accs['w4c'], s23_accs['w4d']);
       });
 
       // =======================================================================
@@ -10373,7 +10612,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w2d'];
           const txId = `tx_s23_c1_w2_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10393,17 +10632,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(debTx).toBeDefined();
 
-          await request(app).post('/api/transactions/respond-online').send({
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           // Settle LBP debt
           const setRes = await request(app).post('/api/transactions/settle').send({
@@ -10421,7 +10662,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w3d'];
           const txId = `tx_s23_c1_w3_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10441,17 +10682,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(debTx).toBeDefined();
 
-          await request(app).post('/api/transactions/respond-online').send({
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           const setRes = await request(app).post('/api/transactions/settle').send({
             transactionId: txId,
@@ -10468,7 +10711,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w4d'];
           const txId = `tx_s23_c1_w4_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10488,17 +10731,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(debTx).toBeDefined();
 
-          await request(app).post('/api/transactions/respond-online').send({
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           const setRes = await request(app).post('/api/transactions/settle').send({
             transactionId: txId,
@@ -10516,7 +10761,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const txId = `tx_s23_c1_due_w1_${s23Ts}`;
           const futureDue = new Date(Date.now() + 7 * 86400000).toISOString();
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10536,17 +10781,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(debTx).toBeDefined();
 
-          await request(app).post('/api/transactions/respond-online').send({
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           const remTime = getRemainingTimeText(futureDue, true);
           expect(remTime.isOverdue).toBe(false);
@@ -10560,7 +10807,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const txId = `tx_s23_c1_due_w2_${s23Ts}`;
           const futureDue = new Date(Date.now() + 5 * 86400000).toISOString();
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10580,17 +10827,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(debTx).toBeDefined();
 
-          await request(app).post('/api/transactions/respond-online').send({
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           const remTime = getRemainingTimeText(futureDue, false);
           expect(remTime.isOverdue).toBe(false);
@@ -10603,7 +10852,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const txId = `tx_s23_c1_due_w3_${s23Ts}`;
           const pastDue = new Date(Date.now() - 2 * 86400000).toISOString();
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10623,17 +10872,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(debTx).toBeDefined();
 
-          await request(app).post('/api/transactions/respond-online').send({
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           const remTime = getRemainingTimeText(pastDue, true);
           expect(remTime.isOverdue).toBe(true);
@@ -10647,7 +10898,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const txId = `tx_s23_c1_due_w4_${s23Ts}`;
           const futureDue = new Date(Date.now() + 14 * 86400000).toISOString();
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10667,17 +10918,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(debTx).toBeDefined();
 
-          await request(app).post('/api/transactions/respond-online').send({
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           const setRes = await request(app).post('/api/transactions/settle').send({
             transactionId: txId,
@@ -10699,7 +10952,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w1d'];
           const txId = `tx_s23_c2_app_w1_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10719,6 +10972,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           // Edit 1: 55 USD -> 10,000,000 LBP
           const edit1 = await request(app).post('/api/transactions/edit-pending').send({
@@ -10766,7 +11020,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w2d'];
           const txId = `tx_s23_c2_app_w2_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10786,22 +11040,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 5000000,
             newCurrency: 'LBP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit1.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 180,
             newCurrency: 'GBP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit2.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -10823,7 +11080,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w3d'];
           const txId = `tx_s23_c2_app_w3_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10843,22 +11100,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 20000000,
             newCurrency: 'LBP',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(edit1.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 300,
             newCurrency: 'SAR',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(edit2.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -10880,7 +11140,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w4d'];
           const txId = `tx_s23_c2_app_w4_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10900,22 +11160,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 8000000,
             newCurrency: 'LBP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit1.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 550,
             newCurrency: 'AED',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit2.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -10937,7 +11200,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w1d'];
           const txId = `tx_s23_c2_rej_w1_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -10957,22 +11220,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 12000000,
             newCurrency: 'LBP',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(edit1.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 90,
             newCurrency: 'EUR',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(edit2.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -10994,7 +11260,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w2d'];
           const txId = `tx_s23_c2_rej_w2_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11014,22 +11280,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 15000000,
             newCurrency: 'LBP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit1.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 200,
             newCurrency: 'CAD',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit2.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -11050,7 +11319,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w3d'];
           const txId = `tx_s23_c2_rej_w3_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11070,22 +11339,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 6000000,
             newCurrency: 'LBP',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(edit1.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 100,
             newCurrency: 'JOD',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(edit2.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -11106,7 +11378,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w4d'];
           const txId = `tx_s23_c2_rej_w4_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11126,22 +11398,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit1 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 25000000,
             newCurrency: 'LBP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit1.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const edit2 = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 1200,
             newCurrency: 'QAR',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(edit2.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -11169,7 +11444,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w1d'];
           const txId = `tx_s23_c3_noedit_acc_w1_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11189,17 +11464,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11208,6 +11486,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             currency: 'USD',
             reason: 'Debtor negotiated down',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11224,7 +11503,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w2d'];
           const txId = `tx_s23_c3_noedit_acc_w2_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11244,17 +11523,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11262,6 +11544,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 300,
             currency: 'EUR',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11278,7 +11561,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w3d'];
           const txId = `tx_s23_c3_noedit_acc_w3_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11298,17 +11581,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11316,6 +11602,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 750,
             currency: 'SAR',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11332,7 +11619,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w4d'];
           const txId = `tx_s23_c3_noedit_acc_w4_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11352,17 +11639,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11370,6 +11660,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 400,
             currency: 'AED',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11389,7 +11680,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w1d'];
           const txId = `tx_s23_c3_noedit_rej_w1_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11409,17 +11700,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11427,6 +11721,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 350,
             currency: 'USD',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11443,7 +11738,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w2d'];
           const txId = `tx_s23_c3_noedit_rej_w2_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11463,17 +11758,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11481,6 +11779,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 400,
             currency: 'EUR',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11497,7 +11796,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w3d'];
           const txId = `tx_s23_c3_noedit_rej_w3_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11517,17 +11816,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11535,6 +11837,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 800,
             currency: 'SAR',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11551,7 +11854,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w4d'];
           const txId = `tx_s23_c3_noedit_rej_w4_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11571,17 +11874,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11589,6 +11895,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 500,
             currency: 'TRY',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11608,7 +11915,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w1d'];
           const txId = `tx_s23_c3_edit_acc_w1_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11628,25 +11935,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 15000000,
             newCurrency: 'LBP',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11654,6 +11965,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 12000000,
             currency: 'LBP',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11670,7 +11982,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w2d'];
           const txId = `tx_s23_c3_edit_acc_w2_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11690,25 +12002,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 20000000,
             newCurrency: 'LBP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11716,6 +12032,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 16000000,
             currency: 'LBP',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11732,7 +12049,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w3d'];
           const txId = `tx_s23_c3_edit_acc_w3_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11752,25 +12069,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 18000000,
             newCurrency: 'LBP',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11778,6 +12099,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 14000000,
             currency: 'LBP',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11794,7 +12116,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w4d'];
           const txId = `tx_s23_c3_edit_acc_w4_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11814,25 +12136,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 22000000,
             newCurrency: 'LBP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11840,6 +12166,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 18000000,
             currency: 'LBP',
           });
+          expect(propRes.status).toBe(200);
 
           const credAccept = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11859,7 +12186,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w1d'];
           const txId = `tx_s23_c3_edit_rej_w1_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11879,25 +12206,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 450,
             newCurrency: 'SAR',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11905,6 +12236,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 300,
             currency: 'SAR',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11921,7 +12253,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w2d'];
           const txId = `tx_s23_c3_edit_rej_w2_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -11941,25 +12273,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 600,
             newCurrency: 'AED',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -11967,6 +12303,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 450,
             currency: 'AED',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -11983,7 +12320,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w3d'];
           const txId = `tx_s23_c3_edit_rej_w3_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -12003,25 +12340,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 1200,
             newCurrency: 'EGP',
             settlementRateType: 'FLOATING_MARKET_RATE',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -12029,6 +12370,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 900,
             currency: 'EGP',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -12045,7 +12387,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const deb = s23_accs['w4d'];
           const txId = `tx_s23_c3_edit_rej_w4_${s23Ts}`;
 
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -12065,25 +12407,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/edit-pending').send({
+          const editRes = await request(app).post('/api/transactions/edit-pending').send({
             transactionId: txId,
             senderUsername: cred.username,
             newAmount: 220,
             newCurrency: 'KWD',
             settlementRateType: 'FIXED_AT_CREATION',
           });
+          expect(editRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
-          await request(app).post('/api/transactions/modify-debt').send({
+          const propRes = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: debTx.id,
             actorUsername: deb.username,
             counterpartyUsername: cred.username,
@@ -12091,6 +12437,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             newAmount: 180,
             currency: 'KWD',
           });
+          expect(propRes.status).toBe(200);
 
           const credRej = await request(app).post('/api/transactions/modify-debt').send({
             transactionId: txId,
@@ -12114,7 +12461,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const txId = `tx_s23_c4_part_${s23Ts}`;
 
           // Create 100 EUR debt
-          await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
             senderUserId: cred.id,
             senderUsername: cred.username,
             senderName: cred.name,
@@ -12134,15 +12481,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               status: 'PENDING_APPROVAL',
             },
           });
+          expect(crRes.status).toBe(200);
 
           const debPoll = await request(app).get(`/api/sync/pull?userId=${deb.id}&mode=ONLINE`);
           const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-          await request(app).post('/api/transactions/respond-online').send({
+          expect(debTx).toBeDefined();
+          const confRes = await request(app).post('/api/transactions/respond-online').send({
             transactionId: debTx.id,
             senderUsername: cred.username,
             responderUsername: deb.username,
             actionType: 'CONFIRM',
           });
+          expect(confRes.status).toBe(200);
 
           // Installment 1: Pay 30 EUR -> 70 EUR remaining
           const pay1 = await request(app).post('/api/transactions/partial-repayment').send({
@@ -12297,6 +12647,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           password: 'Password123!',
           name: 'User A Snap',
         });
+        expect([200, 201]).toContain(regA.status);
         userA = regA.body.user;
 
         const regB = await request(app).post('/api/auth/register-init').send({
@@ -12305,7 +12656,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           password: 'Password123!',
           name: 'User B Snap',
         });
+        expect([200, 201]).toContain(regB.status);
         userB = regB.body.user;
+
+        await verifyTestUserOtp(userA.email, userA.id);
+        await verifyTestUserOtp(userB.email, userB.id);
 
         // Establish mutual friendship so debts can be shared online
         const fReq = await request(app).post('/api/friends/send-request').send({
@@ -12313,13 +12668,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderName: userA.name,
           targetUsername: userB.username,
         });
-        if (fReq.body?.request?.id) {
-          await request(app).post('/api/friends/respond').send({
-            requestId: fReq.body.request.id,
-            action: 'ACCEPT',
-            username: userB.username,
-          });
-        }
+        expect(fReq.status).toBe(200);
+        expect(fReq.body?.request?.id).toBeTruthy();
+        const fAcc27 = await request(app).post('/api/friends/respond').send({
+          requestId: fReq.body.request.id,
+          action: 'ACCEPT',
+          username: userB.username,
+        });
+        expect(fAcc27.status).toBe(200);
       });
 
       test('Step 1 & 2: User A creates 50 IQD debt to User B, User B negotiates amount increase to 5000 IQD (+4950 IQD)', async () => {
@@ -12473,6 +12829,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: subB_Name,
           email: `${subB_Name}@example.com`,
         });
+        await ensureFriends(userSubA, userSubB);
 
         // Sub A creates 50 IQD debt to Sub B
         const createRes = await request(app)
@@ -12542,12 +12899,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const w3TxId = `w3_snap_tx_${snapTs}`;
         const subDebName = `sub_deb3_${snapTs}`;
 
-        await createTestSubAccount(userB.id, {
+        const subDebUser = await createTestSubAccount(userB.id, {
           id: `sub_deb3_id_${snapTs}`,
           name: 'Sub Debtor 3',
           username: subDebName,
           email: `${subDebName}@example.com`,
         });
+        await ensureFriends(userA, subDebUser);
 
         const createRes = await request(app)
           .post('/api/transactions/create-online')
@@ -12621,6 +12979,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           username: subCredName,
           email: `${subCredName}@example.com`,
         });
+        await ensureFriends(subCredUser, userB);
 
         const createRes = await request(app)
           .post('/api/transactions/create-online')
@@ -12699,7 +13058,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           password: 'Password123!',
           name: 'Target Stability User',
         });
+        expect([200, 201]).toContain(regTar.status);
         targetObj = regTar.body.user;
+        await verifyTestUserOtp(targetObj.email, targetObj.id);
 
         // Register 5 sender accounts
         for (let i = 1; i <= 5; i++) {
@@ -12710,6 +13071,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             password: 'Password123!',
             name: `Friend Sender ${i}`,
           });
+          expect([200, 201]).toContain(regS.status);
+          await verifyTestUserOtp(regS.body.user.email, regS.body.user.id);
           senderUsers.push(regS.body.user);
         }
       });
