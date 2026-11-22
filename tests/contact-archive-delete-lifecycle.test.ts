@@ -1032,6 +1032,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         category: 'General',
         date: new Date().toISOString(),
         settled: true,
+        isDirectDebt: true,
+        status: 'CONFIRMED',
         mode: 'ONLINE',
       };
 
@@ -1045,48 +1047,70 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         category: 'General',
         date: new Date().toISOString(),
         settled: true,
+        isDirectDebt: true,
+        status: 'CONFIRMED',
         mode: 'ONLINE',
       };
 
-      // Initial state: Wallet = 0, Contact has 2 settled transactions
+      // Initial state: Wallet = 0, Contact has 2 settled transactions persisted locally & on server
       storageService.saveWalletCash(0, accId, 'ONLINE');
       storageService.saveContacts([contact], accId, 'ONLINE');
       storageService.saveTransactions([tx55, tx10], accId, 'ONLINE');
 
-      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
-      expect(storageService.getTransactions(accId, 'ONLINE')).toHaveLength(2);
-
-      // Simulate deleting tx10:
-      storageService.trackDeletedTransactionKey(tx10.id, accId);
-      const remainingAfter10 = [tx55];
-      storageService.saveTransactions(remainingAfter10, accId, 'ONLINE');
-      // Wallet cash must stay 0 (no fake +10 refund!)
-      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
-      expect(storageService.isTransactionDeleted(tx10.id, accId)).toBe(true);
-
-      // Simulate deleting tx55:
-      storageService.trackDeletedTransactionKey(tx55.id, accId);
-      const remainingAfter55: Transaction[] = [];
-      storageService.saveTransactions(remainingAfter55, accId, 'ONLINE');
-      // Wallet cash must stay 0 (no deficit error, no deduction!)
-      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
-      expect(storageService.isTransactionDeleted(tx55.id, accId)).toBe(true);
-      expect(storageService.getTransactions(accId, 'ONLINE')).toHaveLength(0);
-
-      // Verify server backup & restore respects the deleted keys
-      const backupRes = await request(app)
+      const seedBackupRes = await request(app)
         .post('/api/sync/backup')
         .send({
           userId: accId,
           accountId: accId,
           mode: 'ONLINE',
           contacts: [contact],
-          transactions: [],
+          transactions: [tx55, tx10],
           walletCash: 0,
-          deletedTransactionIds: [tx10.id, tx55.id],
         });
-      expect(backupRes.status).toBe(200);
+      expect(seedBackupRes.status).toBe(200);
+      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
+      expect(storageService.getTransactions(accId, 'ONLINE')).toHaveLength(2);
 
+      // Delete tx10 via real production /api/transactions/delete-direct endpoint
+      const del10Res = await request(app)
+        .post('/api/transactions/delete-direct')
+        .send({
+          userId: accId,
+          accountId: accId,
+          mode: 'ONLINE',
+          transactionId: tx10.id,
+        });
+      expect(del10Res.status).toBe(200);
+      expect(del10Res.body.success).toBe(true);
+      expect(del10Res.body.walletCash).toBe(0);
+
+      storageService.trackDeletedTransactionKey(tx10.id, accId);
+      const restoreAfter10 = await request(app)
+        .post('/api/sync/restore')
+        .send({ userId: accId, accountId: accId, mode: 'ONLINE' });
+      expect(restoreAfter10.status).toBe(200);
+      expect(restoreAfter10.body.walletCash).toBe(0);
+      storageService.saveWalletCash(restoreAfter10.body.walletCash, accId, 'ONLINE');
+      storageService.saveTransactions(restoreAfter10.body.transactions || [], accId, 'ONLINE');
+
+      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
+      expect(storageService.isTransactionDeleted(tx10.id, accId)).toBe(true);
+      expect(storageService.getTransactions(accId, 'ONLINE').map((t) => t.id)).toEqual([tx55.id]);
+
+      // Delete tx55 via real production /api/transactions/delete-direct endpoint
+      const del55Res = await request(app)
+        .post('/api/transactions/delete-direct')
+        .send({
+          userId: accId,
+          accountId: accId,
+          mode: 'ONLINE',
+          transactionId: tx55.id,
+        });
+      expect(del55Res.status).toBe(200);
+      expect(del55Res.body.success).toBe(true);
+      expect(del55Res.body.walletCash).toBe(0);
+
+      storageService.trackDeletedTransactionKey(tx55.id, accId);
       const restoreRes = await request(app)
         .post('/api/sync/restore')
         .send({
@@ -1095,7 +1119,14 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
           mode: 'ONLINE',
         });
       expect(restoreRes.status).toBe(200);
+      expect(restoreRes.body.walletCash).toBe(0);
+      storageService.saveWalletCash(restoreRes.body.walletCash, accId, 'ONLINE');
+      storageService.saveTransactions(restoreRes.body.transactions || [], accId, 'ONLINE');
+
       const restored = restoreRes.body.transactions || [];
+      expect(storageService.getWalletCash(accId, 'ONLINE')).toBe(0);
+      expect(storageService.isTransactionDeleted(tx55.id, accId)).toBe(true);
+      expect(storageService.getTransactions(accId, 'ONLINE')).toHaveLength(0);
       expect(restored.some((t: any) => t.id === tx10.id)).toBe(false);
       expect(restored.some((t: any) => t.id === tx55.id)).toBe(false);
     });

@@ -3,16 +3,22 @@ import path from 'path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
-import { app, deepSanitize, setSecureAuthCookie, txWriteRateLimitStore, globalRateLimitStore } from '../api/index.ts';
+import { app, deepSanitize, setSecureAuthCookie, txWriteRateLimitStore, globalRateLimitStore, SERVER_CURRENCY_RATES_FROM_USD } from '../api/index.ts';
 import { notificationService, getRemainingTimeText } from '../src/services/notificationService.ts';
 import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
+import { Header } from '../src/components/Header.tsx';
+import { ContactCardList } from '../src/components/ContactCardList.tsx';
+import { PendingOnlineBanner } from '../src/components/PendingOnlineBanner.tsx';
+import { DeleteConfirmModal } from '../src/components/DeleteConfirmModal.tsx';
+import { AccountSecurityView } from '../src/components/AccountSecurityView.tsx';
+import { QuickInputModal } from '../src/components/QuickInputModal.tsx';
 import { storageService, AppSettings, SecurityConfig, inMemoryStorage, safeLocalStorageSet, resetQuotaExceededState } from '../src/services/storageService.ts';
 import { apiService, inFlightStepUpTokens, consumedStepUpTokensLocal } from '../src/services/apiService.ts';
 import { parseSignedAmount, calculateNetBalance, generateWhatsAppSummary, generateTransactionWhatsAppMessage } from '../src/utils/smartParser.ts';
-import { formatCurrencyValue, convertBetweenCurrencies, convertFromBase, convertToBase, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning, setRatesUpdatedTimestamp, STALE_RATES_WARNING_AR, STALE_RATES_WARNING_EN } from '../src/utils/currencyRates.ts';
+import { formatCurrencyValue, convertBetweenCurrencies, convertFromBase, convertToBase, CURRENCY_CONFIG, getExchangeRateFromUSD, isRateStale, getStaleRatesWarning, setRatesUpdatedTimestamp, STALE_RATES_WARNING_AR, STALE_RATES_WARNING_EN } from '../src/utils/currencyRates.ts';
 import { Transaction, Contact, UserAccount, CurrencyCode, AppSyncMode } from '../src/types/index.ts';
 import { CooldownStorage } from '../src/utils/cooldown.ts';
-import { formatLocalDate, addMonthsSmart } from '../src/utils/dateUtils.ts';
+import { formatLocalDate, formatLocalDateTime, addMonthsSmart } from '../src/utils/dateUtils.ts';
 
 import {
   canArchiveContact,
@@ -31,6 +37,7 @@ import {
   getDailyNewRequestCountForPeer,
   isLocalContact,
   canEditTransactionDirectly,
+  getUnifiedLimitReachedMessage,
 } from '../src/utils/debtMatching.ts';
 import { matchesContact, matchesTransaction } from '../src/utils/searchUtils.ts';
 import { translateCategory } from '../src/utils/translations.ts';
@@ -2862,6 +2869,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         test('WAY 3 & WAY 4: Privacy Eye 100% Masking: Masks active cash, inflows, outflows, total net debt, and contact balances with dots', () => {
           const rawCash = 5000;
           const rawInflow = 1200;
+          const rawOutflow = 340;
+          const rawDebt = 780;
           const settings = storageService.getSettings(uSubA.id);
           settings.security = {
             isEnabled: true,
@@ -2875,15 +2884,128 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const loadedSec = storageService.getSettings(uSubA.id).security!;
           expect(loadedSec.hideBalances).toBe(true);
 
-          const formattedHidden = loadedSec.hideBalances ? '••••••' : formatCurrencyValue(rawCash, 'USD', true);
-          expect(formattedHidden).toBe('••••••');
+          const contactPeer: Contact = {
+            id: `cnt_eye_${uTs}`,
+            name: `@${uRegB.username}`,
+            username: uRegB.username,
+            netBalanceUSD: -rawDebt,
+            totalGivenUSD: rawDebt,
+            totalPaidUSD: 0,
+            isFriend: true,
+            createdAt: new Date().toISOString(),
+          };
+          const eyeTxs: Transaction[] = [
+            {
+              id: `tx_eye_in_${uTs}`,
+              contactName: 'Direct Income',
+              signedAmount: rawInflow,
+              originalAmount: rawInflow,
+              originalCurrency: 'USD',
+              category: 'Salary & Income',
+              flowType: 'INCOME',
+              isDirectCashflow: true,
+              status: 'CONFIRMED',
+              mode: 'ONLINE',
+              date: new Date().toISOString(),
+            },
+            {
+              id: `tx_eye_out_${uTs}`,
+              contactName: 'Direct Expense',
+              signedAmount: -rawOutflow,
+              originalAmount: rawOutflow,
+              originalCurrency: 'USD',
+              category: 'Food & Dining',
+              flowType: 'EXPENSE',
+              isDirectCashflow: true,
+              status: 'CONFIRMED',
+              mode: 'ONLINE',
+              date: new Date().toISOString(),
+            },
+            {
+              id: `tx_eye_debt_${uTs}`,
+              contactId: contactPeer.id,
+              contactName: contactPeer.name,
+              senderUsername: uSubA.username,
+              targetUsername: uRegB.username,
+              signedAmount: -rawDebt,
+              originalAmount: rawDebt,
+              remainingAmount: rawDebt,
+              originalCurrency: 'USD',
+              category: 'Loan & Repayment',
+              flowType: 'YOU_PAID_THEM',
+              status: 'CONFIRMED',
+              mode: 'ONLINE',
+              date: new Date().toISOString(),
+            },
+          ];
+
+          const renderHeaderWithPrivacy = (hide: boolean) =>
+            renderToStaticMarkup(
+              React.createElement(Header, {
+                currentCurrency: 'USD',
+                onCurrencyChange: () => {},
+                walletCurrency: 'USD',
+                onWalletCurrencyChange: () => {},
+                secondaryCurrency: 'EUR',
+                onSecondaryCurrencyChange: () => {},
+                lang: 'en',
+                onLanguageChange: () => {},
+                theme: 'dark',
+                onToggleTheme: () => {},
+                transactions: eyeTxs,
+                contacts: [contactPeer],
+                currentWalletCashUSD: rawCash,
+                onShowToast: () => {},
+                hideBalances: hide,
+                onToggleHideBalances: () => {},
+                showBalanceCards: true,
+                activeAccount: uSubA,
+                currentUsername: uSubA.username,
+              })
+            );
+
+          const renderCardsWithPrivacy = (hide: boolean) =>
+            renderToStaticMarkup(
+              React.createElement(ContactCardList, {
+                contacts: [contactPeer],
+                transactions: eyeTxs,
+                currencyCode: 'USD',
+                lang: 'en',
+                onQuickSettle: () => {},
+                onShareWhatsApp: () => {},
+                onOpenQuickInputForContact: () => {},
+                onUpdateContact: () => {},
+                hideBalances: hide,
+                activeSyncMode: 'ONLINE',
+                currentUsername: uSubA.username,
+                currentUserId: uSubA.id,
+                viewCategory: 'FRIENDS',
+              })
+            );
+
+          const maskedHeaderHtml = renderHeaderWithPrivacy(loadedSec.hideBalances);
+          const maskedCardsHtml = renderCardsWithPrivacy(loadedSec.hideBalances);
+          expect(maskedHeaderHtml).toContain('••••••');
+          expect(maskedHeaderHtml).toContain('••••');
+          expect(maskedHeaderHtml).not.toContain('5,000');
+          expect(maskedHeaderHtml).not.toContain('1,200');
+          expect(maskedHeaderHtml).not.toContain('340');
+          expect(maskedHeaderHtml).not.toContain('780');
+          expect(maskedCardsHtml).toContain('••••');
+          expect(maskedCardsHtml).not.toContain('780');
 
           loadedSec.hideBalances = false;
           storageService.saveSettings({ ...settings, security: loadedSec }, uSubA.id);
-          expect(storageService.getSettings(uSubA.id).security?.hideBalances).toBe(false);
-          expect(formatCurrencyValue(rawCash, 'USD', true)).toContain('٥٬٠٠٠');
-          expect(formatCurrencyValue(rawCash, 'USD', false)).toContain('5,000');
-          expect(formatCurrencyValue(rawInflow, 'USD', false)).toContain('1,200');
+          const reloadedHide = Boolean(storageService.getSettings(uSubA.id).security?.hideBalances);
+          expect(reloadedHide).toBe(false);
+
+          const visibleHeaderHtml = renderHeaderWithPrivacy(reloadedHide);
+          const visibleCardsHtml = renderCardsWithPrivacy(reloadedHide);
+          expect(visibleHeaderHtml).toContain('5,000');
+          expect(visibleHeaderHtml).toContain('1,200');
+          expect(visibleHeaderHtml).toContain('340');
+          expect(visibleHeaderHtml).toContain('780');
+          expect(visibleCardsHtml).toContain('780');
         });
       });
 
@@ -3121,27 +3243,41 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       // -----------------------------------------------------------------------
       describe('Journey 8: Anti-Spam Professional Reminder Cooldown (4 Ways)', () => {
         test('WAY 1, 2, 3, 4: Sends professional reminder notice and enforces cooldown on rapid duplicate dispatches', async () => {
-          // 1. Initial reminder dispatch succeeds
-          const rem1 = await request(app).post('/api/transactions/send-debt-reminder').send({
-            senderUsername: uRegA.username,
-            targetUsername: uRegB.username,
-            amount: 150,
-            currency: 'USD',
-            customMessage: 'تذكير بسداد الدين',
-          });
-          expect(rem1.status).toBe(200);
-          expect(rem1.body.success).toBe(true);
+          const pairs = [
+            { way: 'WAY 1 (Reg <-> Reg)', sender: uRegA.username, target: uRegB.username, amt: 150 },
+            { way: 'WAY 2 (Sub <-> Sub)', sender: uSubA.username, target: uSubB.username, amt: 200 },
+            { way: 'WAY 3 (Reg <-> Sub)', sender: uRegA.username, target: uSubB.username, amt: 250 },
+            { way: 'WAY 4 (Sub <-> Reg)', sender: uSubA.username, target: uRegB.username, amt: 300 },
+          ];
 
-          // 2. Immediate spam retry within seconds enforces rate limit / cooldown protection
-          const rem2 = await request(app).post('/api/transactions/send-debt-reminder').send({
-            senderUsername: uRegA.username,
-            targetUsername: uRegB.username,
-            amount: 150,
-            currency: 'USD',
-          });
-          // Immediate spam dispatch returns HTTP 429 Cooldown
-          expect(rem2.status).toBe(429);
-          expect(rem2.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+          for (const p of pairs) {
+            // 1. Initial reminder dispatch succeeds
+            const rem1 = await request(app)
+              .post('/api/transactions/send-debt-reminder')
+              .set('x-forwarded-for', nextUniqueIp())
+              .send({
+                senderUsername: p.sender,
+                targetUsername: p.target,
+                amount: p.amt,
+                currency: 'USD',
+                customMessage: `تذكير بسداد الدين (${p.way})`,
+              });
+            expect(rem1.status).toBe(200);
+            expect(rem1.body.success).toBe(true);
+
+            // 2. Immediate spam retry within seconds enforces rate limit / cooldown protection
+            const rem2 = await request(app)
+              .post('/api/transactions/send-debt-reminder')
+              .set('x-forwarded-for', nextUniqueIp())
+              .send({
+                senderUsername: p.sender,
+                targetUsername: p.target,
+                amount: p.amt,
+                currency: 'USD',
+              });
+            expect(rem2.status).toBe(429);
+            expect(rem2.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+          }
         });
       });
 
@@ -3243,7 +3379,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(badDateRes.body.error).toContain('تاريخاً صالحاً في المستقبل');
         });
 
-        test('WAY 2 (Sub-Account Local & Local Isolation): Tracks overdue deadline alerts, remaining time calculation & local deadline updates', () => {
+        test('WAY 2 (Sub-Account Local & Local Isolation): Tracks overdue deadline alerts, remaining time calculation & local deadline updates', async () => {
           const subAccId = uSubA.id;
           const pastDue = new Date(Date.now() - 3 * 86400000).toISOString();
           const futureDue = new Date(Date.now() + 5 * 86400000).toISOString();
@@ -3252,22 +3388,40 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             id: `tx_j10_w2_overdue_${uTs}`,
             contactId: 'cnt_j10_w2',
             contactName: 'Local Overdue Debtor',
-            signedAmount: 150,
+            signedAmount: -150,
             originalAmount: 150,
+            remainingAmount: 150,
             originalCurrency: 'USD',
             category: 'Debt',
+            flowType: 'YOU_PAID_THEM',
+            isDirectDebt: true,
+            status: 'CONFIRMED',
             date: new Date().toISOString(),
             dueDate: pastDue,
             mode: 'ONLINE',
           };
 
+          // Persist locally & sync to sub-account ledger
+          storageService.saveTransactions([overdueTx], subAccId, 'ONLINE');
+          const seedRes = await request(app).post('/api/sync/backup').send({
+            userId: subAccId,
+            accountId: subAccId,
+            mode: 'ONLINE',
+            contacts: [],
+            transactions: [overdueTx],
+            walletCash: 500,
+          });
+          expect(seedRes.status).toBe(200);
+
           // Check deadline alerts in notification service
-          notificationService.checkDebtDeadlines([overdueTx], subAccId, uSubA.username, true);
+          notificationService.clearAll(subAccId);
+          notificationService.checkDebtDeadlines(storageService.getTransactions(subAccId, 'ONLINE'), subAccId, uSubA.username, true);
           const notifs = notificationService.getNotifications(subAccId);
           expect(notifs.length).toBeGreaterThanOrEqual(1);
           expect(notifs[0].type).toBe('DEBT_EXPIRED');
 
-          // Verify bilingual remaining time formatter flags overdue accurately
+          // Verify bilingual remaining time formatter & overdue predicate
+          expect(isOverdueTransaction(overdueTx)).toBe(true);
           const arStatus = getRemainingTimeText(pastDue, true);
           expect(arStatus.isOverdue).toBe(true);
           expect(arStatus.text).toContain('انقضت المهلة');
@@ -3276,24 +3430,38 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(enStatus.isOverdue).toBe(true);
           expect(enStatus.text).toContain('Overdue');
 
-          // Local extension updates deadline to future date and recalculates time safely
-          const extendedTx: Transaction = {
-            ...overdueTx,
-            dueDate: futureDue,
-            extensionHistory: [
-              {
-                extendedAt: new Date().toISOString(),
-                newDueDate: futureDue,
-                extendedBy: 'CREDITOR',
-                status: 'ACCEPTED',
-              },
-            ],
-          };
+          // Execute real production extension endpoint for direct local sub-account debt
+          const extRes = await request(app).post('/api/transactions/extend-debt').send({
+            transactionId: overdueTx.id,
+            requestedBy: uSubA.username,
+            actionType: 'DIRECT_EXTEND',
+            newDueDate: futureDue,
+            reason: 'Local extension after overdue check',
+          });
+          expect(extRes.status).toBe(200);
+          expect(extRes.body.success).toBe(true);
+
+          const restoreRes = await request(app).post('/api/sync/restore').send({
+            userId: subAccId,
+            accountId: subAccId,
+            mode: 'ONLINE',
+          });
+          expect(restoreRes.status).toBe(200);
+          storageService.saveTransactions(restoreRes.body.transactions || [], subAccId, 'ONLINE');
+          const extendedTx = storageService.getTransactions(subAccId, 'ONLINE').find((t) => t.id === overdueTx.id)!;
+          expect(extendedTx).toBeDefined();
+          expect(extendedTx.dueDate).toBe(futureDue);
+          expect(extendedTx.extensionHistory?.length).toBeGreaterThanOrEqual(1);
+          expect(isOverdueTransaction(extendedTx)).toBe(false);
 
           const futureStatus = getRemainingTimeText(extendedTx.dueDate!, true);
           expect(futureStatus.isOverdue).toBe(false);
           expect(futureStatus.diffMs).toBeGreaterThan(0);
-          expect(extendedTx.extensionHistory).toHaveLength(1);
+
+          // Clear previous alert and confirm checkDebtDeadlines does NOT re-trigger DEBT_EXPIRED after extension
+          notificationService.clearAll(subAccId);
+          notificationService.checkDebtDeadlines([extendedTx], subAccId, uSubA.username, true);
+          expect(notificationService.getNotifications(subAccId).some((n) => n.type === 'DEBT_EXPIRED')).toBe(false);
         });
 
         test('Three-Stage Dynamic Filter Transition: Active in Dated Debt Filter -> Overdue on Expiration -> Returns to Dated Debt Filter on Extension', () => {
@@ -3519,33 +3687,176 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
   describe('11. Confirmation Safeguards, Backup Integrity & Network Boundary Matrix (4 Ways)', () => {
     describe('WAY 1: New Reg <---> New Reg (Confirmation Safeguards, Backup & Network)', () => {
       test('Way 1.1: Account deletion guard prevents unconfirmed deletion and enforces credential cleanup on confirm', async () => {
-        const initialAccounts: UserAccount[] = [{
-          id: 'acc_w1_reg_main',
-          name: 'Main Reg Account',
-          username: 'main_reg_w1',
+        const delTs = Date.now();
+        const delPass = 'StrongDel#123';
+        const regInit = await request(app)
+          .post('/api/auth/register-init')
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            username: `delguard_w1_${delTs}`,
+            email: `delguard_w1_${delTs}@example.com`,
+            password: delPass,
+            name: 'Delete Guard User',
+          });
+        expect([200, 201]).toContain(regInit.status);
+        const delUser = regInit.body.user;
+        await verifyTestUserOtp(delUser.email, delUser.id);
+
+        // Seed an unsettled debt so deletion MUST be blocked until settled
+        const unsettledId = `tx_del_blk_${delTs}`;
+        await request(app).post('/api/sync/backup').send({
+          userId: delUser.id,
+          accountId: delUser.id,
           mode: 'ONLINE',
-          avatarColor: 'from-emerald-500 to-teal-600',
-          createdAt: new Date().toISOString(),
-        }];
+          contacts: [],
+          transactions: [
+            {
+              id: unsettledId,
+              contactName: 'Open Peer',
+              signedAmount: -90,
+              originalAmount: 90,
+              remainingAmount: 90,
+              originalCurrency: 'USD',
+              category: 'Loan',
+              isDirectDebt: true,
+              status: 'CONFIRMED',
+              settled: false,
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+            },
+          ],
+          walletCash: 100,
+        });
+
+        const preflightBlocked = await request(app).post('/api/auth/delete-account/preflight').send({
+          userId: delUser.id,
+          email: delUser.email,
+          username: delUser.username,
+          lang: 'en',
+        });
+        expect(preflightBlocked.status).toBe(200);
+        expect(preflightBlocked.body.canDelete).toBe(false);
+
+        const blockedDelRes = await request(app).post('/api/auth/delete-account').send({
+          userId: delUser.id,
+          email: delUser.email,
+          username: delUser.username,
+          password: delPass,
+          secureDelete: true,
+        });
+        expect(blockedDelRes.status).toBe(400);
+        expect(blockedDelRes.body.canDelete).toBe(false);
+
+        const blockedModalHtml = renderToStaticMarkup(
+          React.createElement(DeleteConfirmModal, {
+            isOpen: true,
+            onClose: () => {},
+            onConfirm: () => {},
+            lang: 'en',
+            itemTitle: delUser.username,
+            isBlocked: true,
+            blockedReason: preflightBlocked.body.error,
+          })
+        );
+        expect(blockedModalHtml).toContain('Understood (Close)');
+        expect(blockedModalHtml).not.toContain('Delete');
+
+        // Settle/remove debt cleanly -> preflight allows deletion, while wrong password & missing OTP still fail
+        const clearDebtRes = await request(app).post('/api/sync/backup').send({
+          userId: delUser.id,
+          accountId: delUser.id,
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [],
+          deletedTransactionIds: [unsettledId],
+          walletCash: 0,
+        });
+        expect(clearDebtRes.status).toBe(200);
+
+        const preflightOpen = await request(app).post('/api/auth/delete-account/preflight').send({
+          userId: delUser.id,
+          email: delUser.email,
+          username: delUser.username,
+        });
+        expect(preflightOpen.body.canDelete).toBe(true);
+
+        const wrongPassRes = await request(app).post('/api/auth/delete-account').send({
+          userId: delUser.id,
+          email: delUser.email,
+          username: delUser.username,
+          password: 'WrongPassword!',
+          secureDelete: true,
+        });
+        expect(wrongPassRes.status).toBe(401);
+        expect(wrongPassRes.body.invalidPassword).toBe(true);
+
+        const missingOtpRes = await request(app).post('/api/auth/delete-account').send({
+          userId: delUser.id,
+          email: delUser.email,
+          username: delUser.username,
+          password: delPass,
+          secureDelete: true,
+        });
+        expect(missingOtpRes.status).toBe(400);
+        expect(missingOtpRes.body.otpRequired).toBe(true);
+
+        // Request confirmation OTP and delete account cleanly
+        const otpReq = await request(app)
+          .post('/api/auth/delete-account/request-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            userId: delUser.id,
+            email: delUser.email,
+            username: delUser.username,
+            password: delPass,
+          });
+        expect(otpReq.status).toBe(200);
+        const delOtp = otpReq.body.code;
+        expect(delOtp).toBeTruthy();
+
+        const initialAccounts: UserAccount[] = [
+          {
+            id: 'acc_w1_reg_main',
+            name: 'Main Reg Account',
+            username: 'main_reg_w1',
+            mode: 'ONLINE',
+            avatarColor: 'from-emerald-500 to-teal-600',
+            createdAt: new Date().toISOString(),
+          },
+          {
+            id: delUser.id,
+            name: delUser.name,
+            username: delUser.username,
+            email: delUser.email,
+            mode: 'ONLINE',
+            avatarColor: 'from-blue-500 to-indigo-600',
+            createdAt: new Date().toISOString(),
+          },
+        ];
         storageService.saveAccounts(initialAccounts);
-        expect(storageService.getAccounts().length).toBeGreaterThan(0);
 
-        const testSubId = `acc_confirm_w1_${Date.now()}`;
-        const newAccList = [...storageService.getAccounts(), {
-          id: testSubId,
-          name: 'Reg Account 2',
-          username: `w1_reg2_${Date.now()}`,
-          email: `w1_reg2_${Date.now()}@example.com`,
-          mode: 'ONLINE' as AppSyncMode,
-          avatarColor: 'from-blue-500 to-indigo-600',
-          createdAt: new Date().toISOString(),
-        }];
-        storageService.saveAccounts(newAccList);
-        expect(storageService.getAccounts().some((a) => a.id === testSubId)).toBe(true);
+        const confirmedDelRes = await request(app).post('/api/auth/delete-account').send({
+          userId: delUser.id,
+          email: delUser.email,
+          username: delUser.username,
+          password: delPass,
+          otp: delOtp,
+          secureDelete: true,
+        });
+        expect(confirmedDelRes.status).toBe(200);
+        expect(confirmedDelRes.body.success).toBe(true);
 
-        const remaining = storageService.deleteAccount(testSubId);
-        expect(remaining.id).not.toBe(testSubId);
-        expect(storageService.getAccounts().some((a) => a.id === testSubId)).toBe(false);
+        // Deleted user credentials are wiped on server & login is rejected
+        const loginAfterDel = await request(app).post('/api/auth/login').send({
+          identifier: delUser.username,
+          password: delPass,
+        });
+        expect([401, 404]).toContain(loginAfterDel.status);
+
+        storageService.purgeOnlineVault(delUser.id);
+        const remaining = storageService.deleteAccount(delUser.id);
+        expect(remaining.id).not.toBe(delUser.id);
+        expect(storageService.getAccounts().some((a) => a.id === delUser.id)).toBe(false);
       });
 
       test('Way 1.2: Corrupted JSON backup is rejected and valid restore succeeds', async () => {
@@ -3592,28 +3903,151 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     describe('WAY 2: Sub-Account <---> Sub-Account (Confirmation Safeguards, Backup & Network)', () => {
       test('Way 2.1: Sub-account deletion guard requires confirmed action in accounts list', async () => {
-        const subA: UserAccount = {
-          id: `acc_w2_sub_a_${Date.now()}`,
+        const w2Ts = Date.now();
+        const parRes = await request(app)
+          .post('/api/auth/register-init')
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            username: `par_w2_del_${w2Ts}`,
+            email: `par_w2_del_${w2Ts}@example.com`,
+            password: 'Password123!',
+            name: 'Sub Guard Parent',
+          });
+        expect([200, 201]).toContain(parRes.status);
+        const parentUser = parRes.body.user;
+        await verifyTestUserOtp(parentUser.email, parentUser.id);
+
+        const subA = await createTestSubAccount(parentUser.id, {
+          id: `acc_w2_sub_a_${w2Ts}`,
           name: 'Sub Account A',
-          username: `sub_a_${Date.now()}`,
-          mode: 'ONLINE',
-          avatarColor: 'from-amber-500 to-orange-600',
-          createdAt: new Date().toISOString(),
-        };
-        const subB: UserAccount = {
-          id: `acc_w2_sub_b_${Date.now()}`,
+          username: `sub_a_${w2Ts}`,
+          email: `sub_a_${w2Ts}@example.com`,
+        });
+        const subB = await createTestSubAccount(parentUser.id, {
+          id: `acc_w2_sub_b_${w2Ts}`,
           name: 'Sub Account B',
-          username: `sub_b_${Date.now()}`,
-          mode: 'ONLINE',
-          avatarColor: 'from-purple-500 to-indigo-600',
-          createdAt: new Date().toISOString(),
-        };
+          username: `sub_b_${w2Ts}`,
+          email: `sub_b_${w2Ts}@example.com`,
+        });
+
         storageService.saveAccounts([subA, subB]);
         expect(storageService.getAccounts().length).toBe(2);
+
+        // Render AccountSecurityView accounts tab showing both sub-accounts
+        const accViewHtml = renderToStaticMarkup(
+          React.createElement(AccountSecurityView, {
+            authUser: {
+              id: parentUser.id,
+              username: parentUser.username,
+              email: parentUser.email,
+              name: parentUser.name,
+              createdAt: new Date().toISOString(),
+            },
+            accounts: [subA, subB],
+            activeAccount: subA,
+            onUpdateAccount: () => {},
+            onSwitchAccount: () => {},
+            onDeleteAccount: async () => ({ success: true }),
+            security: { isEnabled: false, method: 'none', biometricsEnabled: false, hideBalances: false },
+            onSaveSecurity: () => {},
+            onLogout: () => {},
+            contacts: [],
+            transactions: [],
+            walletCash: 0,
+            onShowToast: () => {},
+            lang: 'en',
+            initialSection: 'ACCOUNTS',
+          })
+        );
+        expect(accViewHtml).toContain('Sub Account A');
+        expect(accViewHtml).toContain('Sub Account B');
+
+        // Sub B with unsettled debt fails server deletion preflight & renders blocked DeleteConfirmModal
+        await request(app).post('/api/sync/backup').send({
+          userId: subB.id,
+          accountId: subB.id,
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [
+            {
+              id: `tx_sub_blk_${w2Ts}`,
+              contactName: 'Open Debtor',
+              signedAmount: -45,
+              originalAmount: 45,
+              remainingAmount: 45,
+              originalCurrency: 'USD',
+              category: 'Loan',
+              isDirectDebt: true,
+              status: 'CONFIRMED',
+              settled: false,
+              date: new Date().toISOString(),
+              mode: 'ONLINE',
+            },
+          ],
+          walletCash: 50,
+        });
+        const preBlocked = await request(app).post('/api/auth/delete-account/preflight').send({
+          userId: subB.id,
+          username: subB.username,
+          email: subB.email,
+          lang: 'en',
+        });
+        expect(preBlocked.body.canDelete).toBe(false);
+
+        const modalBlockedHtml = renderToStaticMarkup(
+          React.createElement(DeleteConfirmModal, {
+            isOpen: true,
+            onClose: () => {},
+            onConfirm: () => {},
+            lang: 'en',
+            itemTitle: subB.name,
+            isBlocked: true,
+            blockedReason: preBlocked.body.error,
+          })
+        );
+        expect(modalBlockedHtml).toContain('Understood (Close)');
+
+        // Once sub B ledger is cleared cleanly, preflight allows deletion & confirmation button renders
+        const clearSubRes = await request(app).post('/api/sync/backup').send({
+          userId: subB.id,
+          accountId: subB.id,
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [],
+          deletedTransactionIds: [`tx_sub_blk_${w2Ts}`],
+          walletCash: 0,
+        });
+        expect(clearSubRes.status).toBe(200);
+        const preAllowed = await request(app).post('/api/auth/delete-account/preflight').send({
+          userId: subB.id,
+          username: subB.username,
+          email: subB.email,
+        });
+        expect(preAllowed.body.canDelete).toBe(true);
+
+        const modalConfirmHtml = renderToStaticMarkup(
+          React.createElement(DeleteConfirmModal, {
+            isOpen: true,
+            onClose: () => {},
+            onConfirm: () => {},
+            lang: 'en',
+            itemTitle: subB.name,
+            isBlocked: false,
+            confirmBtnText: 'Confirm Delete Sub-Account',
+          })
+        );
+        expect(modalConfirmHtml).toContain('Confirm Delete Sub-Account');
 
         const remaining = storageService.deleteAccount(subB.id);
         expect(remaining.id).toBe(subA.id);
         expect(storageService.getAccounts().some((a) => a.id === subB.id)).toBe(false);
+
+        const syncAfterDel = await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_w2_after_${w2Ts}`)
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({ userId: parentUser.id, accounts: [subA] });
+        expect(syncAfterDel.status).toBe(200);
       });
 
       test('Way 2.2: Notification clear-all guard isolates clearance strictly to targeted sub-account', async () => {
@@ -3771,17 +4205,56 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4.2: Sub-account creditor Local operations proceed without network dependencies', async () => {
-        const localTx: Transaction = {
-          id: `tx_w4_local_${Date.now()}`,
-          contactName: 'Local Friend',
-          signedAmount: -75,
-          category: 'Groceries',
-          date: new Date().toISOString(),
-          mode: 'ONLINE',
+        const subCredId = `acc_w4_offline_${Date.now()}`;
+        const origFetch = global.fetch;
+        (global as any).fetch = async () => {
+          throw new Error('Network unreachable');
         };
-        storageService.saveTransactions([localTx]);
-        const list = storageService.getTransactions();
-        expect(list.some((t) => t.id === localTx.id)).toBe(true);
+        try {
+          // Confirm server sync is unreachable while local sub-account operations continue cleanly
+          const netAttempt = await apiService.restoreLedger({ userId: subCredId, accountId: subCredId, mode: 'ONLINE' });
+          expect(netAttempt.success).toBe(false);
+
+          const localContact: Contact = {
+            id: `c_w4_local_${Date.now()}`,
+            name: 'Local Partner Offline',
+            isOnlineLocal: true,
+            netBalanceUSD: -75,
+            totalGivenUSD: 75,
+            totalPaidUSD: 0,
+            createdAt: new Date().toISOString(),
+          };
+          const localTx: Transaction = {
+            id: `tx_w4_local_${Date.now()}`,
+            contactId: localContact.id,
+            contactName: localContact.name,
+            signedAmount: -75,
+            originalAmount: 75,
+            remainingAmount: 75,
+            originalCurrency: 'USD',
+            isDirectDebt: true,
+            status: 'CONFIRMED',
+            category: 'Groceries',
+            dueDate: new Date(Date.now() - 2 * 86400000).toISOString(),
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+          };
+
+          storageService.saveWalletCash(425, subCredId, 'ONLINE');
+          storageService.saveContacts([localContact], subCredId, 'ONLINE');
+          storageService.saveTransactions([localTx], subCredId, 'ONLINE');
+
+          const metrics = calculateContactDebtMetrics(localContact, storageService.getTransactions(subCredId, 'ONLINE'));
+          expect(metrics.netBalanceUSD).toBe(-75);
+
+          notificationService.clearAll(subCredId);
+          notificationService.checkDebtDeadlines(storageService.getTransactions(subCredId, 'ONLINE'), subCredId, 'sub_cred_offline', true);
+          expect(notificationService.getNotifications(subCredId).some((n) => n.type === 'DEBT_EXPIRED')).toBe(true);
+          expect(storageService.getWalletCash(subCredId, 'ONLINE')).toBe(425);
+          expect(storageService.getTransactions(subCredId, 'ONLINE').some((t) => t.id === localTx.id)).toBe(true);
+        } finally {
+          (global as any).fetch = origFetch;
+        }
       });
     });
   });
@@ -3977,10 +4450,67 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2.2: Sub-account Local multi-currency debt zero-float round-trip conversion', () => {
-        const amt1 = convertBetweenCurrencies(100, 'EUR', 'AED');
-        const amt2 = convertBetweenCurrencies(amt1, 'AED', 'EUR');
-        expect(amt2).toBeCloseTo(100, 1);
-        expect(Math.abs(100 - amt2)).toBeLessThan(0.05);
+        const subLocalContact: Contact = {
+          id: `cnt_sub_mc_${s12Ts}`,
+          name: 'Local Multi-Currency Peer',
+          isOnlineLocal: true,
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          createdAt: new Date().toISOString(),
+        };
+        const subEurDebt: Transaction = {
+          id: `tx_sub_mc_w2_${s12Ts}`,
+          contactId: subLocalContact.id,
+          contactName: subLocalContact.name,
+          originalAmount: 100,
+          originalCurrency: 'EUR',
+          signedAmount: -convertBetweenCurrencies(100, 'EUR', 'USD'),
+          remainingAmount: 100,
+          isDirectDebt: true,
+          status: 'CONFIRMED',
+          category: 'Loan',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+        };
+
+        const paymentInAed = convertBetweenCurrencies(100, 'EUR', 'AED');
+        const creditedEur = convertBetweenCurrencies(paymentInAed, 'AED', 'EUR');
+        expect(Math.abs(100 - creditedEur)).toBeLessThan(0.05);
+
+        const remRaw = Math.max(0, Math.round((subEurDebt.remainingAmount! - creditedEur) * 100) / 100);
+        const remNormalized = remRaw < 0.05 ? 0 : remRaw;
+        const repaymentDeltaUSD = computeRepaymentDeltaInUSD(subEurDebt, 100, false);
+        expect(repaymentDeltaUSD).toBeCloseTo(convertBetweenCurrencies(100, 'EUR', 'USD'), 2);
+
+        const settledDebt: Transaction = {
+          ...subEurDebt,
+          remainingAmount: remNormalized,
+          settled: remNormalized === 0,
+          repaymentHistory: [
+            {
+              repaymentId: `rep_s12_w22_${s12Ts}`,
+              amount: 100,
+              paidAmount: paymentInAed,
+              paymentCurrency: 'AED',
+              debtCurrency: 'EUR',
+              exchangeRate: 1,
+              date: new Date().toISOString(),
+            },
+          ],
+        };
+        storageService.saveContacts([subLocalContact], s12SubA.id, 'ONLINE');
+        storageService.saveTransactions([settledDebt], s12SubA.id, 'ONLINE');
+
+        const savedTxs = storageService.getTransactions(s12SubA.id, 'ONLINE');
+        const saved = savedTxs.find((t) => t.id === subEurDebt.id);
+        expect(saved?.originalAmount).toBe(100);
+        expect(saved?.originalCurrency).toBe('EUR');
+        expect(saved?.remainingAmount).toBe(0);
+        expect(saved?.settled).toBe(true);
+
+        const metrics = calculateContactDebtMetrics(subLocalContact, savedTxs, s12SubA.username, s12SubA.id);
+        expect(metrics.netBalanceUSD).toBe(0);
       });
     });
 
@@ -4039,9 +4569,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(txReg?.originalCurrency).toBe('EUR');
       });
 
-      test('Way 3.2: Local cross-origin exchange config matches production LBP rate', () => {
-        const rateLBP = convertBetweenCurrencies(10, 'USD', 'LBP');
-        expect(rateLBP).toBe(10 * CURRENCY_CONFIG.LBP.rateFromUSD);
+      test('Way 3.2: Local cross-origin exchange config matches production LBP rate', async () => {
+        // Ensure server rates are reset to canonical production defaults before comparison
+        const resetRes = await request(app).post('/api/test/set-rate').send({ resetAll: true });
+        expect(resetRes.status).toBe(200);
+
+        const clientLbpRate = getExchangeRateFromUSD('LBP');
+        expect(CURRENCY_CONFIG.LBP.rateFromUSD).toBe(SERVER_CURRENCY_RATES_FROM_USD.LBP);
+        expect(clientLbpRate).toBe(SERVER_CURRENCY_RATES_FROM_USD.LBP);
+        expect(resetRes.body.rates.LBP).toBe(CURRENCY_CONFIG.LBP.rateFromUSD);
+
+        // Cross-currency conversion parity: 10 USD -> LBP -> USD
+        const lbpFrom10Usd = convertBetweenCurrencies(10, 'USD', 'LBP');
+        expect(lbpFrom10Usd).toBe(10 * SERVER_CURRENCY_RATES_FROM_USD.LBP);
+        expect(convertBetweenCurrencies(lbpFrom10Usd, 'LBP', 'USD')).toBe(10);
       });
     });
 
@@ -4103,20 +4644,72 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(settleRes.body.isSettled).toBe(true);
       });
 
-      test('Way 4.2: Sub-creditor confirms Local settlement remains valid without server sync', () => {
-        const localSettlement: Transaction = {
-          id: `tx_w4_Local_settle_${s12Ts}`,
-          contactName: 'Local Friend W4',
-          originalAmount: 100,
-          originalCurrency: 'EUR',
-          signedAmount: 100,
-          category: 'Settlement',
-          date: new Date().toISOString(),
-          mode: 'ONLINE',
-          settled: true,
+      test('Way 4.2: Sub-creditor confirms Local settlement remains valid without server sync', async () => {
+        const origFetch = global.fetch;
+        (global as any).fetch = async () => {
+          throw new Error('Network unreachable');
         };
-        storageService.saveTransactions([localSettlement], s12SubA.id, 'ONLINE');
-        expect(storageService.getTransactions(s12SubA.id, 'ONLINE').some((t) => t.id === localSettlement.id)).toBe(true);
+        try {
+          const localContact: Contact = {
+            id: `c_w4_loc_${s12Ts}`,
+            name: 'Local Friend W4',
+            isOnlineLocal: true,
+            netBalanceUSD: -convertBetweenCurrencies(100, 'EUR', 'USD'),
+            totalGivenUSD: convertBetweenCurrencies(100, 'EUR', 'USD'),
+            totalPaidUSD: 0,
+            createdAt: new Date().toISOString(),
+          };
+          const unsettledLocalTx: Transaction = {
+            id: `tx_w4_Local_settle_${s12Ts}`,
+            contactId: localContact.id,
+            contactName: localContact.name,
+            originalAmount: 100,
+            originalCurrency: 'EUR',
+            signedAmount: -convertBetweenCurrencies(100, 'EUR', 'USD'),
+            remainingAmount: 100,
+            isDirectDebt: true,
+            status: 'CONFIRMED',
+            category: 'Loan',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            settled: false,
+          };
+
+          storageService.saveContacts([localContact], s12SubA.id, 'ONLINE');
+          storageService.saveTransactions([unsettledLocalTx], s12SubA.id, 'ONLINE');
+          storageService.saveWalletCash(200, s12SubA.id, 'ONLINE');
+
+          // Confirm network sync throws / fails cleanly
+          const netSync = await apiService.backupLedger({
+            userId: s12SubA.id,
+            accountId: s12SubA.id,
+            mode: 'ONLINE',
+            contacts: [localContact],
+            transactions: [unsettledLocalTx],
+            walletCash: 200,
+          });
+          expect(netSync.success).toBe(false);
+
+          // Settle locally while offline using real repayment delta & debt metrics helpers
+          const deltaUSD = computeRepaymentDeltaInUSD(unsettledLocalTx, 100, false);
+          expect(deltaUSD).toBeCloseTo(convertBetweenCurrencies(100, 'EUR', 'USD'), 2);
+
+          const updatedTxs = storageService.getTransactions(s12SubA.id, 'ONLINE').map((t) =>
+            t.id === unsettledLocalTx.id ? { ...t, remainingAmount: 0, settled: true } : t
+          );
+          storageService.saveTransactions(updatedTxs, s12SubA.id, 'ONLINE');
+          storageService.saveWalletCash(Math.round((200 + deltaUSD) * 100) / 100, s12SubA.id, 'ONLINE');
+
+          const persisted = storageService.getTransactions(s12SubA.id, 'ONLINE').find((t) => t.id === unsettledLocalTx.id);
+          expect(persisted?.settled).toBe(true);
+          expect(persisted?.remainingAmount).toBe(0);
+          expect(storageService.getWalletCash(s12SubA.id, 'ONLINE')).toBeCloseTo(200 + deltaUSD, 2);
+
+          const postMetrics = calculateContactDebtMetrics(localContact, updatedTxs, s12SubA.username, s12SubA.id);
+          expect(postMetrics.netBalanceUSD).toBe(0);
+        } finally {
+          (global as any).fetch = origFetch;
+        }
       });
     });
   });
@@ -4349,8 +4942,98 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           ...settings,
           security: { isEnabled: true, method: 'pattern', patternPath: [0, 3, 6, 7], biometricsEnabled: false, hideBalances: true },
         }, s13SubAcc.id);
-        const hidden = storageService.getSettings(s13SubAcc.id).security?.hideBalances;
-        expect(hidden ? '••••' : formatCurrencyValue(500, 'EUR', false)).toBe('••••');
+        const hidden = Boolean(storageService.getSettings(s13SubAcc.id).security?.hideBalances);
+        expect(hidden).toBe(true);
+
+        const subPeer: Contact = {
+          id: `cnt_s13_eye_${s13Ts}`,
+          name: 'Masked Sub Peer',
+          isOnlineLocal: true,
+          netBalanceUSD: -150,
+          totalGivenUSD: 150,
+          totalPaidUSD: 0,
+          createdAt: new Date().toISOString(),
+        };
+        const subTxs: Transaction[] = [
+          {
+            id: `tx_s13_in_${s13Ts}`,
+            contactName: 'Income 250',
+            category: 'Income',
+            signedAmount: 250,
+            originalAmount: 250,
+            originalCurrency: 'USD',
+            flowType: 'INCOME',
+            isDirectCashflow: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+          {
+            id: `tx_s13_debt_${s13Ts}`,
+            contactId: subPeer.id,
+            contactName: subPeer.name,
+            category: 'Loan',
+            signedAmount: -150,
+            originalAmount: 150,
+            remainingAmount: 150,
+            originalCurrency: 'USD',
+            isDirectDebt: true,
+            status: 'CONFIRMED',
+            mode: 'ONLINE',
+            date: new Date().toISOString(),
+          },
+        ];
+
+        const maskedHeader = renderToStaticMarkup(
+          React.createElement(Header, {
+            currentCurrency: 'USD',
+            onCurrencyChange: () => {},
+            walletCurrency: 'USD',
+            onWalletCurrencyChange: () => {},
+            secondaryCurrency: 'EUR',
+            onSecondaryCurrencyChange: () => {},
+            lang: 'en',
+            onLanguageChange: () => {},
+            theme: 'dark',
+            onToggleTheme: () => {},
+            transactions: subTxs,
+            contacts: [subPeer],
+            currentWalletCashUSD: 500,
+            onShowToast: () => {},
+            hideBalances: hidden,
+            onToggleHideBalances: () => {},
+            showBalanceCards: true,
+            activeAccount: s13SubAcc,
+            currentUsername: s13SubAcc.username,
+          })
+        );
+        const maskedCards = renderToStaticMarkup(
+          React.createElement(ContactCardList, {
+            contacts: [subPeer],
+            transactions: subTxs,
+            currencyCode: 'USD',
+            lang: 'en',
+            onQuickSettle: () => {},
+            onShareWhatsApp: () => {},
+            onOpenQuickInputForContact: () => {},
+            onUpdateContact: () => {},
+            hideBalances: hidden,
+            activeSyncMode: 'ONLINE',
+            currentUsername: s13SubAcc.username,
+            currentUserId: s13SubAcc.id,
+            viewCategory: 'CONTACTS',
+          })
+        );
+        const stripTags = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+        const maskedHeaderText = stripTags(maskedHeader);
+        const maskedCardsText = stripTags(maskedCards);
+        expect(maskedHeaderText).toContain('••••••');
+        expect(maskedHeaderText).toContain('••••');
+        expect(maskedHeaderText).not.toContain('500');
+        expect(maskedHeaderText).not.toContain('250');
+        expect(maskedHeaderText).not.toContain('150');
+        expect(maskedCardsText).toContain('••••');
+        expect(maskedCardsText).not.toContain('150');
 
         const origWindow = (globalThis as any).window;
         const origPK = (globalThis as any).PublicKeyCredential;
@@ -4371,6 +5054,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         });
         expect(unlockPattern.status).toBe(200);
         expect(unlockPattern.body.verified).toBe(true);
+        // Privacy Eye hideBalances setting persists independently even after pattern unlock
+        expect(storageService.getSettings(s13SubAcc.id).security?.hideBalances).toBe(true);
       });
     });
   });
@@ -5242,22 +5927,69 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(okRes.body.verified).toBe(true);
       });
 
-      test('Way 1 - Point 5: Cross-tab storage sync handler retrieves fresh transactions without data loss', () => {
-        const freshTx: Transaction = {
-          id: `tx_sync_${Date.now()}`,
+      test('Way 1 - Point 5: Cross-tab storage sync handler retrieves fresh transactions without data loss', async () => {
+        const otherAccId = `acc_other_tab_w1_${s16Ts}`;
+        const tab1Tx: Transaction = {
+          id: `tx_sync_tab1_${s16Ts}`,
           contactId: 'c1',
-          contactName: `@${u1Deb}`,
+          contactName: `@${s16RegB.username}`,
           signedAmount: 75,
+          originalAmount: 75,
+          originalCurrency: 'USD',
           category: 'Dining',
           date: new Date().toISOString(),
           mode: 'ONLINE',
           status: 'CONFIRMED',
         };
-        storageService.saveTransactions([freshTx], accId1, 'ONLINE');
+        const tab2Tx: Transaction = {
+          id: `tx_sync_tab2_${s16Ts}`,
+          contactId: 'c1',
+          contactName: `@${s16RegB.username}`,
+          signedAmount: -40,
+          originalAmount: 40,
+          originalCurrency: 'USD',
+          category: 'Loan',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+        };
 
-        const reloaded = storageService.getTransactions(accId1, 'ONLINE');
-        expect(reloaded.length).toBe(1);
-        expect(reloaded[0].signedAmount).toBe(75);
+        storageService.setActiveAccount(s16RegA.id);
+        storageService.saveTransactions([tab1Tx], s16RegA.id, 'ONLINE');
+        storageService.saveWalletCash(125, s16RegA.id, 'ONLINE');
+        storageService.saveTransactions([{ ...tab1Tx, id: 'tx_other_isolated', signedAmount: 999 }], otherAccId, 'ONLINE');
+
+        // Simulate Tab 2 persisting an updated ledger to localStorage & server backup
+        const tab2Key = storageService.getStorageKey('fairshare_clean_txs_v1', s16RegA.id, 'ONLINE');
+        const directTxKey = `fairshare_txs_${s16RegA.id}_ONLINE`;
+        localStorage.setItem(directTxKey, JSON.stringify([tab1Tx, tab2Tx]));
+        localStorage.setItem(`fairshare_wallet_cash_${s16RegA.id}_ONLINE`, '210');
+
+        const backupRes = await request(app).post('/api/sync/backup').send({
+          userId: s16RegA.id,
+          accountId: s16RegA.id,
+          mode: 'ONLINE',
+          walletCash: 210,
+          contacts: [],
+          transactions: [tab1Tx, tab2Tx],
+        });
+        expect(backupRes.status).toBe(200);
+
+        // Fresh tab hydration via server restore + storageService read
+        const restoreRes = await request(app).post('/api/sync/restore').send({
+          userId: s16RegA.id,
+          accountId: s16RegA.id,
+          mode: 'ONLINE',
+        });
+        expect(restoreRes.status).toBe(200);
+        expect(restoreRes.body.walletCash).toBe(210);
+        expect((restoreRes.body.transactions || []).some((t: any) => t.id === tab2Tx.id)).toBe(true);
+
+        const reloaded = storageService.getTransactions(s16RegA.id, 'ONLINE');
+        expect(reloaded.map((t) => t.id)).toEqual(expect.arrayContaining([tab1Tx.id, tab2Tx.id]));
+        expect(storageService.getWalletCash(s16RegA.id, 'ONLINE')).toBe(210);
+        expect(storageService.getTransactions(otherAccId, 'ONLINE').map((t) => t.id)).toEqual(['tx_other_isolated']);
+        void tab2Key;
       });
 
       test('Way 1 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Settlement Rate) diverge properly via computeRepaymentDeltaInUSD', () => {
@@ -5379,25 +6111,56 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 1 - Point 10: Local date consistency and draft auto-save/restore lifecycle in localStorage', () => {
-        const localFormatted = formatLocalDate('2026-10-20', false);
-        expect(localFormatted).toContain('2026');
+        // UTC midnight & late-evening dates stay on 2026-10-20 regardless of local timezone shift
+        const formattedEn = formatLocalDate('2026-10-20T00:00:00.000Z', false);
+        const formattedAr = formatLocalDate('2026-10-20T23:59:00.000Z', true);
+        const formattedDateTimeEn = formatLocalDateTime('2026-10-20T14:30:00.000Z', false);
+        expect(formattedEn).toContain('2026');
+        expect(formattedEn).toContain('20');
+        expect(formattedAr.length).toBeGreaterThan(4);
+        expect(formattedDateTimeEn).toContain('2026');
 
-        const draftKey = `fairshare_draft_ONLINE`;
+        const draftKey = 'fairshare_draft_ONLINE';
         const draftPayload = {
+          ownerUsername: u1Cred,
           entryMode: 'DEBT',
+          onlineDebtType: 'REQUEST',
           contactInput: `@${u1Deb}`,
           rawAmountValue: '350',
           amountSign: '-',
-          txCurrency: 'USD',
+          txCurrency: 'EUR',
           note: 'Project advance draft',
+          selectedCategoryKeys: ['General'],
+          settlementRateType: 'FIXED_AT_CREATION',
+          savedAt: Date.now(),
         };
 
         localStorage.setItem(draftKey, JSON.stringify(draftPayload));
-        expect(localStorage.getItem(draftKey)).not.toBeNull();
-
-        const restored = JSON.parse(localStorage.getItem(draftKey)!);
+        const rawRestored = localStorage.getItem(draftKey);
+        expect(rawRestored).not.toBeNull();
+        const restored = JSON.parse(rawRestored!);
+        expect(restored.ownerUsername).toBe(u1Cred);
         expect(restored.contactInput).toBe(`@${u1Deb}`);
         expect(restored.rawAmountValue).toBe('350');
+        expect(restored.txCurrency).toBe('EUR');
+
+        // Real QuickInputModal renders cleanly in both EN and AR without crashing
+        const modalHtml = renderToStaticMarkup(
+          React.createElement(QuickInputModal, {
+            isOpen: true,
+            onClose: () => {},
+            contacts: [],
+            transactions: [],
+            onAddTransaction: () => true,
+            currencyCode: 'USD',
+            lang: 'en',
+            initialContactName: `@${u1Deb}`,
+            initialIsFriend: true,
+            activeSyncMode: 'ONLINE',
+            currentUsername: u1Cred,
+          })
+        );
+        expect(modalHtml).toContain(`@${u1Deb}`);
 
         localStorage.removeItem(draftKey);
         expect(localStorage.getItem(draftKey)).toBeNull();
@@ -5493,18 +6256,44 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2 - Point 5: Local sub-account cross-tab storage sync updates active ledger state', () => {
-        const subTx: Transaction = {
-          id: `tx_sub_sync_${Date.now()}`,
+        const otherSubId = `acc_sub_other_tab_${s16Ts}`;
+        const subTx1: Transaction = {
+          id: `tx_sub_sync_1_${s16Ts}`,
           contactName: 'Partner Debtor',
           signedAmount: -120,
+          originalAmount: 120,
+          originalCurrency: 'USD',
           category: 'Supplies',
           date: new Date().toISOString(),
           mode: 'ONLINE',
+          isDirectDebt: true,
         };
-        storageService.saveTransactions([subTx], subCredId, 'ONLINE');
-        const loaded = storageService.getTransactions(subCredId, 'ONLINE');
-        expect(loaded).toHaveLength(1);
-        expect(loaded[0].signedAmount).toBe(-120);
+        const subTx2: Transaction = {
+          id: `tx_sub_sync_2_${s16Ts}`,
+          contactName: 'Partner Debtor',
+          signedAmount: 45,
+          originalAmount: 45,
+          originalCurrency: 'USD',
+          category: 'Repayment',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          isDirectDebt: true,
+        };
+
+        storageService.setActiveAccount(subCredId);
+        storageService.saveTransactions([subTx1], subCredId, 'ONLINE');
+        storageService.saveTransactions([{ ...subTx1, id: 'tx_sub_other_only', signedAmount: -888 }], otherSubId, 'ONLINE');
+
+        // Another browser tab directly updates subCredId localStorage ledger and wallet cash
+        localStorage.setItem(`fairshare_txs_${subCredId}_ONLINE`, JSON.stringify([subTx1, subTx2]));
+        localStorage.setItem(`fairshare_wallet_cash_${subCredId}_ONLINE`, '645');
+
+        const activeReloaded = storageService.getTransactions(undefined, 'ONLINE');
+        expect(activeReloaded.map((t) => t.id)).toEqual([subTx1.id, subTx2.id]);
+        expect(activeReloaded[0].signedAmount).toBe(-120);
+        expect(storageService.getWalletCash(undefined, 'ONLINE')).toBe(645);
+        // Other sub-account key untouched
+        expect(storageService.getTransactions(otherSubId, 'ONLINE').map((t) => t.id)).toEqual(['tx_sub_other_only']);
       });
 
       test('Way 2 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Rate) computed via computeRepaymentDeltaInUSD', () => {
@@ -5580,9 +6369,47 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2 - Point 10: Sub-account local date consistency and draft save/restore in Local mode', () => {
-        const draftKey = `fairshare_draft_SUB_${subCredId}`;
-        localStorage.setItem(draftKey, JSON.stringify({ contactInput: 'Partner B', rawAmountValue: '250,25' }));
-        expect(JSON.parse(localStorage.getItem(draftKey)!).rawAmountValue).toBe('250,25');
+        const enDate = formatLocalDate('2026-11-05T00:00:00.000Z', false);
+        const arDate = formatLocalDate('2026-11-05T23:55:00.000Z', true);
+        expect(enDate).toContain('2026');
+        expect(enDate).toContain('5');
+        expect(arDate.length).toBeGreaterThan(4);
+
+        const draftKey = 'fairshare_draft_ONLINE';
+        const subDraft = {
+          ownerUsername: s16SubA.username,
+          entryMode: 'DEBT',
+          onlineDebtType: 'DIRECT',
+          contactInput: 'Partner B',
+          rawAmountValue: '250,25',
+          amountSign: '-',
+          txCurrency: 'EUR',
+          note: 'Sub local draft',
+          savedAt: Date.now(),
+        };
+        localStorage.setItem(draftKey, JSON.stringify(subDraft));
+        const parsed = JSON.parse(localStorage.getItem(draftKey)!);
+        expect(parsed.ownerUsername).toBe(s16SubA.username);
+        expect(parsed.onlineDebtType).toBe('DIRECT');
+        expect(parsed.rawAmountValue).toBe('250,25');
+
+        const modalHtml = renderToStaticMarkup(
+          React.createElement(QuickInputModal, {
+            isOpen: true,
+            onClose: () => {},
+            contacts: [],
+            transactions: [],
+            onAddTransaction: () => true,
+            currencyCode: 'USD',
+            lang: 'ar',
+            initialContactName: 'Partner B',
+            initialIsFriend: false,
+            activeSyncMode: 'ONLINE',
+            currentUsername: s16SubA.username,
+          })
+        );
+        expect(modalHtml).toContain('Partner B');
+
         localStorage.removeItem(draftKey);
         expect(localStorage.getItem(draftKey)).toBeNull();
       });
@@ -5612,10 +6439,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const subDeb3Id = `acc_sub3_${Date.now()}`;
 
       test('Way 3 - Point 1: Cross-origin wallet cash conversion', () => {
-        storageService.saveWalletCash(150, regCred3Id, 'ONLINE');
-        storageService.saveWalletCash(500, subDeb3Id, 'ONLINE');
-        expect(storageService.getWalletCash(regCred3Id, 'ONLINE')).toBe(150);
-        expect(storageService.getWalletCash(subDeb3Id, 'ONLINE')).toBe(500);
+        const regInitialUSD = 150;
+        const subInitialUSD = 500;
+        storageService.saveWalletCash(regInitialUSD, regCred3Id, 'ONLINE');
+        storageService.saveWalletCash(subInitialUSD, subDeb3Id, 'ONLINE');
+
+        const regInEUR = convertBetweenCurrencies(storageService.getWalletCash(regCred3Id, 'ONLINE'), 'USD', 'EUR');
+        const subInGBP = convertBetweenCurrencies(storageService.getWalletCash(subDeb3Id, 'ONLINE'), 'USD', 'GBP');
+        storageService.saveWalletCash(regInEUR, regCred3Id, 'ONLINE');
+        storageService.saveWalletCash(subInGBP, subDeb3Id, 'ONLINE');
+
+        expect(convertBetweenCurrencies(storageService.getWalletCash(regCred3Id, 'ONLINE'), 'EUR', 'USD')).toBeCloseTo(regInitialUSD, 1);
+        expect(convertBetweenCurrencies(storageService.getWalletCash(subDeb3Id, 'ONLINE'), 'GBP', 'USD')).toBeCloseTo(subInitialUSD, 1);
       });
 
       test('Way 3 - Point 2: Online creditor logout purges online keys; sub-account debtor Local keys preserved', () => {
@@ -5650,18 +6485,57 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getSettings(s16RegA.id).security?.isEnabled).toBe(true);
       });
 
-      test('Way 3 - Point 5: Cross-origin storage sync updates ledger without data collision', () => {
-        const tx: Transaction = {
-          id: `tx_cross_sync_${Date.now()}`,
-          contactName: 'Sub Debtor Person',
-          signedAmount: 180,
+      test('Way 3 - Point 5: Cross-origin storage sync updates ledger without data collision', async () => {
+        const txReg: Transaction = {
+          id: `tx_cross_reg_${s16Ts}`,
+          contactName: `@${s16SubB.username}`,
+          signedAmount: -180,
+          originalAmount: 180,
+          originalCurrency: 'USD',
           category: 'Services',
           date: new Date().toISOString(),
           mode: 'ONLINE',
           status: 'CONFIRMED',
         };
-        storageService.saveTransactions([tx], regCred3Id, 'ONLINE');
-        expect(storageService.getTransactions(regCred3Id, 'ONLINE')).toHaveLength(1);
+        const txSub: Transaction = {
+          id: `tx_cross_sub_${s16Ts}`,
+          contactName: `@${s16RegA.username}`,
+          signedAmount: 180,
+          originalAmount: 180,
+          originalCurrency: 'USD',
+          category: 'Services',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+        };
+
+        storageService.saveTransactions([txReg], regCred3Id, 'ONLINE');
+        storageService.saveTransactions([txSub], subDeb3Id, 'ONLINE');
+
+        // Simulate cross-tab direct write on regCred3Id without colliding with subDeb3Id
+        const extraRegTx: Transaction = { ...txReg, id: `tx_cross_reg_tab2_${s16Ts}`, signedAmount: -40 };
+        localStorage.setItem(`fairshare_txs_${regCred3Id}_ONLINE`, JSON.stringify([txReg, extraRegTx]));
+
+        // Live server backup & restore isolation between regCred3Id and subDeb3Id
+        await request(app).post('/api/sync/backup').send({
+          userId: s16RegA.id,
+          accountId: regCred3Id,
+          mode: 'ONLINE',
+          contacts: [],
+          transactions: [txReg, extraRegTx],
+        });
+        const restoreReg = await request(app).post('/api/sync/restore').send({
+          userId: s16RegA.id,
+          accountId: regCred3Id,
+          mode: 'ONLINE',
+        });
+        expect(restoreReg.status).toBe(200);
+        expect((restoreReg.body.transactions || []).map((t: any) => t.id)).toEqual(
+          expect.arrayContaining([txReg.id, extraRegTx.id])
+        );
+
+        expect(storageService.getTransactions(regCred3Id, 'ONLINE')).toHaveLength(2);
+        expect(storageService.getTransactions(subDeb3Id, 'ONLINE').map((t) => t.id)).toEqual([txSub.id]);
       });
 
       test('Way 3 - Point 6: Cross-origin supports both FIXED_AT_CREATION and FLOATING_MARKET_RATE via computeRepaymentDeltaInUSD', () => {
@@ -5713,9 +6587,39 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3 - Point 10: Cross-origin draft recovery and local date consistency', () => {
-        const dKey = `fairshare_draft_${regCred3Id}`;
-        localStorage.setItem(dKey, JSON.stringify({ rawAmountValue: '89,90', entryMode: 'DEBT' }));
-        expect(JSON.parse(localStorage.getItem(dKey)!).entryMode).toBe('DEBT');
+        expect(formatLocalDate('2026-12-31T23:59:59.000Z', false)).toContain('2026');
+        expect(formatLocalDateTime('2026-12-31T12:00:00.000Z', true).length).toBeGreaterThan(4);
+
+        const dKey = 'fairshare_draft_ONLINE';
+        localStorage.setItem(dKey, JSON.stringify({
+          ownerUsername: s16RegA.username,
+          rawAmountValue: '89,90',
+          entryMode: 'DEBT',
+          onlineDebtType: 'REQUEST',
+          contactInput: `@${s16SubB.username}`,
+          txCurrency: 'USD',
+        }));
+        const parsed = JSON.parse(localStorage.getItem(dKey)!);
+        expect(parsed.ownerUsername).toBe(s16RegA.username);
+        expect(parsed.entryMode).toBe('DEBT');
+        expect(parsed.contactInput).toBe(`@${s16SubB.username}`);
+
+        const modalHtml = renderToStaticMarkup(
+          React.createElement(QuickInputModal, {
+            isOpen: true,
+            onClose: () => {},
+            contacts: [],
+            transactions: [],
+            onAddTransaction: () => true,
+            currencyCode: 'USD',
+            lang: 'en',
+            initialContactName: `@${s16SubB.username}`,
+            initialIsFriend: true,
+            activeSyncMode: 'ONLINE',
+            currentUsername: s16RegA.username,
+          })
+        );
+        expect(modalHtml).toContain(`@${s16SubB.username}`);
         localStorage.removeItem(dKey);
       });
 
@@ -5786,8 +6690,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const regDeb4Id = `acc_reg4_${Date.now()}`;
 
       test('Way 4 - Point 1: Inverted wallet cash conversion', () => {
-        storageService.saveWalletCash(600, subCred4Id, 'ONLINE');
-        expect(storageService.getWalletCash(subCred4Id, 'ONLINE')).toBe(600);
+        const baseUSD = 600;
+        storageService.saveWalletCash(baseUSD, subCred4Id, 'ONLINE');
+        const convertedLBP = convertBetweenCurrencies(storageService.getWalletCash(subCred4Id, 'ONLINE'), 'USD', 'LBP');
+        storageService.saveWalletCash(convertedLBP, subCred4Id, 'ONLINE');
+        expect(storageService.getWalletCash(subCred4Id, 'ONLINE')).toBe(convertedLBP);
+
+        const backToUSD = convertBetweenCurrencies(storageService.getWalletCash(subCred4Id, 'ONLINE'), 'LBP', 'USD');
+        expect(backToUSD).toBeCloseTo(baseUSD, 1);
+
+        // Multi-currency EUR round-trip remains isolated from regDeb4Id
+        storageService.saveWalletCash(50, regDeb4Id, 'ONLINE');
+        const inEUR = convertBetweenCurrencies(backToUSD, 'USD', 'EUR');
+        expect(convertBetweenCurrencies(inEUR, 'EUR', 'USD')).toBeCloseTo(baseUSD, 1);
+        expect(storageService.getWalletCash(regDeb4Id, 'ONLINE')).toBe(50);
       });
 
       test('Way 4 - Point 2: Online debtor logout purges online keys while sub-account creditor Local vault remains 100% intact', () => {
@@ -5844,17 +6760,50 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(goodPat.status).toBe(200);
       });
 
-      test('Way 4 - Point 5: Inverted cross-tab storage sync updates active sub-account ledger', () => {
-        const invTx: Transaction = {
-          id: `tx_inv_sync_${Date.now()}`,
-          contactName: `@online_deb_target`,
+      test('Way 4 - Point 5: Inverted cross-tab storage sync updates active sub-account ledger', async () => {
+        const invTx1: Transaction = {
+          id: `tx_inv_sync_1_${s16Ts}`,
+          contactName: `@${s16RegB.username}`,
           signedAmount: -400,
+          originalAmount: 400,
+          originalCurrency: 'USD',
           category: 'Project',
           date: new Date().toISOString(),
           mode: 'ONLINE',
+          status: 'CONFIRMED',
         };
-        storageService.saveTransactions([invTx], subCred4Id, 'ONLINE');
-        expect(storageService.getTransactions(subCred4Id, 'ONLINE')).toHaveLength(1);
+        const invTx2: Transaction = {
+          ...invTx1,
+          id: `tx_inv_sync_2_${s16Ts}`,
+          signedAmount: 150,
+          originalAmount: 150,
+        };
+
+        storageService.setActiveAccount(subCred4Id);
+        storageService.saveTransactions([invTx1], subCred4Id, 'ONLINE');
+        storageService.saveTransactions([{ ...invTx1, id: 'tx_regdeb_isolated' }], regDeb4Id, 'ONLINE');
+
+        // Cross-tab localStorage write + server backup/restore round-trip
+        localStorage.setItem(`fairshare_txs_${subCred4Id}_ONLINE`, JSON.stringify([invTx1, invTx2]));
+        await request(app).post('/api/sync/backup').send({
+          userId: s16SubA.id,
+          accountId: subCred4Id,
+          mode: 'ONLINE',
+          walletCash: 320,
+          contacts: [],
+          transactions: [invTx1, invTx2],
+        });
+        const restoreSub = await request(app).post('/api/sync/restore').send({
+          userId: s16SubA.id,
+          accountId: subCred4Id,
+          mode: 'ONLINE',
+        });
+        expect(restoreSub.status).toBe(200);
+        expect(restoreSub.body.walletCash).toBe(320);
+
+        const activeReloaded = storageService.getTransactions(undefined, 'ONLINE');
+        expect(activeReloaded.map((t) => t.id)).toEqual([invTx1.id, invTx2.id]);
+        expect(storageService.getTransactions(regDeb4Id, 'ONLINE').map((t) => t.id)).toEqual(['tx_regdeb_isolated']);
       });
 
       test('Way 4 - Point 6: Inverted mode supports both FIXED_AT_CREATION and FLOATING_MARKET_RATE via computeRepaymentDeltaInUSD', () => {
@@ -5920,10 +6869,41 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4 - Point 10: Inverted local date consistency and draft persistence', () => {
-        const draftKey = `fairshare_draft_INV_${subCred4Id}`;
-        localStorage.setItem(draftKey, JSON.stringify({ rawAmountValue: '-1200,50', contactInput: '@online_deb_target' }));
-        expect(JSON.parse(localStorage.getItem(draftKey)!).rawAmountValue).toBe('-1200,50');
+        expect(formatLocalDate('2026-09-01T00:00:00.000Z', false)).toContain('2026');
+        expect(formatLocalDate('2026-09-01T00:00:00.000Z', false)).toContain('1');
+        expect(formatLocalDateTime('2026-09-01T18:15:00.000Z', true).length).toBeGreaterThan(4);
+
+        const draftKey = 'fairshare_draft_ONLINE';
+        localStorage.setItem(draftKey, JSON.stringify({
+          ownerUsername: s16SubA.username,
+          rawAmountValue: '1200,50',
+          amountSign: '-',
+          entryMode: 'DEBT',
+          onlineDebtType: 'REQUEST',
+          contactInput: `@${s16RegB.username}`,
+        }));
+        const parsed = JSON.parse(localStorage.getItem(draftKey)!);
+        expect(parsed.ownerUsername).toBe(s16SubA.username);
+        expect(parsed.rawAmountValue).toBe('1200,50');
+
+        const modalHtml = renderToStaticMarkup(
+          React.createElement(QuickInputModal, {
+            isOpen: true,
+            onClose: () => {},
+            contacts: [],
+            transactions: [],
+            onAddTransaction: () => true,
+            currencyCode: 'USD',
+            lang: 'ar',
+            initialContactName: `@${s16RegB.username}`,
+            initialIsFriend: true,
+            activeSyncMode: 'ONLINE',
+            currentUsername: s16SubA.username,
+          })
+        );
+        expect(modalHtml).toContain(`@${s16RegB.username}`);
         localStorage.removeItem(draftKey);
+        expect(localStorage.getItem(draftKey)).toBeNull();
       });
 
       test('Way 4 - Point 11: Multi-Tags & Creditor Unilateral Reduction in Inverted Matrix via live modify-debt', async () => {
@@ -6443,9 +7423,69 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2.4: Local drafts are never purged by online logout actions', () => {
-        localStorage.setItem(`fairshare_draft_${subOffKey}`, JSON.stringify({ note: 'Sub-account safe' }));
-        storageService.purgeOnlineVault('acc_different_online');
-        expect(localStorage.getItem(`fairshare_draft_${subOffKey}`)).not.toBeNull();
+        const purgedOnlineAccId = `acc_different_online_${hTs}`;
+        // Seed online account vault + global online draft
+        storageService.saveContacts([{
+          id: 'c_online_wipe_w24',
+          name: `@${hardRegA.username}`,
+          netBalanceUSD: 50,
+          totalGivenUSD: 50,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-emerald-600',
+          createdAt: new Date().toISOString(),
+        }], purgedOnlineAccId, 'ONLINE');
+        storageService.saveTransactions([{
+          id: 'tx_online_wipe_w24',
+          contactId: 'c_online_wipe_w24',
+          contactName: `@${hardRegA.username}`,
+          signedAmount: -50,
+          category: 'Loan',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+        }], purgedOnlineAccId, 'ONLINE');
+        storageService.saveWalletCash(300, purgedOnlineAccId, 'ONLINE');
+        notificationService.addNotification({ type: 'SECURITY_LOGIN_DETECTED', title: 'Login', message: 'Ok' }, purgedOnlineAccId);
+        localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ ownerUsername: hardRegA.username, rawAmountValue: '99' }));
+
+        // Seed sub-account Local vault + draft
+        storageService.saveContacts([{
+          id: 'c_sub_keep_w24',
+          name: 'Sub Local Peer',
+          netBalanceUSD: -120,
+          totalGivenUSD: 120,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-teal-600',
+          createdAt: new Date().toISOString(),
+          isOnlineLocal: true,
+        }], hardSubA.id, 'ONLINE');
+        storageService.saveTransactions([{
+          id: 'tx_sub_keep_w24',
+          contactId: 'c_sub_keep_w24',
+          contactName: 'Sub Local Peer',
+          signedAmount: -120,
+          category: 'Loan',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          isDirectDebt: true,
+        }], hardSubA.id, 'ONLINE');
+        storageService.saveWalletCash(640, hardSubA.id, 'ONLINE');
+        localStorage.setItem(`fairshare_draft_${subOffKey}`, JSON.stringify({ note: 'Sub-account safe', rawAmountValue: '120' }));
+
+        storageService.purgeOnlineVault(purgedOnlineAccId);
+
+        // Purged online vault & ONLINE draft wiped
+        expect(storageService.getContacts(purgedOnlineAccId, 'ONLINE')).toHaveLength(0);
+        expect(storageService.getTransactions(purgedOnlineAccId, 'ONLINE')).toHaveLength(0);
+        expect(storageService.getWalletCash(purgedOnlineAccId, 'ONLINE')).toBe(0);
+        expect(notificationService.getNotifications(purgedOnlineAccId)).toHaveLength(0);
+        expect(localStorage.getItem('fairshare_draft_ONLINE')).toBeNull();
+
+        // Sub-account Local vault + draft 100% preserved
+        expect(storageService.getContacts(hardSubA.id, 'ONLINE').some((c) => c.id === 'c_sub_keep_w24')).toBe(true);
+        expect(storageService.getTransactions(hardSubA.id, 'ONLINE').some((t) => t.id === 'tx_sub_keep_w24')).toBe(true);
+        expect(storageService.getWalletCash(hardSubA.id, 'ONLINE')).toBe(640);
+        expect(JSON.parse(localStorage.getItem(`fairshare_draft_${subOffKey}`)!).note).toBe('Sub-account safe');
+        localStorage.removeItem(`fairshare_draft_${subOffKey}`);
       });
 
       test('Way 2.5: Sub-account decimal parsing with leading and trailing dot (.50 and 250.)', () => {
@@ -6522,7 +7562,48 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 2.8: Local contacts bypass 7-attempt server anti-spam', () => {
-        expect(CooldownStorage.isAntiSpamCooldownActive('Local_arbitrary')).toBe(false);
+        const localContact: Contact = {
+          id: 'c_local_bypass_w28',
+          name: 'Local Shopkeeper',
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-teal-600',
+          createdAt: new Date().toISOString(),
+          isOnlineLocal: true,
+        };
+        try {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          for (let i = 0; i < 7; i++) {
+            CooldownStorage.recordFailedUsernameAttempt('online');
+          }
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(true);
+          expect(CooldownStorage.getAntiSpamCooldownRemaining('online')).toBeGreaterThan(0);
+          expect(isLocalContact(localContact)).toBe(true);
+          expect(CooldownStorage.isAntiSpamCooldownActive('local_contact_bypass')).toBe(false);
+
+          // Real QuickInputModal in DIRECT/Local contact mode bypasses 'online' anti-spam block
+          const directModalHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [localContact],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'en',
+              initialContactName: localContact.name,
+              initialContactId: localContact.id,
+              initialIsFriend: false,
+              activeSyncMode: 'ONLINE',
+              currentUsername: hardSubA.username,
+            })
+          );
+          expect(directModalHtml).toContain(localContact.name);
+          expect(directModalHtml).not.toContain(getUnifiedLimitReachedMessage(false));
+        } finally {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+        }
       });
 
       test('Way 2.9: Local <---> Local Sub-account 4MB & 10,000 Transactions Shield (HTTP 413)', async () => {
@@ -6706,9 +7787,55 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3.4: Online creditor logout wipes online draft while sub-debtor Local data is untouched', () => {
-        localStorage.setItem('fairshare_draft_ONLINE', 'temp');
-        storageService.purgeOnlineVault('acc_online_cred');
+        storageService.saveContacts([{
+          id: 'c_online_cred_w34',
+          name: `@${hardSubB.username}`,
+          netBalanceUSD: -100,
+          totalGivenUSD: 100,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-emerald-600',
+          createdAt: new Date().toISOString(),
+        }], hardRegA.id, 'ONLINE');
+        storageService.saveWalletCash(520, hardRegA.id, 'ONLINE');
+        localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ ownerUsername: hardRegA.username, rawAmountValue: '250' }));
+
+        // Sub-debtor Local contacts, transactions, notifications, wallet cash, & draft
+        storageService.saveContacts([{
+          id: 'c_sub_local_w34',
+          name: 'Local Corner Store',
+          netBalanceUSD: 90,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-amber-600',
+          createdAt: new Date().toISOString(),
+          isOnlineLocal: true,
+        }], hardSubB.id, 'ONLINE');
+        storageService.saveTransactions([{
+          id: 'tx_sub_local_w34',
+          contactId: 'c_sub_local_w34',
+          contactName: 'Local Corner Store',
+          signedAmount: 90,
+          category: 'Groceries',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          isDirectDebt: true,
+        }], hardSubB.id, 'ONLINE');
+        storageService.saveWalletCash(999, hardSubB.id, 'ONLINE');
+        localStorage.setItem(`fairshare_draft_${hardSubB.id}`, JSON.stringify({ note: 'Sub debtor local draft' }));
+
+        storageService.purgeOnlineVault(hardRegA.id);
+
+        // Online creditor wiped
         expect(localStorage.getItem('fairshare_draft_ONLINE')).toBeNull();
+        expect(storageService.getContacts(hardRegA.id, 'ONLINE')).toHaveLength(0);
+        expect(storageService.getWalletCash(hardRegA.id, 'ONLINE')).toBe(0);
+
+        // Sub-debtor completely untouched
+        expect(storageService.getContacts(hardSubB.id, 'ONLINE').some((c) => c.id === 'c_sub_local_w34')).toBe(true);
+        expect(storageService.getTransactions(hardSubB.id, 'ONLINE').some((t) => t.id === 'tx_sub_local_w34')).toBe(true);
+        expect(storageService.getWalletCash(hardSubB.id, 'ONLINE')).toBe(999);
+        expect(JSON.parse(localStorage.getItem(`fairshare_draft_${hardSubB.id}`)!).note).toBe('Sub debtor local draft');
+        localStorage.removeItem(`fairshare_draft_${hardSubB.id}`);
       });
 
       test('Way 3.5: Cross-origin strict parsing preserves Arabic comma decimals (٧٥،٢٥ -> 75.25)', () => {
@@ -6932,10 +8059,63 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4.4: Online debtor logout does not affect sub-creditor Local vault', () => {
-        const subVaultKey = 'fairshare_contacts_sub_inv_ONLINE';
-        localStorage.setItem(subVaultKey, 'intact');
-        storageService.purgeOnlineVault('acc_online_debtor');
-        expect(localStorage.getItem(subVaultKey)).toBe('intact');
+        const subVaultContact: Contact = {
+          id: 'c_sub_cred_w44',
+          name: 'Local Borrower Client',
+          netBalanceUSD: -320,
+          totalGivenUSD: 320,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-indigo-600',
+          createdAt: new Date().toISOString(),
+          isOnlineLocal: true,
+        };
+        const subVaultTx: Transaction = {
+          id: 'tx_sub_cred_w44',
+          contactId: subVaultContact.id,
+          contactName: subVaultContact.name,
+          signedAmount: -320,
+          originalAmount: 320,
+          remainingAmount: 320,
+          originalCurrency: 'USD',
+          category: 'Loan',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          isDirectDebt: true,
+          status: 'CONFIRMED',
+        };
+
+        // Seed online debtor & purge target
+        storageService.saveContacts([{
+          id: 'c_onl_deb_w44',
+          name: `@${hardSubA.username}`,
+          netBalanceUSD: 320,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-emerald-600',
+          createdAt: new Date().toISOString(),
+        }], hardRegB.id, 'ONLINE');
+        storageService.saveWalletCash(150, hardRegB.id, 'ONLINE');
+        localStorage.setItem('fairshare_draft_ONLINE', JSON.stringify({ ownerUsername: hardRegB.username, rawAmountValue: '320' }));
+
+        // Seed sub-creditor Local vault
+        storageService.saveContacts([subVaultContact], hardSubA.id, 'ONLINE');
+        storageService.saveTransactions([subVaultTx], hardSubA.id, 'ONLINE');
+        storageService.saveWalletCash(880, hardSubA.id, 'ONLINE');
+        notificationService.addNotification({ type: 'DEBT_DUE_SOON', title: 'Local Reminder', message: 'Check ledger' }, hardSubA.id);
+
+        storageService.purgeOnlineVault(hardRegB.id);
+
+        expect(storageService.getContacts(hardRegB.id, 'ONLINE')).toHaveLength(0);
+        expect(storageService.getWalletCash(hardRegB.id, 'ONLINE')).toBe(0);
+        expect(localStorage.getItem('fairshare_draft_ONLINE')).toBeNull();
+
+        const keptContacts = storageService.getContacts(hardSubA.id, 'ONLINE');
+        const keptTxs = storageService.getTransactions(hardSubA.id, 'ONLINE');
+        expect(keptContacts.some((c) => c.id === subVaultContact.id)).toBe(true);
+        expect(keptTxs.some((t) => t.id === subVaultTx.id)).toBe(true);
+        expect(storageService.getWalletCash(hardSubA.id, 'ONLINE')).toBe(880);
+        expect(notificationService.getNotifications(hardSubA.id).some((n) => n.title === 'Local Reminder')).toBe(true);
+        expect(calculateContactDebtMetrics(subVaultContact, keptTxs, hardSubA.username, hardSubA.id).netBalanceUSD).toBeCloseTo(-320, 2);
       });
 
       test('Way 4.5: Inverted strict parsing handles negative leading decimals (-.99 -> -0.99)', () => {
@@ -7014,7 +8194,46 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 4.8: Inverted sub-account operation is immune to online anti-spam lock', () => {
-        expect(CooldownStorage.isAntiSpamCooldownActive('sub_inverted_Local')).toBe(false);
+        const localPeer: Contact = {
+          id: 'c_sub_inv_w48',
+          name: 'Local Supplier Inv',
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-indigo-500',
+          createdAt: new Date().toISOString(),
+          isOnlineLocal: true,
+        };
+        try {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          for (let i = 0; i < 7; i++) {
+            CooldownStorage.recordFailedUsernameAttempt('online');
+          }
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(true);
+          expect(isLocalContact(localPeer)).toBe(true);
+          expect(CooldownStorage.isAntiSpamCooldownActive('sub_inverted_Local')).toBe(false);
+
+          const modalHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [localPeer],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: localPeer.name,
+              initialContactId: localPeer.id,
+              initialIsFriend: false,
+              activeSyncMode: 'ONLINE',
+              currentUsername: hardSubA.username,
+            })
+          );
+          expect(modalHtml).toContain(localPeer.name);
+          expect(modalHtml).not.toContain(getUnifiedLimitReachedMessage(true));
+        } finally {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+        }
       });
 
       test('Way 4.9: Sub-Account Creditor <---> Online Debtor Inverted Oversized Payload Shield (HTTP 413)', async () => {
@@ -8916,36 +10135,73 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('20.7: Payload Limits & 413 Handling & System Resilience Across The 4 Ways Matrix', async () => {
+        const pTs = Date.now();
+        const pRegARes = await request(app).post('/api/auth/register-init').set('x-test-bypass-bot', 'true').send({
+          name: 'P207 Reg A',
+          username: `p207ra_${String(pTs).slice(-6)}`,
+          email: `p207ra_${pTs}@example.com`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(pRegARes.status);
+        const pRegA = pRegARes.body.user;
+        await verifyTestUserOtp(pRegA.email, pRegA.id);
+
+        const pRegBRes = await request(app).post('/api/auth/register-init').set('x-test-bypass-bot', 'true').send({
+          name: 'P207 Reg B',
+          username: `p207rb_${String(pTs).slice(-6)}`,
+          email: `p207rb_${pTs}@example.com`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(pRegBRes.status);
+        const pRegB = pRegBRes.body.user;
+        await verifyTestUserOtp(pRegB.email, pRegB.id);
+
+        const pSubA = await createTestSubAccount(pRegA.id, {
+          id: `p207_suba_${pTs}`,
+          name: 'P207 Sub A',
+          username: `p207sa_${String(pTs).slice(-6)}`,
+          email: `p207sa_${pTs}@example.com`,
+        });
+        const pSubB = await createTestSubAccount(pRegB.id, {
+          id: `p207_subb_${pTs}`,
+          name: 'P207 Sub B',
+          username: `p207sb_${String(pTs).slice(-6)}`,
+          email: `p207sb_${pTs}@example.com`,
+        });
+        await ensureFriends(pRegA, pRegB);
+        await ensureFriends(pSubA, pSubB);
+        await ensureFriends(pRegA, pSubB);
+        await ensureFriends(pSubA, pRegB);
+
         const payloadWays = [
-          { way: 'WAY 1 (Online <-> Online)', sender: 'w1_sender_ov', target: 'w1_target_ov', mode: 'ONLINE' },
-          { way: 'WAY 2 (Sub <-> Sub)', sender: 'w2_sender_ov', target: 'w2_target_ov', mode: 'ONLINE' },
-          { way: 'WAY 3 (Online <-> Sub)', sender: 'w3_sender_ov', target: 'w3_target_ov', mode: 'ONLINE' },
-          { way: 'WAY 4 (Sub <-> Online)', sender: 'w4_sender_ov', target: 'w4_target_ov', mode: 'ONLINE' },
+          { way: 'WAY 1 (Online <-> Online)', sender: pRegA, target: pRegB, tag: 'w1' },
+          { way: 'WAY 2 (Sub <-> Sub)', sender: pSubA, target: pSubB, tag: 'w2' },
+          { way: 'WAY 3 (Online <-> Sub)', sender: pRegA, target: pSubB, tag: 'w3' },
+          { way: 'WAY 4 (Sub <-> Online)', sender: pSubA, target: pRegB, tag: 'w4' },
         ];
 
         for (const pw of payloadWays) {
-          // 7.A: Oversized note with Arabic language header
+          // 7.A: Oversized note with Arabic language header -> 413
           const hugeNote = 'A'.repeat(22000);
           const resAr = await request(app)
             .post('/api/transactions/create-online')
             .set('x-lang', 'ar')
             .set('x-bypass-cooldown', 'true')
             .send({
-              senderUserId: `usr_${pw.sender}`,
-              senderUsername: pw.sender,
-              senderName: pw.sender,
-              targetUsername: pw.target,
+              senderUserId: pw.sender.id,
+              senderUsername: pw.sender.username,
+              senderName: pw.sender.name,
+              targetUsername: pw.target.username,
               transaction: {
-                id: `tx_huge_${pw.sender}_${secTs}`,
-                contactName: pw.target,
-                signedAmount: 10,
+                id: `tx_huge_${pw.tag}_${pTs}`,
+                contactName: pw.target.username,
+                signedAmount: -10,
                 originalAmount: 10,
                 originalCurrency: 'USD',
                 category: 'General',
                 note: hugeNote,
-                flowType: 'THEY_GAVE_YOU',
                 isDirectCashflow: false,
-                mode: pw.mode,
+                mode: 'ONLINE',
               },
             });
 
@@ -8954,27 +10210,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(resAr.body.payloadTooLarge).toBe(true);
           expect(resAr.body.error).toContain('يتجاوز الحد الأقصى المسموح به');
 
-          // 7.B: Oversized note with English language header
+          // 7.B: Oversized note with English language header -> 413
           const resEn = await request(app)
             .post('/api/transactions/create-online')
             .set('x-lang', 'en')
             .set('x-bypass-cooldown', 'true')
             .send({
-              senderUserId: `usr_${pw.sender}`,
-              senderUsername: pw.sender,
-              senderName: pw.sender,
-              targetUsername: pw.target,
+              senderUserId: pw.sender.id,
+              senderUsername: pw.sender.username,
+              senderName: pw.sender.name,
+              targetUsername: pw.target.username,
               transaction: {
-                id: `tx_huge_en_${pw.sender}_${secTs}`,
-                contactName: pw.target,
-                signedAmount: 10,
+                id: `tx_huge_en_${pw.tag}_${pTs}`,
+                contactName: pw.target.username,
+                signedAmount: -10,
                 originalAmount: 10,
                 originalCurrency: 'USD',
                 category: 'General',
                 note: hugeNote,
-                flowType: 'THEY_GAVE_YOU',
                 isDirectCashflow: false,
-                mode: pw.mode,
+                mode: 'ONLINE',
               },
             });
 
@@ -8983,7 +10238,33 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(resEn.body.payloadTooLarge).toBe(true);
           expect(resEn.body.error.toLowerCase()).toContain('payload too large');
 
-          // 7.C: Resilience & Recovery: immediate request after 413 succeeds cleanly with 200 OK
+          // 7.C: Resilience & Recovery: valid create-online request + /api/rates/status immediately succeed (200 OK)
+          const recoveryCreateRes = await request(app)
+            .post('/api/transactions/create-online')
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              senderUserId: pw.sender.id,
+              senderUsername: pw.sender.username,
+              senderName: pw.sender.name,
+              targetUsername: pw.target.username,
+              transaction: {
+                id: `tx_valid_after_413_${pw.tag}_${pTs}`,
+                contactName: pw.target.username,
+                senderUsername: pw.sender.username,
+                targetUsername: pw.target.username,
+                signedAmount: -15,
+                originalAmount: 15,
+                originalCurrency: 'USD',
+                category: 'General',
+                note: `Recovered ${pw.way}`,
+                isDirectCashflow: false,
+                mode: 'ONLINE',
+                status: 'PENDING_APPROVAL',
+              },
+            });
+          expect(recoveryCreateRes.status).toBe(200);
+          expect(recoveryCreateRes.body.success).toBe(true);
+
           const recoveryRes = await request(app).get('/api/rates/status');
           expect(recoveryRes.status).toBe(200);
         }
@@ -12814,6 +14095,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 2 (Sub <-> Sub): Sub-account A creates 50 IQD debt to Sub B, Sub B negotiates 5000 IQD with 1 card pinned at top', async () => {
         const subTxId = `sub_snap_tx_${snapTs}`;
+        const olderTxId = `sub_snap_older_${snapTs}`;
         const subA_Name = `sub_a_${snapTs}`;
         const subB_Name = `sub_b_${snapTs}`;
 
@@ -12879,6 +14161,48 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(modRes.body.requiresApproval).toBe(true);
         expect(modRes.body.pendingAmountModification?.deltaAmount).toBe(4950);
 
+        // Pull pending state BEFORE ACCEPT and assert PendingOnlineBanner renders 1 card pinned at top
+        const pollPendingA = await request(app).get(`/api/sync/pull?userId=${userSubA.id}&mode=ONLINE`);
+        const pendingMatchesA = (pollPendingA.body?.transactions || []).filter((t: any) => t.id === subTxId || t.originalTxId === subTxId);
+        expect(pendingMatchesA.length).toBe(1);
+        const modReqAtMs = new Date(pendingMatchesA[0].pendingAmountModification?.requestedAt || Date.now()).getTime();
+        const olderPendingTx: Transaction = {
+          id: olderTxId,
+          contactName: subB_Name,
+          senderUsername: subB_Name,
+          targetUsername: subA_Name,
+          signedAmount: 25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          category: 'Loan',
+          date: new Date(modReqAtMs - 2 * 3600 * 1000).toISOString(),
+          createdAt: new Date(modReqAtMs - 2 * 3600 * 1000).toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        };
+        // Feed older pending first in input array to verify PendingOnlineBanner sorts & pins newest negotiation at top
+        const bannerHtml = renderToStaticMarkup(
+          React.createElement(PendingOnlineBanner, {
+            transactions: [olderPendingTx, pendingMatchesA[0]],
+            contacts: [],
+            authUser: userSubA as any,
+            activeAccount: userSubA,
+            currencyCode: 'USD',
+            walletCash: 0,
+            walletCurrency: 'USD',
+            lang: 'ar',
+            onVerifyTransaction: () => {},
+            onRespondDebtModification: () => {},
+          })
+        );
+        const subCardMarker = `id="pending-tx-${pendingMatchesA[0].id}"`;
+        const olderCardMarker = `id="pending-tx-${olderTxId}"`;
+        expect(bannerHtml.split(subCardMarker).length - 1).toBe(1);
+        expect(bannerHtml.indexOf(subCardMarker)).toBeGreaterThan(-1);
+        expect(bannerHtml.indexOf(olderCardMarker)).toBeGreaterThan(-1);
+        expect(bannerHtml.indexOf(subCardMarker)).toBeLessThan(bannerHtml.indexOf(olderCardMarker));
+        expect(bannerHtml).toMatch(/5[,.]?000|٥[٬,.]?٠٠٠/);
+
         // Sub A accepts
         const accRes = await request(app).post('/api/transactions/modify-debt').send({
           transactionId: subTxId,
@@ -12893,6 +14217,23 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(matched.length).toBe(1);
         expect(matched[0].status).toBe('CONFIRMED');
         expect(matched[0].originalAmount).toBe(5000);
+
+        // Banner clears once accepted
+        const clearedBannerHtml = renderToStaticMarkup(
+          React.createElement(PendingOnlineBanner, {
+            transactions: matched,
+            contacts: [],
+            authUser: userSubA as any,
+            activeAccount: userSubA,
+            currencyCode: 'USD',
+            walletCash: 0,
+            walletCurrency: 'USD',
+            lang: 'ar',
+            onVerifyTransaction: () => {},
+            onRespondDebtModification: () => {},
+          })
+        );
+        expect(clearedBannerHtml).toBe('');
       });
 
       test('Way 3 (Online <-> Sub): Online Creditor creates 50 IQD debt to Sub Debtor, Sub Debtor negotiates 5000 IQD', async () => {

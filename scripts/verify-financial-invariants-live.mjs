@@ -275,7 +275,45 @@ async function runLiveVerification() {
   assert(bContactInA?.netBalanceUSD === -100, 'User A sees correct balance (-100 USD "دين لك" - They owe you)');
   assert(aContactInB?.netBalanceUSD === 100, 'User B sees correct balance (+100 USD "دين عليك" - You owe them)');
 
-  // Note: Insufficient wallet cash blocking UI in SettleConfirmModal is covered by verify-migrated-ui-e2e.mjs (Scenario M1)
+  // Sub-test 4.3: Wallet Sufficiency Guard - User B ($100 cash) CANNOT confirm a $250 outflow debt (User B lending to User A)
+  console.log('\n--- Sub-test 4.3: Wallet Sufficiency Guard (Blocking confirming outflow exceeding $100 wallet cash) ---');
+  const overdraftTxId = `tx-overdraft-guard-${ts}`;
+  const overdraftCreateRes = await req('/api/transactions/create-online', 'POST', {
+    senderUsername: userA_name,
+    senderName: 'المستخدم الأول (أ)',
+    targetUsername: userB_name,
+    transaction: {
+      id: overdraftTxId,
+      signedAmount: 250, // THEY_GAVE_YOU from User A perspective => User B is lending/paying $250 outflow
+      originalAmount: 250,
+      originalCurrency: 'USD',
+      status: 'PENDING_APPROVAL',
+      mode: 'ONLINE',
+      category: 'Loan & Repayment',
+      flowType: 'THEY_GAVE_YOU',
+      date: new Date().toISOString(),
+    },
+  }, { 'x-bypass-cooldown': 'true' });
+  assert(overdraftCreateRes.status === 200, 'Overdraft test request ($250) created in PENDING_APPROVAL');
+
+  const blockedConfirmRes = await req('/api/transactions/respond-online', 'POST', {
+    responderUsername: userB_name,
+    senderUsername: userA_name,
+    actionType: 'CONFIRM',
+    transactionId: overdraftTxId,
+  });
+  assert(
+    blockedConfirmRes.status === 400 && blockedConfirmRes.body?.insufficientWalletCash === true,
+    'Wallet Sufficiency Guard blocked User B ($100 cash) from confirming $250 outflow (400 insufficientWalletCash)'
+  );
+
+  const rejectOverdraftRes = await req('/api/transactions/respond-online', 'POST', {
+    responderUsername: userB_name,
+    senderUsername: userA_name,
+    actionType: 'REJECT',
+    transactionId: overdraftTxId,
+  });
+  assert(rejectOverdraftRes.status === 200, 'User B rejected blocked $250 request cleanly, keeping $100 cash');
 
   // Now User B has $100 cash and settles the $100 debt to User A
   console.log('\n--- Sub-test 4.4: User B settles the full $100 debt to User A ---');
