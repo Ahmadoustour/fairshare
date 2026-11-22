@@ -736,7 +736,7 @@ async function main() {
             () => pendingRaceCard.getByRole('button', { name: /إلغاء وسحب الطلب/ }).click(),
             { anyStatus: true }
           );
-          assert(raceCancelRes.status === 409, `S2d-2: Expected 409 Conflict when withdrawing already accepted tx, got ${raceCancelRes.status}`);
+          assert(raceCancelRes.status() === 409, `S2d-2: Expected 409 Conflict when withdrawing already accepted tx, got ${raceCancelRes.status()}`);
 
           await verifyMultiReload15s(alicePage, async (round) => {
             await waitForAuthenticatedShell(alicePage);

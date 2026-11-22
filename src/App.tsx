@@ -3651,10 +3651,10 @@ export default function App() {
     apiService.saveUserAccounts(effectiveUserId, updatedAccounts).catch(() => {});
   };
 
-  const handleAddTransaction = (
+  const handleAddTransaction = async (
     txData: Omit<Transaction, 'id'>,
     newContactName?: string
-  ) => {
+  ): Promise<boolean> => {
     const isOnline = activeAccount.mode === 'ONLINE';
     const isRequestCashflow = Boolean(txData.isRequestCashflow);
     const isDirectCashflow = Boolean(!isRequestCashflow && (txData.isDirectCashflow || txData.flowType === 'INCOME' || txData.flowType === 'EXPENSE'));
@@ -3678,7 +3678,7 @@ export default function App() {
         (myEmailClean && targetUserClean === myEmailClean.split('@')[0]))
     ) {
       showToast(isArabic ? '⚠️ لا يمكن إرسال أو تسجيل معاملة مالية لنفسك!' : '⚠️ You cannot send or record a financial transaction to yourself!');
-      return;
+      return false;
     }
 
     // Protection 1b: Strictly rely on Accepted Friend Requests for peer debts and peer request cashflows in ONLINE mode
@@ -3689,7 +3689,7 @@ export default function App() {
             ? '⚠️ المعاملات المتبادلة تعتمد حصرياً على طلبات الصداقة في وضع الأونلاين. يرجى تسجيل الدخول وإضافة صديق أولاً.'
             : '⚠️ Peer transactions rely strictly on friend requests in Online mode. Please sign in and add a friend first.'
         );
-        return;
+        return false;
       }
       const normalizedAccepted = acceptedFriends.map((f) => f.toLowerCase().replace(/^@+/, '').trim());
       const isAllowedFriend =
@@ -3701,7 +3701,7 @@ export default function App() {
             ? '⚠️ لا يمكن إرسال طلب المعاملة إلا للأصدقاء المقبولين فقط.'
             : '⚠️ Transaction requests can only be sent to accepted friends.'
         );
-        return;
+        return false;
       }
     }
 
@@ -3735,7 +3735,7 @@ export default function App() {
             ? '⚠️ المعاملات المباشرة مخصصة لجهات الاتصال فقط. المعاملات مع الأصدقاء (@username) تتم حصراً عبر خيار «طلب دين من صديق» لاعتمادها.'
             : '⚠️ Direct transactions are for contacts only. Transactions with friends (@username) are handled exclusively through the "Debt Request to Friend" option for approval.'
         );
-        return;
+        return false;
       }
     }
 
@@ -3745,7 +3745,7 @@ export default function App() {
     const effectiveAmt = origVal > 0 ? origVal : signedAbs;
     if (effectiveAmt < 0.05) {
       showToast(isArabic ? '⛔ خطأ: لا يمكن تسجيل معاملة أو دين بمبلغ أقل من 0.05 بأي عملة!' : '⛔ Error: Transaction amount cannot be less than 0.05 in any currency!');
-      return;
+      return false;
     }
 
     // Protection 2b: Wallet Cash Sufficiency Guard
@@ -3767,7 +3767,7 @@ export default function App() {
             ? `⚠️ رصيد المحفظة غير كافٍ (${formatRawInCurrency(currentCash, walletCurr, true)}). لا يمكن تسجيل مصاريف أو دين لك بدون رصيد كافٍ في المحفظة.`
             : `⚠️ Insufficient wallet balance (${formatRawInCurrency(currentCash, walletCurr, false)}). Cannot record an expense or a debt owed to you without sufficient wallet funds.`
         );
-        return;
+        return false;
       }
     }
 
@@ -3778,21 +3778,21 @@ export default function App() {
           ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لإرسال المعاملة ومزامنتها'
           : '⚠️ Online mode requires an internet connection (4G or Wi-Fi) to send and sync the transaction'
       );
-      return;
+      return false;
     }
 
     const currentTxsSnapshot = transactionsRef.current || transactions;
     // Protection 3: Active Unsettled Cap (2,000), Direct 24h Cap (75), and Online Request Rules (40 global/24h, 7/peer/24h, 5 pending/peer, 3 rejections shield)
     if (getActiveUnsettledTransactionCount(currentTxsSnapshot) >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS) {
       showToast(getUnifiedLimitReachedMessage(isArabic));
-      return;
+      return false;
     }
 
     if (isDirect || isDirectDebt) {
       const nowDirectMs = Date.now();
       if (getDailyDirectTransactionCount(currentTxsSnapshot, nowDirectMs) >= MAX_DAILY_DIRECT_TRANSACTIONS) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
-        return;
+        return false;
       }
       if (
         isDuplicateDirectTransaction(
@@ -3807,7 +3807,7 @@ export default function App() {
         )
       ) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
-        return;
+        return false;
       }
     }
 
@@ -3817,7 +3817,7 @@ export default function App() {
 
       if (getDailyGlobalOnlineRequestCount(currentTxsSnapshot, myUsernameVal, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
-        return;
+        return false;
       }
 
       const contactIdentifier = (txData.contactName || '').trim().toLowerCase();
@@ -3831,7 +3831,7 @@ export default function App() {
 
       if (recentNewRequestsCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
-        return;
+        return false;
       }
 
       const pendingPeerCount = getPendingRequestCountForPeer(currentTxsSnapshot, {
@@ -3843,7 +3843,7 @@ export default function App() {
 
       if (pendingPeerCount >= MAX_PENDING_REQUESTS_PER_PEER) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
-        return;
+        return false;
       }
 
       // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
@@ -3857,7 +3857,7 @@ export default function App() {
 
       if (rejectionShieldActive) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
-        return;
+        return false;
       }
     }
     let currentContacts = [...(contactsRef.current || contacts)];
@@ -3882,7 +3882,7 @@ export default function App() {
           storageService.getDailyCreatedLocalContactCount(contactQuotaScopeIdForTx, nowContactMs) >=
           MAX_DAILY_LOCAL_CONTACT_CREATIONS
         ) {
-          return;
+          return false;
         }
         const knownExistingIds = [
           ...currentContacts.map((c) => c.id),
@@ -4117,50 +4117,65 @@ export default function App() {
         const mutEpoch = activeAccountEpochRef.current;
         inFlightMutationsRef.current += 1;
         mutationCooldownUntilRef.current = Date.now() + 3000;
-        apiService
-          .createOnlineTransaction({
+        try {
+          const res = await apiService.createOnlineTransaction({
             senderUserId: authUser.id,
             senderUsername: authUser.username,
             senderName: activeAccount.name,
             targetUsername: newTx.targetUsername || newTx.contactName,
             transaction: newTx,
-          })
-          .then((res) => {
-            if (mutEpoch !== activeAccountEpochRef.current) return;
-            if (res && res.success === false) {
-              // Server rejected transaction (e.g. quotaExceeded / notFriends / selfTransaction / invalidDueDate): revert optimistic entry + wallet cash
-              const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
-              const revertedContacts = recalculateContactBalances(currentContacts, revertedTxs);
-              setTransactions(revertedTxs);
-              transactionsRef.current = revertedTxs;
-              storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
-              setContacts(revertedContacts);
-              contactsRef.current = revertedContacts;
-              storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
-              if (cashDelta !== 0) {
-                const revertedSettings = { ...settings, currentWalletCashUSD: currentCash };
-                currentWalletCashRef.current = currentCash;
-                setSettings(revertedSettings);
-                storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
-                storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
-              }
-              showToast(translateServerMessage(res.error, settings.language) || (isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction'));
-              return;
+          });
+          if (mutEpoch !== activeAccountEpochRef.current) return true;
+          if (!res || res.success === false) {
+            // Server rejected transaction (e.g. 500 error / quotaExceeded / notFriends / selfTransaction / invalidDueDate): revert optimistic entry + wallet cash
+            const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
+            const revertedContacts = recalculateContactBalances(currentContacts, revertedTxs);
+            setTransactions(revertedTxs);
+            transactionsRef.current = revertedTxs;
+            storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
+            setContacts(revertedContacts);
+            contactsRef.current = revertedContacts;
+            storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+            if (cashDelta !== 0) {
+              const revertedSettings = { ...settings, currentWalletCashUSD: currentCash };
+              currentWalletCashRef.current = currentCash;
+              setSettings(revertedSettings);
+              storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
+              storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
             }
-            syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
-            if (res.success && res.message) {
-              showToast(translateServerMessage(res.message, settings.language));
-            }
-          })
-          .catch(() => {
-            if (mutEpoch !== activeAccountEpochRef.current) return;
-            syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
-          })
-          .finally(() => {
-            if (mutEpoch !== activeAccountEpochRef.current) return;
+            showToast(translateServerMessage(res?.error || res?.message, settings.language) || (isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction'));
+            return false;
+          }
+          syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
+          if (res.success && res.message) {
+            showToast(translateServerMessage(res.message, settings.language));
+          }
+          return true;
+        } catch {
+          if (mutEpoch !== activeAccountEpochRef.current) return true;
+          const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
+          const revertedContacts = recalculateContactBalances(currentContacts, revertedTxs);
+          setTransactions(revertedTxs);
+          transactionsRef.current = revertedTxs;
+          storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
+          setContacts(revertedContacts);
+          contactsRef.current = revertedContacts;
+          storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+          if (cashDelta !== 0) {
+            const revertedSettings = { ...settings, currentWalletCashUSD: currentCash };
+            currentWalletCashRef.current = currentCash;
+            setSettings(revertedSettings);
+            storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
+            storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
+          }
+          showToast(isArabic ? '⚠️ تعذر إرسال المعاملة' : '⚠️ Failed to send transaction');
+          return false;
+        } finally {
+          if (mutEpoch === activeAccountEpochRef.current) {
             inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
             mutationCooldownUntilRef.current = Date.now() + 2000;
-          });
+          }
+        }
       } else {
         syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
         showToast(
@@ -4239,6 +4254,7 @@ export default function App() {
           : `Transaction recorded successfully: ${txData.contactName} (${formatted})`
       );
     }
+    return true;
   };
 
   const handleDeleteTransaction = (id: string) => {

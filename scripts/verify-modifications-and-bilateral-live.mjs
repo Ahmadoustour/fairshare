@@ -14,6 +14,8 @@ async function req(path, method = 'GET', body = null) {
     headers: {
       'Content-Type': 'application/json',
       'x-fairshare-test': 'true',
+      'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+      'User-Agent': 'FairShare-Live-Bot/1.0',
       'x-authorized-test-bot': 'fairshare-live-bot-token-2026',
       'x-bypass-cooldown': 'true',
     },
@@ -40,6 +42,18 @@ function assert(condition, message) {
   }
 }
 
+async function verifyEmail(userId, email, username) {
+  const otpRes = await req('/api/auth/send-verify-email-otp', 'POST', { userId, email, username });
+  let otp = otpRes.body?.code;
+  if (!otp) {
+    const fallback = await req(`/api/test/get-otp?email=${encodeURIComponent(email)}&userId=${encodeURIComponent(userId)}`, 'GET');
+    otp = fallback.body?.otp;
+  }
+  assert(Boolean(otp), `Got email verification OTP for ${username}`);
+  const confirm = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp });
+  assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
+}
+
 async function runTests() {
   console.log('🚀 Starting Comprehensive Financial Verification & Modification Live Tests...\n');
 
@@ -57,6 +71,7 @@ async function runTests() {
   });
   assert(regA.status === 200 || regA.status === 201, 'User A registered successfully');
   const userA_id = regA.body?.user?.id;
+  await verifyEmail(userA_id, `${userA}@test.com`, userA);
 
   const regB = await req('/api/auth/register-init', 'POST', {
     username: userB,
@@ -66,13 +81,15 @@ async function runTests() {
   });
   assert(regB.status === 200 || regB.status === 201, 'User B registered successfully');
   const userB_id = regB.body?.user?.id;
+  await verifyEmail(userB_id, `${userB}@test.com`, userB);
 
   // 2. Establish Mutual Friendship
   console.log('\n--- Step 2: Establish Mutual Friendship ---');
-  await req('/api/friends/send-request', 'POST', {
+  const fReqRes = await req('/api/friends/send-request', 'POST', {
     senderUsername: userA,
     targetUsername: userB,
   });
+  assert(fReqRes.status === 200, `User A sent friend request to User B (status=${fReqRes.status})`);
   const reqsB = await req(`/api/friends/requests?username=${userB}`, 'GET');
   const incomingReqId = reqsB.body?.incoming?.[0]?.id;
   assert(Boolean(incomingReqId), 'User B received friend request from User A');

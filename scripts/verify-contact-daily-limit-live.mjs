@@ -12,14 +12,17 @@
 
 const BASE_URL = 'http://localhost:3000';
 
-async function req(path, method = 'GET', body = null, useBotAuth = false) {
+async function req(path, method = 'GET', body = null, useBotAuth = false, extraHeaders = {}) {
   const headers = {
     'Content-Type': 'application/json',
   };
   if (useBotAuth) {
     headers['x-fairshare-test'] = 'true';
+    headers['x-fairshare-live-bot'] = 'authorized_fairshare_live_runner';
+    headers['User-Agent'] = 'FairShare-Live-Bot/1.0';
     headers['x-authorized-test-bot'] = 'fairshare-live-bot-token-2026';
   }
+  Object.assign(headers, extraHeaders);
   const options = { method, headers };
   if (body) options.body = JSON.stringify(body);
   const res = await fetch(`${BASE_URL}${path}`, options);
@@ -40,6 +43,24 @@ function assert(cond, msg) {
   console.log(`✅ [PASS]: ${msg}`);
 }
 
+async function verifyEmail(userId, email, username) {
+  const otpRes = await req(
+    '/api/auth/send-verify-email-otp',
+    'POST',
+    { userId, email, username },
+    true,
+    { 'x-bypass-cooldown': 'true' }
+  );
+  let otp = otpRes.body?.code;
+  if (!otp) {
+    const fallback = await req(`/api/test/get-otp?email=${encodeURIComponent(email)}&userId=${encodeURIComponent(userId)}`, 'GET', null, true);
+    otp = fallback.body?.otp;
+  }
+  assert(Boolean(otp), `Got email verification OTP for ${username}`);
+  const confirm = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp }, true);
+  assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
+}
+
 async function runLiveContactLimitTest() {
   console.log('==================================================================');
   console.log('🚀 Live Silent 75/24h Local Contact Limit Verification (localhost:3000)');
@@ -50,23 +71,27 @@ async function runLiveContactLimitTest() {
   const userA = `clive_a_${sfx}`;
   const userB = `clive_b_${sfx}`;
 
+  const emailA = `${userA}@fairshare-test.org`;
   const regA = await req('/api/auth/register-init', 'POST', {
     username: userA,
-    email: `${userA}@gmail.com`,
+    email: emailA,
     password: 'Password123!',
     name: 'Contact Limit Live A',
   }, true);
   assert(regA.status === 200 || regA.status === 201, `Registered User A (${userA})`);
   const uidA = regA.body?.user?.id;
+  await verifyEmail(uidA, emailA, userA);
 
+  const emailB = `${userB}@fairshare-test.org`;
   const regB = await req('/api/auth/register-init', 'POST', {
     username: userB,
-    email: `${userB}@gmail.com`,
+    email: emailB,
     password: 'Password123!',
     name: 'Contact Limit Live B',
   }, true);
   assert(regB.status === 200 || regB.status === 201, `Registered User B (${userB})`);
   const uidB = regB.body?.user?.id;
+  await verifyEmail(uidB, emailB, userB);
 
   // 1. Seed 70 local contacts first, then add 5 more one-by-one to reach exactly 75/75
   const contacts = Array.from({ length: 70 }, (_, idx) => ({

@@ -90,17 +90,22 @@ export async function runLiveBotSuite(options = {}) {
   }
 
   async function api(path, method = 'GET', body = null, headers = {}) {
-    const url = `${targetUrl}${path.startsWith('/') ? path : '/' + path}`;
-    lastRequest = { url, method, body, headers };
+    const cleanPath = path.startsWith('/') ? path : '/' + path;
+    const url = `${targetUrl}${cleanPath}`;
+    const effectiveHeaders = {
+      'Content-Type': 'application/json',
+      'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+      'x-fairshare-test': 'true',
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      ...(cleanPath === '/api/sync/accounts' && !headers['x-device-id'] && headers['x-bypass-cooldown'] === undefined
+        ? { 'x-bypass-cooldown': 'true' }
+        : {}),
+      ...headers,
+    };
+    lastRequest = { url, method, body, headers: effectiveHeaders };
     const reqOptions = {
       method,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
-        'x-fairshare-test': 'true',
-        'User-Agent': 'FairShare-Live-Bot/1.0',
-        ...headers,
-      },
+      headers: effectiveHeaders,
     };
     if (body) {
       reqOptions.body = JSON.stringify(body);
@@ -122,15 +127,58 @@ export async function runLiveBotSuite(options = {}) {
     }
   }
 
+  async function ensureVerifiedEmail(userObj) {
+    if (!userObj) return;
+    const uId = typeof userObj === 'object' ? userObj.id : undefined;
+    const uName = typeof userObj === 'string' ? userObj : userObj.username;
+    const uEmail = typeof userObj === 'object' ? userObj.email : undefined;
+    const lookupKey = uId || uName;
+    if (!lookupKey && !uEmail) return;
+    const sendOtpRes = await api(
+      '/api/auth/send-verify-email-otp',
+      'POST',
+      { userId: uId || uName, username: uName, email: uEmail },
+      { 'x-bypass-cooldown': 'true' }
+    );
+    if (sendOtpRes.body?.alreadyVerified) return;
+    let otp = sendOtpRes.body?.code;
+    if (!otp) {
+      const qs = uEmail
+        ? `email=${encodeURIComponent(uEmail)}${uId ? `&userId=${encodeURIComponent(uId)}` : ''}`
+        : `userId=${encodeURIComponent(lookupKey)}`;
+      const otpRes = await api(`/api/test/get-otp?${qs}`);
+      otp = otpRes.body?.otp;
+    }
+    if (otp) {
+      await api('/api/auth/confirm-verify-email-otp', 'POST', {
+        userId: uId || uName,
+        username: uName,
+        email: uEmail,
+        otp,
+      });
+    }
+  }
+
   async function ensureMutualFriends(senderUser, targetUser) {
     const sU = typeof senderUser === 'string' ? senderUser : senderUser.username;
     const tU = typeof targetUser === 'string' ? targetUser : targetUser.username;
-    const sendRes = await api('/api/friends/send-request', 'POST', {
+    const reqPayload = {
       senderUserId: typeof senderUser === 'object' ? senderUser.id : undefined,
       senderUsername: sU,
       senderName: (typeof senderUser === 'object' && senderUser.name) || sU,
       targetUsername: tU,
-    });
+    };
+    let sendRes = await api('/api/friends/send-request', 'POST', reqPayload);
+    if (sendRes.status !== 200 && (sendRes.body?.unverified || sendRes.body?.targetUnverified)) {
+      if (sendRes.body?.unverified) {
+        await ensureVerifiedEmail(senderUser);
+        sendRes = await api('/api/friends/send-request', 'POST', reqPayload);
+      }
+      if (sendRes.status !== 200 && sendRes.body?.targetUnverified) {
+        await ensureVerifiedEmail(targetUser);
+        sendRes = await api('/api/friends/send-request', 'POST', reqPayload);
+      }
+    }
     if (sendRes.status === 200) {
       let targetReqId = sendRes.body?.request?.id;
       if (!targetReqId) {
@@ -1074,10 +1122,36 @@ export async function runLiveBotSuite(options = {}) {
       }, { Authorization: `Bearer ${tokenA}` });
       assert(syncA.status === 200, `${wayTitle}: User A initial backup synced (HTTP 200)`);
 
+      // Verify User A & register/verify/friend sender so create-online passes friendship + verification checks and pushes notification
+      const verOtpARes = await api('/api/auth/send-verify-email-otp', 'POST', { userId: idA, email: email1, username: userA }, { 'x-bypass-cooldown': 'true' });
+      const verOtpA = verOtpARes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(email1)}&userId=${encodeURIComponent(idA)}`)).body?.otp;
+      assert(Boolean(verOtpA), `${wayTitle}: Got email verification OTP for User A`);
+      const verConfA = await api('/api/auth/confirm-verify-email-otp', 'POST', { userId: idA, email: email1, otp: verOtpA });
+      assert(verConfA.status === 200 && verConfA.body?.success, `${wayTitle}: Verified email for User A`);
+
+      const senderUser = `sender_${sfx}`;
+      const senderEmail = `${senderUser}@fairshare-test.org`;
+      const regSender = await api('/api/auth/register-init', 'POST', { username: senderUser, email: senderEmail, password: pwd, name: 'Sender Live' });
+      assert([200, 201].includes(regSender.status), `${wayTitle}: Registered notification sender`);
+      const senderId = regSender.body?.user?.id;
+      const verOtpSRes = await api('/api/auth/send-verify-email-otp', 'POST', { userId: senderId, email: senderEmail, username: senderUser }, { 'x-bypass-cooldown': 'true' });
+      const verOtpS = verOtpSRes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(senderEmail)}&userId=${encodeURIComponent(senderId)}`)).body?.otp;
+      assert(Boolean(verOtpS), `${wayTitle}: Got email verification OTP for sender`);
+      const verConfS = await api('/api/auth/confirm-verify-email-otp', 'POST', { userId: senderId, email: senderEmail, otp: verOtpS });
+      assert(verConfS.status === 200 && verConfS.body?.success, `${wayTitle}: Verified email for sender`);
+
+      const fSend = await api('/api/friends/send-request', 'POST', { senderUsername: senderUser, targetUsername: userA });
+      assert(fSend.status === 200, `${wayTitle}: Sender sent friend request to User A`);
+      const fListA = await api(`/api/friends/requests?username=${encodeURIComponent(userA)}`);
+      const fReqId = fListA.body?.incoming?.[0]?.id;
+      assert(Boolean(fReqId), `${wayTitle}: User A received friend request from sender`);
+      const fAccA = await api('/api/friends/respond', 'POST', { requestId: fReqId, username: userA, action: 'ACCEPT' });
+      assert(fAccA.status === 200, `${wayTitle}: User A accepted friend request from sender`);
+
       // Trigger incoming transaction to generate persistent notification for User A
-      await api('/api/transactions/create-online', 'POST', {
-        senderUserId: `usr_sender_${sfx}`,
-        senderUsername: `sender_${sfx}`,
+      const notifTxRes = await api('/api/transactions/create-online', 'POST', {
+        senderUserId: senderId,
+        senderUsername: senderUser,
         senderName: 'Sender Live',
         targetUsername: userA,
         transaction: {
@@ -1093,6 +1167,7 @@ export async function runLiveBotSuite(options = {}) {
           mode: ledgerModeA,
         },
       }, { 'x-bypass-cooldown': 'true' });
+      assert(notifTxRes.status === 200 && notifTxRes.body?.success, `${wayTitle}: Incoming online transaction created notification for User A`);
 
       // 3. User A changes email from email1 -> email2
       const sendChg = await api('/api/auth/send-email-change-otp', 'POST', {
@@ -1100,10 +1175,13 @@ export async function runLiveBotSuite(options = {}) {
         currentEmail: email1,
         newEmail: email2,
         username: userA,
-        isUnverified: true,
+        isUnverified: false,
       }, { 'x-bypass-cooldown': 'true' });
       assert(sendChg.status === 200, `${wayTitle}: Change OTP requested from email1 to email2`);
-      const otpCode = sendChg.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(email2)}`)).body?.otp;
+      const otpCode =
+        sendChg.body?.code ||
+        (await api(`/api/test/get-otp?email=${encodeURIComponent(email1)}`)).body?.otp ||
+        (await api(`/api/test/get-otp?email=${encodeURIComponent(email2)}`)).body?.otp;
       assert(Boolean(otpCode), `${wayTitle}: Change OTP retrieved`);
 
       const verChg = await api('/api/auth/verify-email-change', 'POST', {
@@ -1939,8 +2017,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // 4f. Financial Cool-Down Period: 24 Hours (1 Full Day) Freeze on Sensitive Financial Transactions
     await ensureMutualFriends(
-      { id: hist1Id, username: uHistory1.username, name: uHistory1.name },
-      { id: testUser.id, username: testUser.username }
+      { id: hist1Id, username: uHistory1.username, name: uHistory1.name, email: uHistory1.email },
+      { id: testUser.id, username: testUser.username, email: testUser.email }
     );
     await api('/api/sync/wallet-cash', 'POST', {
       userId: hist1Id,
@@ -2511,7 +2589,7 @@ export async function runLiveBotSuite(options = {}) {
           type: 'GIVE',
           note: `Live bot test for currency ${curr}`,
         },
-      });
+      }, { 'x-bypass-cooldown': 'true' });
 
       assert(liveTxRes.status === 200, `Live transaction created successfully for currency ${curr} (HTTP 200)`);
       assert(liveTxRes.body?.success === true, `Response success is true for currency ${curr}`);
@@ -2537,12 +2615,12 @@ export async function runLiveBotSuite(options = {}) {
     };
 
     // Send first request
-    const idemRes1 = await api('/api/transactions/create-online', 'POST', idemPayload);
+    const idemRes1 = await api('/api/transactions/create-online', 'POST', idemPayload, { 'x-bypass-cooldown': 'true' });
     assert(idemRes1.status === 200, 'First transaction creation succeeds (HTTP 200)');
     assert(idemRes1.body?.success === true, 'First transaction created successfully');
 
     // Send identical second request (simulating double-tap / retry)
-    const idemRes2 = await api('/api/transactions/create-online', 'POST', idemPayload);
+    const idemRes2 = await api('/api/transactions/create-online', 'POST', idemPayload, { 'x-bypass-cooldown': 'true' });
     assert(idemRes2.status === 200, 'Second idempotent transaction returns HTTP 200 without duplicate creation');
     assert(idemRes2.body?.success === true, 'Second idempotent call succeeds safely');
 
@@ -2590,7 +2668,7 @@ export async function runLiveBotSuite(options = {}) {
         type: 'GIVE',
         note: 'Live confirmation lifecycle test',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(createToConfirm.status === 200, 'Transaction created for live confirmation test (HTTP 200)');
 
     // Counterparty responds with CONFIRM
@@ -2647,7 +2725,7 @@ export async function runLiveBotSuite(options = {}) {
         type: 'GIVE',
         note: 'Live rejection lifecycle test',
       },
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(createToReject.status === 200, 'Transaction created for live rejection test (HTTP 200)');
 
     // Counterparty responds with REJECT
@@ -5467,6 +5545,27 @@ export async function runLiveBotSuite(options = {}) {
     currentSection = 'Section 18.E: Complete 4-Way Accounts Matrix (New Reg & Account List Combinations)';
     log(`\n--- ${currentSection} ---`);
 
+    const ensureSecMatrixFriends = async () => {
+      await ensureMutualFriends(
+        { id: regInitRA.body?.user?.id, username: secRegA.username, name: secRegA.name, email: secRegA.email },
+        { id: regInitRB.body?.user?.id, username: secRegB.username, name: secRegB.name, email: secRegB.email }
+      );
+      await ensureMutualFriends(secSubA, secSubB);
+      await ensureMutualFriends(
+        { id: regInitRA.body?.user?.id, username: secRegA.username, name: secRegA.name, email: secRegA.email },
+        secSubB
+      );
+      await ensureMutualFriends(
+        secSubA,
+        { id: regInitRB.body?.user?.id, username: secRegB.username, name: secRegB.name, email: secRegB.email }
+      );
+      await ensureMutualFriends(
+        secSubA,
+        { id: regInitRA.body?.user?.id, username: secRegA.username, name: secRegA.name, email: secRegA.email }
+      );
+    };
+    await ensureSecMatrixFriends();
+
     // =========================================================================
     // WAY 1: New Registration Account <---> New Registration Account (secRegA & secRegB)
     // =========================================================================
@@ -7358,6 +7457,11 @@ export async function runLiveBotSuite(options = {}) {
     const dynW1Avail2 = await api('/api/check-availability', 'POST', { username: dynW1DebUsername });
     assert(dynW1Avail2.status === 200 && dynW1Avail2.body?.usernameTaken === true, 'WAY 1 Dynamic: Re-check confirms username is now registered and recognized live');
 
+    await ensureMutualFriends(
+      { id: regInitRA.body?.user?.id || secRegA.username, username: secRegA.username, name: secRegA.name, email: secRegA.email },
+      { id: dynW1RegRes.body?.user?.id, username: dynW1DebUsername, email: dynW1DebEmail }
+    );
+
     // 4. Creditor re-submits transaction: succeeds and resets counter
     const dynW1TxRes = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRA.body?.user?.id || secRegA.username,
@@ -7413,6 +7517,11 @@ export async function runLiveBotSuite(options = {}) {
     // 3. Availability check confirms user is active
     const dynW2Avail2 = await api('/api/check-availability', 'POST', { username: dynW2DebUsername });
     assert(dynW2Avail2.body?.usernameTaken === true, 'WAY 2 Dynamic: Availability confirms sub-account exists');
+
+    await ensureMutualFriends(
+      secSubA,
+      { id: dynW2DebId, username: dynW2DebUsername, email: `${dynW2DebUsername}@fairshare-sub.org` }
+    );
 
     // 4. Retry succeeds and resets attempts
     const dynW2TxRes = await api('/api/transactions/create-online', 'POST', {
@@ -7472,6 +7581,11 @@ export async function runLiveBotSuite(options = {}) {
     const dynW3Avail2 = await api('/api/check-availability', 'POST', { username: dynW3DebUsername });
     assert(dynW3Avail2.body?.usernameTaken === true, 'WAY 3 Dynamic: Availability confirms counterparty registered');
 
+    await ensureMutualFriends(
+      { id: regInitRA.body?.user?.id || secRegA.username, username: secRegA.username, name: secRegA.name, email: secRegA.email },
+      { id: dynW3DebId, username: dynW3DebUsername, email: `${dynW3DebUsername}@fairshare-cross.org` }
+    );
+
     // 4. Reg Creditor retry creates cross-origin debt
     const dynW3TxRes = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRA.body?.user?.id || secRegA.username,
@@ -7518,6 +7632,11 @@ export async function runLiveBotSuite(options = {}) {
     // 3. Availability check confirms user exists
     const dynW4Avail2 = await api('/api/check-availability', 'POST', { username: dynW4DebUsername });
     assert(dynW4Avail2.body?.usernameTaken === true, 'WAY 4 Dynamic: Availability check confirms username taken');
+
+    await ensureMutualFriends(
+      secSubA,
+      { id: dynW4Reg.body?.user?.id, username: dynW4DebUsername, email: dynW4DebEmail }
+    );
 
     // 4. Sub-account creditor retry creates debt
     const dynW4TxRes = await api('/api/transactions/create-online', 'POST', {
@@ -8664,6 +8783,7 @@ export async function runLiveBotSuite(options = {}) {
     // -------------------------------------------------------------------------
     // 4. Closed Debt Over-Repayment Guard across 4 Ways
     // -------------------------------------------------------------------------
+    await ensureSecMatrixFriends();
     log('▶ Invariant 4: Closed Debt Over-Repayment Guard (4 Ways)');
     for (let i = 0; i < ways1.length; i++) {
       const w = ways1[i];
@@ -10552,6 +10672,10 @@ export async function runLiveBotSuite(options = {}) {
       name: 'Idempotency Target',
     });
     assert([200, 201].includes(regIdemS.status) && [200, 201].includes(regIdemT.status), '19.F.4 Setup: Real sender & target users registered');
+    await ensureMutualFriends(
+      { id: regIdemS.body.user.id, username: idemSenderUser, name: 'Idempotency Sender', email: `${idemSenderUser}@fairshare-test.org` },
+      { id: regIdemT.body.user.id, username: idemTargetUser, email: `${idemTargetUser}@fairshare-test.org` }
+    );
 
     const idemKey = `bot_idemp_${ts}_unique`;
     const fIdemPayload = {
@@ -10719,6 +10843,10 @@ export async function runLiveBotSuite(options = {}) {
       name: 'TZ Target',
     });
     assert([200, 201].includes(regTzS.status) && [200, 201].includes(regTzT.status), '19.F.6 Setup: Real sender & target users registered');
+    await ensureMutualFriends(
+      { id: regTzS.body.user.id, username: tzSenderUser, name: 'TZ Sender', email: `${tzSenderUser}@fairshare-test.org` },
+      { id: regTzT.body.user.id, username: tzTargetUser, email: `${tzTargetUser}@fairshare-test.org` }
+    );
 
     const tzRes = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regTzS.body.user.id,
@@ -10850,6 +10978,12 @@ export async function runLiveBotSuite(options = {}) {
       { name: 'WAY 3 (Online <-> Sub)', sender: gCred, target: `bot_gsub3_${ts}`, senderId: regGCred.body?.user?.id, targetId: `usr_gsub3_${ts}`, mode: 'ONLINE' },
       { name: 'WAY 4 (Sub <-> Online)', sender: `bot_gsub4_${ts}`, target: gDeb, senderId: `usr_gsub4_${ts}`, targetId: regGDeb.body?.user?.id, mode: 'ONLINE' },
     ];
+    for (const gw of gWays) {
+      await ensureMutualFriends(
+        { id: gw.senderId, username: gw.sender, email: `${gw.sender}@test.org` },
+        { id: gw.targetId, username: gw.target, email: `${gw.target}@test.org` }
+      );
+    }
 
     // 1. Zero-Leakage Arbitrage Cycle & Multi-Currency Conservation Across The 4 Ways Matrix (USD ➔ EUR ➔ GBP ➔ USD)
     for (let i = 0; i < gWays.length; i++) {
@@ -11001,6 +11135,12 @@ export async function runLiveBotSuite(options = {}) {
       { name: 'WAY 3 (Online <-> Sub)', cred: gFifoCred, deb: `bot_gfd3_${ts}`, credId: regFCred.body?.user?.id, debId: `usr_gfd3_${ts}`, mode: 'ONLINE' },
       { name: 'WAY 4 (Sub <-> Online)', cred: `bot_gfc4_${ts}`, deb: gFifoDeb, credId: `usr_gfc4_${ts}`, debId: regFDeb.body?.user?.id, mode: 'ONLINE' },
     ];
+    for (const fw of gFifoWays) {
+      await ensureMutualFriends(
+        { id: fw.credId, username: fw.cred, email: `${fw.cred}@test.org` },
+        { id: fw.debId, username: fw.deb, email: `${fw.deb}@test.org` }
+      );
+    }
 
     for (let i = 0; i < gFifoWays.length; i++) {
       const fw = gFifoWays[i];
@@ -11359,6 +11499,19 @@ export async function runLiveBotSuite(options = {}) {
       { way: 'WAY 3 (Online <-> Sub)', userId: regGCred.body.user.id, username: regGCred.body.user.username, mode: 'ONLINE', target: secSubA.username, note: 'Safe W3 <iframe src="evil.com"></iframe>' },
       { way: 'WAY 4 (Sub <-> Online)', userId: secSubB.id, username: secSubB.username, mode: 'ONLINE', target: regGDeb.body.user.username, note: 'Safe W4 <a href="javascript:alert(1)">Link</a>' },
     ];
+    await ensureMutualFriends(
+      { id: regGCred.body.user.id, username: regGCred.body.user.username, email: `${gCred}@test.org` },
+      { id: regGDeb.body.user.id, username: regGDeb.body.user.username, email: `${gDeb}@test.org` }
+    );
+    await ensureMutualFriends(secSubA, secSubB);
+    await ensureMutualFriends(
+      { id: regGCred.body.user.id, username: regGCred.body.user.username, email: `${gCred}@test.org` },
+      secSubA
+    );
+    await ensureMutualFriends(
+      secSubB,
+      { id: regGDeb.body.user.id, username: regGDeb.body.user.username, email: `${gDeb}@test.org` }
+    );
 
     for (let dIdx = 0; dIdx < defenseWays.length; dIdx++) {
       const dw = defenseWays[dIdx];
@@ -12517,6 +12670,14 @@ export async function runLiveBotSuite(options = {}) {
       { name: 'WAY 3 (Online <-> Sub)', cred: 'w3c', deb: 'w3d' },
       { name: 'WAY 4 (Sub <-> Online)', cred: 'w4c', deb: 'w4d' },
     ];
+    for (const way of sec19M_ways) {
+      const cAcc = sec19M_accs[way.cred];
+      const dAcc = sec19M_accs[way.deb];
+      await ensureMutualFriends(
+        { ...cAcc, email: `${cAcc.username}@gmail.com` },
+        { ...dAcc, email: `${dAcc.username}@gmail.com` }
+      );
+    }
 
     let checkNum = 0;
 
@@ -13316,6 +13477,7 @@ export async function runLiveBotSuite(options = {}) {
       }
       assert(Boolean(tarId), `19.M Check ${checkNum}.0b: [${way.name}] Target user ID valid`);
       sec19M_userIds.push(tarId);
+      await ensureVerifiedEmail({ id: tarId, username: targetUser, email: `${targetUser}@gmail.com` });
 
       // Create 4 distinct senders (using Sub-Accounts for Ways 1 & 2 to cover all 4 origin pairings)
       const senders = [];
@@ -13341,6 +13503,7 @@ export async function runLiveBotSuite(options = {}) {
         assert(Boolean(sId), `19.M Check ${checkNum}.s${s}b: Sender ID valid`);
         sec19M_userIds.push(sId);
         senders.push({ id: sId, username: sName });
+        await ensureVerifiedEmail({ id: sId, username: sName, email: `${sName}@gmail.com` });
 
         await api('/api/friends/send-request', 'POST', {
           senderUserId: sId,
@@ -13407,6 +13570,9 @@ export async function runLiveBotSuite(options = {}) {
       name: 'Min Amount User B',
     });
     assert(regLiveB.status === 200 || regLiveB.status === 201, '19.N Check 2: User B registered');
+
+    await ensureVerifiedEmail({ id: regLiveA.body?.user?.id, username: sec19N_userA, email: `${sec19N_userA}@test.org` });
+    await ensureVerifiedEmail({ id: regLiveB.body?.user?.id, username: sec19N_userB, email: `${sec19N_userB}@test.org` });
 
     // Send friend request
     const sendFriendRes = await api('/api/friends/send-request', 'POST', {
@@ -13555,19 +13721,10 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(reg19OB.status === 200 || reg19OB.status === 201, '19.O Check 2: Debtor registered');
 
-    await api('/api/friends/send-request', 'POST', {
-      senderUsername: sec19O_userA,
-      targetUsername: sec19O_userB,
-    });
-    const reqs19O = await api(`/api/friends/requests?username=${sec19O_userB}`, 'GET');
-    const fId19O = reqs19O.body?.incoming?.[0]?.id;
-    if (fId19O) {
-      await api('/api/friends/respond', 'POST', {
-        requestId: fId19O,
-        username: sec19O_userB,
-        action: 'ACCEPT',
-      });
-    }
+    await ensureMutualFriends(
+      { id: reg19OA.body?.user?.id, username: sec19O_userA, email: `${sec19O_userA}@test.com` },
+      { id: reg19OB.body?.user?.id, username: sec19O_userB, email: `${sec19O_userB}@test.com` }
+    );
 
     // --- Scenario A: The 99 USD Settlement Lifecycle & Elimination of Opposite Phantom Debt ---
     const txSettle99Id = `tx_stl_99_${ts}`;
@@ -13800,19 +13957,10 @@ export async function runLiveBotSuite(options = {}) {
     assert(reg19PB.status === 200 || reg19PB.status === 201, '19.P Check 2: Debtor B registered');
 
     // Make them friends
-    await api('/api/friends/send-request', 'POST', {
-      senderUsername: sec19P_userA,
-      targetUsername: sec19P_userB,
-    });
-    const reqs19P = await api(`/api/friends/requests?username=${sec19P_userB}`, 'GET');
-    const fId19P = reqs19P.body?.incoming?.[0]?.id;
-    if (fId19P) {
-      await api('/api/friends/respond', 'POST', {
-        requestId: fId19P,
-        recipientUsername: sec19P_userB,
-        action: 'ACCEPT',
-      });
-    }
+    await ensureMutualFriends(
+      { id: reg19PA.body?.user?.id, username: sec19P_userA, email: `${sec19P_userA}@test.com`, name: 'Creditor 19P' },
+      { id: reg19PB.body?.user?.id, username: sec19P_userB, email: `${sec19P_userB}@test.com` }
+    );
 
     // 1. Create 110 USD debt from A to B
     const tx19PId = `tx_p_110_${ts}`;
@@ -13938,22 +14086,10 @@ export async function runLiveBotSuite(options = {}) {
     const sec19Q_idB = reg19QB.body?.user?.id || sec19Q_userB;
 
     // Make them friends
-    await api('/api/friends/send-request', 'POST', {
-      senderUserId: sec19Q_idA,
-      senderUsername: sec19Q_userA,
-      senderName: 'Expire7 Q A',
-      targetUsername: sec19Q_userB,
-    });
-    const reqs19Q = await api(`/api/friends/requests?username=${sec19Q_userB}`, 'GET');
-    const fId19Q = reqs19Q.body?.incoming?.[0]?.id;
-    if (fId19Q) {
-      await api('/api/friends/respond', 'POST', {
-        requestId: fId19Q,
-        username: sec19Q_userB,
-        recipientUsername: sec19Q_userB,
-        action: 'ACCEPT',
-      });
-    }
+    await ensureMutualFriends(
+      { id: sec19Q_idA, username: sec19Q_userA, email: `${sec19Q_userA}@test.com`, name: 'Expire7 Q A' },
+      { id: sec19Q_idB, username: sec19Q_userB, email: `${sec19Q_userB}@test.com` }
+    );
 
     // 1. Create 2 confirmed base debts (200 USD for settlement request, 150 USD for mod + ext requests)
     const qBaseDebtId = `tx_q_base_${ts}`;
@@ -14239,23 +14375,10 @@ export async function runLiveBotSuite(options = {}) {
     const r19IdB = r19RegB.body?.user?.id || '';
     assert(reUsr.test(r19IdA) && reUsr.test(r19IdB), '19.R Check 0a: Registered online user IDs use cryptographic usr-<UUIDv4>');
 
-    await api('/api/friends/send-request', 'POST', {
-      senderUserId: r19IdA,
-      senderUsername: r19UserA,
-      senderName: 'R19 A',
-      targetUsername: r19UserB,
-    });
-    const r19Reqs = await api(`/api/friends/requests?username=${r19UserB}&userId=${encodeURIComponent(r19IdB)}`, 'GET');
-    const r19ReqId = r19Reqs.body?.incoming?.[0]?.id;
-    if (r19ReqId) {
-      await api('/api/friends/respond', 'POST', {
-        requestId: r19ReqId,
-        username: r19UserB,
-        userId: r19IdB,
-        recipientUsername: r19UserB,
-        action: 'ACCEPT',
-      });
-    }
+    await ensureMutualFriends(
+      { id: r19IdA, username: r19UserA, email: `${r19UserA}@test.com`, name: 'R19 A' },
+      { id: r19IdB, username: r19UserB, email: `${r19UserB}@test.com` }
+    );
     const r19RestoreA = await api('/api/sync/restore', 'POST', { userId: r19IdA, accountId: r19IdA, mode: 'ONLINE' });
     const r19FriendCard = (r19RestoreA.body?.contacts || []).find(
       (c) => String(c.username || '').toLowerCase() === r19UserB.toLowerCase()

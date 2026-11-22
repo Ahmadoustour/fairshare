@@ -57,7 +57,7 @@ interface QuickInputModalProps {
   onClose: () => void;
   contacts: Contact[];
   transactions: Transaction[];
-  onAddTransaction: (tx: Omit<Transaction, 'id'>, newContactName?: string) => void;
+  onAddTransaction: (tx: Omit<Transaction, 'id'>, newContactName?: string) => boolean | void | Promise<boolean | void>;
   currencyCode: CurrencyCode;
   lang: Language;
   initialContactName?: string;
@@ -859,8 +859,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
     lastSubmitTimeRef.current = Date.now();
 
+    let addResult: boolean | void = true;
     if (isRequestCashflow) {
-      onAddTransaction(
+      addResult = await onAddTransaction(
         {
           contactId,
           contactName: `@${finalTargetUser}`,
@@ -887,7 +888,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         undefined
       );
     } else {
-      onAddTransaction(
+      addResult = await onAddTransaction(
         {
           contactId,
           contactName: displayContactName,
@@ -913,6 +914,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         },
         isDirect ? (newContactName || (entryMode === 'DIRECT' && activeSyncMode === 'ONLINE' && onlineCashflowType === 'LOCAL' && name.trim() ? name.trim() : (isDirectDebt && name.trim() ? name.trim() : undefined))) : undefined
       );
+    }
+
+    if (addResult === false) {
+      lastSubmitTimeRef.current = 0;
+      setIsSubmitting(false);
+      return;
     }
 
     // Reset anti-spam failed attempts on successful peer request submission

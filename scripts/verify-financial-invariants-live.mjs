@@ -8,12 +8,15 @@
 
 const BASE_URL = 'http://localhost:3000';
 
-async function req(path, method = 'GET', body = null) {
+async function req(path, method = 'GET', body = null, extraHeaders = {}) {
   const options = {
     method,
     headers: {
       'Content-Type': 'application/json',
       'x-fairshare-test': 'true',
+      'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+      'User-Agent': 'FairShare-Live-Bot/1.0',
+      ...extraHeaders,
     },
   };
   if (body) {
@@ -37,6 +40,23 @@ function assert(cond, msg) {
   console.log(`✅ [PASS]: ${msg}`);
 }
 
+async function verifyEmail(userId, email, username) {
+  const otpRes = await req(
+    '/api/auth/send-verify-email-otp',
+    'POST',
+    { userId, email, username },
+    { 'x-bypass-cooldown': 'true' }
+  );
+  let otp = otpRes.body?.code;
+  if (!otp) {
+    const fallback = await req(`/api/test/get-otp?email=${encodeURIComponent(email)}&userId=${encodeURIComponent(userId)}`, 'GET');
+    otp = fallback.body?.otp;
+  }
+  assert(Boolean(otp), `Got email verification OTP for ${username}`);
+  const confirm = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp });
+  assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
+}
+
 async function runLiveVerification() {
   console.log('====================================================');
   console.log('🚀 Starting Live Financial Invariant Tests on localhost:3000');
@@ -56,6 +76,7 @@ async function runLiveVerification() {
   });
   assert(regA.status === 200 || regA.status === 201, 'User A registered successfully');
   const userA_id = regA.body?.user?.id;
+  await verifyEmail(userA_id, `${userA_name}@test.com`, userA_name);
 
   const regB = await req('/api/auth/register-init', 'POST', {
     username: userB_name,
@@ -65,13 +86,15 @@ async function runLiveVerification() {
   });
   assert(regB.status === 200 || regB.status === 201, 'User B registered successfully');
   const userB_id = regB.body?.user?.id;
+  await verifyEmail(userB_id, `${userB_name}@test.com`, userB_name);
 
   // Verify friendship
   console.log('\n--- Step 2: Establish Mutual Friendship ---');
-  await req('/api/friends/send-request', 'POST', {
+  const fReqRes = await req('/api/friends/send-request', 'POST', {
     senderUsername: userA_name,
     targetUsername: userB_name,
   });
+  assert(fReqRes.status === 200, `User A sent friend request to User B (status=${fReqRes.status})`);
   const reqsB = await req(`/api/friends/requests?username=${userB_name}`, 'GET');
   const incomingReqId = reqsB.body?.incoming?.[0]?.id;
   assert(Boolean(incomingReqId), 'User B received incoming friend request from User A');

@@ -358,6 +358,8 @@ async function runSuite() {
   console.log('🚀 RUNNING MIGRATED UI & BROWSER E2E VERIFICATION SUITE');
   console.log('====================================================================\n');
 
+  await apiReq('/api/test/reset', 'POST', { cleanAllTestUsers: true, cleanUsers: true }).catch(() => {});
+
   const browser = await chromium.launch({
     headless: true,
     executablePath: CHROMIUM_EXECUTABLE,
@@ -708,10 +710,12 @@ async function runSuite() {
         await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('20');
         const rejSubmit = form.locator('button[type="submit"]');
-        await rejSubmit.click();
+        if (!(await rejSubmit.isDisabled())) {
+          await rejSubmit.click();
+        }
         const rejLimitMsg = page.getByText(/تم بلوغ الحد الأقصى المسموح به|3 رفض|رفض متكرر/).first();
         await rejLimitMsg.waitFor({ state: 'visible', timeout: 5000 });
-        assert(await rejLimitMsg.isVisible(), 'M3: 3-rejection shield strictly displays unified limit block/warning');
+        assert((await rejLimitMsg.isVisible()) && (await rejSubmit.isDisabled()), 'M3: 3-rejection shield strictly disables submit & displays unified limit block/warning');
         const rejAfter = await restoreLedger(alice);
         assert(
           (rejAfter.body?.transactions || []).filter((t) => String(t.note || '').includes('Rejected') || t.originalAmount === 20).length === 3,
@@ -1875,7 +1879,7 @@ async function runSuite() {
             { id: subAccId, name: 'SubAccount M13', username: subUsername, email: subEmail, mode: 'ONLINE' },
           ],
         },
-        { token: alice.token }
+        { token: alice.token, bypassCooldown: true }
       );
       assert(syncSubRes.status === 200, 'M13: Creditor Sub-account synced on server');
       const subOtpRes = await apiReq(
@@ -1906,7 +1910,7 @@ async function runSuite() {
             { id: subBobId, name: 'SubDebtor M13', username: subBobUsername, email: subBobEmail, mode: 'ONLINE' },
           ],
         },
-        { token: bob.token }
+        { token: bob.token, bypassCooldown: true }
       );
       assert(syncSubBobRes.status === 200, 'M13: Debtor Sub-account synced on server');
       const subBobOtpRes = await apiReq(
@@ -2383,7 +2387,7 @@ async function runSuite() {
             { id: subAccId, name: 'SubAccount M14', username: subUsername, email: subEmail, mode: 'ONLINE' },
           ],
         },
-        { token: alice.token }
+        { token: alice.token, bypassCooldown: true }
       );
       assert(syncSubRes.status === 200, 'M14: Creditor Sub-account synced on server');
 
@@ -2480,7 +2484,7 @@ async function runSuite() {
               { id: dynSubW2Id, name: 'Dyn Sub W2', username: dynSubW2User, email: dynSubW2Email, mode: 'ONLINE' },
             ],
           },
-          { token: subHost.token }
+          { token: subHost.token, bypassCooldown: true }
         );
         for (const [sid, semail, suser] of [
           [dynSubW3Id, dynSubW3Email, dynSubW3User],
@@ -2510,6 +2514,7 @@ async function runSuite() {
         await form.getByPlaceholder(/حساب العشاء/).fill('M14_W1_Reg_To_DynReg');
         const w1Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
         assert(w1Res.status() === 200, 'M14 WAY 1 (Reg -> Dynamic Reg): Online transaction succeeded (HTTP 200)');
+        await page.waitForFunction(() => localStorage.getItem('fs_fail_user_online') === null, { timeout: 5000 }).catch(() => {});
         const resetAfterW1 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
         assert(resetAfterW1 === null, `M14 WAY 1 Auto-Reset: Valid submit automatically cleared fs_fail_user_online (got ${resetAfterW1})`);
 
@@ -2583,6 +2588,7 @@ async function runSuite() {
         await form.getByPlaceholder(/حساب العشاء/).fill('M14_W4_Sub_To_DynReg');
         const w4Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
         assert(w4Res.status() === 200, 'M14 WAY 4 (Sub-Account -> Dynamic Reg): Online transaction succeeded (HTTP 200)');
+        await page.waitForFunction(() => localStorage.getItem('fs_fail_user_online') === null, { timeout: 5000 }).catch(() => {});
         const resetAfterW4 = await page.evaluate(() => localStorage.getItem('fs_fail_user_online'));
         assert(resetAfterW4 === null, `M14 WAY 4 Auto-Reset: Valid submit automatically cleared fs_fail_user_online (got ${resetAfterW4})`);
 
