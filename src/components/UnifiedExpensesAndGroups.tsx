@@ -68,6 +68,7 @@ import {
   isPendingTransactionRecord,
   computeIsSettlementFilterVisible,
   filterLedgerTransactions,
+  computeLedgerPredictiveSubCounts,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
@@ -445,87 +446,25 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   }, [activeTransactions, filterType]);
 
   // Dynamic live predictive sub-counts for the current category
-  const subCounts = useMemo(() => {
-    const now = Date.now();
-
-    const scopedCategoryBase = categoryTransactions.filter((t) => {
-      if (selectedCurrencyFilter !== 'ALL') {
-        const txCurr = t.originalCurrency || currencyCode;
-        if (txCurr !== selectedCurrencyFilter) return false;
-      }
-      if (searchQuery.trim() && !matchesTransaction(t, searchQuery, lang)) return false;
-      return true;
-    });
-
-    const matchesOverdueIfActive = (t: Transaction): boolean => {
-      if (!isOverdueOnly || filterType === 'OVERDUE') return true;
-      return debtSettlementFilter === 'SETTLED' ? isSettledOverdueTx(t, now) : isOverdueTx(t, now);
-    };
-
-    // 1. Source counts (predictive: given current timing, settlement, overdue, currency, search)
-    const afterTimingAndSettlement = scopedCategoryBase.filter((t) => {
-      if (timingFilter === 'UNDATED' && hasDueDate(t)) return false;
-      if (timingFilter === 'DATED' && !hasDueDate(t)) return false;
-      if (debtSettlementFilter === 'UNSETTLED' && !isTransactionUnsettled(t)) return false;
-      if (debtSettlementFilter === 'SETTLED' && !isTransactionSettled(t)) return false;
-      if (!matchesOverdueIfActive(t)) return false;
-      return true;
-    });
-    const sourceAll = afterTimingAndSettlement.length;
-    const sourceDirect = afterTimingAndSettlement.filter((t) => isOnlineDirectTx(t)).length;
-    const sourceRequest = afterTimingAndSettlement.filter((t) => isOnlineRequestTx(t)).length;
-
-    // Filtered by current sourceFilter
-    const afterSource = scopedCategoryBase.filter((t) => {
-      if (activeSyncMode === 'ONLINE') {
-        if (sourceFilter === 'DIRECT') return isOnlineDirectTx(t);
-        if (sourceFilter === 'REQUEST') return isOnlineRequestTx(t);
-      }
-      return true;
-    });
-
-    // 2. Timing counts (predictive: given current source, settlement, overdue)
-    const afterSourceAndSettlement = afterSource.filter((t) => {
-      if (debtSettlementFilter === 'UNSETTLED' && !isTransactionUnsettled(t)) return false;
-      if (debtSettlementFilter === 'SETTLED' && !isTransactionSettled(t)) return false;
-      if (!matchesOverdueIfActive(t)) return false;
-      return true;
-    });
-    const timingAll = afterSourceAndSettlement.length;
-    const timingUndated = afterSourceAndSettlement.filter((t) => !hasDueDate(t)).length;
-    const timingDated = afterSourceAndSettlement.filter((t) => hasDueDate(t)).length;
-
-    // 3. Status counts (predictive: given current source, timing, overdue)
-    const afterTiming = afterSource.filter((t) => {
-      if (timingFilter === 'UNDATED') return !hasDueDate(t);
-      if (timingFilter === 'DATED') return hasDueDate(t);
-      return true;
-    });
-    const afterTimingAndOverdue = afterTiming.filter(matchesOverdueIfActive);
-
-    const statusAll = afterTimingAndOverdue.length;
-    const statusUnsettled = afterTimingAndOverdue.filter((t) => isTransactionUnsettled(t)).length;
-    const statusSettled = afterTimingAndOverdue.filter((t) => isTransactionSettled(t)).length;
-
-    // 4. Overdue count (predictive: given current source, timing, and settlement)
-    const overdueCount = afterTiming.filter((t) => {
-      if (debtSettlementFilter === 'SETTLED') return isSettledOverdueTx(t, now);
-      return isOverdueTx(t, now);
-    }).length;
-
-    return {
-      sourceAll,
-      sourceDirect,
-      sourceRequest,
-      timingAll,
-      timingUndated,
-      timingDated,
-      statusAll,
-      statusUnsettled,
-      statusSettled,
-      overdueCount,
-    };
-  }, [categoryTransactions, filterType, sourceFilter, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang, activeSyncMode]);
+  const subCounts = useMemo(
+    () =>
+      computeLedgerPredictiveSubCounts(categoryTransactions, {
+        filterType,
+        sourceFilter,
+        timingFilter,
+        txStatusFilter,
+        debtSettlementFilter,
+        isOverdueOnly,
+        selectedCurrencyFilter,
+        searchQuery,
+        lang,
+        currencyCode,
+        activeSyncMode,
+        nowMs: Date.now(),
+        matchesFn: matchesTransaction,
+      }),
+    [categoryTransactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang, activeSyncMode]
+  );
 
   // Unique currencies present in transactions
   const availableCurrencies = useMemo(() => {

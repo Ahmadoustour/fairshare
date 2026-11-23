@@ -18,7 +18,7 @@ import {
   isZeroDecimalCurrency,
 } from './utils/currencyRates';
 import { TRANSLATIONS, translateServerMessage } from './utils/translations';
-import { mergeServerAndLocalContacts } from './utils/ledgerMerge';
+import { mergeServerAndLocalContacts, reconcileEmptyLedgerCash } from './utils/ledgerMerge';
 
 import { Header } from './components/Header';
 import { BottomTabBar, TabletNavBar, DesktopSidebar, MainTab } from './components/BottomTabBar';
@@ -2180,18 +2180,18 @@ export default function App() {
     const effectiveContacts = contacts.filter(isContactOnline);
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
 
-    if (
-      initialRestoreCompletedRef.current &&
-      inFlightMutationsRef.current === 0 &&
-      effectiveTxs.length === 0 &&
-      effectiveContacts.length === 0 &&
-      currentCash > 0 &&
-      !settings.hasManualBaseCash &&
-      !settingsRef.current.hasManualBaseCash
-    ) {
+    if (initialRestoreCompletedRef.current && inFlightMutationsRef.current === 0) {
       const deletedTxKeys = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
       const deletedContactKeys = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
-      if (deletedTxKeys.length > 0 || deletedContactKeys.length > 0) {
+      const cashResetCheck = reconcileEmptyLedgerCash({
+        effectiveTransactionsCount: effectiveTxs.length,
+        effectiveContactsCount: effectiveContacts.length,
+        currentCashUSD: currentCash,
+        hasManualBaseCash: Boolean(settings.hasManualBaseCash || settingsRef.current.hasManualBaseCash),
+        deletedTxKeys,
+        deletedContactKeys,
+      });
+      if (cashResetCheck.shouldResetCash) {
         currentWalletCashRef.current = 0;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;

@@ -17,6 +17,7 @@ import {
   isSettledOverdueTransaction,
   computeIsSettlementFilterVisible,
   filterLedgerTransactions,
+  computeLedgerPredictiveSubCounts,
 } from '../src/utils/debtMatching';
 import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups';
 import { getTransactionTermBadge } from '../src/utils/currencyRates';
@@ -441,39 +442,156 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
     it('Exhaustive Verification: Predictive Sub-Counts match Filtered Results length for EVERY filter combination', () => {
       // Test across full dataset
       const categories: Array<'ALL' | 'EXPENSE' | 'INCOME' | 'DEBIT' | 'CREDIT'> = ['ALL', 'EXPENSE', 'INCOME', 'DEBIT', 'CREDIT'];
+      const sources: Array<'ALL' | 'DIRECT' | 'REQUEST'> = ['ALL', 'DIRECT', 'REQUEST'];
       const timings: Array<'ALL' | 'UNDATED' | 'DATED'> = ['ALL', 'UNDATED', 'DATED'];
       const settlements: Array<'ALL' | 'UNSETTLED' | 'SETTLED'> = ['ALL', 'UNSETTLED', 'SETTLED'];
 
       for (const cat of categories) {
-        for (const timing of timings) {
-          for (const settlement of settlements) {
-            const { filteredTransactions: filtered, isSettlementFilterVisible: settleVis } = filterLedgerTransactions(dataset, {
-              filterType: cat,
-              timingFilter: timing,
-              debtSettlementFilter: settlement,
-              nowMs: now,
-            });
+        for (const source of sources) {
+          for (const timing of timings) {
+            for (const settlement of settlements) {
+              const {
+                categoryTransactions,
+                filteredTransactions: filtered,
+                isSettlementFilterVisible: settleVis,
+              } = filterLedgerTransactions(dataset, {
+                filterType: cat,
+                sourceFilter: source,
+                timingFilter: timing,
+                debtSettlementFilter: settlement,
+                nowMs: now,
+              });
 
-            // Every item in filtered must satisfy all predicates
-            expect(filtered.every((t) => {
-              const cfKind = getTransactionCashflowKind(t);
-              if (cat === 'EXPENSE') return cfKind === 'EXPENSE';
-              if (cat === 'INCOME') return cfKind === 'INCOME';
-              if (cat === 'DEBIT') return isDebtTransaction(t) && t.signedAmount < 0;
-              if (cat === 'CREDIT') return isDebtTransaction(t) && t.signedAmount > 0;
-              return true;
-            })).toBe(true);
+              const subCounts = computeLedgerPredictiveSubCounts(categoryTransactions, {
+                filterType: cat,
+                sourceFilter: source,
+                timingFilter: timing,
+                debtSettlementFilter: settlement,
+                nowMs: now,
+              });
 
-            if (timing === 'UNDATED') {
-              expect(filtered.every((t) => !hasTransactionDueDate(t))).toBe(true);
-            } else if (timing === 'DATED') {
-              expect(filtered.every((t) => hasTransactionDueDate(t))).toBe(true);
-            }
+              // 1. Source predictive sub-counts must match exact length when switching sourceFilter
+              expect(subCounts.sourceAll).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: 'ALL',
+                  timingFilter: timing,
+                  debtSettlementFilter: settlement,
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
+              expect(subCounts.sourceDirect).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: 'DIRECT',
+                  timingFilter: timing,
+                  debtSettlementFilter: settlement,
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
+              expect(subCounts.sourceRequest).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: 'REQUEST',
+                  timingFilter: timing,
+                  debtSettlementFilter: settlement,
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
 
-            if (settleVis && settlement === 'UNSETTLED') {
-              expect(filtered.every((t) => isTransactionUnsettled(t))).toBe(true);
-            } else if (settleVis && settlement === 'SETTLED') {
-              expect(filtered.every((t) => isTransactionSettled(t))).toBe(true);
+              // 2. Timing predictive sub-counts must match exact length when switching timingFilter
+              expect(subCounts.timingAll).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: source,
+                  timingFilter: 'ALL',
+                  debtSettlementFilter: settlement,
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
+              expect(subCounts.timingUndated).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: source,
+                  timingFilter: 'UNDATED',
+                  debtSettlementFilter: settlement,
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
+              expect(subCounts.timingDated).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: source,
+                  timingFilter: 'DATED',
+                  debtSettlementFilter: settlement,
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
+
+              // 3. Settlement predictive sub-counts match filtered length when switching debtSettlementFilter (for active timing)
+              expect(subCounts.statusAll).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: source,
+                  timingFilter: timing,
+                  debtSettlementFilter: 'ALL',
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
+              if (settleVis) {
+                expect(subCounts.statusUnsettled).toBe(
+                  filterLedgerTransactions(dataset, {
+                    filterType: cat,
+                    sourceFilter: source,
+                    timingFilter: timing,
+                    debtSettlementFilter: 'UNSETTLED',
+                    nowMs: now,
+                  }).filteredTransactions.length
+                );
+                expect(subCounts.statusSettled).toBe(
+                  filterLedgerTransactions(dataset, {
+                    filterType: cat,
+                    sourceFilter: source,
+                    timingFilter: timing,
+                    debtSettlementFilter: 'SETTLED',
+                    nowMs: now,
+                  }).filteredTransactions.length
+                );
+              }
+
+              // 4. Predictive overdue count matches exact length when toggling isOverdueOnly: true
+              expect(subCounts.overdueCount).toBe(
+                filterLedgerTransactions(dataset, {
+                  filterType: cat,
+                  sourceFilter: source,
+                  timingFilter: timing,
+                  debtSettlementFilter: settlement,
+                  isOverdueOnly: true,
+                  nowMs: now,
+                }).filteredTransactions.length
+              );
+
+              // 5. Every item in filtered must satisfy all predicates
+              expect(filtered.every((t) => {
+                const cfKind = getTransactionCashflowKind(t);
+                if (cat === 'EXPENSE') return cfKind === 'EXPENSE';
+                if (cat === 'INCOME') return cfKind === 'INCOME';
+                if (cat === 'DEBIT') return isDebtTransaction(t) && t.signedAmount < 0;
+                if (cat === 'CREDIT') return isDebtTransaction(t) && t.signedAmount > 0;
+                return true;
+              })).toBe(true);
+
+              if (timing === 'UNDATED') {
+                expect(filtered.every((t) => !hasTransactionDueDate(t))).toBe(true);
+              } else if (timing === 'DATED') {
+                expect(filtered.every((t) => hasTransactionDueDate(t))).toBe(true);
+              }
+
+              if (settleVis && settlement === 'UNSETTLED') {
+                expect(filtered.every((t) => isTransactionUnsettled(t))).toBe(true);
+              } else if (settleVis && settlement === 'SETTLED') {
+                expect(filtered.every((t) => isTransactionSettled(t))).toBe(true);
+              }
             }
           }
         }

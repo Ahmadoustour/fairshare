@@ -1,5 +1,8 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { app } from '../api/index';
+import { SettleConfirmModal } from '../src/components/SettleConfirmModal';
 import { Contact, Transaction } from '../src/types';
 import { storageService } from '../src/services/storageService';
 import { formatRawInCurrency, formatCurrencyValue } from '../src/utils/currencyRates';
@@ -384,7 +387,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(formattedUsd).toBe('$60');
     });
 
-    it('blocks debtor settlement on /api/transactions/create-online + respond when walletCash < debt and credits creditor wallet when sufficient', async () => {
+    it('blocks insufficient debtor settlement in SettleConfirmModal and rejects server /api/transactions/modify-debt + /api/transactions/respond-online outflow when walletCash < required, then credits creditor wallet on bilateral settlement', async () => {
       const { uA, uB, uidA, uidB } = await registerFriendPair('settle_wall');
       const txId = `tx_wall_debt_${Date.now()}`;
 
@@ -439,8 +442,42 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         transactions: restoreA1.body.transactions || [],
       });
 
-      // Spend down B's wallet to $50 and test evaluateIncomingDebtModificationWalletSufficiency blocks settling/decreasing by $120
-      const txB = restoreB1.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId);
+      // Spend down B's wallet to $50 on server so B genuinely has walletCash ($50) < debt ($120)
+      await request(app).post('/api/sync/backup').send({
+        userId: uidB,
+        accountId: uidB,
+        mode: 'ONLINE',
+        walletCash: 50,
+        walletCurrency: 'USD',
+        contacts: restoreB1.body.contacts || [],
+        transactions: restoreB1.body.transactions || [],
+      });
+      const restoreBSpent = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      expect(restoreBSpent.body.walletCash).toBe(50);
+
+      const txB = restoreBSpent.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId);
+      expect(txB).toBeDefined();
+
+      // 1. SettleConfirmModal UI blocks debtor settlement when walletCash (50) < debt (120)
+      const blockedSettleHtml = renderToStaticMarkup(
+        React.createElement(SettleConfirmModal, {
+          isOpen: true,
+          transaction: txB,
+          transactions: restoreBSpent.body.transactions || [],
+          currencyCode: 'USD',
+          lang: 'ar',
+          currentUsername: uB,
+          activeSyncMode: 'ONLINE',
+          walletCash: 50,
+          walletCurrency: 'USD',
+          onClose: () => {},
+          onConfirm: () => {},
+        })
+      );
+      expect(blockedSettleHtml).toContain('رصيد المحفظة غير كافٍ لإتمام السداد');
+      expect(blockedSettleHtml).toContain('رصيد المحفظة غير كافٍ للسداد');
+
+      // 2. Client helper + live server /api/transactions/modify-debt reject debtor decrease when B has $50 < $115
       const sufficiencyCheck = evaluateIncomingDebtModificationWalletSufficiency(
         txB,
         {
@@ -459,7 +496,106 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(sufficiencyCheck.isInsufficient).toBe(true);
       expect(sufficiencyCheck.isDebtorDecrease).toBe(true);
 
-      // Real server bilateral settlement (debtor sends tx-settle-* -> creditor confirms) credits creditor & deducts debtor
+      // Have debtor B propose a debt increase (120 -> 250, +130 delta) -> Creditor A ($80 < $130) must be blocked by server modify-debt ACCEPT
+      const proposeIncRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uB,
+        counterpartyUsername: uA,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 250,
+        currency: 'USD',
+      });
+      expect(proposeIncRes.status).toBe(200);
+      expect(proposeIncRes.body.requiresApproval).toBe(true);
+
+      const acceptBlockedRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'ACCEPT',
+        enforceWalletSufficiency: true,
+      });
+      expect(acceptBlockedRes.status).toBe(400);
+      expect(acceptBlockedRes.body.insufficientWalletCash).toBe(true);
+
+      // Cleanly reject the pending increase so wallets remain strictly $80 (A) / $50 (B) and debt remains $120
+      const rejectModRes = await request(app).post('/api/transactions/modify-debt').send({
+        transactionId: txId,
+        actorUsername: uA,
+        counterpartyUsername: uB,
+        actionType: 'REJECT',
+      });
+      expect(rejectModRes.status).toBe(200);
+
+      // 3. Server /api/transactions/respond-online blocks outflow confirmation with HTTP 400 when responder B has $50 < $120
+      const outflowReqId = `tx_outflow_block_${Date.now()}`;
+      const crOutflowRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: uidA,
+        senderUsername: uA,
+        senderName: 'Borrower A',
+        targetUsername: uB,
+        transaction: {
+          id: outflowReqId,
+          contactName: `@${uB}`,
+          signedAmount: 120,
+          originalAmount: 120,
+          originalCurrency: 'USD',
+          flowType: 'THEY_GAVE_YOU',
+          category: 'Loan & Repayment',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(crOutflowRes.status).toBe(200);
+
+      const respondBlockedRes = await request(app).post('/api/transactions/respond-online').send({
+        transactionId: outflowReqId,
+        senderUsername: uA,
+        responderUsername: uB,
+        actionType: 'CONFIRM',
+      });
+      expect(respondBlockedRes.status).toBe(400);
+      expect(respondBlockedRes.body.insufficientWalletCash).toBe(true);
+
+      // Clean up pending outflow test request
+      await request(app).post('/api/transactions/respond-online').send({
+        transactionId: outflowReqId,
+        senderUsername: uA,
+        responderUsername: uB,
+        actionType: 'REJECT',
+      });
+
+      // 4. Replenish debtor B's wallet to $170 (>= $120) -> SettleConfirmModal enables & server bilateral settlement succeeds
+      const restoreBTopUpBase = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      await request(app).post('/api/sync/backup').send({
+        userId: uidB,
+        accountId: uidB,
+        mode: 'ONLINE',
+        walletCash: 170,
+        walletCurrency: 'USD',
+        contacts: restoreBTopUpBase.body.contacts || [],
+        transactions: restoreBTopUpBase.body.transactions || [],
+      });
+
+      const allowedSettleHtml = renderToStaticMarkup(
+        React.createElement(SettleConfirmModal, {
+          isOpen: true,
+          transaction: txB,
+          transactions: restoreBTopUpBase.body.transactions || [],
+          currencyCode: 'USD',
+          lang: 'ar',
+          currentUsername: uB,
+          activeSyncMode: 'ONLINE',
+          walletCash: 170,
+          walletCurrency: 'USD',
+          onClose: () => {},
+          onConfirm: () => {},
+        })
+      );
+      expect(allowedSettleHtml).not.toContain('رصيد المحفظة غير كافٍ');
+      expect(allowedSettleHtml).toContain('طلب تأكيد السداد');
+
       const settleTxId = `tx-settle-${txId}`;
       const createSettleRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: uidB,

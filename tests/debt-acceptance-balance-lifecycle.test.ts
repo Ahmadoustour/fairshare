@@ -175,34 +175,61 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
 
     beforeAll(async () => {
       // Register User Min A & B
-      await request(app).post('/api/auth/register-init').send({
+      const rA = await request(app).post('/api/auth/register-init').send({
         username: userMinA,
-        email: `${userMinA}@test.com`,
-        password: 'Password123!',
+        email: `${userMinA}@fairshare-test.org`,
+        password: 'TestPass#2026!',
         name: 'User Min A',
       });
+      expect([200, 201]).toContain(rA.status);
 
-      await request(app).post('/api/auth/register-init').send({
+      const rB = await request(app).post('/api/auth/register-init').send({
         username: userMinB,
-        email: `${userMinB}@test.com`,
-        password: 'Password123!',
+        email: `${userMinB}@fairshare-test.org`,
+        password: 'TestPass#2026!',
         name: 'User Min B',
       });
+      expect([200, 201]).toContain(rB.status);
+
+      for (const u of [
+        { id: rA.body.user.id, email: `${userMinA}@fairshare-test.org` },
+        { id: rB.body.user.id, email: `${userMinB}@fairshare-test.org` },
+      ]) {
+        const otpRes = await request(app)
+          .post('/api/auth/send-verification-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ email: u.email, userId: u.id });
+        expect(otpRes.status).toBe(200);
+        const otpCode = otpRes.body?.code || otpRes.body?._testOtp;
+        expect(otpCode).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').send({
+          email: u.email,
+          userId: u.id,
+          otp: otpCode,
+        });
+        expect(verRes.status).toBe(200);
+        expect(verRes.body.success).toBe(true);
+      }
 
       // Connect as friends
-      await request(app).post('/api/friends/send-request').send({
+      const frRes = await request(app).post('/api/friends/send-request').send({
+        senderUserId: rA.body.user.id,
         senderUsername: userMinA,
+        senderName: 'User Min A',
         targetUsername: userMinB,
       });
-
-      const pendingReqs = await request(app).get(`/api/friends/requests?username=${userMinB}`);
-      const reqId = pendingReqs.body?.incoming?.[0]?.id;
-      if (reqId) {
-        await request(app).post('/api/friends/respond').send({
+      expect(frRes.status).toBe(200);
+      expect(frRes.body.fakeSuccess).toBeFalsy();
+      if (!frRes.body?.autoAccepted) {
+        const reqId = frRes.body?.request?.id;
+        expect(reqId).toBeTruthy();
+        const accRes = await request(app).post('/api/friends/respond').send({
           requestId: reqId,
           username: userMinB,
           action: 'ACCEPT',
         });
+        expect(accRes.status).toBe(200);
+        expect(accRes.body.success).toBe(true);
       }
     });
 
@@ -235,6 +262,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
             signedAmount: -0.04,
             originalCurrency: 'USD',
             category: 'General',
+            mode: 'ONLINE',
             date: new Date().toISOString(),
           },
         });
@@ -254,6 +282,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
             signedAmount: -0.05,
             originalCurrency: 'USD',
             category: 'General',
+            mode: 'ONLINE',
             date: new Date().toISOString(),
           },
         });
@@ -262,7 +291,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
 
       // Create a 50 USD debt for testing settlements
       testDebtId = `tx_debt_${Date.now()}`;
-      await request(app)
+      const debtRes = await request(app)
         .post('/api/transactions/create-online')
         .send({
           senderUsername: userMinA,
@@ -274,9 +303,11 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
             signedAmount: -50,
             originalCurrency: 'USD',
             category: 'General',
+            mode: 'ONLINE',
             date: new Date().toISOString(),
           },
         });
+      expect(debtRes.status).toBe(200);
     });
 
     test('3.3 Backend Partial Repayment & Settlement rejects amounts < 0.05', async () => {
@@ -508,42 +539,79 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
     });
 
     test('Backend /api/transactions/respond-online confirms settlement and settles debt atomically across ledgers', async () => {
-      const userCreditor = `test_cred_${Date.now()}`;
-      const userDebtor = `test_deb_${Date.now()}`;
+      const ts = Date.now();
+      const userCreditor = `test_cred_${ts}`;
+      const userDebtor = `test_deb_${ts}`;
 
-      // Register both users and make them friends
-      await request(app).post('/api/auth/register').send({
+      // Register both users properly via register-init and verify their emails
+      const rCred = await request(app).post('/api/auth/register-init').send({
         username: userCreditor,
         name: 'Creditor User',
-        email: `${userCreditor}@test.com`,
+        email: `${userCreditor}@fairshare-test.org`,
         password: 'Password123!',
       });
-      await request(app).post('/api/auth/register').send({
+      expect([200, 201]).toContain(rCred.status);
+      const credId = rCred.body.user.id;
+      expect(credId).toBeTruthy();
+
+      const rDeb = await request(app).post('/api/auth/register-init').send({
         username: userDebtor,
         name: 'Debtor User',
-        email: `${userDebtor}@test.com`,
+        email: `${userDebtor}@fairshare-test.org`,
         password: 'Password123!',
       });
+      expect([200, 201]).toContain(rDeb.status);
+      const debId = rDeb.body.user.id;
+      expect(debId).toBeTruthy();
 
-      // Send & accept friend request
-      await request(app).post('/api/friends/request').send({
+      for (const u of [
+        { id: credId, email: `${userCreditor}@fairshare-test.org` },
+        { id: debId, email: `${userDebtor}@fairshare-test.org` },
+      ]) {
+        const otpRes = await request(app)
+          .post('/api/auth/send-verification-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ email: u.email, userId: u.id });
+        expect(otpRes.status).toBe(200);
+        const otpCode = otpRes.body?.code || otpRes.body?._testOtp;
+        expect(otpCode).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').send({
+          email: u.email,
+          userId: u.id,
+          otp: otpCode,
+        });
+        expect(verRes.status).toBe(200);
+        expect(verRes.body.success).toBe(true);
+      }
+
+      // Send & accept real mutual friend request (strictly non-honeypot)
+      const sendFr = await request(app).post('/api/friends/send-request').send({
+        senderUserId: credId,
         senderUsername: userCreditor,
+        senderName: 'Creditor User',
         targetUsername: userDebtor,
       });
-      const reqList = await request(app).get(`/api/friends/requests?username=${userDebtor}`);
-      expect(reqList.status).toBe(200);
-      const friendReqId = reqList.body?.incoming?.[0]?.id || reqList.body?.requests?.[0]?.id;
-      expect(friendReqId).toBeTruthy();
-      const acceptFriendRes = await request(app).post('/api/friends/respond').send({
-        requestId: friendReqId,
-        responderUsername: userDebtor,
-        action: 'ACCEPT',
-      });
-      expect(acceptFriendRes.status).toBe(200);
+      expect(sendFr.status).toBe(200);
+      expect(sendFr.body.fakeSuccess).toBeFalsy();
+      if (!sendFr.body?.autoAccepted) {
+        const reqList = await request(app).get(`/api/friends/requests?username=${userDebtor}&userId=${debId}`);
+        expect(reqList.status).toBe(200);
+        const friendReqId = sendFr.body?.request?.id || reqList.body?.incoming?.[0]?.id || reqList.body?.requests?.[0]?.id;
+        expect(friendReqId).toBeTruthy();
+        const acceptFriendRes = await request(app).post('/api/friends/respond').send({
+          requestId: friendReqId,
+          responderUsername: userDebtor,
+          userId: debId,
+          action: 'ACCEPT',
+        });
+        expect(acceptFriendRes.status).toBe(200);
+        expect(acceptFriendRes.body.success).toBe(true);
+      }
 
       // Step 1: Creditor creates a 99 USD debt to Debtor
-      const debtTxId = `tx-test-debt-${Date.now()}`;
+      const debtTxId = `tx-test-debt-${ts}`;
       const createRes = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: credId,
         senderUsername: userCreditor,
         senderName: 'Creditor User',
         targetUsername: userDebtor,
@@ -571,8 +639,9 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(confirmDebtRes.status).toBe(200);
 
       // Step 2: Debtor requests settlement of 99 USD
-      const settleClaimTxId = `tx-settle-claim-${Date.now()}`;
+      const settleClaimTxId = `tx-settle-claim-${ts}`;
       const settleClaimRes = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: debId,
         senderUsername: userDebtor,
         senderName: 'Debtor User',
         targetUsername: userCreditor,
@@ -603,8 +672,8 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
 
       // Step 4: Verify Creditor ledger balance with Debtor is 0 (NOT +99 debt!)
       const creditorLedgerRes = await request(app).post('/api/sync/restore').send({
-        userId: userCreditor,
-        accountId: userCreditor,
+        userId: credId,
+        accountId: credId,
         mode: 'ONLINE',
       });
       expect(creditorLedgerRes.status).toBe(200);
@@ -618,8 +687,8 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
 
       // Step 5: Verify Debtor ledger balance with Creditor is also 0
       const debtorLedgerRes = await request(app).post('/api/sync/restore').send({
-        userId: userDebtor,
-        accountId: userDebtor,
+        userId: debId,
+        accountId: debId,
         mode: 'ONLINE',
       });
       expect(debtorLedgerRes.status).toBe(200);
@@ -637,38 +706,75 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       const userCredIso = `iso_cred_${ts}`;
       const userDebIso = `iso_deb_${ts}`;
 
-      // Register both users
-      await request(app).post('/api/auth/register').send({
+      // Register both users properly via register-init and verify their emails
+      const rCredIso = await request(app).post('/api/auth/register-init').send({
         username: userCredIso,
         name: 'Isolation Creditor',
-        email: `${userCredIso}@test.com`,
+        email: `${userCredIso}@fairshare-test.org`,
         password: 'Password123!',
       });
-      await request(app).post('/api/auth/register').send({
+      expect([200, 201]).toContain(rCredIso.status);
+      const credIsoId = rCredIso.body.user.id;
+      expect(credIsoId).toBeTruthy();
+
+      const rDebIso = await request(app).post('/api/auth/register-init').send({
         username: userDebIso,
         name: 'Isolation Debtor',
-        email: `${userDebIso}@test.com`,
+        email: `${userDebIso}@fairshare-test.org`,
         password: 'Password123!',
       });
+      expect([200, 201]).toContain(rDebIso.status);
+      const debIsoId = rDebIso.body.user.id;
+      expect(debIsoId).toBeTruthy();
 
-      // Friend request & accept
-      await request(app).post('/api/friends/request').send({
+      for (const u of [
+        { id: credIsoId, email: `${userCredIso}@fairshare-test.org` },
+        { id: debIsoId, email: `${userDebIso}@fairshare-test.org` },
+      ]) {
+        const otpRes = await request(app)
+          .post('/api/auth/send-verification-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ email: u.email, userId: u.id });
+        expect(otpRes.status).toBe(200);
+        const otpCode = otpRes.body?.code || otpRes.body?._testOtp;
+        expect(otpCode).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').send({
+          email: u.email,
+          userId: u.id,
+          otp: otpCode,
+        });
+        expect(verRes.status).toBe(200);
+        expect(verRes.body.success).toBe(true);
+      }
+
+      // Friend request & accept (strictly non-honeypot)
+      const sendFrIso = await request(app).post('/api/friends/send-request').send({
+        senderUserId: credIsoId,
         senderUsername: userCredIso,
+        senderName: 'Isolation Creditor',
         targetUsername: userDebIso,
       });
-      const reqList = await request(app).get(`/api/friends/requests?username=${userDebIso}`);
-      const fReqId = reqList.body?.incoming?.[0]?.id || reqList.body?.requests?.[0]?.id;
-      expect(fReqId).toBeTruthy();
-      const acceptIsoFriendRes = await request(app).post('/api/friends/respond').send({
-        requestId: fReqId,
-        responderUsername: userDebIso,
-        action: 'ACCEPT',
-      });
-      expect(acceptIsoFriendRes.status).toBe(200);
+      expect(sendFrIso.status).toBe(200);
+      expect(sendFrIso.body.fakeSuccess).toBeFalsy();
+      if (!sendFrIso.body?.autoAccepted) {
+        const reqList = await request(app).get(`/api/friends/requests?username=${userDebIso}&userId=${debIsoId}`);
+        expect(reqList.status).toBe(200);
+        const fReqId = sendFrIso.body?.request?.id || reqList.body?.incoming?.[0]?.id || reqList.body?.requests?.[0]?.id;
+        expect(fReqId).toBeTruthy();
+        const acceptIsoFriendRes = await request(app).post('/api/friends/respond').send({
+          requestId: fReqId,
+          responderUsername: userDebIso,
+          userId: debIsoId,
+          action: 'ACCEPT',
+        });
+        expect(acceptIsoFriendRes.status).toBe(200);
+        expect(acceptIsoFriendRes.body.success).toBe(true);
+      }
 
       // Step 1: Create Debt 1 (99 USD) and confirm
       const tx1Id = `tx-iso-99-${ts}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const create1Res = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: credIsoId,
         senderUsername: userCredIso,
         senderName: 'Isolation Creditor',
         targetUsername: userDebIso,
@@ -684,16 +790,19 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           date: new Date().toISOString(),
         },
       });
-      await request(app).post('/api/transactions/respond-online').send({
+      expect(create1Res.status).toBe(200);
+      const confirm1Res = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: userDebIso,
         senderUsername: userCredIso,
         actionType: 'CONFIRM',
         transactionId: tx1Id,
       });
+      expect(confirm1Res.status).toBe(200);
 
       // Step 2: Create Debt 2 (50 USD) and confirm
       const tx2Id = `tx-iso-50-${ts}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const create2Res = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: credIsoId,
         senderUsername: userCredIso,
         senderName: 'Isolation Creditor',
         targetUsername: userDebIso,
@@ -709,19 +818,22 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           date: new Date().toISOString(),
         },
       });
-      await request(app).post('/api/transactions/respond-online').send({
+      expect(create2Res.status).toBe(200);
+      const confirm2Res = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: userDebIso,
         senderUsername: userCredIso,
         actionType: 'CONFIRM',
         transactionId: tx2Id,
       });
+      expect(confirm2Res.status).toBe(200);
 
       // Step 3: Verify initial balance before settlement: Creditor is owed 149 USD (-149)
       const credRestoreBefore = await request(app).post('/api/sync/restore').send({
-        userId: userCredIso,
-        accountId: userCredIso,
+        userId: credIsoId,
+        accountId: credIsoId,
         mode: 'ONLINE',
       });
+      expect(credRestoreBefore.status).toBe(200);
       const debContactBefore = credRestoreBefore.body?.contacts?.find(
         (c: any) => c.username?.toLowerCase() === userDebIso.toLowerCase() || c.name?.toLowerCase().includes(userDebIso.toLowerCase())
       );
@@ -730,6 +842,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       // Step 4: Debtor requests settlement ONLY for Debt 1 (99 USD)
       const settleTx1Id = `tx-settle-claim-99-${ts}`;
       const resStep4 = await request(app).post('/api/transactions/create-online').send({
+        senderUserId: debIsoId,
         senderUsername: userDebIso,
         senderName: 'Isolation Debtor',
         targetUsername: userCredIso,
@@ -747,20 +860,23 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           date: new Date().toISOString(),
         },
       });
+      expect(resStep4.status).toBe(200);
       // Step 5: Creditor confirms settlement for Debt 1 (99 USD)
-      await request(app).post('/api/transactions/respond-online').send({
+      const confirmSettleRes = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: userCredIso,
         senderUsername: userDebIso,
         actionType: 'CONFIRM',
         transactionId: settleTx1Id,
       });
+      expect(confirmSettleRes.status).toBe(200);
 
       // Step 6: Verify Creditor Ledger
       const credRestoreAfter = await request(app).post('/api/sync/restore').send({
-        userId: userCredIso,
-        accountId: userCredIso,
+        userId: credIsoId,
+        accountId: credIsoId,
         mode: 'ONLINE',
       });
+      expect(credRestoreAfter.status).toBe(200);
       const debContactAfter = credRestoreAfter.body?.contacts?.find(
         (c: any) => c.username?.toLowerCase() === userDebIso.toLowerCase() || c.name?.toLowerCase().includes(userDebIso.toLowerCase())
       );
@@ -776,10 +892,11 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
 
       // Step 7: Verify Debtor Ledger
       const debRestoreAfter = await request(app).post('/api/sync/restore').send({
-        userId: userDebIso,
-        accountId: userDebIso,
+        userId: debIsoId,
+        accountId: debIsoId,
         mode: 'ONLINE',
       });
+      expect(debRestoreAfter.status).toBe(200);
       const credContactInDeb = debRestoreAfter.body?.contacts?.find(
         (c: any) => c.username?.toLowerCase() === userCredIso.toLowerCase() || c.name?.toLowerCase().includes(userCredIso.toLowerCase())
       );
@@ -906,35 +1023,67 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       const debUser = `u_osc_d_${ts}`;
       const txId = `tx_osc_${ts}`;
 
-      // Create users
-      await request(app).post('/api/auth/register-dev').send({
+      // Create & verify real users
+      const rCred = await request(app).post('/api/auth/register-init').send({
         id: credUser,
         username: credUser,
-        email: `${credUser}@example.com`,
+        email: `${credUser}@fairshare-test.org`,
+        password: 'TestPass#2026!',
+        name: 'Creditor User',
       });
-      await request(app).post('/api/auth/register-dev').send({
+      expect([200, 201]).toContain(rCred.status);
+      const rDeb = await request(app).post('/api/auth/register-init').send({
         id: debUser,
         username: debUser,
-        email: `${debUser}@example.com`,
+        email: `${debUser}@fairshare-test.org`,
+        password: 'TestPass#2026!',
+        name: 'Debtor User',
       });
+      expect([200, 201]).toContain(rDeb.status);
 
-      // Establish friendship
-      await request(app).post('/api/friends/send').send({
+      for (const u of [
+        { id: credUser, email: `${credUser}@fairshare-test.org` },
+        { id: debUser, email: `${debUser}@fairshare-test.org` },
+      ]) {
+        const otpRes = await request(app)
+          .post('/api/auth/send-verification-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ email: u.email, userId: u.id });
+        expect(otpRes.status).toBe(200);
+        const otpCode = otpRes.body?.code || otpRes.body?._testOtp;
+        expect(otpCode).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').send({
+          email: u.email,
+          userId: u.id,
+          otp: otpCode,
+        });
+        expect(verRes.status).toBe(200);
+        expect(verRes.body.success).toBe(true);
+      }
+
+      // Establish real mutual friendship
+      const sendFr = await request(app).post('/api/friends/send-request').send({
+        senderUserId: credUser,
         senderUsername: credUser,
+        senderName: 'Creditor User',
         targetUsername: debUser,
       });
-      const reqs = await request(app).get(`/api/friends/requests?username=${debUser}`);
-      const rId = reqs.body?.incoming?.[0]?.id;
-      if (rId) {
-        await request(app).post('/api/friends/respond').send({
-          requestId: rId,
+      expect(sendFr.status).toBe(200);
+      expect(sendFr.body.fakeSuccess).toBeFalsy();
+      if (!sendFr.body?.autoAccepted) {
+        const reqId = sendFr.body?.request?.id;
+        expect(reqId).toBeTruthy();
+        const accFr = await request(app).post('/api/friends/respond').send({
+          requestId: reqId,
           username: debUser,
           action: 'ACCEPT',
         });
+        expect(accFr.status).toBe(200);
+        expect(accFr.body.success).toBe(true);
       }
 
       // Creditor creates 100 USD confirmed debt
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: credUser,
         senderUsername: credUser,
         senderName: credUser,
@@ -953,15 +1102,18 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(createRes.status).toBe(200);
 
       const debPoll = await request(app).get(`/api/sync/pull?userId=${debUser}&mode=ONLINE`);
       const debTx = (debPoll.body?.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
-      await request(app).post('/api/transactions/respond-online').send({
+      expect(debTx).toBeDefined();
+      const confRes = await request(app).post('/api/transactions/respond-online').send({
         transactionId: debTx.id,
         senderUsername: credUser,
         responderUsername: debUser,
         actionType: 'CONFIRM',
       });
+      expect(confRes.status).toBe(200);
 
       // Round 1: Debtor proposes 75 USD
       const prop1 = await request(app).post('/api/transactions/modify-debt').send({
@@ -1144,30 +1296,68 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
 
   describe('Issue 8: Pending Outflow Refund, Dated Request Confirmation & Symmetric Reduction Wallet Logic', () => {
     const setupFriends = async (userA: string, userB: string, initialCashA: number, initialCashB: number) => {
-      await request(app).post('/api/auth/register-dev').send({
+      const emailA = `${userA}@fairshare-test.org`;
+      const emailB = `${userB}@fairshare-test.org`;
+
+      const regA = await request(app).post('/api/auth/register-init').send({
         id: userA,
         username: userA,
-        email: `${userA}@example.com`,
+        email: emailA,
+        password: 'TestPass#2026!',
+        name: 'Wallet User A',
       });
-      await request(app).post('/api/auth/register-dev').send({
+      expect([200, 201]).toContain(regA.status);
+
+      const regB = await request(app).post('/api/auth/register-init').send({
         id: userB,
         username: userB,
-        email: `${userB}@example.com`,
+        email: emailB,
+        password: 'TestPass#2026!',
+        name: 'Wallet User B',
       });
-      await request(app).post('/api/friends/send').send({
+      expect([200, 201]).toContain(regB.status);
+
+      for (const u of [
+        { id: userA, email: emailA },
+        { id: userB, email: emailB },
+      ]) {
+        const otpRes = await request(app)
+          .post('/api/auth/send-verification-otp')
+          .set('x-bypass-cooldown', 'true')
+          .send({ email: u.email, userId: u.id });
+        expect(otpRes.status).toBe(200);
+        const otpCode = otpRes.body?.code || otpRes.body?._testOtp;
+        expect(otpCode).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').send({
+          email: u.email,
+          userId: u.id,
+          otp: otpCode,
+        });
+        expect(verRes.status).toBe(200);
+        expect(verRes.body.success).toBe(true);
+      }
+
+      const sendFr = await request(app).post('/api/friends/send-request').send({
+        senderUserId: userA,
         senderUsername: userA,
+        senderName: 'Wallet User A',
         targetUsername: userB,
       });
-      const reqs = await request(app).get(`/api/friends/requests?username=${userB}`);
-      const rId = reqs.body?.incoming?.[0]?.id;
-      if (rId) {
-        await request(app).post('/api/friends/respond').send({
+      expect(sendFr.status).toBe(200);
+      expect(sendFr.body.fakeSuccess).toBeFalsy();
+      if (!sendFr.body?.autoAccepted) {
+        const rId = sendFr.body?.request?.id;
+        expect(rId).toBeTruthy();
+        const accRes = await request(app).post('/api/friends/respond').send({
           requestId: rId,
           username: userB,
           action: 'ACCEPT',
         });
+        expect(accRes.status).toBe(200);
+        expect(accRes.body.success).toBe(true);
       }
-      await request(app).post('/api/sync/backup').send({
+
+      const bA = await request(app).post('/api/sync/backup').send({
         userId: userA,
         accountId: userA,
         mode: 'ONLINE',
@@ -1175,7 +1365,8 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         currency: 'USD',
         walletCurrency: 'USD',
       });
-      await request(app).post('/api/sync/backup').send({
+      expect(bA.status).toBe(200);
+      const bB = await request(app).post('/api/sync/backup').send({
         userId: userB,
         accountId: userB,
         mode: 'ONLINE',
@@ -1183,6 +1374,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         currency: 'USD',
         walletCurrency: 'USD',
       });
+      expect(bB.status).toBe(200);
     };
 
     test('8.1 Refunds prepaid sender walletCash when pending outflow (debt or undated expense request) is rejected or cancelled without double-refund', async () => {
@@ -1194,7 +1386,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       await setupFriends(sender, receiver, 380, 100);
 
       const txLoanId = `tx_ref_loan_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createLoanRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: sender,
         senderUsername: sender,
         senderName: sender,
@@ -1213,6 +1405,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(createLoanRes.status).toBe(200);
 
       // Receiver rejects the pending loan -> sender walletCash must be refunded back to $500
       const rejRes = await request(app).post('/api/transactions/respond-online').send({
@@ -1255,7 +1448,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         walletCurrency: 'USD',
       });
       const txExpId = `tx_ref_exp_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createExpRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: sender,
         senderUsername: sender,
         senderName: sender,
@@ -1276,6 +1469,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(createExpRes.status).toBe(200);
       const cancelRes = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: sender,
         senderUsername: sender,
@@ -1301,7 +1495,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       await setupFriends(sender, receiver, 250, 0);
 
       const txDatedId = `tx_dated_req_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createDatedReqRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: sender,
         senderUsername: sender,
         senderName: sender,
@@ -1323,6 +1517,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(createDatedReqRes.status).toBe(200);
 
       const confirmRes = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: receiver,
@@ -1355,7 +1550,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       await setupFriends(creditor, debtor, 300, 400);
 
       const txModId = `tx_mod_sym_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createModRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: creditor,
         senderUsername: creditor,
         senderName: creditor,
@@ -1374,6 +1569,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(createModRes.status).toBe(200);
       // Confirm initial debt -> creditor wallet stays $300, debtor wallet becomes $400 + $200 = $600
       const confRes = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: debtor,
@@ -1428,7 +1624,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       await setupFriends(lender, borrower, 400, 50);
 
       const txDatedDebtId = `tx_dated_debt_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createDatedDebtRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: lender,
         senderUsername: lender,
         senderName: lender,
@@ -1449,6 +1645,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(createDatedDebtRes.status).toBe(200);
 
       const confirmRes = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: borrower,
@@ -1476,7 +1673,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         currency: 'USD',
         walletCurrency: 'USD',
       });
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createDatedRejRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: lender,
         senderUsername: lender,
         senderName: lender,
@@ -1497,6 +1694,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(createDatedRejRes.status).toBe(200);
       const rejRes = await request(app).post('/api/transactions/respond-online').send({
         responderUsername: borrower,
         senderUsername: lender,

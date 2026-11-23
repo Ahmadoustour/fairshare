@@ -353,6 +353,10 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
     );
     if (unfriendRes.status === 200) {
       expect(stillFriends).toBe(false);
+    } else {
+      expect(unfriendRes.status).toBe(409);
+      expect(unfriendRes.body.inProgress).toBe(true);
+      expect(stillFriends).toBe(true);
     }
   });
 

@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { parseSignedAmount } from '../src/utils/smartParser';
 import {
   CURRENCY_CONFIG,
@@ -8,8 +10,13 @@ import {
   roundCurrencyAmount,
 } from '../src/utils/currencyRates';
 import { CooldownStorage } from '../src/utils/cooldown';
-import { computeRepaymentDeltaInUSD } from '../src/utils/debtMatching';
-import { CurrencyCode, Transaction } from '../src/types';
+import { SettleConfirmModal } from '../src/components/SettleConfirmModal';
+import {
+  calculateContactDebtMetrics,
+  computeRepaymentDeltaInUSD,
+  getTotalRepaidInDebtCurrency,
+} from '../src/utils/debtMatching';
+import { Contact, CurrencyCode, Transaction } from '../src/types';
 
 if (typeof (global as any).localStorage === 'undefined') {
   const store: Record<string, string> = {};
@@ -75,7 +82,7 @@ describe('Migrated Unit Logic: Smart Decimal/Arabic Parsing & Cross-Currency Set
     });
   });
 
-  describe('2. Multi-Currency Matrix Conversions & Wallet Equivalence (18.L P1, 18.G J11 WAY 2-4)', () => {
+  describe('2. Multi-Currency Matrix Conversions, Repayment Deltas & SettleConfirmModal Guards (18.L P1)', () => {
     it('converts wallet cash USD <-> EUR and across CURRENCY_CONFIG matrix with monetary equivalence', () => {
       const initialUsd = 100;
       const convertedEur = convertFromBase(initialUsd, 'EUR');
@@ -92,45 +99,170 @@ describe('Migrated Unit Logic: Smart Decimal/Arabic Parsing & Cross-Currency Set
       expect(roundtripEur).toBe(100);
     });
 
-    it('settles 100 EUR debt in SAR without float drift (WAY 2)', () => {
-      const tx = {
-        originalAmount: 100,
-        originalCurrency: 'EUR' as CurrencyCode,
-        remainingAmount: 100,
+    it('computes full EUR <-> SAR repayment equivalence via convertBetweenCurrencies, computeRepaymentDeltaInUSD & calculateContactDebtMetrics', () => {
+      const baseUsd = convertToBase(100, 'EUR');
+      const contact: Contact = {
+        id: 'c_eur_sar',
+        name: '@peer_eur',
+        username: 'peer_eur',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: -baseUsd,
+        totalGivenUSD: baseUsd,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isFriend: true,
       };
-      const paymentSar = convertBetweenCurrencies(tx.remainingAmount, 'EUR', 'SAR');
+      const tx: Transaction = {
+        id: 'tx_eur_sar_1',
+        contactId: contact.id,
+        contactName: contact.name,
+        targetUsername: 'peer_eur',
+        senderUsername: 'me_user',
+        signedAmount: -baseUsd,
+        originalAmount: 100,
+        remainingAmount: 100,
+        originalCurrency: 'EUR',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+      };
+
+      const paymentSar = convertBetweenCurrencies(100, 'EUR', 'SAR');
       const settledInEur = convertBetweenCurrencies(paymentSar, 'SAR', 'EUR');
-      const nextRemaining = Math.max(0, roundCurrencyAmount(tx.remainingAmount - settledInEur, 'EUR'));
-      expect(nextRemaining).toBe(0);
-      expect(tx.originalAmount).toBe(100);
-      expect(tx.originalCurrency).toBe('EUR');
+      expect(settledInEur).toBe(100);
+
+      const deltaUsd = computeRepaymentDeltaInUSD(tx, settledInEur, false);
+      expect(deltaUsd).toBeCloseTo(baseUsd, 1);
+
+      const settledTx: Transaction = {
+        ...tx,
+        remainingAmount: 0,
+        settled: true,
+        repaymentHistory: [
+          {
+            repaymentId: 'rep_sar_full',
+            amount: settledInEur,
+            debtCurrency: 'EUR',
+            paidAmount: paymentSar,
+            paymentCurrency: 'SAR',
+            date: new Date().toISOString(),
+          },
+        ],
+      };
+      expect(getTotalRepaidInDebtCurrency(settledTx)).toBe(100);
+      const metrics = calculateContactDebtMetrics(contact, [settledTx], 'me_user');
+      expect(metrics.netBalanceUSD).toBe(0);
     });
 
-    it('applies USD partial payment to 100 EUR debt preserving originalAmount & dueDate (WAY 3)', () => {
+    it('tracks USD partial payment on 100 EUR debt while preserving originalAmount & dueDate via calculateContactDebtMetrics', () => {
       const dueDate = new Date(Date.now() + 86400000 * 5).toISOString();
-      const tx = {
-        originalAmount: 100,
-        originalCurrency: 'EUR' as CurrencyCode,
-        remainingAmount: 100,
-        dueDate,
+      const baseUsd = convertToBase(100, 'EUR');
+      const contact: Contact = {
+        id: 'c_eur_usd',
+        name: '@peer_part',
+        username: 'peer_part',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: -baseUsd,
+        totalGivenUSD: baseUsd,
+        totalPaidUSD: 0,
+        isOnline: true,
+        isFriend: true,
       };
       const partialUsd = convertBetweenCurrencies(50, 'EUR', 'USD');
-      const settledEur = convertBetweenCurrencies(partialUsd, 'USD', 'EUR');
-      const remaining = roundCurrencyAmount(tx.remainingAmount - settledEur, 'EUR');
-      expect(remaining).toBe(50);
-      expect(tx.originalAmount).toBe(100);
-      expect(tx.dueDate).toBe(dueDate);
+      const partialInEur = convertBetweenCurrencies(partialUsd, 'USD', 'EUR');
+      const txPartial: Transaction = {
+        id: 'tx_eur_usd_part',
+        contactId: contact.id,
+        contactName: contact.name,
+        targetUsername: 'peer_part',
+        senderUsername: 'me_user',
+        signedAmount: -baseUsd,
+        originalAmount: 100,
+        remainingAmount: 50,
+        originalCurrency: 'EUR',
+        dueDate,
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        settled: false,
+        repaymentHistory: [
+          {
+            repaymentId: 'rep_usd_half',
+            amount: partialInEur,
+            debtCurrency: 'EUR',
+            paidAmount: partialUsd,
+            paymentCurrency: 'USD',
+            date: new Date().toISOString(),
+          },
+        ],
+      };
+
+      expect(getTotalRepaidInDebtCurrency(txPartial)).toBe(50);
+      expect(computeRepaymentDeltaInUSD(txPartial, partialInEur, false)).toBeCloseTo(partialUsd, 1);
+      const metrics = calculateContactDebtMetrics(contact, [txPartial], 'me_user');
+      expect(metrics.netBalanceUSD).toBeCloseTo(-convertToBase(50, 'EUR'), 1);
+      expect(txPartial.originalAmount).toBe(100);
+      expect(txPartial.dueDate).toBe(dueDate);
     });
 
-    it('completes exact cross-currency settlement & detects overpayment exceeding remaining debt (WAY 4)', () => {
-      const remainingDebtEur = 50;
-      const exactPaymentUsd = convertBetweenCurrencies(remainingDebtEur, 'EUR', 'USD');
-      const exactSettledEur = convertBetweenCurrencies(exactPaymentUsd, 'USD', 'EUR');
-      expect(Math.max(0, roundCurrencyAmount(remainingDebtEur - exactSettledEur, 'EUR'))).toBe(0);
+    it('renders SettleConfirmModal exact full-debt confirmation & wallet insufficiency guard on 50 EUR remaining debt', () => {
+      const remEur = 50;
+      const remUsdEquiv = convertBetweenCurrencies(remEur, 'EUR', 'USD');
+      const debtTx: Transaction = {
+        id: 'tx_eur_settle_modal',
+        contactId: 'c_eur_m',
+        contactName: '@creditor_eur',
+        senderUsername: 'creditor_eur',
+        targetUsername: 'debtor_me',
+        signedAmount: -remUsdEquiv,
+        originalAmount: 100,
+        remainingAmount: remEur,
+        originalCurrency: 'EUR',
+        category: 'Loan & Repayment',
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        settled: false,
+      };
 
-      const attemptedOverpayUsd = convertBetweenCurrencies(100, 'EUR', 'USD');
-      const attemptedOverpayEur = convertBetweenCurrencies(attemptedOverpayUsd, 'USD', 'EUR');
-      expect(attemptedOverpayEur).toBeGreaterThan(remainingDebtEur);
+      const okModalHtml = renderToStaticMarkup(
+        React.createElement(SettleConfirmModal, {
+          isOpen: true,
+          transaction: debtTx,
+          transactions: [debtTx],
+          currencyCode: 'EUR',
+          lang: 'ar',
+          currentUsername: 'debtor_me',
+          activeSyncMode: 'ONLINE',
+          walletCash: 200,
+          walletCurrency: 'USD',
+          onClose: () => {},
+          onConfirm: () => {},
+        })
+      );
+      expect(okModalHtml).toContain('سداد وتصفية كامل الدين');
+      expect(okModalHtml).toContain('طلب تأكيد السداد');
+      expect(okModalHtml).toContain('100%');
+
+      const blockedModalHtml = renderToStaticMarkup(
+        React.createElement(SettleConfirmModal, {
+          isOpen: true,
+          transaction: debtTx,
+          transactions: [debtTx],
+          currencyCode: 'EUR',
+          lang: 'ar',
+          currentUsername: 'debtor_me',
+          activeSyncMode: 'ONLINE',
+          walletCash: 10,
+          walletCurrency: 'USD',
+          onClose: () => {},
+          onConfirm: () => {},
+        })
+      );
+      expect(blockedModalHtml).toContain('رصيد المحفظة غير كافٍ لإتمام السداد');
+      expect(blockedModalHtml).toContain('رصيد المحفظة غير كافٍ للسداد');
     });
 
     it('rounds zero-decimal currencies (LBP, IQD) without fractional cents', () => {

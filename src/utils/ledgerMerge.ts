@@ -270,3 +270,45 @@ export function mergeServerAndLocalContacts(params: MergeContactsParams): MergeC
     keysToUntrackFromArchive: Array.from(keysToUntrack),
   };
 }
+
+export interface EmptyLedgerCashResetParams {
+  effectiveTransactionsCount: number;
+  effectiveContactsCount: number;
+  currentCashUSD: number;
+  hasManualBaseCash?: boolean;
+  deletedTxKeys: string[];
+  deletedContactKeys: string[];
+}
+
+export interface EmptyLedgerCashResetResult {
+  shouldResetCash: boolean;
+  nextWalletCashUSD: number;
+}
+
+/**
+ * Self-healing invariant: if all contacts and transactions were deleted (deletion history exists)
+ * and user did not explicitly pin a manual base cash, orphan cash must reset cleanly to 0.
+ */
+export function reconcileEmptyLedgerCash(params: EmptyLedgerCashResetParams): EmptyLedgerCashResetResult {
+  const {
+    effectiveTransactionsCount,
+    effectiveContactsCount,
+    currentCashUSD,
+    hasManualBaseCash,
+    deletedTxKeys,
+    deletedContactKeys,
+  } = params;
+
+  const shouldResetCash =
+    effectiveTransactionsCount === 0 &&
+    effectiveContactsCount === 0 &&
+    currentCashUSD > 0 &&
+    !hasManualBaseCash &&
+    ((deletedTxKeys && deletedTxKeys.length > 0) || (deletedContactKeys && deletedContactKeys.length > 0));
+
+  return {
+    shouldResetCash,
+    nextWalletCashUSD: shouldResetCash ? 0 : currentCashUSD,
+  };
+}
+

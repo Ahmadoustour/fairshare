@@ -12,7 +12,11 @@ import { PendingOnlineBanner } from '../src/components/PendingOnlineBanner.tsx';
 import { DeleteConfirmModal } from '../src/components/DeleteConfirmModal.tsx';
 import { AccountSecurityView } from '../src/components/AccountSecurityView.tsx';
 import { QuickInputModal } from '../src/components/QuickInputModal.tsx';
-import { storageService, AppSettings, SecurityConfig, inMemoryStorage, safeLocalStorageSet, resetQuotaExceededState } from '../src/services/storageService.ts';
+import { SecurityLockScreen } from '../src/components/SecurityLockScreen.tsx';
+import { PatternLock } from '../src/components/PatternLock.tsx';
+import { PinKeypad } from '../src/components/PinKeypad.tsx';
+import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups.tsx';
+import { storageService, AppSettings, SecurityConfig, inMemoryStorage, safeLocalStorageSet, resetQuotaExceededState, quotaExceededDetected } from '../src/services/storageService.ts';
 import { apiService, inFlightStepUpTokens, consumedStepUpTokensLocal } from '../src/services/apiService.ts';
 import { parseSignedAmount, calculateNetBalance, generateWhatsAppSummary, generateTransactionWhatsAppMessage } from '../src/utils/smartParser.ts';
 import { formatCurrencyValue, convertBetweenCurrencies, convertFromBase, convertToBase, CURRENCY_CONFIG, getExchangeRateFromUSD, isRateStale, getStaleRatesWarning, setRatesUpdatedTimestamp, STALE_RATES_WARNING_AR, STALE_RATES_WARNING_EN } from '../src/utils/currencyRates.ts';
@@ -2887,6 +2891,47 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(goodPat.status).toBe(200);
           expect(goodPat.body.verified).toBe(true);
           expect(goodPat.body.stepUpToken).toBeDefined();
+
+          // Render actual SecurityLockScreen UI in both PIN and Pattern modes using stored configs
+          const pinLockHtml = renderToStaticMarkup(
+            React.createElement(SecurityLockScreen, {
+              security: {
+                isEnabled: true,
+                method: 'pin',
+                pinCode: '7412',
+                patternPath: [],
+                biometricsEnabled: false,
+                hideBalances: false,
+              },
+              lang: 'ar',
+              onUnlock: () => {},
+              onResetSecurity: () => {},
+            })
+          );
+          expect(pinLockHtml).toContain('حسابك مقفل بأمان');
+          expect(pinLockHtml).toContain('اكتب الكود لفتح حسابك');
+          expect(pinLockHtml).toContain('ABC');
+          expect(pinLockHtml).toContain('هل نسيت الرمز أو النمط؟');
+
+          const patternLockHtml = renderToStaticMarkup(
+            React.createElement(SecurityLockScreen, {
+              security: {
+                isEnabled: true,
+                method: 'pattern',
+                pinCode: '',
+                patternPath: [0, 1, 2, 4, 7],
+                biometricsEnabled: true,
+                hideBalances: false,
+              },
+              lang: 'en',
+              onUnlock: () => {},
+              onResetSecurity: () => {},
+            })
+          );
+          expect(patternLockHtml).toContain('Account Securely Locked');
+          expect(patternLockHtml).toContain('Draw pattern to unlock your account');
+          expect(patternLockHtml).toContain('Unlock with Fingerprint');
+          expect(patternLockHtml).toContain('<svg');
         });
 
         test('WAY 3 & WAY 4: Privacy Eye 100% Masking: Masks active cash, inflows, outflows, total net debt, and contact balances with dots', () => {
@@ -3191,29 +3236,138 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       // JOURNEY 5: Currency Switching Impact (4 Ways)
       // -----------------------------------------------------------------------
       describe('Journey 5: Currency Switching Impact (4 Ways)', () => {
-        test('WAY 1, 2, 3, 4: Preserves exact originalAmount and originalCurrency when switching display currency', () => {
-          const debtTx: Transaction = {
-            id: `tx_cur_switch_${uTs}`,
-            contactName: 'Ziad',
-            signedAmount: 100,
-            originalAmount: 100,
-            originalCurrency: 'USD',
-            category: 'Loan & Repayment',
-            date: new Date().toISOString(),
-          };
+        test('WAY 1, 2, 3, 4: Preserves exact originalAmount and originalCurrency across server restore, storage, Header and UnifiedExpensesAndGroups when switching display currency', async () => {
+          const pairs = [
+            { way: 'WAY 1 (Reg <-> Reg)', cred: uRegA, deb: uRegB },
+            { way: 'WAY 2 (Sub <-> Sub)', cred: uSubA, deb: uSubB },
+            { way: 'WAY 3 (Reg <-> Sub)', cred: uRegA, deb: uSubB },
+            { way: 'WAY 4 (Sub <-> Reg)', cred: uSubA, deb: uRegB },
+          ];
 
-          // Currency switch in UI: user views in EUR, then in LBP
-          const formattedInUSD = formatCurrencyValue(debtTx.signedAmount, 'USD', false);
-          const formattedInEUR = formatCurrencyValue(debtTx.signedAmount, 'EUR', false);
-          const formattedInLBP = formatCurrencyValue(debtTx.signedAmount, 'LBP', false);
+          for (let idx = 0; idx < pairs.length; idx++) {
+            const p = pairs[idx];
+            const txId = `tx_cur_switch_w${idx + 1}_${uTs}`;
+            const origEurAmount = 100 + idx * 25;
+            const usdEquivalent = convertBetweenCurrencies(origEurAmount, 'EUR', 'USD');
 
-          expect(formattedInUSD).toContain('100');
-          expect(formattedInEUR).not.toBe(formattedInUSD);
-          expect(formattedInLBP).not.toBe(formattedInUSD);
+            const cr = await request(app)
+              .post('/api/transactions/create-online')
+              .set('x-bypass-cooldown', 'true')
+              .send({
+                senderUserId: p.cred.id,
+                senderUsername: p.cred.username,
+                senderName: p.cred.name,
+                targetUsername: p.deb.username,
+                transaction: {
+                  id: txId,
+                  contactName: `@${p.deb.username}`,
+                  targetUsername: p.deb.username,
+                  senderUsername: p.cred.username,
+                  signedAmount: -usdEquivalent,
+                  originalAmount: origEurAmount,
+                  remainingAmount: origEurAmount,
+                  originalCurrency: 'EUR',
+                  category: 'Loan & Repayment',
+                  flowType: 'YOU_PAID_THEM',
+                  date: new Date().toISOString(),
+                  mode: 'ONLINE',
+                  status: 'PENDING_APPROVAL',
+                },
+              });
+            expect(cr.status).toBe(200);
 
-          // Invariant: original transaction amounts never mutated
-          expect(debtTx.originalAmount).toBe(100);
-          expect(debtTx.originalCurrency).toBe('USD');
+            const conf = await request(app).post('/api/transactions/respond-online').send({
+              responderUsername: p.deb.username,
+              senderUsername: p.cred.username,
+              transactionId: txId,
+              actionType: 'CONFIRM',
+            });
+            expect(conf.status).toBe(200);
+
+            // Pull live synchronized ledger from server and persist in account-scoped storage
+            const restoreRes = await request(app)
+              .post('/api/sync/restore')
+              .send({ userId: p.cred.id, accountId: p.cred.id, mode: 'ONLINE' });
+            expect(restoreRes.status).toBe(200);
+
+            const syncedTx = (restoreRes.body.transactions || []).find((t: any) => t.id === txId);
+            expect(syncedTx).toBeDefined();
+            expect(syncedTx.originalAmount).toBe(origEurAmount);
+            expect(syncedTx.originalCurrency).toBe('EUR');
+
+            const serverTxs: Transaction[] = restoreRes.body.transactions || [];
+            const serverContacts: Contact[] = restoreRes.body.contacts || [];
+            storageService.saveTransactions(serverTxs, p.cred.id, 'ONLINE');
+            storageService.saveContacts(serverContacts, p.cred.id, 'ONLINE');
+
+            // Switch UI display currency through USD -> SAR -> LBP and render real components
+            const switchedCurrencies: CurrencyCode[] = ['USD', 'SAR', 'LBP'];
+            const headerOutputs: string[] = [];
+
+            for (const dispCurr of switchedCurrencies) {
+              const prevSettings = storageService.getSettings(p.cred.id);
+              storageService.saveSettings({ ...prevSettings, currency: dispCurr }, p.cred.id);
+              expect(storageService.getSettings(p.cred.id).currency).toBe(dispCurr);
+
+              const headerHtml = renderToStaticMarkup(
+                React.createElement(Header, {
+                  currentCurrency: dispCurr,
+                  onCurrencyChange: () => {},
+                  walletCurrency: dispCurr,
+                  onWalletCurrencyChange: () => {},
+                  secondaryCurrency: dispCurr === 'USD' ? 'EUR' : 'USD',
+                  onSecondaryCurrencyChange: () => {},
+                  lang: 'en',
+                  onLanguageChange: () => {},
+                  theme: 'dark',
+                  onToggleTheme: () => {},
+                  transactions: [syncedTx],
+                  contacts: serverContacts,
+                  currentWalletCashUSD: 500,
+                  onShowToast: () => {},
+                  hideBalances: false,
+                  onToggleHideBalances: () => {},
+                  showBalanceCards: true,
+                  activeAccount: p.cred as any,
+                  currentUsername: p.cred.username,
+                })
+              );
+              headerOutputs.push(headerHtml);
+
+              // Transactions feed MUST still display exact original EUR amount regardless of header currency
+              const feedHtml = renderToStaticMarkup(
+                React.createElement(UnifiedExpensesAndGroups, {
+                  transactions: [syncedTx],
+                  contacts: serverContacts,
+                  currencyCode: dispCurr,
+                  lang: 'en',
+                  onDeleteTransaction: () => {},
+                  currentUsername: p.cred.username,
+                  activeSyncMode: 'ONLINE',
+                })
+              );
+              expect(feedHtml).toContain(String(origEurAmount));
+              expect(feedHtml).toContain('€');
+            }
+
+            // Header display currency outputs must actually differ across USD / SAR / LBP
+            expect(headerOutputs[0]).not.toBe(headerOutputs[1]);
+            expect(headerOutputs[1]).not.toBe(headerOutputs[2]);
+            expect(headerOutputs[1]).toContain('SAR');
+            expect(headerOutputs[2]).toContain('LBP');
+
+            // Re-pull from server & storage after currency switches: originalAmount & originalCurrency remain untouched
+            const storedAfterSwitch = storageService.getTransactions(p.cred.id, 'ONLINE').find((t) => t.id === txId);
+            expect(storedAfterSwitch?.originalAmount).toBe(origEurAmount);
+            expect(storedAfterSwitch?.originalCurrency).toBe('EUR');
+
+            const reRestore = await request(app)
+              .post('/api/sync/restore')
+              .send({ userId: p.cred.id, accountId: p.cred.id, mode: 'ONLINE' });
+            const persistedTx = (reRestore.body.transactions || []).find((t: any) => t.id === txId);
+            expect(persistedTx?.originalAmount).toBe(origEurAmount);
+            expect(persistedTx?.originalCurrency).toBe('EUR');
+          }
         });
       });
 
@@ -3328,6 +3482,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 originalCurrency: 'USD',
                 category: 'Loans',
                 type: 'GIVE',
+                mode: 'ONLINE',
                 dueDate: initDue,
                 status: 'PENDING_APPROVAL',
                 note: 'Debt with due date for extension test',
@@ -5239,6 +5394,43 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(unlockPattern.body.verified).toBe(true);
         // Privacy Eye hideBalances setting persists independently even after pattern unlock
         expect(storageService.getSettings(s13SubAcc.id).security?.hideBalances).toBe(true);
+
+        // Render SecurityLockScreen, PinKeypad, and PatternLock components directly for Way 2/4 configs
+        const lockSubHtml = renderToStaticMarkup(
+          React.createElement(SecurityLockScreen, {
+            security: storageService.getSettings(s13SubAcc.id).security!,
+            lang: 'ar',
+            onUnlock: () => {},
+            onResetSecurity: () => {},
+          })
+        );
+        expect(lockSubHtml).toContain('حسابك مقفل بأمان');
+        expect(lockSubHtml).toContain('ارسم النمط لفتح حسابك');
+
+        const keypadHtml = renderToStaticMarkup(
+          React.createElement(PinKeypad, {
+            pin: '12',
+            maxDigits: 4,
+            onKeyPress: () => {},
+            onDelete: () => {},
+            onBiometric: () => {},
+            showBiometric: true,
+            isError: false,
+            lang: 'ar',
+          })
+        );
+        expect(keypadHtml).toContain('WXYZ');
+        expect(keypadHtml).toContain('0');
+
+        const patternOnlyHtml = renderToStaticMarkup(
+          React.createElement(PatternLock, {
+            onComplete: () => {},
+            isError: true,
+            size: 280,
+          })
+        );
+        expect(patternOnlyHtml).toContain('touch-none');
+        expect(patternOnlyHtml).toContain('280');
       });
     });
   });
@@ -5264,7 +5456,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: idA,
           senderUsername: uA,
           targetUsername: uA,
-          transaction: { id: `tx_self_${ts14}`, originalAmount: 100, signedAmount: 100, originalCurrency: 'USD' },
+          transaction: { id: `tx_self_${ts14}`, originalAmount: 100, signedAmount: 100, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(selfRes.status).toBe(400);
         expect(selfRes.body.selfLendingBlocked).toBe(true);
@@ -5273,7 +5465,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: idA,
           senderUsername: uA,
           targetUsername: uB,
-          transaction: { id: `tx_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD' },
+          transaction: { id: `tx_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(zeroRes.status).toBe(400);
         expect(zeroRes.body.zeroAmountBlocked).toBe(true);
@@ -5283,7 +5475,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: idA,
           senderUsername: uA,
           targetUsername: uB,
-          transaction: { id: emojiTxId, contactName: 'أمي ❤️', originalAmount: 50, signedAmount: -50, originalCurrency: 'USD' },
+          transaction: { id: emojiTxId, contactName: 'أمي ❤️', originalAmount: 50, signedAmount: -50, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(emojiRes.status).toBe(200);
         expect(emojiRes.body.success).toBe(true);
@@ -5308,7 +5500,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: subA.id,
           senderUsername: subA.username,
           targetUsername: subA.username,
-          transaction: { id: `tx_sub_self_${ts14}`, originalAmount: 80, signedAmount: 80, originalCurrency: 'USD' },
+          transaction: { id: `tx_sub_self_${ts14}`, originalAmount: 80, signedAmount: 80, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(selfRes.status).toBe(400);
         expect(selfRes.body.selfLendingBlocked).toBe(true);
@@ -5317,7 +5509,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: subA.id,
           senderUsername: subA.username,
           targetUsername: subB.username,
-          transaction: { id: `tx_sub_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD' },
+          transaction: { id: `tx_sub_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(zeroRes.status).toBe(400);
         expect(zeroRes.body.zeroAmountBlocked).toBe(true);
@@ -5327,7 +5519,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: subA.id,
           senderUsername: subA.username,
           targetUsername: subB.username,
-          transaction: { id: emojiTxId, contactName: 'أخي 🏡', originalAmount: 30, signedAmount: -30, originalCurrency: 'USD' },
+          transaction: { id: emojiTxId, contactName: 'أخي 🏡', originalAmount: 30, signedAmount: -30, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(emojiRes.status).toBe(200);
         const restored = await request(app).post('/api/sync/restore').send({ userId: subA.id, accountId: subA.id, mode: 'ONLINE' });
@@ -5349,7 +5541,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: regC.body.user.id,
           senderUsername: uC,
           targetUsername: `@${uC}`,
-          transaction: { id: `tx_w3_self_${ts14}`, originalAmount: 120, signedAmount: 120, originalCurrency: 'USD' },
+          transaction: { id: `tx_w3_self_${ts14}`, originalAmount: 120, signedAmount: 120, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(selfRes.status).toBe(400);
         expect(selfRes.body.selfLendingBlocked).toBe(true);
@@ -5358,7 +5550,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: regC.body.user.id,
           senderUsername: uC,
           targetUsername: subD.username,
-          transaction: { id: `tx_w3_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD' },
+          transaction: { id: `tx_w3_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(zeroRes.status).toBe(400);
 
@@ -5367,7 +5559,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: regC.body.user.id,
           senderUsername: uC,
           targetUsername: subD.username,
-          transaction: { id: emojiTxId, contactName: 'شريك 🤝', originalAmount: 45, signedAmount: -45, originalCurrency: 'USD' },
+          transaction: { id: emojiTxId, contactName: 'شريك 🤝', originalAmount: 45, signedAmount: -45, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(emojiRes.status).toBe(200);
         const restored = await request(app).post('/api/sync/restore').send({ userId: regC.body.user.id, accountId: regC.body.user.id, mode: 'ONLINE' });
@@ -5389,7 +5581,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: subE.id,
           senderUsername: subE.username,
           targetUsername: `  ${subE.username}  `,
-          transaction: { id: `tx_w4_self_${ts14}`, originalAmount: 90, signedAmount: 90, originalCurrency: 'USD' },
+          transaction: { id: `tx_w4_self_${ts14}`, originalAmount: 90, signedAmount: 90, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(selfRes.status).toBe(400);
         expect(selfRes.body.selfLendingBlocked).toBe(true);
@@ -5398,7 +5590,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: subE.id,
           senderUsername: subE.username,
           targetUsername: uF,
-          transaction: { id: `tx_w4_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD' },
+          transaction: { id: `tx_w4_zero_${ts14}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(zeroRes.status).toBe(400);
 
@@ -5407,7 +5599,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           senderUserId: subE.id,
           senderUsername: subE.username,
           targetUsername: uF,
-          transaction: { id: emojiTxId, contactName: 'سفر ✈️', originalAmount: 110, signedAmount: -110, originalCurrency: 'USD' },
+          transaction: { id: emojiTxId, contactName: 'سفر ✈️', originalAmount: 110, signedAmount: -110, originalCurrency: 'USD', mode: 'ONLINE' },
         });
         expect(emojiRes.status).toBe(200);
         const restored = await request(app).post('/api/sync/restore').send({ userId: subE.id, accountId: subE.id, mode: 'ONLINE' });
@@ -6058,23 +6250,61 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 1 - Point 3: Anti-Spam 7 failed attempts triggers 15-minute cooldown and blocks submit for online users', () => {
-        const testKey = 'online_w1_test';
-        CooldownStorage.resetFailedUsernameAttempts(testKey);
-        expect(CooldownStorage.isAntiSpamCooldownActive(testKey)).toBe(false);
+        try {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(false);
 
-        for (let i = 1; i <= 6; i++) {
-          const count = CooldownStorage.recordFailedUsernameAttempt(testKey);
-          expect(count).toBe(i);
-          expect(CooldownStorage.isAntiSpamCooldownActive(testKey)).toBe(false);
+          for (let i = 1; i <= 6; i++) {
+            const count = CooldownStorage.recordFailedUsernameAttempt('online');
+            expect(count).toBe(i);
+            expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(false);
+          }
+
+          const count7 = CooldownStorage.recordFailedUsernameAttempt('online');
+          expect(count7).toBe(7);
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(true);
+          expect(CooldownStorage.getAntiSpamCooldownRemaining('online')).toBeGreaterThan(0);
+
+          const blockedHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: `@${s16RegB.username}`,
+              initialIsFriend: true,
+              activeSyncMode: 'ONLINE',
+              currentUsername: s16RegA.username,
+            })
+          );
+          expect(blockedHtml).toContain(getUnifiedLimitReachedMessage(true));
+          expect(blockedHtml).toMatch(/disabled=""|disabled(?=[ >])/);
+
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(false);
+
+          const unblockedHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: `@${s16RegB.username}`,
+              initialIsFriend: true,
+              activeSyncMode: 'ONLINE',
+              currentUsername: s16RegA.username,
+            })
+          );
+          expect(unblockedHtml).not.toContain(getUnifiedLimitReachedMessage(true));
+        } finally {
+          CooldownStorage.resetFailedUsernameAttempts('online');
         }
-
-        const count7 = CooldownStorage.recordFailedUsernameAttempt(testKey);
-        expect(count7).toBe(7);
-        expect(CooldownStorage.isAntiSpamCooldownActive(testKey)).toBe(true);
-        expect(CooldownStorage.getAntiSpamCooldownRemaining(testKey)).toBeGreaterThan(0);
-
-        CooldownStorage.resetFailedUsernameAttempts(testKey);
-        expect(CooldownStorage.isAntiSpamCooldownActive(testKey)).toBe(false);
       });
 
       test('Way 1 - Point 4: Security config & PIN step-up persistence enforce lock verification', async () => {
@@ -6110,7 +6340,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(okRes.body.verified).toBe(true);
       });
 
-      test('Way 1 - Point 5: Cross-tab storage sync handler retrieves fresh transactions without data loss', async () => {
+      test('Way 1 - Point 5: storageService localStorage rehydration & server /api/sync/backup + restore retrieves fresh transactions without cross-account leakage', async () => {
         const otherAccId = `acc_other_tab_w1_${s16Ts}`;
         const tab1Tx: Transaction = {
           id: `tx_sync_tab1_${s16Ts}`,
@@ -6143,7 +6373,6 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         storageService.saveTransactions([{ ...tab1Tx, id: 'tx_other_isolated', signedAmount: 999 }], otherAccId, 'ONLINE');
 
         // Simulate Tab 2 persisting an updated ledger to localStorage & server backup
-        const tab2Key = storageService.getStorageKey('fairshare_clean_txs_v1', s16RegA.id, 'ONLINE');
         const directTxKey = `fairshare_txs_${s16RegA.id}_ONLINE`;
         localStorage.setItem(directTxKey, JSON.stringify([tab1Tx, tab2Tx]));
         localStorage.setItem(`fairshare_wallet_cash_${s16RegA.id}_ONLINE`, '210');
@@ -6172,7 +6401,6 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(reloaded.map((t) => t.id)).toEqual(expect.arrayContaining([tab1Tx.id, tab2Tx.id]));
         expect(storageService.getWalletCash(s16RegA.id, 'ONLINE')).toBe(210);
         expect(storageService.getTransactions(otherAccId, 'ONLINE').map((t) => t.id)).toEqual(['tx_other_isolated']);
-        void tab2Key;
       });
 
       test('Way 1 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Settlement Rate) diverge properly via computeRepaymentDeltaInUSD', () => {
@@ -6385,13 +6613,32 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     describe('WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Points 1 - 11 Full Invariants)', () => {
       const subCredId = `acc_sub_cred_${Date.now()}`;
 
-      test('Way 2 - Point 1: Sub-account wallet cash conversion maintains exact equivalence across currencies', () => {
-        storageService.saveWalletCash(300, subCredId, 'ONLINE');
-        expect(storageService.getWalletCash(subCredId, 'ONLINE')).toBe(300);
+      test('Way 2 - Point 1: Sub-account wallet cash currency conversion maintains exact monetary equivalence on server & storageService', async () => {
+        const initialUSD = 300;
+        storageService.saveWalletCash(initialUSD, s16SubA.id, 'ONLINE');
+        expect(storageService.getWalletCash(s16SubA.id, 'ONLINE')).toBe(300);
 
-        const convertedLBP = convertBetweenCurrencies(300, 'USD', 'LBP');
-        storageService.saveWalletCash(convertedLBP, subCredId, 'ONLINE');
-        expect(storageService.getWalletCash(subCredId, 'ONLINE')).toBe(convertedLBP);
+        const convertedLBP = convertBetweenCurrencies(initialUSD, 'USD', 'LBP');
+        storageService.saveWalletCash(convertedLBP, s16SubA.id, 'ONLINE');
+        expect(storageService.getWalletCash(s16SubA.id, 'ONLINE')).toBe(convertedLBP);
+
+        await request(app).post('/api/sync/backup').send({
+          userId: s16SubA.id,
+          accountId: s16SubA.id,
+          mode: 'ONLINE',
+          walletCash: convertedLBP,
+          walletCurrency: 'LBP',
+          contacts: [],
+          transactions: [],
+        });
+        const restoreSub = await request(app).post('/api/sync/restore').send({
+          userId: s16SubA.id,
+          accountId: s16SubA.id,
+          mode: 'ONLINE',
+        });
+        expect(restoreSub.status).toBe(200);
+        expect(restoreSub.body.walletCash).toBe(convertedLBP);
+        expect(convertBetweenCurrencies(restoreSub.body.walletCash, 'LBP', 'USD')).toBeCloseTo(initialUSD, 1);
       });
 
       test('Way 2 - Point 2: Sub-account Local vault is completely immune and preserved when online is purged', () => {
@@ -6404,7 +6651,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getContacts(subCredId, 'ONLINE')).toHaveLength(1);
       });
 
-      test('Way 2 - Point 3: Local contacts are isolated from online cooldown via isLocalContact & CooldownStorage', () => {
+      test('Way 2 - Point 3: Local contacts remain completely unblocked in QuickInputModal when 7-attempt online anti-spam cooldown is active', () => {
         const localContact: Contact = {
           id: 'c-online-local-w2',
           name: 'Any Local Friend 123',
@@ -6415,9 +6662,52 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           createdAt: new Date().toISOString(),
           isOnlineLocal: true,
         };
-        expect(isLocalContact(localContact)).toBe(true);
-        CooldownStorage.resetFailedUsernameAttempts(localContact.name);
-        expect(CooldownStorage.isAntiSpamCooldownActive(localContact.name)).toBe(false);
+        try {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          for (let i = 0; i < 7; i++) {
+            CooldownStorage.recordFailedUsernameAttempt('online');
+          }
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(true);
+          expect(isLocalContact(localContact)).toBe(true);
+
+          const peerBlockedHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: `@${s16SubB.username}`,
+              initialIsFriend: true,
+              activeSyncMode: 'ONLINE',
+              currentUsername: s16SubA.username,
+            })
+          );
+          expect(peerBlockedHtml).toContain(getUnifiedLimitReachedMessage(true));
+
+          const localUnblockedHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [localContact],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: localContact.name,
+              initialContactId: localContact.id,
+              initialIsFriend: false,
+              activeSyncMode: 'ONLINE',
+              currentUsername: s16SubA.username,
+            })
+          );
+          expect(localUnblockedHtml).toContain(localContact.name);
+          expect(localUnblockedHtml).not.toContain(getUnifiedLimitReachedMessage(true));
+        } finally {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+        }
       });
 
       test('Way 2 - Point 4: Sub-account security config preserves lock preference across reloads', () => {
@@ -6438,7 +6728,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(loaded?.patternPath).toEqual([0, 1, 2, 5]);
       });
 
-      test('Way 2 - Point 5: Local sub-account cross-tab storage sync updates active ledger state', () => {
+      test('Way 2 - Point 5: Sub-account storageService & server backup rehydration updates active sub-account ledger without leakage', async () => {
         const otherSubId = `acc_sub_other_tab_${s16Ts}`;
         const subTx1: Transaction = {
           id: `tx_sub_sync_1_${s16Ts}`,
@@ -6467,38 +6757,75 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         storageService.saveTransactions([subTx1], subCredId, 'ONLINE');
         storageService.saveTransactions([{ ...subTx1, id: 'tx_sub_other_only', signedAmount: -888 }], otherSubId, 'ONLINE');
 
-        // Another browser tab directly updates subCredId localStorage ledger and wallet cash
+        // Updated ledger written to storage key and backed up to server for subCredId
         localStorage.setItem(`fairshare_txs_${subCredId}_ONLINE`, JSON.stringify([subTx1, subTx2]));
         localStorage.setItem(`fairshare_wallet_cash_${subCredId}_ONLINE`, '645');
+        await request(app).post('/api/sync/backup').send({
+          userId: s16SubA.id,
+          accountId: subCredId,
+          mode: 'ONLINE',
+          walletCash: 645,
+          contacts: [],
+          transactions: [subTx1, subTx2],
+        });
+        const restoreRes = await request(app).post('/api/sync/restore').send({
+          userId: s16SubA.id,
+          accountId: subCredId,
+          mode: 'ONLINE',
+        });
+        expect(restoreRes.status).toBe(200);
+        expect(restoreRes.body.walletCash).toBe(645);
+        expect((restoreRes.body.transactions || []).map((t: any) => t.id)).toEqual(
+          expect.arrayContaining([subTx1.id, subTx2.id])
+        );
 
         const activeReloaded = storageService.getTransactions(undefined, 'ONLINE');
         expect(activeReloaded.map((t) => t.id)).toEqual([subTx1.id, subTx2.id]);
         expect(activeReloaded[0].signedAmount).toBe(-120);
         expect(storageService.getWalletCash(undefined, 'ONLINE')).toBe(645);
-        // Other sub-account key untouched
         expect(storageService.getTransactions(otherSubId, 'ONLINE').map((t) => t.id)).toEqual(['tx_sub_other_only']);
       });
 
-      test('Way 2 - Point 6: Settlement rate options (Fixed Date Rate vs Floating Rate) computed via computeRepaymentDeltaInUSD', () => {
-        const localFixedTx: Transaction = {
-          id: `tx_off_fixed_${Date.now()}`,
-          contactName: 'Partner Debtor',
-          signedAmount: -400, // locked at 2.00 USD/EUR
-          originalAmount: 200,
-          originalCurrency: 'EUR',
-          settlementRateType: 'FIXED_AT_CREATION',
-          category: 'Equipment',
-          date: new Date().toISOString(),
-          mode: 'ONLINE',
-          isDirectDebt: true,
-        };
+      test('Way 2 - Point 6: Sub-account peer debt preserves settlementRateType on server and diverges properly via computeRepaymentDeltaInUSD', async () => {
+        const txId = `tx_sub_rate_${s16Ts}`;
+        const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: s16SubA.id,
+          senderUsername: s16SubA.username,
+          senderName: s16SubA.name,
+          targetUsername: s16SubB.username,
+          transaction: {
+            id: txId,
+            contactName: `@${s16SubB.username}`,
+            targetUsername: s16SubB.username,
+            senderUsername: s16SubA.username,
+            signedAmount: -400, // locked at 2.00 USD/EUR
+            originalAmount: 200,
+            originalCurrency: 'EUR',
+            settlementRateType: 'FIXED_AT_CREATION',
+            category: 'Equipment',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(crRes.status).toBe(200);
+        const cfRes = await request(app).post('/api/transactions/respond-online').send({
+          transactionId: txId,
+          senderUsername: s16SubA.username,
+          responderUsername: s16SubB.username,
+          actionType: 'CONFIRM',
+        });
+        expect(cfRes.status).toBe(200);
+
+        const restA = await request(app).post('/api/sync/restore').send({ userId: s16SubA.id, accountId: s16SubA.id, mode: 'ONLINE' });
+        const persistedFixed = (restA.body.transactions || []).find((t: any) => t.id === txId);
+        expect(persistedFixed?.settlementRateType).toBe('FIXED_AT_CREATION');
+
         const localFloatingTx: Transaction = {
-          ...localFixedTx,
-          id: `tx_off_float_${Date.now()}`,
+          ...persistedFixed,
           settlementRateType: 'FLOATING_MARKET_RATE',
         };
-
-        expect(computeRepaymentDeltaInUSD(localFixedTx, 100, false)).toBeCloseTo(200, 2);
+        expect(computeRepaymentDeltaInUSD(persistedFixed, 100, false)).toBeCloseTo(200, 2);
         expect(computeRepaymentDeltaInUSD(localFloatingTx, 100, false)).toBeCloseTo(convertBetweenCurrencies(100, 'EUR', 'USD'), 2);
       });
 
@@ -6518,10 +6845,34 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect([401, 409]).toContain(sorted[1]);
       });
 
-      test('Way 2 - Point 8: Sub-account decimal parsing strictly literal (250,25 -> 250.25)', () => {
-        const parsed = parseSignedAmount('250,25');
+      test('Way 2 - Point 8: Sub-account decimal parsing strictly literal (250,25 -> 250.25) and persisted across Sub <-> Sub ledger', async () => {
+        const parsed = parseSignedAmount('-250,25');
         expect(parsed.isValid).toBe(true);
-        expect(parsed.amount).toBe(250.25);
+        expect(parsed.amount).toBe(-250.25);
+
+        const txId = `tx_sub_dec_${s16Ts}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: s16SubA.id,
+          senderUsername: s16SubA.username,
+          senderName: s16SubA.name,
+          targetUsername: s16SubB.username,
+          transaction: {
+            id: txId,
+            contactName: `@${s16SubB.username}`,
+            signedAmount: parsed.amount,
+            originalAmount: Math.abs(parsed.amount),
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const rest = await request(app).post('/api/sync/restore').send({ userId: s16SubA.id, accountId: s16SubA.id, mode: 'ONLINE' });
+        const saved = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(saved?.originalAmount).toBe(250.25);
+        expect(saved?.signedAmount).toBe(-250.25);
       });
 
       test('Way 2 - Point 9: Direct local transactions permit direct deletion & editing, and settled contacts pass canArchiveContact', () => {
@@ -6621,19 +6972,28 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const regCred3Id = `acc_reg3_${Date.now()}`;
       const subDeb3Id = `acc_sub3_${Date.now()}`;
 
-      test('Way 3 - Point 1: Cross-origin wallet cash conversion', () => {
+      test('Way 3 - Point 1: Cross-origin wallet cash conversion maintains exact equivalence across Reg & Sub server vaults', async () => {
         const regInitialUSD = 150;
         const subInitialUSD = 500;
-        storageService.saveWalletCash(regInitialUSD, regCred3Id, 'ONLINE');
-        storageService.saveWalletCash(subInitialUSD, subDeb3Id, 'ONLINE');
+        storageService.saveWalletCash(regInitialUSD, s16RegA.id, 'ONLINE');
+        storageService.saveWalletCash(subInitialUSD, s16SubB.id, 'ONLINE');
 
-        const regInEUR = convertBetweenCurrencies(storageService.getWalletCash(regCred3Id, 'ONLINE'), 'USD', 'EUR');
-        const subInGBP = convertBetweenCurrencies(storageService.getWalletCash(subDeb3Id, 'ONLINE'), 'USD', 'GBP');
-        storageService.saveWalletCash(regInEUR, regCred3Id, 'ONLINE');
-        storageService.saveWalletCash(subInGBP, subDeb3Id, 'ONLINE');
+        const regInEUR = convertBetweenCurrencies(storageService.getWalletCash(s16RegA.id, 'ONLINE'), 'USD', 'EUR');
+        const subInGBP = convertBetweenCurrencies(storageService.getWalletCash(s16SubB.id, 'ONLINE'), 'USD', 'GBP');
+        storageService.saveWalletCash(regInEUR, s16RegA.id, 'ONLINE');
+        storageService.saveWalletCash(subInGBP, s16SubB.id, 'ONLINE');
 
-        expect(convertBetweenCurrencies(storageService.getWalletCash(regCred3Id, 'ONLINE'), 'EUR', 'USD')).toBeCloseTo(regInitialUSD, 1);
-        expect(convertBetweenCurrencies(storageService.getWalletCash(subDeb3Id, 'ONLINE'), 'GBP', 'USD')).toBeCloseTo(subInitialUSD, 1);
+        await request(app).post('/api/sync/backup').send({
+          userId: s16RegA.id, accountId: s16RegA.id, mode: 'ONLINE', walletCash: regInEUR, walletCurrency: 'EUR', contacts: [], transactions: [],
+        });
+        await request(app).post('/api/sync/backup').send({
+          userId: s16SubB.id, accountId: s16SubB.id, mode: 'ONLINE', walletCash: subInGBP, walletCurrency: 'GBP', contacts: [], transactions: [],
+        });
+
+        const restReg = await request(app).post('/api/sync/restore').send({ userId: s16RegA.id, accountId: s16RegA.id, mode: 'ONLINE' });
+        const restSub = await request(app).post('/api/sync/restore').send({ userId: s16SubB.id, accountId: s16SubB.id, mode: 'ONLINE' });
+        expect(convertBetweenCurrencies(restReg.body.walletCash, 'EUR', 'USD')).toBeCloseTo(regInitialUSD, 1);
+        expect(convertBetweenCurrencies(restSub.body.walletCash, 'GBP', 'USD')).toBeCloseTo(subInitialUSD, 1);
       });
 
       test('Way 3 - Point 2: Online creditor logout purges online keys; sub-account debtor Local keys preserved', () => {
@@ -6644,19 +7004,68 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getWalletCash(subDeb3Id, 'ONLINE')).toBe(500);
       });
 
-      test('Way 3 - Point 3: Online creditor typing invalid online handle triggers anti-spam check; Local sub-contact unaffected', () => {
-        const spamKey = `unreg_w3_${s16Ts}`;
-        CooldownStorage.resetFailedUsernameAttempts(spamKey);
-        for (let i = 0; i < 7; i++) CooldownStorage.recordFailedUsernameAttempt(spamKey);
-        expect(CooldownStorage.isAntiSpamCooldownActive(spamKey)).toBe(true);
-        expect(CooldownStorage.isAntiSpamCooldownActive(`Local_Sub_${s16Ts}`)).toBe(false);
-        CooldownStorage.resetFailedUsernameAttempts(spamKey);
+      test('Way 3 - Point 3: Online creditor 7-attempt cooldown blocks QuickInputModal online peer requests while Local sub-contact remains unblocked', () => {
+        const localSubContact: Contact = {
+          id: 'c-online-local-w3',
+          name: 'Local Sub Supplier',
+          netBalanceUSD: 0,
+          totalGivenUSD: 0,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-indigo-500',
+          createdAt: new Date().toISOString(),
+          isOnlineLocal: true,
+        };
+        try {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          for (let i = 0; i < 7; i++) CooldownStorage.recordFailedUsernameAttempt('online');
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(true);
+          expect(isLocalContact(localSubContact)).toBe(true);
+
+          const peerBlockedHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'en',
+              initialContactName: `@${s16SubB.username}`,
+              initialIsFriend: true,
+              activeSyncMode: 'ONLINE',
+              currentUsername: s16RegA.username,
+            })
+          );
+          expect(peerBlockedHtml).toContain(getUnifiedLimitReachedMessage(false));
+
+          const localUnblockedHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [localSubContact],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'en',
+              initialContactName: localSubContact.name,
+              initialContactId: localSubContact.id,
+              initialIsFriend: false,
+              activeSyncMode: 'ONLINE',
+              currentUsername: s16RegA.username,
+            })
+          );
+          expect(localUnblockedHtml).toContain(localSubContact.name);
+          expect(localUnblockedHtml).not.toContain(getUnifiedLimitReachedMessage(false));
+        } finally {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+        }
       });
 
-      test('Way 3 - Point 4: Cross-origin security lock settings preserved cleanly', () => {
-        const prevSettings = storageService.getSettings(s16RegA.id);
+      test('Way 3 - Point 4: Cross-origin security lock settings & step-up verification preserved cleanly for both Reg & Sub accounts', async () => {
+        const prevRegSettings = storageService.getSettings(s16RegA.id);
+        const prevSubSettings = storageService.getSettings(s16SubB.id);
         storageService.saveSettings({
-          ...prevSettings,
+          ...prevRegSettings,
           security: {
             isEnabled: true,
             method: 'pin',
@@ -6665,10 +7074,34 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             hideBalances: false,
           },
         }, s16RegA.id);
+        storageService.saveSettings({
+          ...prevSubSettings,
+          security: {
+            isEnabled: true,
+            method: 'pattern',
+            patternPath: [0, 1, 2, 5],
+            biometricsEnabled: false,
+            hideBalances: false,
+          },
+        }, s16SubB.id);
         expect(storageService.getSettings(s16RegA.id).security?.isEnabled).toBe(true);
+        expect(storageService.getSettings(s16SubB.id).security?.patternPath).toEqual([0, 1, 2, 5]);
+
+        const regOk = await request(app).post('/api/security/verify-step-up').send({
+          userId: s16RegA.id,
+          action: 'SETTLE_DEBT',
+          pinCode: '4321',
+        });
+        expect(regOk.status).toBe(200);
+        const subOk = await request(app).post('/api/security/verify-step-up').send({
+          userId: s16SubB.id,
+          action: 'SETTLE_DEBT',
+          patternPath: [0, 1, 2, 5],
+        });
+        expect(subOk.status).toBe(200);
       });
 
-      test('Way 3 - Point 5: Cross-origin storage sync updates ledger without data collision', async () => {
+      test('Way 3 - Point 5: Cross-origin storageService rehydration & server /api/sync/backup + restore updates reg/sub ledgers without collision', async () => {
         const txReg: Transaction = {
           id: `tx_cross_reg_${s16Ts}`,
           contactName: `@${s16SubB.username}`,
@@ -6721,17 +7154,38 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getTransactions(subDeb3Id, 'ONLINE').map((t) => t.id)).toEqual([txSub.id]);
       });
 
-      test('Way 3 - Point 6: Cross-origin supports both FIXED_AT_CREATION and FLOATING_MARKET_RATE via computeRepaymentDeltaInUSD', () => {
-        const fixed: Transaction = {
-          id: 'tx_w3_fix',
-          contactName: s16SubB.username,
-          signedAmount: -250,
-          originalAmount: 100,
-          originalCurrency: 'GBP',
-          settlementRateType: 'FIXED_AT_CREATION',
-          category: 'Loan',
-          date: new Date().toISOString(),
-        };
+      test('Way 3 - Point 6: Cross-origin Reg -> Sub debt persists FIXED_AT_CREATION on server & diverges cleanly from FLOATING_MARKET_RATE', async () => {
+        const txId = `tx_w3_fix_${s16Ts}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: s16RegA.id,
+          senderUsername: s16RegA.username,
+          senderName: s16RegA.name,
+          targetUsername: s16SubB.username,
+          transaction: {
+            id: txId,
+            contactName: `@${s16SubB.username}`,
+            signedAmount: -250,
+            originalAmount: 100,
+            originalCurrency: 'GBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+            category: 'Loan',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const cf = await request(app).post('/api/transactions/respond-online').send({
+          transactionId: txId,
+          senderUsername: s16RegA.username,
+          responderUsername: s16SubB.username,
+          actionType: 'CONFIRM',
+        });
+        expect(cf.status).toBe(200);
+
+        const rest = await request(app).post('/api/sync/restore').send({ userId: s16RegA.id, accountId: s16RegA.id, mode: 'ONLINE' });
+        const fixed = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(fixed?.settlementRateType).toBe('FIXED_AT_CREATION');
         const floatTx: Transaction = { ...fixed, settlementRateType: 'FLOATING_MARKET_RATE' };
         expect(computeRepaymentDeltaInUSD(fixed, 50, false)).toBeCloseTo(125, 2);
         expect(computeRepaymentDeltaInUSD(floatTx, 50, false)).toBeCloseTo(convertBetweenCurrencies(50, 'GBP', 'USD'), 2);
@@ -6750,23 +7204,79 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(c2.status).toBe(401);
       });
 
-      test('Way 3 - Point 8: Cross-origin strict parsing accurately parses decimals (89,90 -> 89.9)', () => {
-        const res = parseSignedAmount('89,90');
-        expect(res.amount).toBe(89.9);
+      test('Way 3 - Point 8: Cross-origin strict parsing parses decimals (89,90 -> 89.9) and persists across Reg -> Sub ledger', async () => {
+        const res = parseSignedAmount('-89,90');
+        expect(res.amount).toBe(-89.9);
+        const txId = `tx_w3_dec_${s16Ts}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: s16RegA.id,
+          senderUsername: s16RegA.username,
+          senderName: s16RegA.name,
+          targetUsername: s16SubB.username,
+          transaction: {
+            id: txId,
+            contactName: `@${s16SubB.username}`,
+            signedAmount: res.amount,
+            originalAmount: Math.abs(res.amount),
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const rest = await request(app).post('/api/sync/restore').send({ userId: s16RegA.id, accountId: s16RegA.id, mode: 'ONLINE' });
+        const saved = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(saved?.originalAmount).toBe(89.9);
+        expect(saved?.signedAmount).toBe(-89.9);
       });
 
-      test('Way 3 - Point 9: Cross-origin Archive Room & Online Immutability via isTransactionDeleteDisabled', () => {
+      test('Way 3 - Point 9: Cross-origin Archive Room & Online Immutability blocks /api/transactions/delete-direct (HTTP 403)', async () => {
+        const txId = `tx_cross_imm_${s16Ts}`;
         const onlineTx: Transaction = {
-          id: `tx_cross_imm_${Date.now()}`,
+          id: txId,
           contactName: `@${s16SubB.username}`,
+          senderUsername: s16RegA.username,
           targetUsername: s16SubB.username,
           signedAmount: -280,
+          originalAmount: 280,
+          remainingAmount: 280,
+          originalCurrency: 'USD',
           category: 'Loan',
           date: new Date().toISOString(),
           mode: 'ONLINE',
-          isImmutable: true,
+          status: 'CONFIRMED',
         };
         expect(isTransactionDeleteDisabled(onlineTx, true)).toBe(true);
+        expect(canArchiveContact({
+          id: 'c_w3_imm',
+          name: `@${s16SubB.username}`,
+          username: s16SubB.username,
+          netBalanceUSD: -280,
+          totalGivenUSD: 280,
+          totalPaidUSD: 0,
+          avatarColor: 'bg-emerald-600',
+          createdAt: new Date().toISOString(),
+          isFriend: true,
+        }, [onlineTx], s16RegA.username, s16RegA.id).allowed).toBe(false);
+
+        const crRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: s16RegA.id,
+          senderUsername: s16RegA.username,
+          senderName: s16RegA.name,
+          targetUsername: s16SubB.username,
+          transaction: onlineTx,
+        });
+        expect(crRes.status).toBe(200);
+
+        const delRes = await request(app).post('/api/transactions/delete-direct').send({
+          userId: s16RegA.id,
+          username: s16RegA.username,
+          transactionId: txId,
+        });
+        expect(delRes.status).toBe(403);
+        expect(delRes.body.debtDeletionForbidden).toBe(true);
       });
 
       test('Way 3 - Point 10: Cross-origin draft recovery and local date consistency', () => {
@@ -6872,21 +7382,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const subCred4Id = `acc_sub4_${Date.now()}`;
       const regDeb4Id = `acc_reg4_${Date.now()}`;
 
-      test('Way 4 - Point 1: Inverted wallet cash conversion', () => {
+      test('Way 4 - Point 1: Inverted wallet cash conversion maintains exact equivalence across Sub & Reg server vaults', async () => {
         const baseUSD = 600;
-        storageService.saveWalletCash(baseUSD, subCred4Id, 'ONLINE');
-        const convertedLBP = convertBetweenCurrencies(storageService.getWalletCash(subCred4Id, 'ONLINE'), 'USD', 'LBP');
-        storageService.saveWalletCash(convertedLBP, subCred4Id, 'ONLINE');
-        expect(storageService.getWalletCash(subCred4Id, 'ONLINE')).toBe(convertedLBP);
+        storageService.saveWalletCash(baseUSD, s16SubA.id, 'ONLINE');
+        const convertedLBP = convertBetweenCurrencies(storageService.getWalletCash(s16SubA.id, 'ONLINE'), 'USD', 'LBP');
+        storageService.saveWalletCash(convertedLBP, s16SubA.id, 'ONLINE');
+        expect(storageService.getWalletCash(s16SubA.id, 'ONLINE')).toBe(convertedLBP);
 
-        const backToUSD = convertBetweenCurrencies(storageService.getWalletCash(subCred4Id, 'ONLINE'), 'LBP', 'USD');
+        await request(app).post('/api/sync/backup').send({
+          userId: s16SubA.id, accountId: s16SubA.id, mode: 'ONLINE', walletCash: convertedLBP, walletCurrency: 'LBP', contacts: [], transactions: [],
+        });
+        const restSub = await request(app).post('/api/sync/restore').send({ userId: s16SubA.id, accountId: s16SubA.id, mode: 'ONLINE' });
+        const backToUSD = convertBetweenCurrencies(restSub.body.walletCash, 'LBP', 'USD');
         expect(backToUSD).toBeCloseTo(baseUSD, 1);
 
-        // Multi-currency EUR round-trip remains isolated from regDeb4Id
-        storageService.saveWalletCash(50, regDeb4Id, 'ONLINE');
+        // Multi-currency EUR round-trip remains isolated on s16RegB.id
+        storageService.saveWalletCash(50, s16RegB.id, 'ONLINE');
         const inEUR = convertBetweenCurrencies(backToUSD, 'USD', 'EUR');
         expect(convertBetweenCurrencies(inEUR, 'EUR', 'USD')).toBeCloseTo(baseUSD, 1);
-        expect(storageService.getWalletCash(regDeb4Id, 'ONLINE')).toBe(50);
+        expect(storageService.getWalletCash(s16RegB.id, 'ONLINE')).toBe(50);
       });
 
       test('Way 4 - Point 2: Online debtor logout purges online keys while sub-account creditor Local vault remains 100% intact', () => {
@@ -6899,10 +7413,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getWalletCash(subCred4Id, 'ONLINE')).toBe(600);
       });
 
-      test('Way 4 - Point 3: Sub-account creditor operating Local is never blocked by online anti-spam', () => {
-        const localKey = `sub_cred_Local_key_${s16Ts}`;
-        expect(CooldownStorage.isAntiSpamCooldownActive(localKey)).toBe(false);
-        expect(isLocalContact({
+      test('Way 4 - Point 3: Sub-account creditor operating Local in QuickInputModal is never blocked when online 7-attempt cooldown is active', () => {
+        const localInvContact: Contact = {
           id: 'c-online-local-inv',
           name: 'Offline Sub Peer',
           netBalanceUSD: 0,
@@ -6911,7 +7423,34 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           avatarColor: 'bg-indigo-500',
           createdAt: new Date().toISOString(),
           isOnlineLocal: true,
-        })).toBe(true);
+        };
+        try {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          for (let i = 0; i < 7; i++) CooldownStorage.recordFailedUsernameAttempt('online');
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(true);
+          expect(isLocalContact(localInvContact)).toBe(true);
+
+          const modalHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [localInvContact],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: localInvContact.name,
+              initialContactId: localInvContact.id,
+              initialIsFriend: false,
+              activeSyncMode: 'ONLINE',
+              currentUsername: s16SubA.username,
+            })
+          );
+          expect(modalHtml).toContain(localInvContact.name);
+          expect(modalHtml).not.toContain(getUnifiedLimitReachedMessage(true));
+        } finally {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+        }
       });
 
       test('Way 4 - Point 4: Inverted security config & pattern step-up enforcement', async () => {
@@ -6943,7 +7482,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(goodPat.status).toBe(200);
       });
 
-      test('Way 4 - Point 5: Inverted cross-tab storage sync updates active sub-account ledger', async () => {
+      test('Way 4 - Point 5: Inverted storageService rehydration & server /api/sync/backup + restore updates active sub-account ledger cleanly', async () => {
         const invTx1: Transaction = {
           id: `tx_inv_sync_1_${s16Ts}`,
           contactName: `@${s16RegB.username}`,
@@ -6966,7 +7505,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         storageService.saveTransactions([invTx1], subCred4Id, 'ONLINE');
         storageService.saveTransactions([{ ...invTx1, id: 'tx_regdeb_isolated' }], regDeb4Id, 'ONLINE');
 
-        // Cross-tab localStorage write + server backup/restore round-trip
+        // Rehydrate from localStorage + verify server backup/restore round-trip
         localStorage.setItem(`fairshare_txs_${subCred4Id}_ONLINE`, JSON.stringify([invTx1, invTx2]));
         await request(app).post('/api/sync/backup').send({
           userId: s16SubA.id,
@@ -6989,17 +7528,38 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getTransactions(regDeb4Id, 'ONLINE').map((t) => t.id)).toEqual(['tx_regdeb_isolated']);
       });
 
-      test('Way 4 - Point 6: Inverted mode supports both FIXED_AT_CREATION and FLOATING_MARKET_RATE via computeRepaymentDeltaInUSD', () => {
-        const fixed: Transaction = {
-          id: 'tx_w4_fix',
-          contactName: s16RegB.username,
-          signedAmount: -150,
-          originalAmount: 100,
-          originalCurrency: 'EUR',
-          settlementRateType: 'FIXED_AT_CREATION',
-          category: 'Loan',
-          date: new Date().toISOString(),
-        };
+      test('Way 4 - Point 6: Inverted Sub -> Reg debt persists FIXED_AT_CREATION on server & diverges cleanly from FLOATING_MARKET_RATE', async () => {
+        const txId = `tx_w4_fix_${s16Ts}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: s16SubA.id,
+          senderUsername: s16SubA.username,
+          senderName: s16SubA.name,
+          targetUsername: s16RegB.username,
+          transaction: {
+            id: txId,
+            contactName: `@${s16RegB.username}`,
+            signedAmount: -150,
+            originalAmount: 100,
+            originalCurrency: 'EUR',
+            settlementRateType: 'FIXED_AT_CREATION',
+            category: 'Loan',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const cf = await request(app).post('/api/transactions/respond-online').send({
+          transactionId: txId,
+          senderUsername: s16SubA.username,
+          responderUsername: s16RegB.username,
+          actionType: 'CONFIRM',
+        });
+        expect(cf.status).toBe(200);
+
+        const rest = await request(app).post('/api/sync/restore').send({ userId: s16SubA.id, accountId: s16SubA.id, mode: 'ONLINE' });
+        const fixed = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(fixed?.settlementRateType).toBe('FIXED_AT_CREATION');
         const floatTx: Transaction = { ...fixed, settlementRateType: 'FLOATING_MARKET_RATE' };
         expect(computeRepaymentDeltaInUSD(fixed, 50, false)).toBeCloseTo(75, 2);
         expect(computeRepaymentDeltaInUSD(floatTx, 50, false)).toBeCloseTo(convertBetweenCurrencies(50, 'EUR', 'USD'), 2);
@@ -7019,9 +7579,32 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect([a.status, b.status].sort()).toEqual([200, 401]);
       });
 
-      test('Way 4 - Point 8: Inverted strict parsing (-1200,50 -> -1200.5)', () => {
+      test('Way 4 - Point 8: Inverted strict parsing (-1200,50 -> -1200.5) persists cleanly across Sub -> Reg ledger', async () => {
         const p = parseSignedAmount('-1200,50');
         expect(p.amount).toBe(-1200.5);
+        const txId = `tx_w4_dec_${s16Ts}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: s16SubA.id,
+          senderUsername: s16SubA.username,
+          senderName: s16SubA.name,
+          targetUsername: s16RegB.username,
+          transaction: {
+            id: txId,
+            contactName: `@${s16RegB.username}`,
+            signedAmount: p.amount,
+            originalAmount: Math.abs(p.amount),
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const rest = await request(app).post('/api/sync/restore').send({ userId: s16SubA.id, accountId: s16SubA.id, mode: 'ONLINE' });
+        const saved = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(saved?.originalAmount).toBe(1200.5);
+        expect(saved?.signedAmount).toBe(-1200.5);
       });
 
       test('Way 4 - Point 9: Inverted Archive Room & Deletion via isTransactionDeleteDisabled & canEditTransactionDirectly', () => {
@@ -7189,6 +7772,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         makeMutual(hardRegA, hardSubB),
         makeMutual(hardSubA, hardRegB),
         makeMutual(hardRegA, hardSubA),
+        makeMutual(hardSubB, hardRegA),
       ]);
     });
 
@@ -7590,19 +8174,51 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getWalletCash(hardSubA.id, 'ONLINE')).toBe(320);
       });
 
-      test('Way 2.3: Sub-account cross-currency hyperinflation partial repayment tracking via computeRepaymentDeltaInUSD', () => {
-        const subTx: Transaction = {
-          id: 'tx_sub_flt_w2',
-          contactName: 'Local Friend',
-          signedAmount: -200,
+      test('Way 2.3: Sub-account floating-rate EUR partial repayment persisted on live server & verified via computeRepaymentDeltaInUSD', async () => {
+        const txId = `tx_sub_flt_w2_${hTs}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: hardSubB.id,
+          senderUsername: hardSubB.username,
+          senderName: hardSubB.name,
+          targetUsername: hardSubA.username,
+          transaction: {
+            id: txId,
+            contactName: `@${hardSubA.username}`,
+            signedAmount: -200,
+            originalAmount: 100,
+            originalCurrency: 'EUR',
+            settlementRateType: 'FLOATING_MARKET_RATE',
+            category: 'Loan',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const cf = await request(app).post('/api/transactions/respond-online').send({
+          transactionId: txId,
+          senderUsername: hardSubB.username,
+          responderUsername: hardSubA.username,
+          actionType: 'CONFIRM',
+        });
+        expect(cf.status).toBe(200);
+        const rep = await request(app).post('/api/transactions/partial-repayment').send({
+          debtTransactionId: txId,
+          payerUsername: hardSubA.username,
+          recipientUsername: hardSubB.username,
+          paymentAmount: 40,
+          currency: 'EUR',
+        });
+        expect(rep.status).toBe(200);
+        expect(rep.body.remainingAmount).toBe(60);
+
+        const delta = computeRepaymentDeltaInUSD({
           originalAmount: 100,
+          signedAmount: -200,
           originalCurrency: 'EUR',
           settlementRateType: 'FLOATING_MARKET_RATE',
-          category: 'Loan',
-          date: new Date().toISOString(),
-        };
-        const delta = computeRepaymentDeltaInUSD(subTx, 100, false);
-        expect(delta).toBeCloseTo(convertBetweenCurrencies(100, 'EUR', 'USD'), 2);
+        }, 40, false);
+        expect(delta).toBeCloseTo(convertBetweenCurrencies(40, 'EUR', 'USD'), 2);
       });
 
       test('Way 2.4: Local drafts are never purged by online logout actions', () => {
@@ -7671,9 +8287,34 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         localStorage.removeItem(`fairshare_draft_${subOffKey}`);
       });
 
-      test('Way 2.5: Sub-account decimal parsing with leading and trailing dot (.50 and 250.)', () => {
-        expect(parseSignedAmount('.50').amount).toBe(0.5);
-        expect(parseSignedAmount('250.').amount).toBe(250);
+      test('Way 2.5: Sub-account decimal parsing with leading and trailing dot (.50 and 250.) persisted on Sub <-> Sub ledger', async () => {
+        const leadDot = parseSignedAmount('.50');
+        const trailDot = parseSignedAmount('250.');
+        expect(leadDot.amount).toBe(0.5);
+        expect(trailDot.amount).toBe(250);
+
+        const txId = `tx_sub_dot_w25_${hTs}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: hardSubB.id,
+          senderUsername: hardSubB.username,
+          senderName: hardSubB.name,
+          targetUsername: hardSubA.username,
+          transaction: {
+            id: txId,
+            contactName: `@${hardSubA.username}`,
+            signedAmount: -leadDot.amount,
+            originalAmount: leadDot.amount,
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const rest = await request(app).post('/api/sync/restore').send({ userId: hardSubB.id, accountId: hardSubB.id, mode: 'ONLINE' });
+        const saved = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(saved?.originalAmount).toBe(0.5);
       });
 
       test('Way 2.6: Sub-account auto-unarchive on receiving new local transaction via applyContactUpdateToState', () => {
@@ -8021,8 +8662,33 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         localStorage.removeItem(`fairshare_draft_${hardSubB.id}`);
       });
 
-      test('Way 3.5: Cross-origin strict parsing preserves Arabic comma decimals (٧٥،٢٥ -> 75.25)', () => {
-        expect(parseSignedAmount('٧٥،٢٥').amount).toBe(75.25);
+      test('Way 3.5: Cross-origin strict parsing preserves Arabic comma decimals (٧٥،٢٥ -> 75.25) across Reg -> Sub ledger', async () => {
+        const parsed = parseSignedAmount('-٧٥،٢٥');
+        expect(parsed.amount).toBe(-75.25);
+
+        const txId = `tx_w35_dec_${hTs}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: hardRegA.id,
+          senderUsername: hardRegA.username,
+          senderName: hardRegA.name,
+          targetUsername: hardSubA.username,
+          transaction: {
+            id: txId,
+            contactName: `@${hardSubA.username}`,
+            signedAmount: parsed.amount,
+            originalAmount: Math.abs(parsed.amount),
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const rest = await request(app).post('/api/sync/restore').send({ userId: hardRegA.id, accountId: hardRegA.id, mode: 'ONLINE' });
+        const saved = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(saved?.originalAmount).toBe(75.25);
+        expect(saved?.signedAmount).toBe(-75.25);
       });
 
       test('Way 3.6: Cross-origin auto-unarchive on debt addition via applyContactUpdateToState & canArchiveContact', () => {
@@ -8087,11 +8753,49 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }
       });
 
-      test('Way 3.8: Online creditor handle verification enforces 15-minute cooldown on 7 invalid attempts', () => {
-        const key = `co_cred_${Date.now()}`;
-        for (let i = 0; i < 7; i++) CooldownStorage.recordFailedUsernameAttempt(key);
-        expect(CooldownStorage.isAntiSpamCooldownActive(key)).toBe(true);
-        CooldownStorage.resetFailedUsernameAttempts(key);
+      test('Way 3.8: Online creditor 7-attempt cooldown blocks peer requests in QuickInputModal while local sub-contact stays unblocked', () => {
+        try {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+          for (let i = 0; i < 7; i++) CooldownStorage.recordFailedUsernameAttempt('online');
+          expect(CooldownStorage.isAntiSpamCooldownActive('online')).toBe(true);
+
+          const blockedPeerHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: `@${hardSubB.username}`,
+              initialIsFriend: true,
+              activeSyncMode: 'ONLINE',
+              currentUsername: hardRegA.username,
+            })
+          );
+          expect(blockedPeerHtml).toContain(getUnifiedLimitReachedMessage(true));
+
+          const unblockedLocalHtml = renderToStaticMarkup(
+            React.createElement(QuickInputModal, {
+              isOpen: true,
+              onClose: () => {},
+              contacts: [],
+              transactions: [],
+              onAddTransaction: () => true,
+              currencyCode: 'USD',
+              lang: 'ar',
+              initialContactName: 'Local Vendor W38',
+              initialIsFriend: false,
+              activeSyncMode: 'ONLINE',
+              currentUsername: hardRegA.username,
+            })
+          );
+          expect(unblockedLocalHtml).toContain('Local Vendor W38');
+          expect(unblockedLocalHtml).not.toContain(getUnifiedLimitReachedMessage(true));
+        } finally {
+          CooldownStorage.resetFailedUsernameAttempts('online');
+        }
       });
 
       test('Way 3.9: Online Creditor <---> Sub-Account Debtor Cross-origin Oversized Payload Shield (HTTP 413)', async () => {
@@ -8225,17 +8929,38 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getWalletCash(hardSubB.id, 'ONLINE')).toBe(775);
       });
 
-      test('Way 4.3: Inverted hyperinflation settlement with locked creation rate via computeRepaymentDeltaInUSD', () => {
-        const fixedInvTx: Transaction = {
-          id: 'tx_w4_fixed_lock',
-          contactName: `@${hardRegB.username}`,
-          signedAmount: -200,
-          originalAmount: 10000000,
-          originalCurrency: 'LBP',
-          settlementRateType: 'FIXED_AT_CREATION',
-          category: 'Loan',
-          date: new Date().toISOString(),
-        };
+      test('Way 4.3: Inverted Sub -> Reg locked creation rate LBP debt persisted on live server & diverges cleanly via computeRepaymentDeltaInUSD', async () => {
+        const txId = `tx_w4_fixed_lock_${hTs}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: hardSubB.id,
+          senderUsername: hardSubB.username,
+          senderName: hardSubB.name,
+          targetUsername: hardRegA.username,
+          transaction: {
+            id: txId,
+            contactName: `@${hardRegA.username}`,
+            signedAmount: -200,
+            originalAmount: 10000000,
+            originalCurrency: 'LBP',
+            settlementRateType: 'FIXED_AT_CREATION',
+            category: 'Loan',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const cf = await request(app).post('/api/transactions/respond-online').send({
+          transactionId: txId,
+          senderUsername: hardSubB.username,
+          responderUsername: hardRegA.username,
+          actionType: 'CONFIRM',
+        });
+        expect(cf.status).toBe(200);
+
+        const rest = await request(app).post('/api/sync/restore').send({ userId: hardSubB.id, accountId: hardSubB.id, mode: 'ONLINE' });
+        const fixedInvTx = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(fixedInvTx?.settlementRateType).toBe('FIXED_AT_CREATION');
         expect(computeRepaymentDeltaInUSD(fixedInvTx, 5000000, false)).toBeCloseTo(100, 2);
         expect(computeRepaymentDeltaInUSD({ ...fixedInvTx, settlementRateType: 'FLOATING_MARKET_RATE' }, 5000000, false))
           .toBeLessThan(computeRepaymentDeltaInUSD(fixedInvTx, 5000000, false));
@@ -8301,8 +9026,33 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(calculateContactDebtMetrics(subVaultContact, keptTxs, hardSubA.username, hardSubA.id).netBalanceUSD).toBeCloseTo(-320, 2);
       });
 
-      test('Way 4.5: Inverted strict parsing handles negative leading decimals (-.99 -> -0.99)', () => {
-        expect(parseSignedAmount('-.99').amount).toBe(-0.99);
+      test('Way 4.5: Inverted strict parsing handles negative leading decimals (-.99 -> -0.99) persisted on Sub -> Reg ledger', async () => {
+        const parsed = parseSignedAmount('-.99');
+        expect(parsed.amount).toBe(-0.99);
+
+        const txId = `tx_w45_dec_${hTs}`;
+        const cr = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: hardSubB.id,
+          senderUsername: hardSubB.username,
+          senderName: hardSubB.name,
+          targetUsername: hardRegA.username,
+          transaction: {
+            id: txId,
+            contactName: `@${hardRegA.username}`,
+            signedAmount: parsed.amount,
+            originalAmount: Math.abs(parsed.amount),
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(cr.status).toBe(200);
+        const rest = await request(app).post('/api/sync/restore').send({ userId: hardSubB.id, accountId: hardSubB.id, mode: 'ONLINE' });
+        const saved = (rest.body.transactions || []).find((t: any) => t.id === txId);
+        expect(saved?.originalAmount).toBe(0.99);
+        expect(saved?.signedAmount).toBe(-0.99);
       });
 
       test('Way 4.6: Inverted auto-unarchive restores debtor card to active list via applyContactUpdateToState', () => {
@@ -10234,7 +10984,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           storageService.saveTransactions(testTxs, 'acc_quota_test', 'ONLINE');
         }).not.toThrow();
 
-        // Verified in-memory fallback
+        // Verified QuotaExceededError triggered & degraded cleanly to in-memory store
+        expect(quotaErrorTriggered).toBe(true);
+        expect(quotaExceededDetected).toBe(true);
         const retrieved = storageService.getTransactions('acc_quota_test', 'ONLINE');
         expect(retrieved.length).toBeGreaterThanOrEqual(1);
         expect(retrieved[0].id).toBe(`tx_quota_${secTs}`);
@@ -15188,31 +15940,32 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(afterAccept.body.friends).toContain(subW2A.username);
       });
 
-      test('Way 3 (Online <-> Sub): Sub-account friend request sent and maintains consistent 5 incoming requests without flickering', async () => {
-        const subW3 = await createTestSubAccount(senderUsers[1].id, {
+      test('Way 3 (Online -> Sub): Online user sends friend request to Sub-account and repeated sync confirms incoming stability without flickering', async () => {
+        const onlineSender = senderUsers[1];
+        const subW3Target = await createTestSubAccount(targetObj.id, {
           id: `sub_w3_${fTs}`,
-          name: 'Sub Friend Sender W3',
+          name: 'Sub Friend Target W3',
           username: `sub_w3_${fTs.toString().slice(-8)}`,
           email: `sub_w3_${fTs}@example.com`,
         });
         const sendW3 = await request(app).post('/api/friends/send-request').send({
-          senderUserId: subW3.id,
-          senderUsername: subW3.username,
-          senderName: subW3.name,
-          targetUsername: targetUser,
+          senderUserId: onlineSender.id,
+          senderUsername: onlineSender.username,
+          senderName: onlineSender.name,
+          targetUsername: subW3Target.username,
         });
         expect(sendW3.status).toBe(200);
         expect(sendW3.body.success).toBe(true);
 
         for (let c = 1; c <= 5; c++) {
-          const checkRes = await request(app).get(`/api/friends/requests?username=${targetUser}&userId=${targetObj.id}`);
+          const checkRes = await request(app).get(`/api/friends/requests?username=${subW3Target.username}&userId=${subW3Target.id}`);
           expect(checkRes.status).toBe(200);
-          expect(checkRes.body.incoming.length).toBe(5);
-          expect(checkRes.body.incoming.some((r: any) => r.senderUsername.toLowerCase() === subW3.username.toLowerCase())).toBe(true);
+          expect(checkRes.body.incoming.length).toBe(1);
+          expect(checkRes.body.incoming.some((r: any) => r.senderUsername.toLowerCase() === onlineSender.username.toLowerCase())).toBe(true);
         }
       });
 
-      test('Way 4 (Sub <-> Online): Second Sub-account sends to Online user and repeated sync confirms strict 6 incoming stability', async () => {
+      test('Way 4 (Sub -> Online): Sub-account sends friend request to Online user and repeated sync confirms strict 5 incoming stability', async () => {
         const subW4 = await createTestSubAccount(senderUsers[2].id, {
           id: `sub_w4_${fTs}`,
           name: 'Sub Friend Sender W4',
@@ -15231,7 +15984,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         for (let c = 1; c <= 5; c++) {
           const res = await request(app).get(`/api/friends/requests?username=${targetUser}&userId=${targetObj.id}`);
           expect(res.status).toBe(200);
-          expect(res.body.incoming.length).toBe(6);
+          expect(res.body.incoming.length).toBe(5);
           expect(res.body.incoming.some((r: any) => r.senderUsername.toLowerCase() === subW4.username.toLowerCase())).toBe(true);
         }
       });

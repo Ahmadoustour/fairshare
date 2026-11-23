@@ -3014,5 +3014,167 @@ export function filterLedgerTransactions(
   };
 }
 
+export interface PredictiveSubCounts {
+  sourceAll: number;
+  sourceDirect: number;
+  sourceRequest: number;
+  timingAll: number;
+  timingUndated: number;
+  timingDated: number;
+  statusAll: number;
+  statusUnsettled: number;
+  statusSettled: number;
+  overdueCount: number;
+}
+
+export function computeLedgerPredictiveSubCounts(
+  categoryTransactions: Transaction[],
+  opts: LedgerFilterOptions = {}
+): PredictiveSubCounts {
+  const {
+    filterType = 'ALL',
+    sourceFilter = 'ALL',
+    timingFilter = 'ALL',
+    txStatusFilter = 'ALL',
+    debtSettlementFilter = 'ALL',
+    isOverdueOnly = false,
+    selectedCurrencyFilter = 'ALL',
+    searchQuery = '',
+    lang = 'ar',
+    currencyCode = 'USD',
+    activeSyncMode = 'ONLINE',
+    nowMs = Date.now(),
+    matchesFn,
+  } = opts;
+
+  const getEffectiveSettlementFor = (candSource: string, candTiming: string): string => {
+    const visible = computeIsSettlementFilterVisible({
+      filterType,
+      timingFilter: candTiming,
+      sourceFilter: candSource,
+      txStatusFilter,
+      categoryTransactions,
+    });
+    return visible ? debtSettlementFilter : 'ALL';
+  };
+
+  const isSettlementVisible = computeIsSettlementFilterVisible({
+    filterType,
+    timingFilter,
+    sourceFilter,
+    txStatusFilter,
+    categoryTransactions,
+  });
+  const effectiveSettlementFilter = isSettlementVisible ? debtSettlementFilter : 'ALL';
+
+  const scopedCategoryBase = (categoryTransactions || []).filter((t) => {
+    if (selectedCurrencyFilter !== 'ALL') {
+      const txCurr = t.originalCurrency || currencyCode;
+      if (txCurr !== selectedCurrencyFilter) return false;
+    }
+    if (searchQuery.trim() && matchesFn && !matchesFn(t, searchQuery, lang)) return false;
+    return true;
+  });
+
+  const matchesCategoryOverdue = (t: Transaction, targetSettlement: string): boolean => {
+    if (filterType === 'OVERDUE') {
+      return targetSettlement === 'SETTLED'
+        ? isSettledOverdueTransaction(t, nowMs)
+        : isOverdueTransaction(t, nowMs);
+    }
+    if (!isOverdueOnly) return true;
+    return targetSettlement === 'SETTLED'
+      ? isSettledOverdueTransaction(t, nowMs)
+      : isOverdueTransaction(t, nowMs);
+  };
+
+  const matchesTiming = (t: Transaction, targetTiming: string): boolean => {
+    if (targetTiming === 'UNDATED') return !hasTransactionDueDate(t);
+    if (targetTiming === 'DATED') return hasTransactionDueDate(t);
+    return true;
+  };
+
+  const matchesSource = (t: Transaction, targetSource: string): boolean => {
+    if (activeSyncMode !== 'ONLINE') return true;
+    if (targetSource === 'DIRECT') return isOnlineDirectTransaction(t);
+    if (targetSource === 'REQUEST') return isOnlineRequestTransaction(t);
+    return true;
+  };
+
+  const matchesSettlement = (t: Transaction, effSettlement: string): boolean => {
+    if (effSettlement === 'UNSETTLED') return isTransactionUnsettled(t);
+    if (effSettlement === 'SETTLED') return isTransactionSettled(t);
+    return true;
+  };
+
+  // 1. Source counts (predictive: each pill evaluates settlement visibility for its own sourceFilter)
+  const countForSource = (candSource: string): number => {
+    const effSettle = getEffectiveSettlementFor(candSource, timingFilter);
+    return scopedCategoryBase.filter(
+      (t) =>
+        matchesSource(t, candSource) &&
+        matchesTiming(t, timingFilter) &&
+        matchesSettlement(t, effSettle) &&
+        matchesCategoryOverdue(t, debtSettlementFilter)
+    ).length;
+  };
+  const sourceAll = countForSource('ALL');
+  const sourceDirect = countForSource('DIRECT');
+  const sourceRequest = countForSource('REQUEST');
+
+  // Filtered by current sourceFilter
+  const afterSource = scopedCategoryBase.filter((t) => matchesSource(t, sourceFilter));
+
+  // 2. Timing counts (predictive: each pill evaluates settlement visibility for its own timingFilter)
+  const countForTiming = (candTiming: string): number => {
+    const effSettle = getEffectiveSettlementFor(sourceFilter, candTiming);
+    return afterSource.filter(
+      (t) =>
+        matchesTiming(t, candTiming) &&
+        matchesSettlement(t, effSettle) &&
+        matchesCategoryOverdue(t, debtSettlementFilter)
+    ).length;
+  };
+  const timingAll = countForTiming('ALL');
+  const timingUndated = countForTiming('UNDATED');
+  const timingDated = countForTiming('DATED');
+
+  // 3. Status counts (predictive: switching debtSettlementFilter under current source & timing)
+  const afterTiming = afterSource.filter((t) => matchesTiming(t, timingFilter));
+  const statusAll = afterTiming.filter((t) => matchesCategoryOverdue(t, 'ALL')).length;
+  const statusUnsettled = afterTiming.filter(
+    (t) =>
+      (!isSettlementVisible || isTransactionUnsettled(t)) &&
+      matchesCategoryOverdue(t, 'UNSETTLED')
+  ).length;
+  const statusSettled = afterTiming.filter(
+    (t) =>
+      (!isSettlementVisible || isTransactionSettled(t)) &&
+      matchesCategoryOverdue(t, 'SETTLED')
+  ).length;
+
+  // 4. Overdue count (predictive: toggling isOverdueOnly: true under current source, timing, and settlement)
+  const overdueCount = afterTiming.filter((t) => {
+    if (!matchesSettlement(t, effectiveSettlementFilter)) return false;
+    return debtSettlementFilter === 'SETTLED'
+      ? isSettledOverdueTransaction(t, nowMs)
+      : isOverdueTransaction(t, nowMs);
+  }).length;
+
+  return {
+    sourceAll,
+    sourceDirect,
+    sourceRequest,
+    timingAll,
+    timingUndated,
+    timingDated,
+    statusAll,
+    statusUnsettled,
+    statusSettled,
+    overdueCount,
+  };
+}
+
+
 
 

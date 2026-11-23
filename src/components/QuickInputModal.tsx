@@ -142,7 +142,20 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   // Online Mode Cashflow Type: 'REQUEST' (Bilateral request to friend) vs 'LOCAL' (Local entry in online ledger)
   const [onlineCashflowType, setOnlineCashflowType] = useState<'REQUEST' | 'LOCAL'>('REQUEST');
   // Online Mode Debt Type: 'DIRECT' (Direct local contact debt) vs 'REQUEST' (Bilateral request to friend)
-  const [onlineDebtType, setOnlineDebtType] = useState<'DIRECT' | 'REQUEST'>('DIRECT');
+  const [onlineDebtType, setOnlineDebtType] = useState<'DIRECT' | 'REQUEST'>(() => {
+    if (typeof initialIsFriend === 'boolean') {
+      return initialIsFriend ? 'REQUEST' : 'DIRECT';
+    }
+    if (initialContactId) {
+      const byId = contacts.find((c) => c && c.id === initialContactId);
+      if (byId) return isFriendContact(byId) ? 'REQUEST' : 'DIRECT';
+    }
+    if (initialContactName) {
+      const byName = contacts.find((c) => c && c.name.toLowerCase() === initialContactName.toLowerCase());
+      if (byName && isFriendContact(byName)) return 'REQUEST';
+    }
+    return 'DIRECT';
+  });
   const [contactInput, setContactInput] = useState(initialContactName);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [amountSign, setAmountSign] = useState<'+' | '-'>(initialSign);

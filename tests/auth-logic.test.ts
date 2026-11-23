@@ -5446,6 +5446,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
     // 6. Sub-Account Financial Lifecycle (ONLINE mode) - Create, Confirm, Reject & Cool-down
     it('executes full online financial transaction lifecycle with sub-account: create, confirm, and reject', async () => {
+      await ensureFriends(subAccountUser, testUserA);
       const subTxId1 = `tx_sub_confirm_${subTs}`;
       // Sub-account creates online transaction for testUserA
       const createTx1 = await request(server)
@@ -5463,6 +5464,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Sub-account online transaction',
           },
         });
@@ -5500,6 +5502,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'Transport & Uber',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Sub-account transaction to reject',
           },
         });
@@ -5523,6 +5526,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
     // 7. Bilateral Immutability Guard for Sub-Accounts (Both Debtor and Creditor Blocked with 403 Forbidden)
     it('strictly enforces bilateral immutability guard on sub-account transactions: blocks cancellation from BOTH debtor and creditor (HTTP 403)', async () => {
+      await ensureFriends(subAccountUser, testUserA);
       const immSubTxId = `tx_sub_imm_${subTs}`;
       // Sub-account (creditor) gives 180 USD to testUserA (debtor)
       const createImmTx = await request(server)
@@ -5540,6 +5544,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Bilateral immutability sub-account transaction',
           },
         });
@@ -5705,6 +5710,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
     // 10. All 11 Currencies Financial Transactions on Sub-Account
     it('executes online transactions in ALL 11 currencies for sub-account and validates ledger consistency', async () => {
+      await ensureFriends(subAccountUser, testUserA);
       const all11Currencies: CurrencyCode[] = [
         'USD', 'SAR', 'AED', 'LBP', 'EUR', 'GBP', 'EGP', 'TRY', 'INR', 'CAD', 'AUD',
       ];
@@ -5731,6 +5737,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: curr,
               category: 'General',
               flowType: 'YOU_PAID_THEM',
+              mode: 'ONLINE',
               note: `Sub-account ${curr} test transaction`,
             },
           });
@@ -5971,6 +5978,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(p1NewPassAfterReset.status).toBe(200);
 
       // Online Financial Transaction for Permutation 1 target account
+      await ensureFriends(subFromOld1, testUserA);
       const p1TxId = `p1_jest_tx_${pTs}`;
       const p1CreateTx = await request(server)
         .post('/api/transactions/create-online')
@@ -5987,6 +5995,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Permutation 1 jest transaction',
           },
         });
@@ -6159,6 +6168,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(p2NewPassAfterReset.status).toBe(200);
 
       // Online Financial Transaction for Permutation 2 target account
+      await ensureFriends({ id: p2RegUserId, username: `reg_from_sub_${pSuffix}` }, testUserA);
       const p2TxId = `p2_jest_tx_${pTs}`;
       const p2CreateTx = await request(server)
         .post('/api/transactions/create-online')
@@ -6175,6 +6185,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Permutation 2 jest transaction',
           },
         });
@@ -6333,6 +6344,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(p3NewPassAfterReset.status).toBe(200);
 
       // Online Financial Transaction for Permutation 3 target account
+      await ensureFriends(subUser3B, testUserA);
       const p3TxId = `p3_jest_tx_${pTs}`;
       const p3CreateTx = await request(server)
         .post('/api/transactions/create-online')
@@ -6349,6 +6361,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Permutation 3 jest transaction',
           },
         });
@@ -6513,6 +6526,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(p4NewPassAfterReset.status).toBe(200);
 
       // Online Financial Transaction for Permutation 4 target account
+      await ensureFriends({ id: p4RegUserId, username: `perm4_ben_${pSuffix}` }, testUserA);
       const p4TxId = `p4_jest_tx_${pTs}`;
       const p4CreateTx = await request(server)
         .post('/api/transactions/create-online')
@@ -6529,6 +6543,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Permutation 4 jest transaction',
           },
         });
@@ -7414,6 +7429,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(backupB.status).toBe(200);
 
       // Suggestion 6: Financial Resolution Matrix (CONFIRM, REJECT, and Immutable Guard)
+      await verifyTestUserOtp(subA.email, subA.id);
+      await verifyTestUserOtp(subB.email, subB.id);
+      await ensureFriends(subA, subB);
       // Transaction 1: Sub A ➡️ Sub B (CONFIRMED)
       const txId1 = `tx_sub3a_sub3b_conf_${gridTs}`;
       const createTx1 = await request(server)
@@ -7431,6 +7449,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Sub A to Sub B transaction 1',
           },
         });
@@ -7464,6 +7483,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Sub A to Sub B transaction 2',
           },
         });
@@ -7663,6 +7683,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(backupSub.status).toBe(200);
 
       // Suggestion 6: Financial Resolutions (CONFIRM, REJECT, and Immutable Guard)
+      await verifyTestUserOtp(regUser.email, regId);
+      await verifyTestUserOtp(subUser.email, subUser.id);
+      await ensureFriends({ id: regId, username: regUser.username }, subUser);
       // A. New Reg ➡️ Sub-Account (CONFIRMED)
       const reg2subId = `tx_reg2sub_jest_${gridTs}`;
       const createReg2Sub = await request(server)
@@ -7680,6 +7703,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'New Reg to Sub-Account transaction',
           },
         });
@@ -7713,6 +7737,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Sub-Account to New Reg transaction',
           },
         });
@@ -7746,6 +7771,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             originalCurrency: 'USD',
             category: 'General',
             type: 'GIVE',
+            mode: 'ONLINE',
             note: 'Sub-Account to New Reg unapproved tx',
           },
         });
@@ -7922,18 +7948,31 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       beforeAll(async () => {
         // 1. Register Reg 1 & Reg 2
-        await request(server).post('/api/auth/register-init').send(regUser1);
-        await request(server).post('/api/auth/register-init').send(regUser2);
+        const r1 = await request(server).post('/api/auth/register-init').send(regUser1);
+        expect([200, 201]).toContain(r1.status);
+        const r2 = await request(server).post('/api/auth/register-init').send(regUser2);
+        expect([200, 201]).toContain(r2.status);
 
         // 2. Register Parent and Sync Sub 1 & Sub 2 into Accounts List
-        await request(server).post('/api/auth/register-init').send(parentUser);
-        await request(server).post('/api/sync/accounts').send({
+        const rPar = await request(server).post('/api/auth/register-init').send(parentUser);
+        expect([200, 201]).toContain(rPar.status);
+        const syncSub = await request(server).post('/api/sync/accounts').send({
           userId: parentUser.id,
           accounts: [
             { ...subUser1, password: 'Pass#Secure2026!Sub1' },
             { ...subUser2, password: 'Pass#Secure2026!Sub2' },
           ],
         });
+        expect(syncSub.status).toBe(200);
+
+        // 3. Verify emails and establish real mutual friendships
+        await verifyTestUserOtp(regUser1.email, regUser1.id);
+        await verifyTestUserOtp(regUser2.email, regUser2.id);
+        await verifyTestUserOtp(subUser1.email, subUser1.id);
+        await verifyTestUserOtp(subUser2.email, subUser2.id);
+        await ensureFriends(regUser1, regUser2);
+        await ensureFriends({ id: subUser1.id, username: subUser1.username! }, { id: subUser2.id, username: subUser2.username! });
+        await ensureFriends(regUser2, { id: subUser1.id, username: subUser1.username! });
       });
 
       // -----------------------------------------------------------------------
@@ -7958,6 +7997,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: 'USD',
               category: 'General',
               type: 'GIVE',
+              mode: 'ONLINE',
               note: 'Race condition test transaction P4',
             },
           });
@@ -8005,6 +8045,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: 'USD',
               category: 'General',
               type: 'GIVE',
+              mode: 'ONLINE',
               note: 'Race condition test transaction P3',
             },
           });
@@ -8056,6 +8097,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: 'USD',
               category: 'General',
               type: 'GIVE',
+              mode: 'ONLINE',
               note: 'Inversion attack attempt with negative originalAmount',
             },
           });
@@ -8078,6 +8120,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: 'USD',
               category: 'General',
               type: 'GIVE',
+              mode: 'ONLINE',
               note: 'Inversion attack attempt with inverted signedAmount for GIVE',
             },
           });
@@ -8100,6 +8143,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: 'USD',
               category: 'General',
               type: 'YOU_PAID_THEM',
+              mode: 'ONLINE',
               note: 'Inversion attack attempt with inverted signedAmount for PAID',
             },
           });
@@ -8112,6 +8156,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Tested across P1, P2, P3, P4
       // -----------------------------------------------------------------------
       test('3. Large Scale & Sub-Cent: 500,000,000 LBP stays non-scientific (not 5e+8) and 0.001 rounds accurately', async () => {
+        await ensureFriends(regUser1, regUser2);
         // Large scale: 500,000,000 LBP
         const largeAmt = 500000000;
         const largeTx = await request(server)
@@ -8129,6 +8174,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: 'LBP',
               category: 'General',
               type: 'GIVE',
+              mode: 'ONLINE',
               note: '500,000,000 LBP large currency test',
             },
           });
@@ -8166,6 +8212,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Tested across P1, P2, P3, P4
       // -----------------------------------------------------------------------
       test('5. XSS & Unicode Injection: Sanitizes <script>, <img> tags, and RTL overrides without corrupting text or JSON', async () => {
+        await ensureFriends(regUser1, regUser2);
         const maliciousPayload = '<script>alert("XSS")</script>\u202EReversed Text\u202C Note with Emojis 🚀🛡️';
         const maliciousContactName = 'Hacker <img src=x onerror=alert(1)>';
 
@@ -8184,6 +8231,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               originalCurrency: 'USD',
               category: 'General',
               type: 'GIVE',
+              mode: 'ONLINE',
               contactName: maliciousContactName,
               note: maliciousPayload,
             },
@@ -8511,26 +8559,55 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       });
 
       it('enforces atomic mutex lock: 5 concurrent responses on /api/transactions/respond-online accept exactly 1 and reject 4 with 409 Conflict', async () => {
-        const uRespA = `resp_a_${Date.now()}`;
-        const uRespB = `resp_b_${Date.now()}`;
-        const racePendingTxId = `tx_race_pending_${Date.now()}`;
+        const respTs = Date.now();
+        const uRespA = `resp_a_${respTs}`;
+        const uRespB = `resp_b_${respTs}`;
+        const racePendingTxId = `tx_race_pending_${respTs}`;
+        const emailRespA = `${uRespA}@fairshare-test.org`;
+        const emailRespB = `${uRespB}@fairshare-test.org`;
+
+        const rRespA = await request(server).post('/api/auth/register-init').send({
+          id: uRespA,
+          username: uRespA,
+          email: emailRespA,
+          password: 'TestPass#2026!',
+          name: 'User Resp A',
+        });
+        expect([200, 201]).toContain(rRespA.status);
+        const rRespB = await request(server).post('/api/auth/register-init').send({
+          id: uRespB,
+          username: uRespB,
+          email: emailRespB,
+          password: 'TestPass#2026!',
+          name: 'User Resp B',
+        });
+        expect([200, 201]).toContain(rRespB.status);
+
+        await verifyTestUserOtp(emailRespA, uRespA);
+        await verifyTestUserOtp(emailRespB, uRespB);
+        await ensureFriends({ id: uRespA, username: uRespA }, { id: uRespB, username: uRespB });
 
         // Create transaction in pending state
-        await request(server).post('/api/transactions/create-online').send({
-          senderUserId: uRespA,
-          senderUsername: uRespA,
-          senderName: 'User Resp A',
-          targetUsername: uRespB,
-          transaction: {
-            id: racePendingTxId,
-            originalAmount: 180,
-            signedAmount: 180,
-            originalCurrency: 'USD',
-            category: 'General',
-            type: 'GIVE',
-            note: '5-Way concurrent respond test',
-          },
-        }).set('x-bypass-cooldown', 'true');
+        const createPendingRes = await request(server)
+          .post('/api/transactions/create-online')
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: uRespA,
+            senderUsername: uRespA,
+            senderName: 'User Resp A',
+            targetUsername: uRespB,
+            transaction: {
+              id: racePendingTxId,
+              originalAmount: 180,
+              signedAmount: 180,
+              originalCurrency: 'USD',
+              category: 'General',
+              type: 'GIVE',
+              mode: 'ONLINE',
+              note: '5-Way concurrent respond test',
+            },
+          });
+        expect(createPendingRes.status).toBe(200);
 
         // Fire 5 concurrent respond-online calls simultaneously
         const respond5 = await Promise.all([
@@ -8628,84 +8705,233 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(recoverConf.body.success).toBe(true);
       });
 
-      it('generates isolated single-transaction WhatsApp share messages symmetrically across WAY 1, WAY 2, WAY 3, and WAY 4 without bulk dumping', () => {
-        // WAY 1: Online <-> Online Transaction
-        const way1Tx: Transaction = {
-          id: 'tx_w1_single',
-          contactName: 'Zaid',
-          signedAmount: -300, // You gave -> they owe you
-          originalAmount: 300,
-          originalCurrency: 'USD',
-          category: 'Shopping',
-          type: 'GIVE',
-          mode: 'ONLINE',
-          date: '2026-10-20T12:00:00Z',
-          dueDate: '2026-10-30T12:00:00Z',
-          note: 'Loan for new phone',
+      it('generates isolated single-transaction WhatsApp share messages symmetrically across WAY 1, WAY 2, WAY 3, and WAY 4 without bulk dumping', async () => {
+        const waTs = Date.now();
+        // Register Online Parent & Friends (Online A, Online B) + Synced Sub-Accounts (Sub A, Sub B)
+        const waRegA = {
+          username: `wa_rega_${String(waTs).slice(-6)}`,
+          email: `wa_rega_${waTs}@example.com`,
+          password: 'Password123!',
+          name: 'WA Online A',
+          id: '' as string | undefined,
         };
-        const way1Msg = generateTransactionWhatsAppMessage(way1Tx, 'Zaid', true);
+        const waRegB = {
+          username: `wa_regb_${String(waTs).slice(-6)}`,
+          email: `wa_regb_${waTs}@example.com`,
+          password: 'Password123!',
+          name: 'WA Online B',
+          id: '' as string | undefined,
+        };
+        const rA = await request(server).post('/api/auth/register-init').send(waRegA);
+        const rB = await request(server).post('/api/auth/register-init').send(waRegB);
+        expect([200, 201]).toContain(rA.status);
+        expect([200, 201]).toContain(rB.status);
+        waRegA.id = rA.body.user.id;
+        waRegB.id = rB.body.user.id;
+        await verifyTestUserOtp(waRegA.email, waRegA.id);
+        await verifyTestUserOtp(waRegB.email, waRegB.id);
+
+        const waSubA = {
+          id: `acc_wa_suba_${waTs}`,
+          username: `wa_suba_${String(waTs).slice(-6)}`,
+          email: `wa_suba_${waTs}@example.com`,
+          password: 'Password123!',
+          name: 'WA Sub A',
+          emailVerified: true,
+          mode: 'ONLINE' as const,
+          avatarColor: 'from-emerald-500 to-teal-600',
+          createdAt: new Date().toISOString(),
+        };
+        const waSubB = {
+          id: `acc_wa_subb_${waTs}`,
+          username: `wa_subb_${String(waTs).slice(-6)}`,
+          email: `wa_subb_${waTs}@example.com`,
+          password: 'Password123!',
+          name: 'WA Sub B',
+          emailVerified: true,
+          mode: 'ONLINE' as const,
+          avatarColor: 'from-blue-500 to-indigo-600',
+          createdAt: new Date().toISOString(),
+        };
+        await request(server).post('/api/sync/accounts').send({
+          userId: waRegA.id,
+          accounts: [waSubA],
+        });
+        await request(server).post('/api/sync/accounts').send({
+          userId: waRegB.id,
+          accounts: [waSubB],
+        });
+
+        await Promise.all([
+          ensureFriends({ id: waRegA.id, username: waRegA.username }, { id: waRegB.id, username: waRegB.username }),
+          ensureFriends({ id: waSubA.id, username: waSubA.username }, { id: waSubB.id, username: waSubB.username }),
+          ensureFriends({ id: waRegA.id, username: waRegA.username }, { id: waSubB.id, username: waSubB.username }),
+          ensureFriends({ id: waSubA.id, username: waSubA.username }, { id: waRegB.id, username: waRegB.username }),
+        ]);
+
+        // WAY 1: Online <-> Online Transaction (300 USD with due date)
+        const txW1Id = `tx_w1_wa_${waTs}`;
+        const createW1 = await request(server).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: waRegA.id,
+          senderUsername: waRegA.username,
+          senderName: waRegA.name,
+          targetUsername: waRegB.username,
+          transaction: {
+            id: txW1Id,
+            contactName: `@${waRegB.username}`,
+            signedAmount: -300,
+            originalAmount: 300,
+            originalCurrency: 'USD',
+            category: 'Shopping',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            dueDate: '2026-12-30T12:00:00Z',
+            note: 'Loan for new phone W1',
+          },
+        });
+        expect(createW1.status).toBe(200);
+        await request(server).post('/api/transactions/respond-online').send({
+          responderUsername: waRegB.username,
+          senderUsername: waRegA.username,
+          actionType: 'CONFIRM',
+          transactionId: txW1Id,
+        });
+
+        // WAY 2: Sub <-> Sub Transaction (150 SAR, Debtor side view)
+        const txW2Id = `tx_w2_wa_${waTs}`;
+        const createW2 = await request(server).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: waSubA.id,
+          senderUsername: waSubA.username,
+          senderName: waSubA.name,
+          targetUsername: waSubB.username,
+          transaction: {
+            id: txW2Id,
+            contactName: `@${waSubB.username}`,
+            signedAmount: -convertToBase(150, 'SAR'),
+            originalAmount: 150,
+            originalCurrency: 'SAR',
+            category: 'Family',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            note: 'دفعة مشتريات فرعية W2',
+          },
+        });
+        expect(createW2.status).toBe(200);
+        await request(server).post('/api/transactions/respond-online').send({
+          responderUsername: waSubB.username,
+          senderUsername: waSubA.username,
+          actionType: 'CONFIRM',
+          transactionId: txW2Id,
+        });
+
+        // WAY 3: Online Creditor <-> Sub Debtor Transaction (50 EUR)
+        const txW3Id = `tx_w3_wa_${waTs}`;
+        const createW3 = await request(server).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: waRegA.id,
+          senderUsername: waRegA.username,
+          senderName: waRegA.name,
+          targetUsername: waSubB.username,
+          transaction: {
+            id: txW3Id,
+            contactName: `@${waSubB.username}`,
+            signedAmount: -convertToBase(50, 'EUR'),
+            originalAmount: 50,
+            originalCurrency: 'EUR',
+            category: 'Travel',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            note: 'Travel split W3',
+          },
+        });
+        expect(createW3.status).toBe(200);
+        await request(server).post('/api/transactions/respond-online').send({
+          responderUsername: waSubB.username,
+          senderUsername: waRegA.username,
+          actionType: 'CONFIRM',
+          transactionId: txW3Id,
+        });
+
+        // WAY 4: Sub Creditor <-> Online Debtor Transaction (1200 USD, settled via server)
+        const txW4Id = `tx_w4_wa_${waTs}`;
+        const createW4 = await request(server).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: waSubA.id,
+          senderUsername: waSubA.username,
+          senderName: waSubA.name,
+          targetUsername: waRegB.username,
+          transaction: {
+            id: txW4Id,
+            contactName: `@${waRegB.username}`,
+            signedAmount: -1200,
+            originalAmount: 1200,
+            originalCurrency: 'USD',
+            category: 'Business',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            note: 'Business inventory W4',
+          },
+        });
+        expect(createW4.status).toBe(200);
+        await request(server).post('/api/transactions/respond-online').send({
+          responderUsername: waRegB.username,
+          senderUsername: waSubA.username,
+          actionType: 'CONFIRM',
+          transactionId: txW4Id,
+        });
+        await request(server).post('/api/ledger/settle').send({
+          transactionId: txW4Id,
+          payerUsername: waRegB.username,
+          amount: 1200,
+        });
+
+        // Pull actual synchronized transactions from the server for each Way
+        const [pullRegA, pullSubB, pullSubA] = await Promise.all([
+          request(server).get(`/api/sync/pull?userId=${waRegA.id}&mode=ONLINE`),
+          request(server).get(`/api/sync/pull?userId=${waSubB.id}&mode=ONLINE`),
+          request(server).get(`/api/sync/pull?userId=${waSubA.id}&mode=ONLINE`),
+        ]);
+
+        const way1Tx = (pullRegA.body.transactions || []).find((t: any) => t.id === txW1Id);
+        const way2Tx = (pullSubB.body.transactions || []).find((t: any) => t.id === txW2Id || t.originalTxId === txW2Id);
+        const way3Tx = (pullRegA.body.transactions || []).find((t: any) => t.id === txW3Id);
+        const way4Tx = (pullSubA.body.transactions || []).find((t: any) => t.id === txW4Id);
+
+        expect(way1Tx).toBeDefined();
+        expect(way2Tx).toBeDefined();
+        expect(way3Tx).toBeDefined();
+        expect(way4Tx).toBeDefined();
+        expect(way4Tx.settled).toBe(true);
+
+        // Assertions on live pulled server transactions
+        const way1Msg = generateTransactionWhatsAppMessage(way1Tx, waRegB.username, true);
         expect(way1Msg).toContain('تفاصيل المعاملة المالية');
-        expect(way1Msg).toContain('Zaid');
+        expect(way1Msg).toContain(waRegB.username);
         expect(way1Msg).toContain('دين لك');
         expect(way1Msg).toContain('٣٠٠');
         expect(way1Msg).toContain('موعد الاستحقاق');
-        expect(way1Msg).not.toContain('إجمالي ما استلمته منك'); // No bulk summary leak
+        expect(way1Msg).not.toContain('Travel split W3'); // Pure isolation from other Reg A transaction
+        expect(way1Msg).not.toContain('إجمالي ما استلمته منك');
 
-        // WAY 2: Sub-Account <-> Sub-Account Transaction (Sub-Account)
-        const way2Tx: Transaction = {
-          id: 'tx_w2_single',
-          contactName: 'حساب فرعي محلي',
-          signedAmount: 150, // You owe them
-          originalAmount: 150,
-          originalCurrency: 'SAR',
-          category: 'Family',
-          mode: 'ONLINE',
-          date: '2026-10-21T10:00:00Z',
-          remainingAmount: 75,
-          note: 'دفعة مشتريات',
-        };
-        const way2Msg = generateTransactionWhatsAppMessage(way2Tx, 'حساب فرعي محلي', true);
+        const way2Msg = generateTransactionWhatsAppMessage(way2Tx, waSubA.username, true);
         expect(way2Msg).toContain('دين عليك');
         expect(way2Msg).toContain('١٥٠');
-        expect(way2Msg).toContain('المتبقي');
-        expect(way2Msg).toContain('٧٥');
-        expect(way2Msg).not.toContain('Zaid'); // Pure isolation
+        expect(way2Msg).not.toContain(waRegB.username); // Pure isolation from Way 1
 
-        // WAY 3: Online Creditor <-> Sub Debtor Transaction
-        const way3Tx: Transaction = {
-          id: 'tx_w3_single',
-          contactName: 'Sub Debtor',
-          signedAmount: -50,
-          originalAmount: 50,
-          originalCurrency: 'EUR',
-          category: 'Travel',
-          date: '2026-10-18T08:00:00Z',
-        };
-        const way3Msg = generateTransactionWhatsAppMessage(way3Tx, 'Sub Debtor', false);
+        const way3Msg = generateTransactionWhatsAppMessage(way3Tx, waSubB.username, false);
         expect(way3Msg).toContain('Financial Transaction Details via FairShare');
-        expect(way3Msg).toContain('Sub Debtor');
+        expect(way3Msg).toContain(waSubB.username);
         expect(way3Msg).toContain('Debt owed to you');
         expect(way3Msg).toContain('50');
+        expect(way3Msg).not.toContain('Loan for new phone W1');
 
-        // WAY 4: Sub Creditor <-> Online Debtor Transaction
-        const way4Tx: Transaction = {
-          id: 'tx_w4_single',
-          contactName: 'Online Debtor',
-          signedAmount: -1200,
-          originalAmount: 1200,
-          originalCurrency: 'USD',
-          category: 'Business',
-          settled: true,
-          date: '2026-10-15T15:00:00Z',
-        };
-        const way4Msg = generateTransactionWhatsAppMessage(way4Tx, 'Online Debtor', false);
+        const way4Msg = generateTransactionWhatsAppMessage(way4Tx, waRegB.username, false);
         expect(way4Msg).toContain('Settled');
         expect(way4Msg).toContain('1,200');
+        expect(way4Msg).not.toContain('دفعة مشتريات فرعية W2');
 
-        // URL safety verification
-        const waUrl = generateTransactionWhatsAppUrl(way1Tx, 'Zaid', true);
+        // URL safety verification on server-pulled transaction
+        const waUrl = generateTransactionWhatsAppUrl(way1Tx, waRegB.username, true);
         expect(waUrl.startsWith('https://wa.me/?text=')).toBe(true);
-        expect(waUrl).not.toContain(' '); // Perfectly encoded
+        expect(waUrl).not.toContain(' ');
       });
     });
 

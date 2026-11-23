@@ -1072,11 +1072,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       try {
-        const creds = JSON.parse(localStorage.getItem('fairshare_user_credentials_v1') || '{}');
-        if (targetEmail) creds[targetEmail.toLowerCase()] = newPasswordInput;
-        if (targetUsername) creds[targetUsername.toLowerCase()] = newPasswordInput;
-        if (targetUserId) creds[targetUserId] = newPasswordInput;
-        localStorage.setItem('fairshare_user_credentials_v1', JSON.stringify(creds));
+        localStorage.removeItem('fairshare_user_credentials_v1');
       } catch {}
       notificationService.addNotification({
         type: 'SECURITY_PASSWORD_CHANGED',
@@ -1197,11 +1193,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     if (res.success) {
       try {
-        const creds = JSON.parse(localStorage.getItem('fairshare_user_credentials_v1') || '{}');
-        if (targetEmail) creds[targetEmail.toLowerCase()] = newPasswordInput;
-        if (targetUsername) creds[targetUsername.toLowerCase()] = newPasswordInput;
-        if (targetUserId) creds[targetUserId] = newPasswordInput;
-        localStorage.setItem('fairshare_user_credentials_v1', JSON.stringify(creds));
+        localStorage.removeItem('fairshare_user_credentials_v1');
       } catch {}
       const resolvedResetAccountId = authUser?.id || targetUserId;
       if (resolvedResetAccountId) {

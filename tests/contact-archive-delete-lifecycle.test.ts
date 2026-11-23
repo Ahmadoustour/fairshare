@@ -5,7 +5,17 @@
 import { storageService } from '../src/services/storageService';
 import { apiService } from '../src/services/apiService';
 import { Contact, Transaction, UserAccount } from '../src/types';
-import { isFriendContact, isLocalContact, isTransactionForContact, cleanUsername, canArchiveContact } from '../src/utils/debtMatching';
+import {
+  isFriendContact,
+  isLocalContact,
+  isTransactionForContact,
+  cleanUsername,
+  canArchiveContact,
+  deduplicateContactsForCategory,
+  filterContactsForTab,
+} from '../src/utils/debtMatching';
+import { mergeServerAndLocalContacts } from '../src/utils/ledgerMerge';
+import { matchesContact } from '../src/utils/searchUtils';
 import request from 'supertest';
 import { app } from '../api/index';
 
@@ -1166,9 +1176,9 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(isLocalContact(localContact)).toBe(true);
     });
 
-    it('Allows a friend and a local contact with the identical name to coexist without deduplication collision', () => {
+    it('Allows a friend and a local contact with the identical name to coexist without deduplication collision via mergeServerAndLocalContacts & deduplicateContactsForCategory', () => {
       const friend: Contact = {
-        id: 'c-online-ahmed',
+        id: 'c-online-friend-11111111-1111-4111-8111-111111111111',
         name: '@ahmed',
         username: 'ahmed',
         createdAt: new Date().toISOString(),
@@ -1177,6 +1187,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         totalPaidUSD: 0,
         isOnline: true,
         isOnlineVerified: true,
+        isFriend: true,
+        mode: 'ONLINE',
       };
 
       const localContact: Contact = {
@@ -1192,29 +1204,24 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         mode: 'ONLINE',
       };
 
-      const list = [friend, localContact];
-      const seen = new Set<string>();
-      const deduplicated: Contact[] = [];
+      const merged = mergeServerAndLocalContacts({
+        serverContacts: [friend],
+        localContacts: [localContact],
+        deletedKeys: [],
+        unfriendedPeers: [],
+        archivedKeys: [],
+      });
 
-      for (const c of list) {
-        const cleanName = String(c.username || c.name || '')
-          .trim()
-          .toLowerCase()
-          .replace(/^@+/, '')
-          .replace(/@+$/, '');
-        const isOnlineContact = c.isOnline === true;
-        const isFriend = isFriendContact(c);
-        const key = isFriend
-          ? `friend:${cleanName}`
-          : `online:local:${c.id || cleanName}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        deduplicated.push(c);
-      }
+      const deduplicated = deduplicateContactsForCategory(merged.contacts, [], 'me');
 
       expect(deduplicated).toHaveLength(2);
-      expect(deduplicated.find(isFriendContact)?.id).toBe('c-online-ahmed');
+      expect(deduplicated.find(isFriendContact)?.id).toBe(friend.id);
       expect(deduplicated.find(isLocalContact)?.id).toBe('c-online-local-99999');
+
+      const friendsTab = filterContactsForTab(deduplicated, 'FRIENDS', 'ahmed', matchesContact);
+      const contactsTab = filterContactsForTab(deduplicated, 'CONTACTS', 'ahmed', matchesContact);
+      expect(friendsTab.map((c) => c.id)).toEqual([friend.id]);
+      expect(contactsTab.map((c) => c.id)).toEqual(['c-online-local-99999']);
     });
 
     it('Strictly isolates transactions between friend and local contact sharing the same name', () => {

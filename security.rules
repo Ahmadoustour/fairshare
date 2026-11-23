@@ -255,34 +255,41 @@ service cloud.firestore {
     // 1. FairShare Central Users Collection (/fairshare_users)
     // ------------------------------------------------------------------------
     match /fairshare_users/{userId} {
-      // Disallow read operations on expired unverified accounts (8-day purge policy)
-      allow get: if !isExpiredUnverified();
-      allow list: if true;
+      // Disallow read/list by other users and block expired unverified accounts
+      allow get: if isAccountOwner(userId) && !isExpiredUnverified();
+      allow list: if false;
 
-      // Block account creation if Honeypot decoy fields are filled, email is disposable/locked, or password is weak
-      allow create: if !isHoneypotTriggered() &&
+      // Require authenticated caller matching userId; block honeypot, disposable/locked email, weak password
+      allow create: if isAuthenticated() &&
+                       request.auth.uid == userId &&
+                       !isHoneypotTriggered() &&
                        isGmailCanonicalSecure(request.resource.data.get('email', '')) &&
                        isOnlineCredentialSyncValid() &&
                        isMultiDeviceSessionValid();
 
-      // Block updates if Honeypot triggered, account expired unverified, disposable/locked email, weak password, reusing last 3 passwords
-      allow update: if !isHoneypotTriggered() &&
+      // Require owner authentication; block honeypot, expired unverified, disposable/locked email, password reuse
+      allow update: if isAccountOwner(userId) &&
+                       !isHoneypotTriggered() &&
                        !isExpiredUnverified() &&
                        isGmailCanonicalSecure(request.resource.data.get('email', '')) &&
                        !isReusingRecentPassword() &&
                        isOnlineCredentialSyncValid() &&
                        isMultiDeviceSessionValid();
 
-      // Deletion allowed for administrative purges, user self-deletion, and automated cleanup
-      allow delete: if true;
+      allow delete: if isAccountOwner(userId);
     }
 
     // ------------------------------------------------------------------------
     // 2. Central Ledgers, Repayments & Transactions Collection
     // ------------------------------------------------------------------------
     match /fairshare_ledgers/{ledgerId} {
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
+      allow read: if isAuthenticated() &&
+                     !isExpiredUnverified() &&
+                     (resource.data.get('userId', '') == request.auth.uid ||
+                      resource.data.get('username', '') == request.auth.token.get('username', ''));
+      allow write: if isAuthenticated() &&
+                      (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
+                      !isHoneypotTriggered() &&
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
@@ -295,8 +302,13 @@ service cloud.firestore {
     }
 
     match /ledgers/{ledgerId} {
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
+      allow read: if isAuthenticated() &&
+                     !isExpiredUnverified() &&
+                     (resource.data.get('userId', '') == request.auth.uid ||
+                      resource.data.get('username', '') == request.auth.token.get('username', ''));
+      allow write: if isAuthenticated() &&
+                      (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
+                      !isHoneypotTriggered() &&
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
@@ -309,104 +321,112 @@ service cloud.firestore {
     }
 
     match /fairshare_repayments/{repaymentId} {
-      allow read: if !isExpiredUnverified();
-      allow create: if !isHoneypotTriggered() &&
+      allow read: if isAuthenticated() &&
+                     !isExpiredUnverified() &&
+                     (resource.data.get('payerUserId', '') == request.auth.uid ||
+                      resource.data.get('recipientUserId', '') == request.auth.uid);
+      allow create: if isAuthenticated() &&
+                       (request.resource.data.get('payerUserId', '') == request.auth.uid ||
+                        request.resource.data.get('recipientUserId', '') == request.auth.uid) &&
+                       !isHoneypotTriggered() &&
                        !isExpiredUnverified() &&
                        !isInFinancialCoolDown() &&
                        isRepaymentCeilingValid() &&
                        isMinimumAmountValid();
-      allow update: if false; // Repayments are immutable audit records
-      allow delete: if true;
+      allow update, delete: if false; // Repayments are immutable audit records
     }
 
     match /fairshare_user_accounts/{userId} {
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
-                      !isExpiredUnverified() &&
-                      isOnlineCredentialSyncValid();
+      allow read, write: if isAccountOwner(userId) &&
+                            !isHoneypotTriggered() &&
+                            !isExpiredUnverified() &&
+                            isOnlineCredentialSyncValid();
     }
 
     match /fairshare_retired_emails/{emailId} {
-      allow read: if true;
-      allow write: if !isHoneypotTriggered();
+      allow read, write: if false; // Managed strictly by trusted backend
     }
 
     match /fairshare_notifications/{notificationId} {
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
-                      !isExpiredUnverified();
+      allow read, write: if isAuthenticated() &&
+                            (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
+                            !isHoneypotTriggered() &&
+                            !isExpiredUnverified();
     }
 
     // Invariant: Debt Due Date Extension & 3-Stage Filter Lifecycle Security Guard
-    // Unilateral extension by creditor or bilateral approval for debtor; prevents extensions during financial cooldown
     match /fairshare_debt_extensions/{extensionId} {
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
+      allow read: if isAuthenticated() &&
+                     !isExpiredUnverified() &&
+                     (resource.data.get('requestedByUserId', '') == request.auth.uid ||
+                      resource.data.get('counterpartyUserId', '') == request.auth.uid ||
+                      resource.data.get('userId', '') == request.auth.uid);
+      allow write: if isAuthenticated() &&
+                      (resource == null
+                        ? (request.resource.data.get('requestedByUserId', '') == request.auth.uid || request.resource.data.get('userId', '') == request.auth.uid)
+                        : (resource.data.get('requestedByUserId', '') == request.auth.uid || resource.data.get('counterpartyUserId', '') == request.auth.uid || resource.data.get('userId', '') == request.auth.uid)) &&
+                      !isHoneypotTriggered() &&
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown();
     }
 
     match /fairshare_nettings/{nettingId} {
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
+      allow read: if isAuthenticated() &&
+                     !isExpiredUnverified() &&
+                     (resource.data.get('userId', '') == request.auth.uid ||
+                      resource.data.get('counterpartyUserId', '') == request.auth.uid);
+      allow write: if isAuthenticated() &&
+                      (resource == null
+                        ? request.resource.data.get('userId', '') == request.auth.uid
+                        : (resource.data.get('userId', '') == request.auth.uid || resource.data.get('counterpartyUserId', '') == request.auth.uid)) &&
+                      !isHoneypotTriggered() &&
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown();
     }
 
     match /fairshare_backups/{backupId} {
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
-                      !isExpiredUnverified();
+      allow read, write: if isAuthenticated() &&
+                            (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
+                            !isHoneypotTriggered() &&
+                            !isExpiredUnverified();
     }
 
     match /fairshare_step_up_tokens/{tokenId} {
-      allow read: if !isHoneypotTriggered();
-      allow create: if !isHoneypotTriggered() &&
-                       request.resource.data.get('consumed', false) == false;
-      allow update: if !isHoneypotTriggered() &&
-                       !isStepUpTokenReplay() &&
-                       resource.data.get('consumed', false) == false &&
-                       request.resource.data.get('consumed', false) == true;
-      allow delete: if true;
+      allow read, create, update, delete: if false; // Managed strictly by backend
     }
 
     match /fairshare_otps/{otpId} {
-      allow read, write: if true;
+      allow read, write: if false; // OTP codes are strictly server-side
     }
 
     match /fairshare_handshake_tokens/{tokenId} {
-      allow read: if !isHoneypotTriggered();
-      allow create, update: if !isHoneypotTriggered();
-      allow delete: if true;
+      allow read, write: if false; // Handshake tokens are strictly server-side
     }
 
     // ------------------------------------------------------------------------
     // 3. Simulation & Automated Testing Environments (/simulation & /test)
     // ------------------------------------------------------------------------
     match /simulation/{document=**} {
-      // Strictly prevent bots trapped via Honeypot & block interactions with expired 8-day accounts
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
+      allow read: if isAuthenticated() && !isExpiredUnverified();
+      allow write: if isAuthenticated() &&
+                      !isHoneypotTriggered() &&
                       !isExpiredUnverified() &&
                       !isDisposableEmail(request.resource.data.get('email', ''));
     }
 
     match /test/{document=**} {
-      // Test suite enforcement: zero operations for honeypot bots or expired backdated accounts
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
+      allow read: if isAuthenticated() && !isExpiredUnverified();
+      allow write: if isAuthenticated() &&
+                      !isHoneypotTriggered() &&
                       !isExpiredUnverified() &&
                       !isDisposableEmail(request.resource.data.get('email', ''));
     }
 
     // ------------------------------------------------------------------------
-    // 4. Default Fallback Policy
+    // 4. Default Fallback Policy (Closed by Default)
     // ------------------------------------------------------------------------
     match /{document=**} {
-      // Universal honeypot trap barrier and expired account blocker across all documents
-      allow read: if !isExpiredUnverified();
-      allow write: if !isHoneypotTriggered() &&
-                      !isExpiredUnverified();
+      allow read, write: if false;
     }
   }
 }

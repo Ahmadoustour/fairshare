@@ -17002,6 +17002,8 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
+    transaction.mode = String(transaction.mode || 'ONLINE').trim().toUpperCase() || 'ONLINE';
+
     // Protection 0.A: Idempotency Key matching to prevent duplicate transactions on network drops
     const idempotencyKey = String(
       req.headers['x-idempotency-key'] ||

@@ -6,7 +6,6 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{server-data/**,api/server-data/**}",
       "maxDuration": 15
     }
   },

@@ -18,7 +18,7 @@ import {
   savePendingUnloadBackup,
 } from '../src/services/apiService';
 import { storageService } from '../src/services/storageService';
-import { mergeServerAndLocalContacts } from '../src/utils/ledgerMerge';
+import { mergeServerAndLocalContacts, reconcileEmptyLedgerCash } from '../src/utils/ledgerMerge';
 import { Contact } from '../src/types';
 
 if (typeof (global as any).localStorage === 'undefined') {
@@ -773,6 +773,43 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
       hasServerData: true,
     });
     expect(emptyRestoreMerge.contacts).toHaveLength(0);
+
+    // Seed non-zero orphan wallet cash (55 USD) + deletion marker before exercising empty-ledger reset
+    const baseSettings = storageService.getSettings(uid, 'ONLINE');
+    storageService.saveSettings({ ...baseSettings, currentWalletCashUSD: 55, hasManualBaseCash: false }, uid, 'ONLINE');
+    storageService.addDeletedContact('c-online-local-stale-1', 'Deleted Peer', uid, 'ONLINE');
+    expect(storageService.getSettings(uid, 'ONLINE').currentWalletCashUSD).toBe(55);
+
+    // Manual base cash pinned by user must NOT be reset even if ledger is empty
+    const manualPinnedRes = reconcileEmptyLedgerCash({
+      effectiveTransactionsCount: 0,
+      effectiveContactsCount: emptyRestoreMerge.contacts.length,
+      currentCashUSD: 55,
+      hasManualBaseCash: true,
+      deletedTxKeys: storageService.getDeletedTransactionKeys(uid, 'ONLINE'),
+      deletedContactKeys: storageService.getDeletedContactKeys(uid, 'ONLINE'),
+    });
+    expect(manualPinnedRes.shouldResetCash).toBe(false);
+    expect(manualPinnedRes.nextWalletCashUSD).toBe(55);
+
+    // Non-manual orphan cash on an empty ledger with deleted contacts/txs resets to 0
+    const resetRes = reconcileEmptyLedgerCash({
+      effectiveTransactionsCount: 0,
+      effectiveContactsCount: emptyRestoreMerge.contacts.length,
+      currentCashUSD: storageService.getSettings(uid, 'ONLINE').currentWalletCashUSD,
+      hasManualBaseCash: Boolean(storageService.getSettings(uid, 'ONLINE').hasManualBaseCash),
+      deletedTxKeys: storageService.getDeletedTransactionKeys(uid, 'ONLINE'),
+      deletedContactKeys: storageService.getDeletedContactKeys(uid, 'ONLINE'),
+    });
+    expect(resetRes.shouldResetCash).toBe(true);
+    expect(resetRes.nextWalletCashUSD).toBe(0);
+
+    storageService.saveWalletCash(resetRes.nextWalletCashUSD, uid, 'ONLINE');
+    storageService.saveSettings(
+      { ...storageService.getSettings(uid, 'ONLINE'), currentWalletCashUSD: resetRes.nextWalletCashUSD },
+      uid,
+      'ONLINE'
+    );
     expect(storageService.getSettings(uid, 'ONLINE').currentWalletCashUSD).toBe(0);
     expect(storageService.getSettings(uid, 'ONLINE').hasManualBaseCash).toBeFalsy();
   });

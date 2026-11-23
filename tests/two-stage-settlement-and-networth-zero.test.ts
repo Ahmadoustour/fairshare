@@ -132,13 +132,47 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
   });
 
   it('5. Settlement request collision prevention rejects duplicate settlement requests between same friends', async () => {
-    const uniq = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const colA = `user_col_a_${uniq}`;
-    const colB = `user_col_b_${uniq}`;
+    const uniq = `${String(Date.now()).slice(-7)}_${Math.random().toString(36).slice(2, 6)}`;
+    const colA = `col_a_${uniq}`;
+    const colB = `col_b_${uniq}`;
+
+    const regColA = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'User Col A', username: colA, email: `${colA}@fairshare-test.org`, password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regColA.status);
+    const regColB = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'User Col B', username: colB, email: `${colB}@fairshare-test.org`, password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regColB.status);
+
+    const uidColA = regColA.body.user.id;
+    const uidColB = regColB.body.user.id;
+    for (const [uid, em] of [
+      [uidColA, `${colA}@fairshare-test.org`],
+      [uidColB, `${colB}@fairshare-test.org`],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
+      expect(otpRes.status).toBe(200);
+      const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      expect(verRes.status).toBe(200);
+    }
+    const frCol = await request(app).post('/api/friends/send-request').send({
+      senderUserId: uidColA, senderUsername: colA, senderName: 'User Col A', targetUsername: colB,
+    });
+    expect(frCol.status).toBe(200);
+    expect(frCol.body.fakeSuccess).toBeFalsy();
+    if (!frCol.body?.autoAccepted) {
+      expect(frCol.body?.request?.id).toBeTruthy();
+      const accCol = await request(app).post('/api/friends/respond').send({
+        requestId: frCol.body.request.id, username: colB, action: 'ACCEPT',
+      });
+      expect(accCol.status).toBe(200);
+    }
 
     const tx1 = {
       id: `tx-settle-test-1-${uniq}`,
       subType: 'SETTLEMENT',
+      mode: 'ONLINE',
       signedAmount: -50,
       originalAmount: 50,
       originalCurrency: 'USD',
@@ -151,7 +185,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
       .post('/api/transactions/create-online')
       .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: colA,
+        senderUserId: uidColA,
         senderUsername: colA,
         senderName: 'User Col A',
         targetUsername: colB,
@@ -165,6 +199,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     const tx2 = {
       id: `tx-settle-test-2-${uniq}`,
       subType: 'SETTLEMENT',
+      mode: 'ONLINE',
       signedAmount: -30,
       originalAmount: 30,
       originalCurrency: 'USD',
@@ -177,7 +212,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
       .post('/api/transactions/create-online')
       .set('x-bypass-cooldown', 'true')
       .send({
-        senderUserId: colB,
+        senderUserId: uidColB,
         senderUsername: colB,
         senderName: 'User Col B',
         targetUsername: colA,
