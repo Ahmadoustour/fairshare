@@ -240,6 +240,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   // Email Change State
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [newEmailInput, setNewEmailInput] = useState('');
+  const [emailChangePassword, setEmailChangePassword] = useState('');
   const [emailOtpSent, setEmailOtpSent] = useState(false);
   const [emailOtpInput, setEmailOtpInput] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
@@ -732,6 +733,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     } catch {}
 
     const isUnverified = !isAccountVerified;
+    if (isUnverified && !emailChangePassword.trim()) {
+      setEmailLoading(false);
+      setEmailError(
+        isArabic
+          ? 'لتغيير البريد الإلكتروني لحساب غير موثق، يرجى إدخال كلمة المرور الحالية أولاً'
+          : 'Current password is required to change email on an unverified account'
+      );
+      return;
+    }
 
     // 3. Dispatch OTP strictly via Server
     const res = await apiService.sendEmailChangeOtp({
@@ -740,6 +750,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       username: currentUsername,
       name: serverUser?.name || activeAccount?.name || authUser?.name,
       newEmail: cleanNew,
+      ...(isUnverified ? { currentPassword: emailChangePassword } : {}),
       isUnverified,
       lang,
     });
@@ -792,6 +803,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       username: currentUsername,
       name: serverUser?.name || activeAccount?.name || authUser?.name,
       newEmail: cleanNew,
+      ...(isUnverified && emailChangePassword ? { currentPassword: emailChangePassword } : {}),
       isUnverified,
       lang,
     });
@@ -1909,6 +1921,26 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           />
                         </div>
 
+                        {!authUser.emailVerified && (
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {isArabic ? 'كلمة المرور الحالية (مطلوبة للحساب غير الموثق)' : 'Current Password (Required for unverified accounts)'}
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              value={emailChangePassword}
+                              dir="ltr"
+                              onChange={(e) => {
+                                setEmailChangePassword(e.target.value);
+                                if (emailError) setEmailError(null);
+                              }}
+                              placeholder="••••••••"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs font-mono font-semibold text-left text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                            />
+                          </div>
+                        )}
+
                         <AntiBotChallenge
                           lang={lang}
                           onVerified={(ok) => setIsEmailChangeBotVerified(ok)}
@@ -1922,6 +1954,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               emailLoading ||
                               emailResendCooldown > 0 ||
                               !newEmailInput.trim() ||
+                              (!authUser.emailVerified && !emailChangePassword.trim()) ||
                               !isEmailChangeBotVerified
                             }
                             className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5"
@@ -1944,6 +1977,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             onClick={() => {
                               setIsEditingEmail(false);
                               setEmailOtpSent(false);
+                              setEmailChangePassword('');
                               setEmailError(null);
                             }}
                             className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
@@ -2835,7 +2869,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               onShowToast(isArabic ? 'تعذر إنشاء مفتاح البصمة الآمن على هذا الجهاز' : 'Could not initialize secure biometric key on this device');
                               return;
                             }
-                            if (authUser && apiService.getCurrentSession()?.token) {
+                            if (authUser && apiService.getCurrentSession()?.user) {
                               const srvReg = await apiService.registerWebAuthnKey(reg.credentialId, reg.publicKeySpki);
                               if (!srvReg.success) {
                                 onShowToast(translateServerMessage(srvReg.error, lang) || (isArabic ? 'تعذر تسجيل مفتاح البصمة على الخادم' : 'Could not register biometric key on server'));
@@ -2843,7 +2877,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               }
                               apiService.updateSessionUser({ biometricsEnabled: true });
                             }
-                          } else if (authUser && apiService.getCurrentSession()?.token) {
+                          } else if (authUser && apiService.getCurrentSession()?.user) {
                             const srvOff = await apiService.updateProfile({
                               userId: authUser.id,
                               biometricsEnabled: false,

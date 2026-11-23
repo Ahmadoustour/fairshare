@@ -92,9 +92,7 @@ export interface AppSettings {
 const DEFAULT_SECURITY: SecurityConfig = {
   isEnabled: false,
   method: 'none',
-  pinCode: '',
   pinHash: '',
-  patternPath: [],
   patternHash: '',
   biometricsEnabled: false,
   hideBalances: false,
@@ -1161,7 +1159,18 @@ export const storageService = {
     if (typeof settings.currentWalletCashUSD === 'number') {
       this.saveWalletCash(settings.currentWalletCashUSD, effectiveAccId, 'ONLINE');
     }
-    const serialized = JSON.stringify(settings);
+    let sanitizedSettings = settings;
+    if (settings.security) {
+      const cleanSec: SecurityConfig = { ...settings.security };
+      if (!cleanSec.pinCode || cleanSec.pinHash) {
+        delete cleanSec.pinCode;
+      }
+      if (!Array.isArray(cleanSec.patternPath) || cleanSec.patternPath.length === 0 || cleanSec.patternHash) {
+        delete cleanSec.patternPath;
+      }
+      sanitizedSettings = { ...settings, security: cleanSec };
+    }
+    const serialized = JSON.stringify(sanitizedSettings);
     safeLocalStorageSet(`fairshare_settings_${effectiveAccId}_ONLINE`, serialized);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (isAlias) {

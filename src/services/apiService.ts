@@ -116,6 +116,8 @@ function getSecureRandomHex(byteLen: number = 8): string {
   return Date.now().toString(16);
 }
 
+let inMemoryAuthToken = '';
+
 function getAuthHeadersSnapshot(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -124,9 +126,21 @@ function getAuthHeadersSnapshot(extra?: Record<string, string>): Record<string, 
     ...(extra || {}),
   };
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('fairshare_auth_session_v1') : null;
-    const token = raw ? JSON.parse(raw)?.token : undefined;
-    if (token) headers.Authorization = `Bearer ${token}`;
+    if (inMemoryAuthToken) {
+      headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+    } else if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('fairshare_auth_session_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.token === 'string' && parsed.token) {
+          inMemoryAuthToken = parsed.token;
+          headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+          if (parsed.user) {
+            localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: parsed.user }));
+          }
+        }
+      }
+    }
   } catch {}
   return headers;
 }
@@ -934,7 +948,7 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
         );
         if (isTargetSess && cleanNew && sEmail !== cleanNew) {
           sess.user.email = cleanNew;
-          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(sess));
+          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user: sess.user }));
         }
       }
     }
@@ -987,17 +1001,28 @@ export const apiService = {
     try {
       const raw = localStorage.getItem(AUTH_STORAGE_KEY);
       if (!raw) return null;
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.user) return null;
+      if (typeof parsed.token === 'string' && parsed.token) {
+        inMemoryAuthToken = parsed.token;
+        try {
+          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user: parsed.user }));
+        } catch {}
+      }
+      return { user: parsed.user, token: inMemoryAuthToken };
     } catch {
       return null;
     }
   },
 
-  saveSession(user: AuthUser, token: string) {
+  saveSession(user: AuthUser, token?: string) {
     if (user?.id) {
       clearBackupCancellationForAccount(user.id, user.id);
     }
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user, token }));
+    if (typeof token === 'string' && token) {
+      inMemoryAuthToken = token;
+    }
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user }));
   },
 
   updateSessionUser(updates: Partial<AuthUser>) {
@@ -1012,24 +1037,26 @@ export const apiService = {
 
   async refreshSessionUser(): Promise<AuthUser | null> {
     const current = this.getCurrentSession();
-    if (!current?.user?.id) return null;
     try {
-      // 1. Query Server API (Authoritative Cloudflare Edge store)
-      const res = await fetch(`/api/auth/me?userId=${encodeURIComponent(current.user.id)}`, {
-        headers: {
-          Authorization: `Bearer ${current.token}`,
-          'x-user-id': current.user.id,
-        },
+      // 1. Query Server API (Authoritative Cloudflare Edge store via HttpOnly cookie or in-memory Bearer token)
+      const q = current?.user?.id ? `?userId=${encodeURIComponent(current.user.id)}` : '';
+      const res = await fetch(`/api/auth/me${q}`, {
+        headers: getAuthHeadersSnapshot(current?.user?.id ? { 'x-user-id': current.user.id } : undefined),
+        credentials: 'include',
       });
+      if (res.status === 401) {
+        this.clearSession();
+        return null;
+      }
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && data.user) {
           const merged: AuthUser = {
-            ...current.user,
+            ...(current?.user || {}),
             ...data.user,
-            emailVerified: Boolean(data.user.emailVerified || current.user.emailVerified),
+            emailVerified: Boolean(data.user.emailVerified || current?.user?.emailVerified),
           };
-          this.saveSession(merged, current.token);
+          this.saveSession(merged, inMemoryAuthToken);
           return merged;
         }
       }
@@ -1037,10 +1064,11 @@ export const apiService = {
     } catch (e) {
       console.warn('[refreshSessionUser warning]', e);
     }
-    return current.user;
+    return current?.user || null;
   },
 
   clearSession() {
+    inMemoryAuthToken = '';
     localStorage.removeItem(AUTH_STORAGE_KEY);
   },
 
@@ -1500,10 +1528,7 @@ export const apiService = {
               ...data.user,
               emailVerified: true,
             };
-            const currentTok = data.token || currentSession?.token || '';
-            if (currentTok) {
-              this.saveSession(updatedUser, currentTok);
-            }
+            this.saveSession(updatedUser, data.token || currentSession?.token || '');
 
             return {
               success: true,
@@ -1831,9 +1856,10 @@ export const apiService = {
     currentEmail?: string;
     username?: string;
     name?: string;
+    currentPassword?: string;
     isUnverified?: boolean;
     lang?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean; requiresPassword?: boolean; invalidPassword?: boolean }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1967,7 +1993,9 @@ export const apiService = {
     email?: string;
     username?: string;
     biometricsEnabled?: boolean;
-  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string }> {
+    currentPassword?: string;
+    stepUpToken?: string;
+  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string; stepUpRequired?: boolean }> {
     if (params.avatarImage !== undefined && typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1975,18 +2003,27 @@ export const apiService = {
       };
     }
 
-    const current = this.getCurrentSession();
-
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/auth/update-profile', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      const data = await res.json().catch(() => ({}));
+      const executeUpdate = async (tok?: string) => {
+        const bodyStr = JSON.stringify({ ...params, ...(tok ? { stepUpToken: tok } : {}) });
+        const r = await fetch('/api/auth/update-profile', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const d = await r.json().catch(() => ({}));
+        return { res: r, data: d };
+      };
+
+      let { res, data } = await executeUpdate(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const autoTok = await this.resolveBiometricStepUp('UPDATE_SECURITY_LOCK', params.userId);
+        if (autoTok) {
+          ({ res, data } = await executeUpdate(autoTok));
+        }
+      }
       if (res.ok && data && data.success && data.user) {
         this.updateSessionUser(data.user);
         return {
@@ -1999,6 +2036,7 @@ export const apiService = {
       if (!res.ok || data?.success === false) {
         return {
           success: false,
+          stepUpRequired: Boolean(data?.stepUpRequired),
           error: data?.error || (params.avatarImage !== undefined ? 'تعذر حفظ صورة البروفايل في السيرفر' : 'تعذر حفظ وتحديث بيانات الملف الشخصي في السيرفر'),
         };
       }
@@ -2012,16 +2050,16 @@ export const apiService = {
 
       // Fallback only when server responded OK without full user object
       const updatedFields: Partial<AuthUser> = {
-        name: params.name.trim(),
-        phone: params.phone?.trim() || undefined,
-        age: params.age,
-        avatarColor: params.avatarColor,
+        ...(params.name !== undefined ? { name: params.name.trim() } : {}),
+        ...(params.phone !== undefined ? { phone: params.phone.trim() || undefined } : {}),
+        ...(params.age !== undefined ? { age: params.age } : {}),
+        ...(params.avatarColor !== undefined ? { avatarColor: params.avatarColor } : {}),
       };
       this.updateSessionUser(updatedFields);
 
       return {
         success: true,
-        user: current?.user,
+        user: this.getCurrentSession()?.user,
         message: 'تم حفظ البيانات بنجاح ✓',
       };
     } catch {
@@ -2048,12 +2086,10 @@ export const apiService = {
       const bodyStr = JSON.stringify(payloadParams);
       const canKeepAlive = utf8ByteLength(bodyStr) <= 60 * 1024;
       const attemptFetch = async (withKeepAlive: boolean): Promise<SyncResponse> => {
-        const token = this.getCurrentSession()?.token;
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch('/api/sync/backup', {
           method: 'POST',
-          headers,
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
           body: bodyStr,
           ...(withKeepAlive ? { keepalive: true } : {}),
         });
@@ -2172,12 +2208,10 @@ export const apiService = {
     mode?: AppSyncMode;
   }): Promise<boolean> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/sync/wallet-cash', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
         keepalive: true,
       });
@@ -2194,12 +2228,10 @@ export const apiService = {
     mode: AppSyncMode;
   }): Promise<SyncResponse> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/sync/restore', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       const data = await res.json();
@@ -2563,13 +2595,11 @@ export const apiService = {
     if (!userId || !Array.isArray(accounts)) return false;
 
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const bodyStr = JSON.stringify({ userId, accounts });
       const res = await fetch('/api/sync/accounts', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2587,12 +2617,10 @@ export const apiService = {
     if (!userId) return null;
 
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/sync/get-accounts', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify({ userId }),
       });
       const data = await res.json();
@@ -2608,17 +2636,15 @@ export const apiService = {
    * Validates user session token against server password revocation timestamps
    */
   async validateSession(token?: string): Promise<{ valid: boolean; sessionRevoked?: boolean; accountDeleted?: boolean; error?: string }> {
-    const activeToken = token || this.getCurrentSession()?.token;
-    if (!activeToken) return { valid: false, error: 'No active session token' };
+    const activeToken = token || this.getCurrentSession()?.token || '';
+    if (!activeToken && !this.getCurrentSession()?.user) return { valid: false, error: 'No active session token' };
 
     try {
       const res = await fetch('/api/auth/validate-session', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${activeToken}`,
-        },
-        body: JSON.stringify({ token: activeToken }),
+        headers: getAuthHeadersSnapshot(activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined),
+        credentials: 'include',
+        body: JSON.stringify(activeToken ? { token: activeToken } : {}),
       });
       const data = await res.json();
       if (res.status === 401 && (data?.sessionRevoked || data?.accountDeleted || data?.forceLogout)) {
@@ -2873,7 +2899,7 @@ export const apiService = {
   async resolveBiometricStepUp(action: string, userIdHint?: string): Promise<string | undefined> {
     try {
       const sess = apiService.getCurrentSession();
-      if (!sess?.token) return undefined;
+      if (!sess?.user && !sess?.token) return undefined;
       const uid = userIdHint || sess.user?.id;
       if (!uid) return undefined;
       const chRes = await apiService.getWebAuthnChallenge();
@@ -3241,13 +3267,11 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/friends/remove', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -3296,12 +3320,10 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/auth/delete-account/preflight', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       const data = await res.json();
@@ -3375,12 +3397,10 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/auth/delete-account/request-otp', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       return await res.json();

@@ -119,6 +119,7 @@ import {
 import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
 import { areEmailsEqual } from './utils/canonicalEmail';
+import { hashLockSecret } from './utils/biometrics';
 
 const broadcastRealtimeSync = () => {
   try {
@@ -1713,6 +1714,32 @@ export default function App() {
 
     if (loadedSettings.security?.isEnabled) {
       setIsLocked(true);
+      const sec = loadedSettings.security;
+      const needsPinHashMigration = Boolean(sec.pinCode && sec.pinCode.length >= 4 && !sec.pinHash);
+      const needsPatternHashMigration = Boolean(Array.isArray(sec.patternPath) && sec.patternPath.length >= 4 && !sec.patternHash);
+      if (needsPinHashMigration || needsPatternHashMigration) {
+        Promise.all([
+          needsPinHashMigration ? hashLockSecret(sec.pinCode!) : Promise.resolve(sec.pinHash || ''),
+          needsPatternHashMigration ? hashLockSecret(JSON.stringify(sec.patternPath)) : Promise.resolve(sec.patternHash || ''),
+        ])
+          .then(([migratedPinHash, migratedPatternHash]) => {
+            const migratedSecurity: SecurityConfig = {
+              ...sec,
+              pinHash: migratedPinHash || sec.pinHash || '',
+              patternHash: migratedPatternHash || sec.patternHash || '',
+            };
+            delete migratedSecurity.pinCode;
+            delete migratedSecurity.patternPath;
+            const migratedSettings: AppSettings = {
+              ...settingsRef.current,
+              security: migratedSecurity,
+            };
+            settingsRef.current = migratedSettings;
+            setSettings(migratedSettings);
+            storageService.saveSettings(migratedSettings, currentAcc.id, currentAcc.mode);
+          })
+          .catch(() => {});
+      }
     }
 
     syncRealExchangeRates().catch(() => {});
@@ -7955,8 +7982,6 @@ export default function App() {
       ...(settingsRef.current.security || {
         isEnabled: false,
         method: 'none',
-        pinCode: '',
-        patternPath: [],
         biometricsEnabled: false,
         hideBalances: false,
       }),
@@ -7977,9 +8002,7 @@ export default function App() {
     const updatedSecurity: SecurityConfig = {
       isEnabled: false,
       method: 'none',
-      pinCode: '',
       pinHash: '',
-      patternPath: [],
       patternHash: '',
       biometricsEnabled: false,
       hideBalances: false,
@@ -9553,9 +9576,8 @@ export default function App() {
       authUserRef.current = updatedAuth;
       setAuthUser(updatedAuth);
       const existingSession = apiService.getCurrentSession();
-      const preservedToken = existingSession?.token || '';
-      if (preservedToken) {
-        apiService.saveSession(updatedAuth, preservedToken);
+      if (existingSession?.user) {
+        apiService.saveSession(updatedAuth, existingSession.token || '');
       }
       saveRegisteredUser(updatedAuth);
 
@@ -9627,9 +9649,9 @@ export default function App() {
     // until loadAccountLedger saves the outgoing account's ledger state first.
     authUserRef.current = newAuth;
     deletedAccountIdsRef.current.delete(finalSwitched.id);
-    const activeSessionTok = apiService.getCurrentSession()?.token || '';
-    if (activeSessionTok) {
-      apiService.saveSession(newAuth, activeSessionTok);
+    const existingSwitchSession = apiService.getCurrentSession();
+    if (existingSwitchSession?.user) {
+      apiService.saveSession(newAuth, existingSwitchSession.token || '');
     }
     setAuthUser(newAuth);
     setActiveAccount(finalSwitched);
@@ -9658,9 +9680,8 @@ export default function App() {
         };
         authUserRef.current = syncedAuth;
         const curSess = apiService.getCurrentSession();
-        const keepTok = curSess?.token || '';
-        if (keepTok) {
-          apiService.saveSession(syncedAuth, keepTok);
+        if (curSess?.user) {
+          apiService.saveSession(syncedAuth, curSess.token || '');
         }
         saveRegisteredUser(syncedAuth);
         return syncedAuth;
@@ -9914,9 +9935,9 @@ export default function App() {
         };
         deletedAccountIdsRef.current.delete(nextActive.id);
         authUserRef.current = nextAuth;
-        const keepDelTok = apiService.getCurrentSession()?.token || '';
-        if (keepDelTok) {
-          apiService.saveSession(nextAuth, keepDelTok);
+        const keepDelSession = apiService.getCurrentSession();
+        if (keepDelSession?.user) {
+          apiService.saveSession(nextAuth, keepDelSession.token || '');
         } else {
           apiService.clearSession();
         }
@@ -10870,8 +10891,6 @@ export default function App() {
                 settings.security || {
                   isEnabled: false,
                   method: 'none',
-                  pinCode: '',
-                  patternPath: [],
                   biometricsEnabled: false,
                   hideBalances: false,
                 }

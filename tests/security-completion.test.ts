@@ -10,6 +10,7 @@ import {
   generateSecureIdSuffix,
   getSecureRandomInt,
 } from '../src/utils/debtMatching';
+import { apiService } from '../src/services/apiService';
 
 async function registerAuthenticatedUser(
   prefix: string,
@@ -125,6 +126,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
       .send({
         userId: u.user.id,
         currentEmail: u.email,
+        currentPassword: u.password,
         newEmail: targetNewEmail,
         isUnverified: false,
       });
@@ -191,6 +193,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
       .send({
         userId: u.user.id,
         currentEmail: u.email,
+        currentPassword: u.password,
         newEmail,
       });
     expect(sendChgRes.status).toBe(200);
@@ -451,7 +454,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     const sendChg = await request(app)
       .post('/api/auth/send-email-change-otp')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, currentEmail: u.email, newEmail: intendedEmail });
+      .send({ userId: u.user.id, currentEmail: u.email, currentPassword: u.password, newEmail: intendedEmail });
     expect(sendChg.status).toBe(200);
     const otp = sendChg.body.code;
     expect(otp).toMatch(/^\d{6}$/);
@@ -514,11 +517,41 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     expect(stepUpRes.status).toBe(200);
     expect(stepUpRes.body.stepUpToken).toBeTruthy();
 
-    // Toggling biometrics OFF via update-profile clears biometricsEnabled cleanly
-    const offRes = await request(app)
+    // Disabling biometrics WITHOUT stepUpToken or password must be rejected (403 stepUpRequired)
+    const unauthOffRes = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${u.token}`)
       .send({ userId: u.user.id, biometricsEnabled: false });
+    expect(unauthOffRes.status).toBe(403);
+    expect(unauthOffRes.body.stepUpRequired).toBe(true);
+
+    // Toggling biometrics OFF via update-profile with signed UPDATE_SECURITY_LOCK step-up succeeds cleanly
+    const chLockRes = await request(app)
+      .post('/api/security/webauthn-challenge')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({});
+    expect(chLockRes.status).toBe(200);
+    const sigLockBuf = crypto.sign('sha256', Buffer.from(String(chLockRes.body.challenge), 'utf8'), {
+      key: privateKey,
+      dsaEncoding: 'ieee-p1363',
+    });
+    const lockStepRes = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        action: 'UPDATE_SECURITY_LOCK',
+        biometricVerified: true,
+        credentialId,
+        signature: sigLockBuf.toString('base64url'),
+        challenge: chLockRes.body.challenge,
+      });
+    expect(lockStepRes.status).toBe(200);
+
+    const offRes = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, biometricsEnabled: false, stepUpToken: lockStepRes.body.stepUpToken });
     expect(offRes.status).toBe(200);
     expect(offRes.body.user.biometricsEnabled).toBe(false);
   });
@@ -638,5 +671,262 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     const combinedLogs = loggedOutput.join('\n');
     expect(combinedLogs).not.toContain(activeOtp);
     expect(combinedLogs).not.toContain('Expected:');
+  });
+
+  it('requires password for unverified email changes and flips verified accounts to unverified on new email', async () => {
+    const ts = (Date.now() % 1000000) + 55;
+    const u = await registerAuthenticatedUser('em', ts);
+
+    // 1. Unverified email change WITHOUT currentPassword must fail 401 requiresPassword
+    const noPwRes = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentEmail: u.email, newEmail: `nopw_${ts}@example.com` });
+    expect(noPwRes.status).toBe(401);
+    expect(noPwRes.body.requiresPassword).toBe(true);
+
+    // 2. Wrong password fails 401 invalidPassword
+    const wrongPwRes = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentEmail: u.email, currentPassword: 'Wrong!Password99', newEmail: `badpw_${ts}@example.com` });
+    expect(wrongPwRes.status).toBe(401);
+    expect(wrongPwRes.body.invalidPassword).toBe(true);
+
+    // 3. Valid password for unverified account completes email change -> marks emailVerified=true
+    const newUnverifEmail = `verified_after_${ts}@example.com`;
+    const send1 = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentEmail: u.email, currentPassword: u.password, newEmail: newUnverifEmail });
+    expect(send1.status).toBe(200);
+    const verify1 = await request(app)
+      .post('/api/auth/verify-email-change')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentEmail: u.email, newEmail: newUnverifEmail, otp: send1.body.code });
+    expect(verify1.status).toBe(200);
+    expect(verify1.body.user.email).toBe(newUnverifEmail);
+    expect(verify1.body.user.emailVerified).toBe(true);
+
+    // 4. Verified account changing email sends OTP to old email -> applying new email sets emailVerified=false until verified
+    const nextChangedEmail = `reverify_needed_${ts}@example.com`;
+    const send2 = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentEmail: newUnverifEmail, newEmail: nextChangedEmail });
+    expect(send2.status).toBe(200);
+    expect(send2.body.isOldEmail).toBe(true);
+    const verify2 = await request(app)
+      .post('/api/auth/verify-email-change')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentEmail: newUnverifEmail, newEmail: nextChangedEmail, otp: send2.body.code });
+    expect(verify2.status).toBe(200);
+    expect(verify2.body.user.email).toBe(nextChangedEmail);
+    expect(verify2.body.user.emailVerified).toBe(false);
+  });
+
+  it('enforces creditor-only authority on partial-repayment, tri-currency-settle, and settle-multi-debt, plus walletCash credit', async () => {
+    const ts = (Date.now() % 1000000) + 70;
+    const creditor = await registerAuthenticatedUser('cr_fin', ts);
+    const debtor = await registerAuthenticatedUser('db_fin', ts + 1);
+
+    // Verify creditor and debtor emails so friend requests are permitted
+    for (const party of [creditor, debtor]) {
+      const vSend = await request(app)
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${party.token}`)
+        .send({ userId: party.user.id, email: party.email });
+      expect(vSend.status).toBe(200);
+      const vConf = await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${party.token}`)
+        .send({ userId: party.user.id, email: party.email, otp: vSend.body.code });
+      expect(vConf.status).toBe(200);
+    }
+
+    const fr = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ senderUsername: creditor.username, targetUsername: debtor.username });
+    expect([200, 201]).toContain(fr.status);
+    const frId = fr.body.request?.id || fr.body.id;
+    await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({ requestId: frId, action: 'ACCEPT', username: debtor.username });
+
+    // Create 100 USD debt (creditor lent 100 USD to debtor)
+    const txId = `tx_cred_auth_${ts}`;
+    const createRes = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        senderUserId: creditor.user.id,
+        senderUsername: creditor.username,
+        senderName: creditor.user.name,
+        targetUsername: debtor.username,
+        transaction: {
+          id: txId,
+          contactName: debtor.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          amountInUSD: 100,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(createRes.status).toBe(200);
+
+    const confirmRes = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({ responderUsername: debtor.username, senderUsername: creditor.username, actionType: 'CONFIRM', transactionId: txId });
+    expect(confirmRes.status).toBe(200);
+
+    // 1. Debtor CANNOT call partial-repayment directly -> 403 debtorDirectSettleForbidden
+    const dbPartial = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({ transactionId: txId, actorUsername: debtor.username, paymentAmount: 25 });
+    expect(dbPartial.status).toBe(403);
+    expect(dbPartial.body.debtorDirectSettleForbidden).toBe(true);
+
+    // 2. Debtor CANNOT call settle-multi-debt directly -> 403 debtorDirectSettleForbidden
+    const dbMulti = await request(app)
+      .post('/api/transactions/settle-multi-debt')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({ payerUsername: debtor.username, recipientUsername: creditor.username, paymentAmount: 25, debtTransactionIds: [txId] });
+    expect(dbMulti.status).toBe(403);
+    expect(dbMulti.body.debtorDirectSettleForbidden).toBe(true);
+
+    // 3. Debtor CANNOT call tri-currency-settle directly when rates are valid -> 403 debtorDirectSettleForbidden
+    const dbTri = await request(app)
+      .post('/api/transactions/tri-currency-settle')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        debtTransactionId: txId,
+        debtCurrency: 'USD',
+        settlementCurrency: 'EUR',
+        accountLedgerCurrency: 'USD',
+        paymentAmountInB: 10,
+        payerUsername: debtor.username,
+      });
+    expect(dbTri.status).toBe(403);
+    expect(dbTri.body.debtorDirectSettleForbidden).toBe(true);
+
+    // 4. Creditor CAN execute partial-repayment and receives walletCash credit
+    const restoreBefore = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .query({ userId: creditor.user.id, mode: 'ONLINE' });
+    const cashBefore = Number(restoreBefore.body.walletCash || 0);
+
+    const crPartial = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ transactionId: txId, actorUsername: creditor.username, paymentAmount: 30, paymentCurrency: 'USD' });
+    expect(crPartial.status).toBe(200);
+    expect(crPartial.body.remainingAmount).toBe(70);
+
+    const restoreAfter = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .query({ userId: creditor.user.id, mode: 'ONLINE' });
+    expect(Number(restoreAfter.body.walletCash)).toBeCloseTo(cashBefore + 30, 2);
+  });
+
+  it('enforces 24h sensitiveActionLockUntil on sync endpoints, blocks direct-tx IDOR via acc_current, enforces CSRF on cookie auth, and avoids localStorage token persistence', async () => {
+    const ts = (Date.now() % 1000000) + 90;
+    const u1 = await registerAuthenticatedUser('s_freeze', ts);
+    const u2 = await registerAuthenticatedUser('s_other', ts + 1);
+
+    // 1. CSRF middleware blocks cookie-authenticated mutation from untrusted Origin, allows valid Origin / Bearer
+    const csrfBlocked = await request(app)
+      .post('/api/sync/wallet-cash')
+      .set('Cookie', `fairshare_auth_token=${u1.token}`)
+      .set('Origin', 'https://evil-attacker.example')
+      .send({ userId: u1.user.id, walletCash: 100, mode: 'ONLINE' });
+    expect(csrfBlocked.status).toBe(403);
+    expect(csrfBlocked.body.csrfBlocked).toBe(true);
+
+    // 2. delete-direct & edit-direct block cross-tenant access even with accountId=acc_current
+    const victimBackup = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({
+        userId: u2.user.id,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 250,
+        currency: 'USD',
+        contacts: [{ id: `c_${ts}`, name: 'Local Contact', balance: -50, currency: 'USD', mode: 'ONLINE', isFriend: false }],
+        transactions: [{ id: `tx_dir_${ts}`, contactName: 'Local Contact', signedAmount: -50, originalAmount: 50, originalCurrency: 'USD', isDirectDebt: true, mode: 'ONLINE', status: 'CONFIRMED' }],
+      });
+    expect(victimBackup.status).toBe(200);
+
+    const editCross = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${u1.token}`)
+      .send({ transactionId: `tx_dir_${ts}`, accountId: 'acc_current', updates: { originalAmount: 1 }, mode: 'ONLINE' });
+    expect([403, 404]).toContain(editCross.status);
+
+    const delCross = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${u1.token}`)
+      .send({ transactionId: `tx_dir_${ts}`, accountId: 'acc_current', mode: 'ONLINE' });
+    expect([403, 404]).toContain(delCross.status);
+
+    // 3. Changing password triggers 24h freeze blocking /api/sync/backup & /api/sync/wallet-cash
+    const newPass = 'N3wStr0ng!Pass789';
+    const chgPass = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${u1.token}`)
+      .send({ userId: u1.user.id, oldPassword: u1.password, newPassword: newPass, confirmPassword: newPass });
+    expect(chgPass.status).toBe(200);
+    const rotatedToken = chgPass.body.token || u1.token;
+
+    // Old token must be revoked after password change
+    const oldTokenCheck = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${u1.token}`);
+    expect(oldTokenCheck.status).toBe(401);
+
+    const frozenBackup = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${rotatedToken}`)
+      .send({ userId: u1.user.id, mode: 'ONLINE', walletCash: 100, contacts: [], transactions: [] });
+    expect(frozenBackup.status).toBe(403);
+    expect(frozenBackup.body.sensitiveActionFrozen).toBe(true);
+
+    const frozenCash = await request(app)
+      .post('/api/sync/wallet-cash')
+      .set('Authorization', `Bearer ${rotatedToken}`)
+      .send({ userId: u1.user.id, walletCash: 99, mode: 'ONLINE' });
+    expect(frozenCash.status).toBe(403);
+    expect(frozenCash.body.sensitiveActionFrozen).toBe(true);
+
+    // 4. Client saveSession must NOT persist raw auth tokens into localStorage
+    const store: Record<string, string> = {};
+    const origLs = (globalThis as any).localStorage;
+    try {
+      (globalThis as any).localStorage = {
+        getItem: (k: string) => (k in store ? store[k] : null),
+        setItem: (k: string, v: string) => { store[k] = String(v); },
+        removeItem: (k: string) => { delete store[k]; },
+        clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
+      };
+      apiService.saveSession(u1.user, u1.token);
+      const rawSession = store['fairshare_auth_session_v1'];
+      expect(rawSession).toBeTruthy();
+      const parsed = JSON.parse(rawSession);
+      expect(parsed.user?.id).toBe(u1.user.id);
+      expect(parsed.token).toBeUndefined();
+      expect(rawSession).not.toContain(u1.token);
+    } finally {
+      apiService.clearSession();
+      (globalThis as any).localStorage = origLs;
+    }
   });
 });

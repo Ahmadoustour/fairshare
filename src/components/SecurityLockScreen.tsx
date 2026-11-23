@@ -54,7 +54,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
     setPin(nextPin);
 
     if (nextPin.length === 4) {
-      const ok = await verifyLockSecret(nextPin, security.pinHash, security.pinCode);
+      const ok = await verifyLockSecret(nextPin, security.pinHash);
       if (ok) {
         onUnlock();
       } else {
@@ -95,11 +95,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       return;
     }
 
-    const savedPatternStr =
-      Array.isArray(security.patternPath) && security.patternPath.length >= 4
-        ? JSON.stringify(security.patternPath)
-        : undefined;
-    const isMatch = await verifyLockSecret(JSON.stringify(pattern), security.patternHash, savedPatternStr);
+    const isMatch = await verifyLockSecret(JSON.stringify(pattern), security.patternHash);
 
     if (isMatch) {
       onUnlock();
