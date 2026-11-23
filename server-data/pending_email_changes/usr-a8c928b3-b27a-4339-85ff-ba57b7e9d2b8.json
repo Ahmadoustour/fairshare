@@ -1,0 +1,11 @@
+{
+  "userId": "usr-a8c928b3-b27a-4339-85ff-ba57b7e9d2b8",
+  "username": "sw_812571",
+  "oldEmail": "sw_812571@example.com",
+  "newEmail": "intended_812571@example.com",
+  "otp": "266503",
+  "expiresAt": 1795468713321,
+  "isUnverifiedAccount": true,
+  "failedAttempts": 0,
+  "__splitEntityKey": "usr-a8c928b3-b27a-4339-85ff-ba57b7e9d2b8"
+}

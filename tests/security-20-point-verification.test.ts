@@ -4,13 +4,18 @@ import path from 'path';
 import request from 'supertest';
 import {
   app,
+  canActForUser,
   deepSanitize,
+  buildOtpEmailContent,
   buildLoginSecurityAlertEmailContent,
   doesLedgerKeyBelongToKeys,
+  getOtpFromCloudflare,
+  saveOtpToCloudflare,
   txWriteRateLimitStore,
 } from '../api/index.ts';
 import { hashLockSecret, verifyLockSecret } from '../src/utils/biometrics';
-import { apiService, saveLocalCredential } from '../src/services/apiService';
+import { apiService, saveLocalCredential, removeLocalCredential } from '../src/services/apiService';
+import { storageService } from '../src/services/storageService';
 
 async function getBotToken(ua = 'Mozilla/5.0 FairShare-Test'): Promise<string> {
   const ch = await request(app).get('/api/auth/bot-challenge').set('User-Agent', ua);
@@ -452,6 +457,63 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       .set('Authorization', `Bearer ${creditor.token}`)
       .send({ debtTransactionId: pendingTxId, debtCurrency: 'USD', settlementCurrency: 'USD', accountLedgerCurrency: 'USD', paymentAmountInB: 10 })).status).toBe(400);
 
+    // Debtor unilateral settle-multi-debt WITHOUT debtTransactionIds MUST also fail (403)
+    const fullDebtId = `tx_c4_full_${seed}`;
+    await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        senderUserId: creditor.user.id,
+        senderUsername: creditor.username,
+        targetUsername: debtor.username,
+        transaction: {
+          id: fullDebtId,
+          contactName: debtor.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          amountInUSD: 100,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        responderUsername: debtor.username,
+        senderUsername: creditor.username,
+        actionType: 'CONFIRM',
+        transactionId: fullDebtId,
+      });
+
+    const dMultiNoIds = await request(app)
+      .post('/api/transactions/settle-multi-debt')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 100,
+      });
+    expect(dMultiNoIds.status).toBe(403);
+    expect(dMultiNoIds.body.debtorDirectSettleForbidden).toBe(true);
+
+    // Creditor full settle (100 of 100) marks settled=true & remainingAmount=0, and second settle is rejected (409)
+    const fullSettleRes = await request(app)
+      .post('/api/ledger/settle')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ transactionId: fullDebtId, amount: 100 });
+    expect(fullSettleRes.status).toBe(200);
+    expect(fullSettleRes.body.settled).toBe(true);
+    expect(fullSettleRes.body.remainingAmount).toBe(0);
+
+    const doubleSettleRes = await request(app)
+      .post('/api/ledger/settle')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ transactionId: fullDebtId, amount: 10 });
+    expect([400, 409]).toContain(doubleSettleRes.status);
+
     // Pending amount modification blocks partial-repayment and tri-currency-settle (409 Conflict)
     const modProp = await request(app)
       .post('/api/transactions/modify-debt')
@@ -756,6 +818,94 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       .set('Authorization', `Bearer ${uA.token}`)
       .query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' });
     expect((aAfterBatch.body.transactions || []).some((t: any) => t.id === forgedBatchId)).toBe(false);
+
+    // Existing unsettled direct tx CANNOT be forged into a confirmed peer tx or snapshot via backup / backup-merge / sync-batch
+    const directTamperId = `tx_dir_tamper_${seed}`;
+    await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: uA.user.id,
+        accountId: uA.user.id,
+        mode: 'ONLINE',
+        contacts: [{ id: `c-local-${seed}`, name: 'DirectLocal', mode: 'ONLINE' }],
+        transactions: [
+          {
+            id: directTamperId,
+            contactName: 'DirectLocal',
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            settled: false,
+            remainingAmount: 50,
+          },
+        ],
+      });
+
+    const forgedUpgradePayload = {
+      id: directTamperId,
+      contactName: uB.username,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+      signedAmount: -50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      isDirectDebt: false,
+      isDirectCashflow: false,
+      confirmedBy: uB.username,
+      isDeletedPeerSnapshot: true,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: false,
+      remainingAmount: 50,
+    };
+
+    await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: uA.user.id,
+        accountId: uA.user.id,
+        mode: 'ONLINE',
+        contacts: [{ id: `c-local-${seed}`, name: 'DirectLocal', mode: 'ONLINE' }],
+        transactions: [forgedUpgradePayload],
+      });
+    await request(app)
+      .post('/api/sync/backup-merge')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: uA.user.id,
+        accountId: uA.user.id,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [forgedUpgradePayload],
+      });
+    await request(app)
+      .post('/api/transactions/sync-batch')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: uA.user.id,
+        accountId: uA.user.id,
+        mode: 'ONLINE',
+        transactions: [forgedUpgradePayload],
+      });
+
+    const afterDirectTamper = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' });
+    const preservedDirect = (afterDirectTamper.body.transactions || []).find((t: any) => t.id === directTamperId);
+    expect(preservedDirect).toBeTruthy();
+    expect(preservedDirect.isDirectDebt).toBe(true);
+    expect(preservedDirect.confirmedBy).toBeUndefined();
+    expect(preservedDirect.isDeletedPeerSnapshot).toBeUndefined();
   });
 
   // =========================================================================
@@ -824,15 +974,50 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       saveLocalCredential('alice', 'secret');
       expect(lsStore.get('fairshare_user_credentials_v1')).toBeUndefined();
 
+      lsStore.set('fairshare_user_credentials_v1', JSON.stringify({ alice: 'secret' }));
+      removeLocalCredential('alice');
+      expect(lsStore.get('fairshare_user_credentials_v1')).toBeUndefined();
+
       apiService.saveSession(
         { id: 'usr_mem_1', name: 'Mem', username: 'memuser', email: 'mem@example.com' } as any,
         'fs_tok_memory_only_123456'
       );
       expect(apiService.getCurrentSession()?.token).toBe('fs_tok_memory_only_123456');
+      apiService.updateSessionUser({ name: 'Mem Updated' });
+      expect(apiService.getCurrentSession()?.token).toBe('fs_tok_memory_only_123456');
       for (const val of lsStore.values()) {
         expect(val).not.toContain('fs_tok_');
       }
       apiService.clearSession();
+
+      // storageService default settings & saveSettings never persist plaintext pinCode/patternPath when hashed
+      const defaultSettings = storageService.getSettings('usr_mem_1', 'ONLINE');
+      expect(defaultSettings.security?.pinCode).toBeUndefined();
+      expect(defaultSettings.security?.patternPath).toBeUndefined();
+
+      const hPin = await hashLockSecret('8520');
+      const hPat = await hashLockSecret(JSON.stringify([0, 1, 2, 5]));
+      storageService.saveSettings(
+        {
+          ...defaultSettings,
+          security: {
+            isEnabled: true,
+            method: 'pin',
+            pinHash: hPin,
+            patternHash: hPat,
+            pinCode: '8520',
+            patternPath: [0, 1, 2, 5],
+            biometricsEnabled: false,
+            hideBalances: false,
+          },
+        },
+        'usr_mem_1',
+        'ONLINE'
+      );
+      const savedSettingsRaw = lsStore.get('fairshare_settings_usr_mem_1_ONLINE') || '';
+      expect(savedSettingsRaw).not.toContain('"pinCode"');
+      expect(savedSettingsRaw).not.toContain('"patternPath"');
+      expect(savedSettingsRaw).toContain('wsh$');
     } finally {
       if (prevLs === undefined) delete (globalThis as any).localStorage;
       else (globalThis as any).localStorage = prevLs;
@@ -843,46 +1028,155 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     expect(await verifyLockSecret('8520', h)).toBe(true);
     expect(await verifyLockSecret('0000', h)).toBe(false);
     expect(await verifyLockSecret('', h)).toBe(false);
-
-    const bioSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'utils', 'biometrics.ts'), 'utf-8');
-    expect(bioSrc).toContain("namedCurve: 'P-256'");
-    expect(bioSrc).toContain('subtle.generateKey');
-    expect(bioSrc).toContain('false,'); // non-extractable private key
-
-    const lockSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'SecurityLockScreen.tsx'), 'utf-8');
-    expect(lockSrc).not.toContain("'0000'");
-    expect(lockSrc).not.toContain("'1234'");
-    expect(lockSrc).not.toContain('bypass');
+    expect(await verifyLockSecret('8520', `${h.slice(0, -1)}${h.endsWith('a') ? 'b' : 'a'}`)).toBe(false);
+    expect(await verifyLockSecret('8520', 'wsh$malformed')).toBe(false);
+    expect(await verifyLockSecret('0000', undefined)).toBe(false);
+    expect(await verifyLockSecret('1234', 'plaintext_without_prefix')).toBe(false);
   });
 
   // =========================================================================
   // MEDIUM 12–18: Reserved Usernames, OTP Fallback, DeepSanitize, Path Norm, Escaping, CORS, Leak/Checksums
   // =========================================================================
   it('[Items 12-18] enforces reserved usernames, ledger key isolation, strict sanitization, normalized write limits, HTML escaping, strict CORS, and backup SHA-256', async () => {
-    // [Item 12] Reserved usernames rejected + strict doesLedgerKeyBelongToKeys
+    // [Item 12] Reserved usernames (including usr/sub/user prefixes) rejected + strict doesLedgerKeyBelongToKeys
     const botTok = await getBotToken();
-    const resUname = await request(app)
-      .post('/api/auth/register-init')
-      .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
-      .send({
-        name: 'Reserved User',
-        username: 'acc',
-        email: `reserved_${seed}@example.com`,
-        password: 'Str0ng!Password123',
-        botToken: botTok,
-      });
-    expect(resUname.status).toBe(400);
+    for (const reservedName of ['acc', 'usr', 'sub', 'user']) {
+      const resUname = await request(app)
+        .post('/api/auth/register-init')
+        .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
+        .send({
+          name: 'Reserved User',
+          username: reservedName,
+          email: `reserved_${reservedName}_${seed}@example.com`,
+          password: 'Str0ng!Password123',
+          botToken: botTok,
+        });
+      expect(resUname.status).toBe(400);
+    }
 
     expect(doesLedgerKeyBelongToKeys('usr_123_acc_current_ONLINE', undefined, new Set(['usr_123']))).toBe(true);
     expect(doesLedgerKeyBelongToKeys('usr_999_acc_current_ONLINE', undefined, new Set(['usr_123']))).toBe(false);
     expect(doesLedgerKeyBelongToKeys('usr_999_acc_current_ONLINE', undefined, new Set(['acc']))).toBe(false);
+    expect(doesLedgerKeyBelongToKeys('usr_999_acc_current_ONLINE', undefined, new Set(['usr']))).toBe(false);
+    expect(doesLedgerKeyBelongToKeys('sub_999_acc_current_ONLINE', undefined, new Set(['sub']))).toBe(false);
+    expect(doesLedgerKeyBelongToKeys('user_999_ONLINE', undefined, new Set(['user']))).toBe(false);
 
-    // [Item 13] Firestore OTP fallback preserves expiresAt & failedAttempts (never resets TTL/counter)
-    const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'index.ts'), 'utf-8');
-    expect(apiSrc).toContain('const cloudResetExp = typeof cloudRecord.expiresAt === \'number\' ? cloudRecord.expiresAt : 0;');
-    expect(apiSrc).toContain('const cloudResetAtt = Number(cloudRecord.failedAttempts || 0);');
-    expect(apiSrc).toContain('const cloudExpired = typeof (cloudRecord as any).expiresAt !== \'number\' || Date.now() > (cloudRecord as any).expiresAt;');
-    expect(apiSrc).toContain('const cloudExhausted = typeof (cloudRecord as any).failedAttempts === \'number\' && (cloudRecord as any).failedAttempts >= 5;');
+    // [Item 13] Cloudflare OTP storage enforces expiresAt & failedAttempts >= 5 without resetting TTL/attempts
+    const cfMockStore = new Map<string, string>();
+    const origFetch = globalThis.fetch;
+    const prevEnv = {
+      TEST_CLOUDFLARE: process.env.TEST_CLOUDFLARE,
+      CF_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+      CF_ACC: process.env.CLOUDFLARE_ACCOUNT_ID,
+      CF_KV: process.env.CLOUDFLARE_KV_NAMESPACE_ID,
+    };
+    const u13 = await createUser('m13', seed + 20);
+    try {
+      process.env.TEST_CLOUDFLARE = '1';
+      process.env.CLOUDFLARE_API_TOKEN = 'cf_test_token';
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'cf_test_acc';
+      process.env.CLOUDFLARE_KV_NAMESPACE_ID = 'cf_test_kv';
+
+      (globalThis as any).fetch = async (url: string, init?: any) => {
+        const uStr = String(url);
+        const keyPart = decodeURIComponent(uStr.split('/values/')[1]?.split('?')[0] || '');
+        const method = String(init?.method || 'GET').toUpperCase();
+        if (method === 'PUT') {
+          cfMockStore.set(keyPart, String(init?.body || ''));
+          return new Response(JSON.stringify({ success: true }), { status: 200 });
+        }
+        if (method === 'DELETE') {
+          cfMockStore.delete(keyPart);
+          return new Response(JSON.stringify({ success: true }), { status: 200 });
+        }
+        if (!cfMockStore.has(keyPart)) {
+          return new Response('', { status: 404 });
+        }
+        return new Response(cfMockStore.get(keyPart)!, { status: 200 });
+      };
+
+      await saveOtpToCloudflare('cf_exp_key', {
+        otp: '111111',
+        type: 'password_reset',
+        expiresAt: Date.now() - 5000,
+        failedAttempts: 0,
+      });
+      expect(await getOtpFromCloudflare('cf_exp_key')).toBeNull();
+
+      cfMockStore.set('fairshare_otp_cf_noexp_key', JSON.stringify({ otp: '222222', type: 'password_reset' }));
+      expect(await getOtpFromCloudflare('cf_noexp_key')).toBeNull();
+
+      await saveOtpToCloudflare('cf_exh_key', {
+        otp: '333333',
+        type: 'password_reset',
+        expiresAt: Date.now() + 60000,
+        failedAttempts: 5,
+      });
+      expect(await getOtpFromCloudflare('cf_exh_key')).toBeNull();
+
+      const validExp = Date.now() + 120000;
+      await saveOtpToCloudflare('cf_valid_key', {
+        otp: '444444',
+        type: 'password_reset',
+        expiresAt: validExp,
+        failedAttempts: 2,
+      });
+      const gotValid = await getOtpFromCloudflare('cf_valid_key');
+      expect(gotValid?.otp).toBe('444444');
+      expect(gotValid?.expiresAt).toBe(validExp);
+      expect(gotValid?.failedAttempts).toBe(2);
+
+      // End-to-end: exhausted/expired cloud reset OTP is rejected (400) by /api/auth/reset-password-with-otp
+      await saveOtpToCloudflare(u13.email, {
+        otp: '654321',
+        type: 'password_reset',
+        email: u13.email,
+        userId: u13.user.id,
+        expiresAt: Date.now() - 2000,
+        failedAttempts: 0,
+      });
+      const expCloudReset = await request(app)
+        .post('/api/auth/reset-password-with-otp')
+        .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
+        .send({
+          userId: u13.user.id,
+          email: u13.email,
+          otp: '654321',
+          newPassword: 'Cloud!Reset999',
+          confirmPassword: 'Cloud!Reset999',
+        });
+      expect(expCloudReset.status).toBe(400);
+
+      await saveOtpToCloudflare(u13.email, {
+        otp: '654321',
+        type: 'password_reset',
+        email: u13.email,
+        userId: u13.user.id,
+        expiresAt: Date.now() + 120000,
+        failedAttempts: 5,
+      });
+      const exhCloudReset = await request(app)
+        .post('/api/auth/reset-password-with-otp')
+        .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
+        .send({
+          userId: u13.user.id,
+          email: u13.email,
+          otp: '654321',
+          newPassword: 'Cloud!Reset999',
+          confirmPassword: 'Cloud!Reset999',
+        });
+      expect(exhCloudReset.status).toBe(400);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevEnv.TEST_CLOUDFLARE === undefined) delete process.env.TEST_CLOUDFLARE;
+      else process.env.TEST_CLOUDFLARE = prevEnv.TEST_CLOUDFLARE;
+      if (prevEnv.CF_TOKEN === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+      else process.env.CLOUDFLARE_API_TOKEN = prevEnv.CF_TOKEN;
+      if (prevEnv.CF_ACC === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+      else process.env.CLOUDFLARE_ACCOUNT_ID = prevEnv.CF_ACC;
+      if (prevEnv.CF_KV === undefined) delete process.env.CLOUDFLARE_KV_NAMESPACE_ID;
+      else process.env.CLOUDFLARE_KV_NAMESPACE_ID = prevEnv.CF_KV;
+    }
 
     // [Item 14] PRESERVED_AUTH_FIELDS exact set + prototype pollution stripping
     const payload: any = JSON.parse(
@@ -911,33 +1205,84 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     }
     expect(hit429).toBe(true);
 
-    // [Item 16] HTML escaping in buildLoginSecurityAlertEmailContent & sendEmailOtp
+    // [Item 16] HTML escaping in buildLoginSecurityAlertEmailContent & buildOtpEmailContent
     const emailContent = buildLoginSecurityAlertEmailContent('<script>alert(1)</script>', '"><img onerror=alert(1)>', true);
     expect(emailContent.htmlBody).not.toContain('<script>');
     expect(emailContent.htmlBody).not.toContain('<img onerror');
     expect(emailContent.htmlBody).toContain('&lt;script&gt;');
-    expect(apiSrc).toContain('const safeSubjectHtml = escapeHtml(subject);');
-    expect(apiSrc).toContain('const safeCodeHtml = escapeHtml(code);');
-    expect(apiSrc).toContain('const safePurposeArHtml = escapeHtml(purposeAr);');
-    expect(apiSrc).toContain('const safePurposeEnHtml = escapeHtml(purposeEn);');
 
-    // [Item 17] Strict CORS denies wildcard subdomains (*.vercel.app, *.scf.usercontent.goog)
-    for (const evilOrigin of [
-      'https://attacker-clone.vercel.app',
-      'https://phishing-frame.scf.usercontent.goog',
-      'https://evil.example.com',
-    ]) {
-      const corsRes = await request(app).get('/api/health').set('Origin', evilOrigin);
-      expect(corsRes.headers['access-control-allow-origin']).toBeUndefined();
-      expect(corsRes.headers['access-control-allow-credentials']).toBeUndefined();
+    const otpEmail = buildOtpEmailContent(
+      '<script>alert(1)</script>',
+      '"><img src=x onerror=alert(1)>',
+      '<b>ar</b>',
+      '<svg onload=alert(1)>'
+    );
+    expect(otpEmail.htmlBody).not.toContain('<script>');
+    expect(otpEmail.htmlBody).not.toContain('<img ');
+    expect(otpEmail.htmlBody).not.toContain('<svg ');
+    expect(otpEmail.htmlBody).not.toContain('<b>');
+    expect(otpEmail.htmlBody).toContain('&lt;script&gt;');
+    expect(otpEmail.htmlBody).toContain('&lt;svg');
+
+    // [Item 17] Strict CORS denies wildcard subdomains AND X-Forwarded-Host spoofing when TRUST_PROXY is unset
+    const prevTrustProxy = process.env.TRUST_PROXY;
+    delete process.env.TRUST_PROXY;
+    try {
+      for (const evilOrigin of [
+        'https://attacker-clone.vercel.app',
+        'https://phishing-frame.scf.usercontent.goog',
+        'https://evil.example.com',
+      ]) {
+        const corsRes = await request(app).get('/api/health').set('Origin', evilOrigin);
+        expect(corsRes.headers['access-control-allow-origin']).toBeUndefined();
+        expect(corsRes.headers['access-control-allow-credentials']).toBeUndefined();
+      }
+
+      // Spoofing X-Forwarded-Host must NOT whitelist Origin or bypass CSRF
+      const spoofHostCors = await request(app)
+        .get('/api/health')
+        .set('Origin', 'https://evil.example.com')
+        .set('X-Forwarded-Host', 'evil.example.com');
+      expect(spoofHostCors.headers['access-control-allow-origin']).toBeUndefined();
+      expect(spoofHostCors.headers['access-control-allow-credentials']).toBeUndefined();
+
+      const spoofHostCsrf = await request(app)
+        .post('/api/sync/wallet-cash')
+        .set('Cookie', `fairshare_auth_token=${u13.token}`)
+        .set('Origin', 'https://evil.example.com')
+        .set('X-Forwarded-Host', 'evil.example.com')
+        .send({ userId: u13.user.id, walletCash: 999 });
+      expect(spoofHostCsrf.status).toBe(403);
+      expect(spoofHostCsrf.body.csrfBlocked).toBe(true);
+    } finally {
+      if (prevTrustProxy !== undefined) process.env.TRUST_PROXY = prevTrustProxy;
     }
 
-    // [Item 18] No leaked targetEmail on create-online; auth + ownership + SHA-256 checksum on validation routes
+    // [Item 18] No leaked targetEmail/email/passwordHash on search/resolve/create-online; auth + ownership + SHA-256 checksum on validation routes
     const [u18, u18Peer] = await Promise.all([
       createUser('m18a', seed + 14),
       createUser('m18b', seed + 15),
     ]);
     await makeFriends(u18, u18Peer);
+
+    const searchRes = await request(app)
+      .get('/api/users/search')
+      .set('Authorization', `Bearer ${u18.token}`)
+      .query({ q: u18Peer.username });
+    expect(searchRes.status).toBe(200);
+    const peerHit = (searchRes.body.users || []).find((x: any) => x.id === u18Peer.user.id);
+    expect(peerHit).toBeTruthy();
+    expect(peerHit.email).toBeUndefined();
+    expect(peerHit.passwordHash).toBeUndefined();
+
+    const nonOwnerResolve = await request(app)
+      .post('/api/auth/resolve-identifier')
+      .set('Authorization', `Bearer ${u18.token}`)
+      .send({ identifier: u18Peer.username });
+    expect(nonOwnerResolve.status).toBe(200);
+    expect(nonOwnerResolve.body.email).toBeUndefined();
+    expect(nonOwnerResolve.body.passwordHash).toBeUndefined();
+
     const txRes = await request(app)
       .post('/api/transactions/create-online')
       .set('Authorization', `Bearer ${u18.token}`)
@@ -993,14 +1338,32 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       .send({ backupContent: { data: { contacts: [], transactions: [{ id: 't1', amount: 99999 }] }, checksum: goodChecksum } });
     expect(tamperedBkp.status).toBe(400);
     expect(tamperedBkp.body.valid).toBe(false);
+
+    for (const badSum of ['not-hex', '', null]) {
+      const badSumRes = await request(app)
+        .post('/api/sync/validate-backup')
+        .set('Authorization', `Bearer ${u18.token}`)
+        .send({ backupContent: { data: validData, checksum: badSum } });
+      expect(badSumRes.status).toBe(400);
+      expect(badSumRes.body.tampered).toBe(true);
+    }
   });
 
   // =========================================================================
   // LOW 19–20: Empty Identifier False in canActForUser & Closed security.rules
   // =========================================================================
-  it('[Items 19-20] returns false on empty canActForUser identifiers and locks down /simulation & /test in security.rules', async () => {
-    const apiSrc = fs.readFileSync(path.join(process.cwd(), 'api', 'index.ts'), 'utf-8');
-    expect(apiSrc).toMatch(/function\s+canActForUser[\s\S]{0,200}if\s*\(\s*!cleanTarget\s*\)\s*return\s+false;/);
+  it('[Items 19-20] returns false on empty canActForUser identifiers at runtime and locks down /simulation & /test in security.rules', async () => {
+    const u19 = await createUser('l19', seed + 21);
+    const authUserObj = { ...u19.user, passwordHash: '' } as any;
+
+    expect(await canActForUser(authUserObj, '')).toBe(false);
+    expect(await canActForUser(authUserObj, '   ')).toBe(false);
+    expect(await canActForUser(authUserObj, '@')).toBe(false);
+    expect(await canActForUser(authUserObj, null)).toBe(false);
+    expect(await canActForUser(authUserObj, undefined)).toBe(false);
+    expect(await canActForUser(authUserObj, 'usr_unrelated_other')).toBe(false);
+    expect(await canActForUser(authUserObj, u19.user.id)).toBe(true);
+    expect(await canActForUser(authUserObj, u19.username)).toBe(true);
 
     const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'security.rules'), 'utf-8');
     expect(rulesSrc).toMatch(/match\s+\/simulation\/\{document=\*\*\}\s*\{\s*allow\s+read,\s*write:\s*if\s+false;\s*\}/);

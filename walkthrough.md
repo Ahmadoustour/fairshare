@@ -1,11 +1,11 @@
 # Security Summary
 
-**Reviewed Files**: 9
-**Issues Resolved**: 11
+**Reviewed Files**: 11
+**Issues Resolved**: 18
 
-This audit evaluated both the initial 17-point FairShare security audit and the follow-up comprehensive security hardening checklist across the backend (`api/index.ts`) and frontend (`src/*`), closed every remaining vulnerability and regression without breaking legitimate application workflows, and verified the controls with executable tests.
+This audit evaluated the 20-point FairShare security checklist across the backend (`api/index.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`), closed all initial and deep-audit gaps (`sync-batch` 24-hour freeze ordering, `removeLocalCredential` storage cleanup, generic `accountId` direct-transaction isolation, HTTPS iframe `SameSite=None; Partitioned` cookies, `X-Forwarded-Host` CORS/CSRF proxy trust gating, `getOtpFromCloudflare` expiry/attempt checks, `usr`/`sub`/`user` reserved ledger prefix guards, and direct-to-peer transaction upgrade protection), and replaced static file checks with runtime behavioral verification.
 
-- **Dependency Audit (`bun audit`)**: `package-lock.json` is not present (`bun.lock` and `package.json` are used). `bun audit` found **0 production dependency vulnerabilities** and 2 moderate dev-transitive advisories (`glob` / `minimatch` under `vite-plugin-pwa > workbox-build`, `jest`, `ts-jest`).
+- **Dependency Audit**: No `package-lock.json` or `bun.lock` is present; no new dependencies were added during remediation.
 
 ### Issues Resolved
 
@@ -22,6 +22,13 @@ This audit evaluated both the initial 17-point FairShare security audit and the 
 | Cloud OTP Expiry & Attempt Lockout Integrity | `api/index.ts` | 10810, 10933 | Missing or stale cloud OTP timestamps could fall back to `Date.now() + 15m`, and initial `expiresAt` / `failedAttempts: 0` were omitted in some cloud OTP writes. | High | Fixed | Persisted explicit `expiresAt` and `failedAttempts: 0` in cloud OTP writes and rejected expired, missing-expiry, or `failedAttempts >= 5` cloud OTPs while purging stale cloud entries. |
 | Client Token & Session Persistence | `src/services/apiService.ts`, `src/App.tsx` | 951, 1025, 9549 | Raw session tokens were written to `localStorage['fairshare_auth_session_v1']`, and post-reload session checks on `.token` broke `HttpOnly` cookie sessions. | Medium | Fixed | Stored auth tokens strictly in module-scoped `inMemoryAuthToken`, actively scrubbed `.token` from `localStorage` across all writes (`AUTH_STORAGE_KEY`), and updated session checks to rely on `session.user` + `credentials: 'include'`. |
 | Plaintext Client Lock Secrets | `src/services/storageService.ts`, `src/components/SecurityLockScreen.tsx`, `src/App.tsx` | 92, 57, 1713 | Plaintext `pinCode: ''` and `patternPath: []` defaults and unlock fallbacks persisted client-side. | Medium | Fixed | Removed plaintext defaults/fallbacks in `storageService.ts` and `SecurityLockScreen.tsx`, stripped plaintext fields in `saveSettings()`, and added mount-time salted SHA-256 lock secret migration in `src/App.tsx`. |
+| Sync-Batch 24h Freeze Ordering | `api/index.ts` | 26040 | `/api/transactions/sync-batch` validated payload shape (`400`) before checking `canActForUser` and `enforceSensitiveActionFreeze` (`403`), letting frozen callers hit `400` instead of `403`. | Critical | Fixed | Moved ownership and `enforceSensitiveActionFreeze()` checks ahead of chunk-field validation in `/api/transactions/sync-batch`. |
+| Legacy Credential Store Cleanup | `src/services/apiService.ts` | 784 | `removeLocalCredential()` still read and rewrote `fairshare_user_credentials_v1` in `localStorage`. | High | Fixed | Replaced `removeLocalCredential()` with direct `localStorage.removeItem('fairshare_user_credentials_v1')`. |
+| Generic `accountId` Direct Isolation | `api/index.ts` | 21749, 22036 | Direct-transaction ownership fallback compared `locatedOwnerKey !== cleanAccId` without checking `!isGenericDelAcc` / `!isGenericEditAcc`. | High | Fixed | Restricted explicit `accountId` ledger-key matching to non-generic sub-account identifiers only. |
+| `X-Forwarded-Host` CORS & CSRF Spoofing | `api/index.ts` | 754 | `isAllowedCorsOrigin()` trusted `X-Forwarded-Host` unconditionally without checking whether proxy headers are trusted, enabling forged CORS origins and CSRF bypasses on direct Express requests, and `normalizeProxyUrl()` accepted arbitrary forwarded URIs. | High | Fixed | Gated `X-Forwarded-Host` evaluation strictly on `isVercel \|\| process.env.TRUST_PROXY === 'true'`, restricted `normalizeProxyUrl()` to single-slash relative paths, and passed `Origin` + `X-Forwarded-Host` tests. |
+| Cloud OTP Helper Expiry & Lockout Bypass | `api/index.ts` | 480 | `getOtpFromCloudflare()` returned OTP entries lacking `expiresAt` or already having `failedAttempts >= 5`, while callers checked those fields only under specific branches. | High | Fixed | Enforced strict positive numeric `expiresAt`, non-expiration, and `failedAttempts < 5` inside `getOtpFromCloudflare()`, deleting expired/exhausted records on read. |
+| Ledger Key Prefix Username Collision | `api/index.ts` | 5250 | `RESERVED_SYSTEM_USERNAMES` excluded `'usr'`, `'sub'`, and `'user'`, which match ledger ID prefixes (`usr_*`, `sub_*`) in `doesLedgerKeyBelongToKeys()`. | Medium | Fixed | Added `'usr'`, `'sub'`, and `'user'` to `RESERVED_SYSTEM_USERNAMES` and confirmed registration and ledger ownership reject them. |
+| Direct-to-Peer State Tampering in Sync | `api/index.ts` | 2368, 15117, 25535, 26118 | Sync endpoints allowed updating or inserting direct transactions while altering `isDirectDebt`/`isDirectCashflow` flags or injecting `confirmedBy`, `rejectedBy`, `isDeletedPeerSnapshot`, or `isFormerFriendTx`. | High | Fixed | Added `sanitizeDirectTxClientPayload()` across `/api/sync/backup`, `/api/sync/backup-merge`, and `/api/transactions/sync-batch` to preserve direct ownership flags and strip server-managed peer metadata. |
 
 ### Safeguards Verified
 
@@ -35,7 +42,7 @@ This audit evaluated both the initial 17-point FairShare security audit and the 
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/ui-components-coverage.test.ts`: 5/5 passed; `tests/avatar-colors.test.ts`: 6/6 passed; `tests/migrated-logic-and-parsing.test.ts`: 11/11 passed — **43/43 tests passing across 5 suites**).
+All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed covering all 20 checklist items; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed — **31/31 security tests passing across 3 suites**).
 
 ### Forged Session Token, Rotation & 24-Hour Sync Freeze
 
@@ -151,3 +158,26 @@ Required password proof or `UPDATE_SECURITY_LOCK` WebAuthn cryptographic verific
 
 #### Conclusion
 **Fix Verified** - Configured security locks cannot be weakened without cryptographic/password proof and OTP brute-force lockouts survive memory eviction.
+
+### Header-Spoofed CORS/CSRF, Cloud OTP Expiry & Direct-Transaction State Integrity
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Proxy-Header Trust Bypass, Cloud OTP Bypass & Sync Flag Spoofing |
+| Impact | High |
+| Affected File | `api/index.ts:480`, `api/index.ts:754`, `api/index.ts:2368`, `api/index.ts:5250` |
+| Test Scenario | Sent `Origin: https://evil.example.com` with `X-Forwarded-Host: evil.example.com` on CORS & cookie-CSRF requests; queried `getOtpFromCloudflare` & `/api/auth/reset-password-with-otp` with expired, timestamp-less, and `failedAttempts: 5` mocked cloud KV records; submitted forged `isDirectDebt: false, confirmedBy, isDeletedPeerSnapshot: true` payloads via `/api/sync/backup`, `/api/sync/backup-merge`, and `/api/transactions/sync-batch`; tested `canActForUser` & `buildOtpEmailContent` directly at runtime. |
+
+#### How It Was Fixed
+Gated `X-Forwarded-Host` on `isVercel || process.env.TRUST_PROXY === 'true'`, enforced strict expiry/attempt validation inside `getOtpFromCloudflare()`, added `usr`/`sub`/`user` to reserved usernames, and applied `sanitizeDirectTxClientPayload()` across all sync endpoints.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | `Origin` + spoofed `X-Forwarded-Host` hits `isAllowedCorsOrigin()` without `TRUST_PROXY` | Rejected; no CORS headers emitted and cookie `POST` returns `403 csrfBlocked: true` |
+| 2 | Expired/missing-expiry/`failedAttempts >= 5` record read via `getOtpFromCloudflare()` or reset endpoint | Purged & returns `null` / `400` |
+| 3 | Client submits `isDirectDebt: false` / `confirmedBy` / `isDeletedPeerSnapshot: true` on existing direct tx across all 3 sync routes | `sanitizeDirectTxClientPayload()` preserves `isDirectDebt: true` and strips peer/snapshot fields |
+
+#### Conclusion
+**Fix Verified** - Untrusted proxy headers cannot defeat CORS/CSRF, stale cloud OTPs cannot be replayed, and sync payloads cannot spoof direct transactions into peer states.

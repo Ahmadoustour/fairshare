@@ -466,25 +466,28 @@ export async function getCloudflareStatus() {
 
 export async function saveOtpToCloudflare(
   key: string,
-  data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number }
+  data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number; failedAttempts?: number }
 ): Promise<boolean> {
   if (!isCloudflareConfigured() || !key) return false;
   const cleanKey = `fairshare_otp_${encodeURIComponent(key.trim().toLowerCase())}`;
   const record = {
     ...data,
     expiresAt: data.expiresAt || (Date.now() + 15 * 60 * 1000),
+    failedAttempts: Number(data.failedAttempts || 0),
   };
   return putCloudflareKV(cleanKey, record);
 }
 
 export async function getOtpFromCloudflare(
   identifier: string
-): Promise<{ otp: string; type: string; email?: string; userId?: string; expiresAt?: number } | null> {
+): Promise<{ otp: string; type: string; email?: string; userId?: string; expiresAt?: number; failedAttempts?: number } | null> {
   if (!isCloudflareConfigured() || !identifier) return null;
   const cleanKey = `fairshare_otp_${encodeURIComponent(identifier.trim().toLowerCase())}`;
   const data = await getCloudflareKV<any>(cleanKey);
   if (!data) return null;
-  if (data.expiresAt && Date.now() > Number(data.expiresAt)) {
+  const exp = Number(data.expiresAt || 0);
+  const att = Number(data.failedAttempts || 0);
+  if (!exp || Date.now() > exp || att >= 5) {
     deleteCloudflareKV(cleanKey).catch(() => {});
     return null;
   }
@@ -723,10 +726,14 @@ function normalizeProxyUrl(req: any): void {
       forwardedUri = u.searchParams.get('__url') || undefined;
     } catch {}
   }
-  if (forwardedUri && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?') || req.url.startsWith('/?'))) {
-    req.url = String(forwardedUri);
+  const safeFwd = forwardedUri ? String(forwardedUri).trim() : '';
+  if (safeFwd && safeFwd.startsWith('/') && !safeFwd.startsWith('//') && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?') || req.url.startsWith('/?'))) {
+    req.url = safeFwd;
   } else if (req.query && req.query.__url) {
-    req.url = String(req.query.__url);
+    const qUrl = String(req.query.__url).trim();
+    if (qUrl.startsWith('/') && !qUrl.startsWith('//')) {
+      req.url = qUrl;
+    }
   }
   try {
     const rawTarget = req.url || forwardedUri || '';
@@ -756,7 +763,11 @@ function isAllowedCorsOrigin(req: any, originHeader: string | undefined): boolea
     return false;
   }
 
-  const reqHost = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim().toLowerCase();
+  const trustProxy = isVercel || process.env.TRUST_PROXY === 'true';
+  const rawReqHost = trustProxy
+    ? (req?.headers?.['x-forwarded-host'] || req?.headers?.host || '')
+    : (req?.headers?.host || '');
+  const reqHost = String(rawReqHost).split(',')[0].trim().toLowerCase();
   if (reqHost && parsedOrigin.host.toLowerCase() === reqHost) {
     return true;
   }
@@ -2369,6 +2380,25 @@ const DIRECT_DUPLICATE_WINDOW_MS_SERVER = 10 * 1000; // 10 seconds
 function isDirectTxServer(t: any): boolean {
   if (!t || typeof t !== 'object') return false;
   return Boolean(t.isDirectDebt || (t.isDirectCashflow && !t.isRequestCashflow));
+}
+
+function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
+  if (!tx || typeof tx !== 'object') return tx;
+  const clean: any = { ...tx };
+  if (existing && isDirectTxServer(existing)) {
+    clean.isDirectDebt = Boolean(existing.isDirectDebt);
+    clean.isDirectCashflow = Boolean(existing.isDirectCashflow);
+    if (!existing.isDeletedPeerSnapshot) delete clean.isDeletedPeerSnapshot;
+    if (!existing.isFormerFriendTx) delete clean.isFormerFriendTx;
+    if (!existing.confirmedBy) delete clean.confirmedBy;
+    if (!existing.rejectedBy) delete clean.rejectedBy;
+  } else if (isDirectTxServer(clean)) {
+    delete clean.isDeletedPeerSnapshot;
+    delete clean.isFormerFriendTx;
+    delete clean.confirmedBy;
+    delete clean.rejectedBy;
+  }
+  return clean;
 }
 
 function isDuplicateDirectTxServer(candidate: any, existingList: any[], nowMs: number = Date.now()): boolean {
@@ -5260,6 +5290,9 @@ const RESERVED_SYSTEM_USERNAMES = new Set([
   'null',
   'undefined',
   'fairshare',
+  'usr',
+  'sub',
+  'user',
 ]);
 
 export function doesLedgerKeyBelongToKeys(key: string, entry: ServerLedgerEntry | undefined, userKeys: Set<string>): boolean {
@@ -7893,7 +7926,7 @@ export function setSecureAuthCookie(res: express.Response, name: string, value: 
   const effectiveReq = reqArg || (res as any)?.req;
   const protoHeader = String(effectiveReq?.headers?.['x-forwarded-proto'] || '').toLowerCase();
   const isHttpsReq = Boolean(effectiveReq?.secure || protoHeader.includes('https'));
-  const useCrossSiteIframeCookie = isProd && isHttpsReq;
+  const useCrossSiteIframeCookie = isHttpsReq;
   const cookieVal = [
     `${encodeURIComponent(name)}=${encodeURIComponent(value)}`,
     `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
@@ -9150,14 +9183,12 @@ function escapeHtml(val: any): string {
     .replace(/\//g, '&#x2F;');
 }
 
-async function sendEmailOtp(
-  toEmail: string,
+export function buildOtpEmailContent(
   subject: string,
   code: string,
   purposeAr: string,
-  purposeEn: string,
-  options?: { simulateTimeout?: boolean; simulateFailure?: boolean }
-): Promise<SendOtpResult> {
+  purposeEn: string
+): { subject: string; textBody: string; htmlBody: string } {
   const safeSubjectHtml = escapeHtml(subject);
   const safeCodeHtml = escapeHtml(code);
   const safePurposeArHtml = escapeHtml(purposeAr);
@@ -9188,6 +9219,18 @@ async function sendEmailOtp(
           </div>
         </div>
       `;
+  return { subject, textBody, htmlBody };
+}
+
+async function sendEmailOtp(
+  toEmail: string,
+  subject: string,
+  code: string,
+  purposeAr: string,
+  purposeEn: string,
+  options?: { simulateTimeout?: boolean; simulateFailure?: boolean }
+): Promise<SendOtpResult> {
+  const { textBody, htmlBody } = buildOtpEmailContent(subject, code, purposeAr, purposeEn);
   return dispatchRawEmail(toEmail, subject, textBody, htmlBody, { ...options, logLabel: 'verification email' });
 }
 
@@ -15124,7 +15167,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           : resolveTxArchiveStateServer(clientTx, serverMatch, true);
 
         const mergedClientDefault: any = {
-          ...clientTx,
+          ...sanitizeDirectTxClientPayload(clientTx, serverMatch),
           ...resolvedArchDefault,
           ...(serverHasMoreReps
             ? {
@@ -15186,11 +15229,11 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         delete cleanNewPeerTx.rejectedBy;
         mergedTransactions.push(cleanNewPeerTx);
       } else if (isServerUndatedConfirmedCashflow(clientTx)) {
-        const sanitizedClient = { ...clientTx, settled: true };
+        const sanitizedClient = { ...sanitizeDirectTxClientPayload(clientTx), settled: true };
         delete sanitizedClient.remainingAmount;
         mergedTransactions.push(sanitizedClient);
       } else {
-        mergedTransactions.push(clientTx);
+        mergedTransactions.push(sanitizeDirectTxClientPayload(clientTx));
       }
     }
 
@@ -21746,7 +21789,8 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
 
       // Ownership verification for direct cashflow
-      if (effectiveUserId && locatedOwnerKey && !locatedOwnerKey.startsWith(`${effectiveUserId}_`) && locatedOwnerKey !== cleanAccId) {
+      const matchesExplicitSubAcc = Boolean(!isGenericDelAcc && cleanAccId && (locatedOwnerKey === cleanAccId || locatedOwnerKey.startsWith(`${cleanAccId}_`)));
+      if (effectiveUserId && locatedOwnerKey && !locatedOwnerKey.startsWith(`${effectiveUserId}_`) && !matchesExplicitSubAcc) {
         const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
         if (!cleanUsername || txSender !== cleanUsername) {
           return res.status(403).json({
@@ -22033,7 +22077,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         });
       }
 
-      if (effectiveUserId && locatedOwnerKey && !locatedOwnerKey.startsWith(`${effectiveUserId}_`) && locatedOwnerKey !== cleanAccId) {
+      const matchesExplicitEditSubAcc = Boolean(!isGenericEditAcc && cleanAccId && (locatedOwnerKey === cleanAccId || locatedOwnerKey.startsWith(`${cleanAccId}_`)));
+      if (effectiveUserId && locatedOwnerKey && !locatedOwnerKey.startsWith(`${effectiveUserId}_`) && !matchesExplicitEditSubAcc) {
         const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
         if (!cleanUsername || txSender !== cleanUsername) {
           return res.status(403).json({
@@ -25542,12 +25587,13 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             continue;
           }
 
-          const candidateMerged = { ...existing, ...incTx };
+          const sanitizedInc = sanitizeDirectTxClientPayload(incTx, existing);
+          const candidateMerged = { ...existing, ...sanitizedInc };
           const isUndatedCfMerge = isServerUndatedConfirmedCashflow(candidateMerged);
-          const incSettled = incTx.settled === true;
+          const incSettled = sanitizedInc.settled === true;
           const existSettled = existing.settled === true;
-          const safeOrigMerge = Math.abs(existing.originalAmount ?? incTx.originalAmount ?? existing.signedAmount ?? 0);
-          const rawIncRem = incTx.remainingAmount !== undefined ? Number(incTx.remainingAmount) : Number(incTx.originalAmount ?? safeOrigMerge);
+          const safeOrigMerge = Math.abs(existing.originalAmount ?? sanitizedInc.originalAmount ?? existing.signedAmount ?? 0);
+          const rawIncRem = sanitizedInc.remainingAmount !== undefined ? Number(sanitizedInc.remainingAmount) : Number(sanitizedInc.originalAmount ?? safeOrigMerge);
           const rawExistRem = existing.remainingAmount !== undefined ? Number(existing.remainingAmount) : Number(existing.originalAmount ?? safeOrigMerge);
           const incRem = Number.isFinite(rawIncRem) ? Math.max(0, rawIncRem) : safeOrigMerge;
           const existRem = Number.isFinite(rawExistRem) ? Math.max(0, rawExistRem) : safeOrigMerge;
@@ -25557,26 +25603,26 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 
           // Merge repayment history deduplicated
           const mergedHistory = [...(existing.repaymentHistory || [])];
-          if (Array.isArray(incTx.repaymentHistory)) {
-            for (const rep of incTx.repaymentHistory) {
+          if (Array.isArray(sanitizedInc.repaymentHistory)) {
+            for (const rep of sanitizedInc.repaymentHistory) {
               if (!mergedHistory.some((r: any) => r.repaymentId === rep.repaymentId || (r.amount === rep.amount && r.date === rep.date))) {
                 mergedHistory.push(rep);
               }
             }
           }
 
-          const modRec = reconcilePendingAmountModificationServer(existing, incTx);
-          const mergedExtHist = mergeExtensionHistoriesServer(existing.extensionHistory, incTx.extensionHistory);
-          const mergedRemCount = Math.max(incTx.reminderCount || 0, existing.reminderCount || 0);
-          const incRemMs = incTx.lastReminderSentAt ? new Date(incTx.lastReminderSentAt).getTime() : 0;
+          const modRec = reconcilePendingAmountModificationServer(existing, sanitizedInc);
+          const mergedExtHist = mergeExtensionHistoriesServer(existing.extensionHistory, sanitizedInc.extensionHistory);
+          const mergedRemCount = Math.max(sanitizedInc.reminderCount || 0, existing.reminderCount || 0);
+          const incRemMs = sanitizedInc.lastReminderSentAt ? new Date(sanitizedInc.lastReminderSentAt).getTime() : 0;
           const existRemMs = existing.lastReminderSentAt ? new Date(existing.lastReminderSentAt).getTime() : 0;
           const mergedLastRemAt = incRemMs >= existRemMs
-            ? (incTx.lastReminderSentAt || existing.lastReminderSentAt)
-            : (existing.lastReminderSentAt || incTx.lastReminderSentAt);
+            ? (sanitizedInc.lastReminderSentAt || existing.lastReminderSentAt)
+            : (existing.lastReminderSentAt || sanitizedInc.lastReminderSentAt);
 
           const mergedObj: any = {
             ...existing,
-            ...incTx,
+            ...sanitizedInc,
             ...(mergedRemaining !== undefined ? { remainingAmount: mergedRemaining } : {}),
             settled: mergedSettled,
             repaymentHistory: mergedHistory,
@@ -25614,11 +25660,11 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
             delete safeNewMerge.rejectedBy;
             mergedTransactionsMerge.push(safeNewMerge);
           } else if (isServerUndatedConfirmedCashflow(incTx)) {
-            const cleanInc = { ...incTx, settled: true };
+            const cleanInc = { ...sanitizeDirectTxClientPayload(incTx), settled: true };
             delete cleanInc.remainingAmount;
             mergedTransactionsMerge.push(cleanInc);
           } else {
-            mergedTransactionsMerge.push(incTx);
+            mergedTransactionsMerge.push(sanitizeDirectTxClientPayload(incTx));
           }
           transactionsAdded++;
           if (isDirectTxServer(incTx) && !isServerSettlementTx(incTx)) {
@@ -26044,13 +26090,6 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
     const isArBatchAuth = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
     const { batchId, chunkIndex, totalChunks, transactionsChunk, accountId, userId } = req.body || {};
-    if (!batchId || chunkIndex === undefined || !totalChunks || !Array.isArray(transactionsChunk)) {
-      return res.status(400).json({
-        success: false,
-        error: 'batchId, chunkIndex, totalChunks, and transactionsChunk are required',
-      });
-    }
-
     const effectiveUserId = userId ? String(userId) : auth.authUser.id;
     if (!(await canActForUser(auth.authUser, effectiveUserId))) {
       return res.status(403).json({
@@ -26067,6 +26106,13 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
       });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArBatchAuth)) return;
+
+    if (!batchId || chunkIndex === undefined || !totalChunks || !Array.isArray(transactionsChunk)) {
+      return res.status(400).json({
+        success: false,
+        error: 'batchId, chunkIndex, totalChunks, and transactionsChunk are required',
+      });
+    }
 
     let batch = batchSyncStore.get(batchId);
     if (!batch) {
@@ -26129,7 +26175,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
                 });
                 continue;
               }
-              existingMap.set(t.id, t);
+              existingMap.set(t.id, sanitizeDirectTxClientPayload(t, existingTx));
             } else {
               if (deletedTxSetBatch.has(String(t.id).trim()) || (t.originalTxId && deletedTxSetBatch.has(String(t.originalTxId).trim()))) {
                 continue;
@@ -26149,7 +26195,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
               }
               const safeTx = isNewPeerBatch
                 ? { ...t, status: 'PENDING_APPROVAL', settled: false, isImmutable: false, confirmedBy: undefined, rejectedBy: undefined }
-                : t;
+                : sanitizeDirectTxClientPayload(t);
               existingMap.set(t.id, safeTx);
               if (isDirectTxServer(safeTx) && !isServerSettlementTx(safeTx)) {
                 newDirectBatch.push(safeTx);
@@ -26969,6 +27015,7 @@ export default function handler(req: any, res: any) {
 
 export {
   app,
+  canActForUser,
   DATA_DIR,
   USERS_FILE,
   LEDGERS_FILE,

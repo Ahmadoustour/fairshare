@@ -1,4 +1,6 @@
 {
   "deletedUserIds": [],
-  "revokedTokens": []
+  "revokedTokens": [
+    "0efd0147d64a0020d7a606aacf947eee055ccef158f3f2ebe157acd7c1380e5f"
+  ]
 }

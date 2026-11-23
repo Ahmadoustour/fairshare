@@ -781,21 +781,11 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
   return null;
 }
 
-export function removeLocalCredential(identifier: string) {
-  if (!identifier) return;
+export function removeLocalCredential(_identifier: string) {
   try {
-    const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
-    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
-    delete creds[cleanId];
-    delete creds[identifier.trim().toLowerCase()];
-    if (cleanId.includes('@')) {
-      for (const k of Object.keys(creds)) {
-        if (k.includes('@') && areEmailsEqual(k, cleanId)) {
-          delete creds[k];
-        }
-      }
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CREDENTIALS_KEY);
     }
-    localStorage.setItem(CREDENTIALS_KEY, JSON.stringify(creds));
   } catch {}
 }
 
