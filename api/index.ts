@@ -689,8 +689,150 @@ if (fs.existsSync(envFilePath)) {
 
 const app = express();
 
+function isProdRuntime(): boolean {
+  return (
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL_ENV === 'production' ||
+    process.env.VERCEL === '1'
+  );
+}
+
+const LARGE_BODY_ROUTE_PATHS = new Set([
+  '/api/sync/backup',
+  '/sync/backup',
+  '/api/sync-ledgers',
+  '/sync-ledgers',
+  '/api/save-ledger',
+  '/save-ledger',
+  '/api/ledger/sync-backup',
+  '/ledger/sync-backup',
+  '/api/sync/backup-merge',
+  '/sync/backup-merge',
+  '/api/transactions/sync-batch',
+  '/transactions/sync-batch',
+  '/api/auth/update-profile',
+  '/auth/update-profile',
+]);
+
+function normalizeProxyUrl(req: any): void {
+  let forwardedUri = (req.headers?.['x-forwarded-uri'] ||
+    req.headers?.['x-vercel-original-url']) as string | undefined;
+  if (!forwardedUri && typeof req.url === 'string' && req.url.includes('__url=')) {
+    try {
+      const u = new URL(req.url, 'http://localhost');
+      forwardedUri = u.searchParams.get('__url') || undefined;
+    } catch {}
+  }
+  if (forwardedUri && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?') || req.url.startsWith('/?'))) {
+    req.url = String(forwardedUri);
+  } else if (req.query && req.query.__url) {
+    req.url = String(req.query.__url);
+  }
+  try {
+    const rawTarget = req.url || forwardedUri || '';
+    if (rawTarget.includes('?')) {
+      const parsed = new URL(rawTarget, 'http://localhost');
+      req.query = req.query || {};
+      for (const [k, v] of parsed.searchParams.entries()) {
+        if (!req.query[k]) {
+          req.query[k] = v;
+        }
+      }
+    }
+  } catch {}
+}
+
+function isAllowedCorsOrigin(req: any, originHeader: string | undefined): boolean {
+  if (!originHeader) return false;
+  const origin = String(originHeader).trim();
+  if (!origin) return false;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') {
+    return false;
+  }
+
+  const reqHost = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim().toLowerCase();
+  if (reqHost && parsedOrigin.host.toLowerCase() === reqHost) {
+    return true;
+  }
+
+  const envOrigins = String(process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (envOrigins.includes(origin.toLowerCase())) {
+    return true;
+  }
+
+  const hostname = parsedOrigin.hostname.toLowerCase();
+  if (!isProdRuntime() && (hostname === 'localhost' || hostname === '127.0.0.1')) {
+    return true;
+  }
+  if (parsedOrigin.protocol === 'https:') {
+    if (
+      hostname.endsWith('.aistudio.google.com') ||
+      hostname.endsWith('.scf.usercontent.goog') ||
+      hostname.endsWith('.vercel.app')
+    ) {
+      return true;
+    }
+    const vercelHosts = [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
+      .filter(Boolean)
+      .map((h) => String(h).trim().toLowerCase());
+    if (vercelHosts.includes(parsedOrigin.host.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function applyCorsHeaders(req: any, res: any): void {
+  const origin = req?.headers?.origin ? String(req.headers.origin) : undefined;
+  res.setHeader('Vary', 'Origin');
+  if (origin && isAllowedCorsOrigin(req, origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot, x-live-test-secret'
+  );
+}
+
+// 1. Proxy URL Normalization MUST execute before WAF and routing
+app.use((req, _res, next) => {
+  normalizeProxyUrl(req);
+  next();
+});
+
+// 2. Strict Origin-Allowlisted CORS
+app.use((req, res, next) => {
+  applyCorsHeaders(req, res);
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
+
+// 3. Pre-parsed body support (e.g. serverless) with strict 1MB / 5MB size caps
 app.use((req, _res, next) => {
   if (req.body !== undefined && req.body !== null) {
+    const cleanPath = String(req.path || req.url || '').split('?')[0].toLowerCase();
+    const maxBytes = LARGE_BODY_ROUTE_PATHS.has(cleanPath) ? 5 * 1024 * 1024 : 1 * 1024 * 1024;
+    try {
+      const rawSize = typeof req.body === 'string'
+        ? Buffer.byteLength(req.body, 'utf8')
+        : Buffer.byteLength(JSON.stringify(req.body), 'utf8');
+      if (rawSize > maxBytes) {
+        return next(Object.assign(new Error('Payload Too Large'), { status: 413, statusCode: 413, type: 'entity.too.large' }));
+      }
+    } catch {}
     if (typeof req.body === 'string') {
       try {
         req.body = JSON.parse(req.body);
@@ -702,31 +844,34 @@ app.use((req, _res, next) => {
   next();
 });
 
+// 4. Elevated 5MB parser strictly for large sync/backup/profile-avatar endpoints
+const largeJsonParser = express.json({ limit: '5mb' });
+const largeUrlencodedParser = express.urlencoded({ extended: true, limit: '5mb' });
+app.use(Array.from(LARGE_BODY_ROUTE_PATHS), (req, res, next) => {
+  if ((req as any)._body) return next();
+  largeJsonParser(req, res, (err) => {
+    if (err) return next(err);
+    if ((req as any)._body) return next();
+    largeUrlencodedParser(req, res, next);
+  });
+});
+
+// 5. Global tight 1MB payload cap for all standard API endpoints
 app.use((req, res, next) => {
   if ((req as any)._body) {
     return next();
   }
-  express.json({ limit: '20mb' })(req, res, next);
+  express.json({ limit: '1mb' })(req, res, next);
 });
 
 app.use((req, res, next) => {
   if ((req as any)._body) {
     return next();
   }
-  express.urlencoded({ extended: true, limit: '20mb' })(req, res, next);
+  express.urlencoded({ extended: true, limit: '1mb' })(req, res, next);
 });
 
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot');
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
-  }
-  next();
-});
-
-// WAF & CDN Bot Protection Middleware
+// 6. WAF & CDN Bot Protection Middleware (runs AFTER URL normalization)
 app.use((req, res, next) => {
   // Security Headers
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -743,6 +888,11 @@ app.use((req, res, next) => {
   // WAF Malicious Bot & Scanner Filter
   const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
   const rawUrl = String(req.url || '').toLowerCase();
+  let decodedUrl = rawUrl;
+  try {
+    decodedUrl = decodeURIComponent(rawUrl).toLowerCase();
+  } catch {}
+
   const badBotPatterns = [
     'sqlmap', 'nikto', 'acunetix', 'masscan', 'wpscan', 'dirbuster', 'havij', 'pangolin'
   ];
@@ -754,45 +904,24 @@ app.use((req, res, next) => {
   }
 
   // Exploit payload inspection (Log4j, SQL Injection probes, directory traversal)
-  if (rawUrl.includes('${jndi:') || rawUrl.includes('..%2f') || rawUrl.includes('union+select') || rawUrl.includes('select+1')) {
+  const urlsToScan = [rawUrl, decodedUrl];
+  if (
+    urlsToScan.some(
+      (u) =>
+        u.includes('${jndi:') ||
+        u.includes('..%2f') ||
+        u.includes('../') ||
+        u.includes('..\\') ||
+        u.includes('union+select') ||
+        u.includes('union select') ||
+        u.includes('select+1')
+    )
+  ) {
     return res.status(403).json({
       success: false,
       error: 'WAF: Malicious payload blocked by security shield',
     });
   }
-
-  next();
-});
-
-// Normalization middleware for Vercel URL rewrites
-app.use((req, _res, next) => {
-  let forwardedUri = (req.headers['x-forwarded-uri'] || 
-                      req.headers['x-vercel-original-url']) as string | undefined;
-  if (!forwardedUri && typeof req.url === 'string' && req.url.includes('__url=')) {
-    try {
-      const u = new URL(req.url, 'http://localhost');
-      forwardedUri = u.searchParams.get('__url') || undefined;
-    } catch {}
-  }
-  if (forwardedUri && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?') || req.url.startsWith('/?'))) {
-    req.url = forwardedUri;
-  } else if (req.query && req.query.__url) {
-    req.url = String(req.query.__url);
-  }
-
-  // Populate req.query from rewritten or direct URL search parameters
-  try {
-    const rawTarget = req.url || forwardedUri || '';
-    if (rawTarget.includes('?')) {
-      const parsed = new URL(rawTarget, 'http://localhost');
-      req.query = req.query || {};
-      for (const [k, v] of parsed.searchParams.entries()) {
-        if (!req.query[k]) {
-          req.query[k] = v;
-        }
-      }
-    }
-  } catch {}
 
   next();
 });
@@ -857,7 +986,7 @@ function writeSplitJsonFile(dirPath: string, rawKey: string, value: any): void {
       ? { ...value, __splitEntityKey: rawKey }
       : { __splitEntityKey: rawKey, __splitEntityValue: value };
     const payload = JSON.stringify(wrapped, null, 2);
-    const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
+    const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
     try {
       fs.writeFileSync(tmpPath, payload, 'utf-8');
       fs.renameSync(tmpPath, filePath);
@@ -1011,7 +1140,7 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
             }
           } catch {}
           attempt++;
-          const waitMs = Math.min(200, 15 + attempt * 20 + Math.floor(Math.random() * 15));
+          const waitMs = Math.min(200, 15 + attempt * 20 + crypto.randomInt(0, 15));
           await new Promise((r) => setTimeout(r, waitMs));
         }
         if (!acquired && lockHeldByOther) {
@@ -3165,10 +3294,15 @@ interface ServerUser {
   sensitiveActionLockUntil?: number;
   twoFactorEnabled?: boolean;
   twoFactorSecret?: string;
+  pendingTwoFactorSecret?: string;
+  lastUsedTotpStep?: number;
   pinCode?: string;
-  patternPath?: number[];
+  patternPath?: number[] | string;
   biometricsEnabled?: boolean;
   webauthnCredentialId?: string;
+  webauthnPublicKey?: string;
+  webauthnChallenge?: string;
+  webauthnChallengeExpiresAt?: number;
   knownDevices?: string[];
   deviceTrustRecords?: Record<string, {
     firstSeenAt: number;
@@ -3189,8 +3323,10 @@ interface ServerUser {
   }>;
   currentDeviceId?: string;
   activeSessions?: Array<{
+    sessionId?: string;
     deviceId: string;
-    token: string;
+    tokenHash?: string;
+    token?: string;
     createdAt: number;
     lastActiveAt: number;
     ip?: string;
@@ -3361,9 +3497,548 @@ function isSameServerFriendCard(a: any, b: any): boolean {
   return Boolean(aUser && bUser && aUser === bUser);
 }
 
+// ============================================================================
+// CRYPTOGRAPHIC SECURITY PRIMITIVES, SCRYPT HASHING, HMAC SESSIONS & RBAC
+// ============================================================================
+function generateCsprngDigits(length = 6): string {
+  const min = Math.pow(10, Math.max(1, length - 1));
+  const max = Math.pow(10, length);
+  return String(crypto.randomInt(min, max));
+}
+
+function generateCsprngToken(prefix = ''): string {
+  const hex = crypto.randomBytes(24).toString('hex');
+  return prefix ? `${prefix}_${hex}` : hex;
+}
+
+export function hashSecret(plain: string): string {
+  const clean = String(plain || '');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(clean, salt, 32).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifySecret(plain: string, stored?: string | null): boolean {
+  const cleanPlain = String(plain || '');
+  const cleanStored = String(stored || '');
+  if (!cleanPlain || !cleanStored) return false;
+  if (cleanStored.startsWith('scrypt$')) {
+    const parts = cleanStored.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, hashHex] = parts;
+    if (!salt || !hashHex) return false;
+    try {
+      const derived = crypto.scryptSync(cleanPlain, salt, 32);
+      const expected = Buffer.from(hashHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+  const a = Buffer.from(cleanPlain, 'utf8');
+  const b = Buffer.from(cleanStored, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function normalizePinOrPatternInput(val: string | number[]): string {
+  if (Array.isArray(val)) {
+    return JSON.stringify(val.map((n) => Number(n)));
+  }
+  return String(val || '').trim();
+}
+
+function hashPinOrPattern(val: string | number[]): string {
+  return hashSecret(normalizePinOrPatternInput(val));
+}
+
+function verifyPinOrPattern(val: string | number[], stored?: string | number[] | null): boolean {
+  if (stored === undefined || stored === null) return false;
+  const normalizedInput = normalizePinOrPatternInput(val);
+  if (!normalizedInput) return false;
+  if (Array.isArray(stored)) {
+    const normalizedStored = normalizePinOrPatternInput(stored);
+    const a = Buffer.from(normalizedInput, 'utf8');
+    const b = Buffer.from(normalizedStored, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  return verifySecret(normalizedInput, String(stored));
+}
+
+function isPasswordInHistory(plain: string, history?: string[]): boolean {
+  if (!Array.isArray(history) || !plain) return false;
+  return history.some((entry) => verifySecret(plain, entry));
+}
+
+let cachedSessionSecretValue: { dir: string; secret: string } | null = null;
+function getSessionSecret(): string {
+  const envSecret = String(process.env.SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
+  if (cachedSessionSecretValue && cachedSessionSecretValue.dir === DATA_DIR) {
+    return cachedSessionSecretValue.secret;
+  }
+  const secretFile = path.join(DATA_DIR, '.session_secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const diskSecret = fs.readFileSync(secretFile, 'utf-8').trim();
+      if (diskSecret.length >= 32) {
+        cachedSessionSecretValue = { dir: DATA_DIR, secret: diskSecret };
+        return diskSecret;
+      }
+    }
+  } catch {}
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(secretFile, generated, { encoding: 'utf-8', mode: 0o600 });
+  } catch {}
+  cachedSessionSecretValue = { dir: DATA_DIR, secret: generated };
+  return generated;
+}
+
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+
+export interface VerifiedSessionPayload {
+  sub: string;
+  sid: string;
+  dev: string;
+  iat: number;
+  exp: number;
+}
+
+export function signSessionToken(
+  userId: string,
+  deviceId = 'dev_client',
+  sessionId = generateCsprngToken('sid'),
+  ttlMs = 30 * 24 * 3600 * 1000
+): string {
+  const now = Date.now();
+  const payload: VerifiedSessionPayload = {
+    sub: String(userId || '').trim(),
+    sid: sessionId,
+    dev: String(deviceId || 'dev_client').trim().slice(0, 64),
+    iat: now,
+    exp: now + ttlMs,
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(encodedPayload).digest('hex');
+  return `fs_tok_${encodedPayload}.${sig}`;
+}
+
+export function verifySessionToken(token?: any): VerifiedSessionPayload | null {
+  const raw = String(token || '').trim();
+  if (!raw.startsWith('fs_tok_')) return null;
+  const body = raw.slice('fs_tok_'.length);
+  const dotIdx = body.lastIndexOf('.');
+  if (dotIdx <= 0) return null;
+  const encodedPayload = body.slice(0, dotIdx);
+  const providedSigHex = body.slice(dotIdx + 1);
+  if (!/^[a-f0-9]{64}$/i.test(providedSigHex)) return null;
+  try {
+    const expectedSigHex = crypto.createHmac('sha256', getSessionSecret()).update(encodedPayload).digest('hex');
+    const a = Buffer.from(providedSigHex, 'hex');
+    const b = Buffer.from(expectedSigHex, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8')) as VerifiedSessionPayload;
+    if (!parsed || !parsed.sub || !parsed.sid || typeof parsed.iat !== 'number' || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function extractUserIdFromSessionToken(token?: any): string {
-  const m = String(token || '').trim().match(/^tok_(.+)_(\d{10,})$/);
-  return m ? String(m[1]).trim().toLowerCase() : '';
+  const verified = verifySessionToken(token);
+  return verified ? String(verified.sub).trim().toLowerCase() : '';
+}
+
+function extractRequestToken(req: any): string {
+  const authHeader = String(req?.headers?.['authorization'] || '').replace(/^bearer\s+/i, '').trim();
+  if (authHeader) return authHeader;
+  const rawCookie = String(req?.headers?.['cookie'] || '');
+  const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
+  if (cookieMatch) {
+    try {
+      return decodeURIComponent(cookieMatch[1].trim());
+    } catch {
+      return cookieMatch[1].trim();
+    }
+  }
+  return '';
+}
+
+function createUserSession(
+  user: ServerUser,
+  res: express.Response,
+  req: express.Request,
+  options?: { rotateAllSessions?: boolean; deviceId?: string; ip?: string; userAgent?: string }
+): { token: string; sessionId: string; tokenHash: string } {
+  const now = Date.now();
+  const threat = extractThreatContext(req);
+  const deviceId = String(options?.deviceId || threat.deviceId || 'dev_client').trim().slice(0, 64);
+  if (options?.rotateAllSessions && Array.isArray(user.activeSessions)) {
+    for (const s of user.activeSessions) {
+      if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
+      if (s?.token) revokedSessionTokens.add(s.token);
+    }
+    if (user.activeSessions.length > 0) {
+      saveRevokedDeletions();
+    }
+    user.activeSessions = [];
+  }
+  const sessionId = generateCsprngToken('sid');
+  const token = signSessionToken(user.id, deviceId, sessionId);
+  const tokenHash = hashSessionToken(token);
+  user.activeSessions = options?.rotateAllSessions ? [] : (Array.isArray(user.activeSessions) ? user.activeSessions : []);
+  user.activeSessions.push({
+    sessionId,
+    deviceId,
+    tokenHash,
+    createdAt: now,
+    lastActiveAt: now,
+    ip: options?.ip || threat.ip,
+    userAgent: String(options?.userAgent || threat.userAgent || '').slice(0, 120),
+  });
+  if (user.activeSessions.length > 20) {
+    user.activeSessions = user.activeSessions.slice(-20);
+  }
+  user.currentDeviceId = deviceId;
+  setSecureAuthCookie(res, 'fairshare_auth_token', token);
+  return { token, sessionId, tokenHash };
+}
+
+export function sanitizeSafeUser(u: any): Record<string, any> {
+  if (!u || typeof u !== 'object') return {};
+  return {
+    id: u.id,
+    username: u.username,
+    email: u.email,
+    name: u.name,
+    phone: u.phone,
+    age: u.age,
+    avatarColor: u.avatarColor,
+    avatarImage: u.avatarImage,
+    createdAt: u.createdAt,
+    emailVerified: Boolean(u.emailVerified),
+    walletCash: u.walletCash,
+    preferredCurrency: u.preferredCurrency,
+    walletCurrency: u.walletCurrency,
+    secondaryCurrency: u.secondaryCurrency,
+    passwordChangedAt: u.passwordChangedAt,
+    twoFactorEnabled: Boolean(u.twoFactorEnabled),
+    hasPinCode: Boolean(u.pinCode),
+    hasPatternPath: Boolean(u.patternPath && (!Array.isArray(u.patternPath) || u.patternPath.length >= 3)),
+    biometricsEnabled: Boolean(u.biometricsEnabled),
+    webauthnCredentialId: u.webauthnCredentialId,
+    parentUserId: u.parentUserId,
+    isSubAccount: Boolean(u.isSubAccount || u.parentUserId),
+  };
+}
+
+function stripSubAccountSecrets(sub: any): any {
+  if (!sub || typeof sub !== 'object') return sub;
+  const copy: Record<string, any> = { ...sub };
+  delete copy.password;
+  delete copy.passwordHash;
+  delete copy.passwordHistory;
+  delete copy.twoFactorSecret;
+  delete copy.pendingTwoFactorSecret;
+  delete copy.lastUsedTotpStep;
+  delete copy.pinCode;
+  delete copy.patternPath;
+  delete copy.activeSessions;
+  delete copy.webauthnPublicKey;
+  delete copy.webauthnChallenge;
+  delete copy.webauthnChallengeExpiresAt;
+  return copy;
+}
+
+async function requireAuth(
+  req: express.Request,
+  res: express.Response
+): Promise<{ authUser: ServerUser; session: VerifiedSessionPayload; token: string; tokenHash: string } | null> {
+  const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
+  const token = extractRequestToken(req);
+  if (!token) {
+    res.status(401).json({
+      success: false,
+      error: isAr ? 'المصادقة مطلوبة للوصول إلى هذا المسار (Unauthorized)' : 'Authentication required (Unauthorized)',
+    });
+    return null;
+  }
+
+  const session = verifySessionToken(token);
+  if (!session) {
+    res.status(401).json({
+      success: false,
+      sessionRevoked: true,
+      forceLogout: true,
+      error: isAr ? 'رمز الجلسة غير صالح أو مزوّر أو منتهي الصلاحية' : 'Invalid, forged, or expired session token',
+    });
+    return null;
+  }
+
+  ensureRevokedDeletionsLoaded();
+  const tokenHash = hashSessionToken(token);
+  const cleanUid = String(session.sub || '').trim().toLowerCase();
+  if (
+    revokedSessionTokens.has(tokenHash) ||
+    revokedSessionTokens.has(token) ||
+    (cleanUid && revokedDeletedUserIds.has(cleanUid))
+  ) {
+    res.status(401).json({
+      success: false,
+      sessionRevoked: true,
+      forceLogout: true,
+      error: isAr ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted',
+    });
+    return null;
+  }
+
+  if (cleanUid && purgedUserIds.has(cleanUid)) {
+    res.status(401).json({
+      success: false,
+      sessionRevoked: true,
+      accountDeleted: true,
+      error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه' : 'Unverified account expired and purged',
+    });
+    return null;
+  }
+
+  await getUsersByKeys([session.sub]);
+  let authUser = getUsers().find((u) => u && String(u.id || '').trim().toLowerCase() === cleanUid);
+  if (!authUser) {
+    const cfUser = await getUserRecord(session.sub).catch(() => null);
+    if (cfUser) authUser = cfUser;
+  }
+
+  if (!authUser) {
+    res.status(401).json({
+      success: false,
+      sessionRevoked: true,
+      forceLogout: true,
+      error: isAr ? 'المستخدم غير موجود أو تم حذف الحساب' : 'User not found or deleted',
+    });
+    return null;
+  }
+
+  if (authUser.emailVerified === false && authUser.createdAt) {
+    const age = Date.now() - new Date(authUser.createdAt).getTime();
+    if (age > UNVERIFIED_ACCOUNT_PURGE_MS) {
+      if (authUser.id) purgedUserIds.add(authUser.id.toLowerCase());
+      if (authUser.email) purgedUserIds.add(authUser.email.toLowerCase());
+      await cleanUpPurgedUser(authUser.id, authUser.email);
+      await deleteUserRecord(authUser);
+      res.status(401).json({
+        success: false,
+        sessionRevoked: true,
+        accountDeleted: true,
+        error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً' : 'Unverified account expired and purged',
+      });
+      return null;
+    }
+  }
+
+  if (authUser.passwordChangedAt && session.iat < authUser.passwordChangedAt - 500) {
+    res.status(401).json({
+      success: false,
+      sessionRevoked: true,
+      forceLogout: true,
+      error: isAr ? 'تم إبطال الجلسة بعد تغيير كلمة المرور' : 'Session invalidated after password change',
+    });
+    return null;
+  }
+
+  const sessionsList = Array.isArray(authUser.activeSessions) ? authUser.activeSessions : [];
+  const hasMatchingSession = sessionsList.some(
+    (s) => (s.sessionId && s.sessionId === session.sid) || (s.tokenHash && s.tokenHash === tokenHash)
+  );
+  if (!hasMatchingSession) {
+    res.status(401).json({
+      success: false,
+      sessionRevoked: true,
+      forceLogout: true,
+      error: isAr ? 'تم تسجيل الخروج أو إبطال هذه الجلسة' : 'Session no longer active',
+    });
+    return null;
+  }
+
+  return { authUser, session, token, tokenHash };
+}
+
+async function canActForUser(authUser: ServerUser, targetIdentifier?: string | null): Promise<boolean> {
+  const cleanTarget = String(targetIdentifier || '').trim().toLowerCase().replace(/^@+/, '');
+  if (!cleanTarget) return true;
+  const authId = String(authUser.id || '').trim().toLowerCase();
+  const authUName = sanitizeUsername(authUser.username);
+  const authEmail = String(authUser.email || '').trim().toLowerCase();
+  if (
+    cleanTarget === authId ||
+    (authUName && cleanTarget === authUName) ||
+    (authEmail && areEmailsEqual(cleanTarget, authEmail))
+  ) {
+    return true;
+  }
+
+  await getUsersByKeys([cleanTarget]);
+  const targetUser = getUsers().find(
+    (u) =>
+      String(u.id || '').trim().toLowerCase() === cleanTarget ||
+      sanitizeUsername(u.username) === cleanTarget ||
+      (u.email && areEmailsEqual(u.email, cleanTarget))
+  );
+  if (targetUser && String((targetUser as any).parentUserId || '').trim().toLowerCase() === authId) {
+    return true;
+  }
+
+  const scopedLedgers = await getUserLedgers([authUser.id]);
+  const allLedgers = { ...getLedgers(), ...scopedLedgers };
+  const accountsEntry = allLedgers[`${authUser.id}_accounts_list`] || allLedgers[`${authId}_accounts_list`];
+  if (accountsEntry && Array.isArray(accountsEntry.transactions)) {
+    const ownsSub = accountsEntry.transactions.some(
+      (acc: any) =>
+        acc &&
+        (String(acc.id || '').trim().toLowerCase() === cleanTarget ||
+          sanitizeUsername(acc.username) === cleanTarget ||
+          (acc.email && areEmailsEqual(acc.email, cleanTarget)))
+    );
+    if (ownsSub) return true;
+  }
+  return false;
+}
+
+function parseStepUpQuotaKey(token: string, isConsumed = false): string {
+  const digest = hashSessionToken(token).slice(0, 32);
+  return isConsumed ? `stepup_consumed::${digest}` : `stepup::${digest}`;
+}
+
+async function saveStepUpToken(token: string, entry: { userId: string; action: string; expiresAt: number }): Promise<void> {
+  stepUpTokens.set(token, entry);
+  const quotaKey = parseStepUpQuotaKey(token, false);
+  writeSplitJsonFile(QUOTAS_SPLIT_DIR, quotaKey, entry);
+  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    await putCloudflareKV(`fairshare_q:${encodeURIComponent(quotaKey)}`, entry).catch(() => {});
+  }
+}
+
+async function consumeStepUpTokenAtomic(
+  token: string,
+  expectedUserId: string,
+  expectedAction: string
+): Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }> {
+  const cleanToken = String(token || '').trim();
+  const cleanUid = String(expectedUserId || '').trim().toLowerCase();
+  const consumedQuotaKey = parseStepUpQuotaKey(cleanToken, true);
+  const tokenQuotaKey = parseStepUpQuotaKey(cleanToken, false);
+
+  const alreadyConsumedOnDisk = Boolean(readSingleSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey));
+  let alreadyConsumedInCloud = false;
+  if (!alreadyConsumedOnDisk && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    const kvConsumed = await getCloudflareKV(`fairshare_q:${encodeURIComponent(consumedQuotaKey)}`).catch(() => null);
+    alreadyConsumedInCloud = Boolean(kvConsumed);
+  }
+  if (consumedStepUpTokens.has(cleanToken) || alreadyConsumedOnDisk || alreadyConsumedInCloud) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'TOKEN_CONSUMED',
+      error: 'Token already consumed - تم استهلاك رمز التفويض مسبقاً',
+    };
+  }
+
+  let entry = stepUpTokens.get(cleanToken) || readSingleSplitJsonFile<{ userId: string; action: string; expiresAt: number }>(QUOTAS_SPLIT_DIR, tokenQuotaKey);
+  if (!entry && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    entry = await getCloudflareKV(`fairshare_q:${encodeURIComponent(tokenQuotaKey)}`).catch(() => null);
+  }
+  if (!entry) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'TOKEN_INVALID',
+      error: 'رمز التفويض الأمني غير صالح أو تم استهلاكه بالفعل',
+    };
+  }
+
+  consumedStepUpTokens.add(cleanToken);
+  stepUpTokens.delete(cleanToken);
+  writeSplitJsonFile(QUOTAS_SPLIT_DIR, consumedQuotaKey, { consumedAt: Date.now() });
+  deleteSplitJsonFile(QUOTAS_SPLIT_DIR, tokenQuotaKey);
+  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    await putCloudflareKV(`fairshare_q:${encodeURIComponent(consumedQuotaKey)}`, { consumedAt: Date.now() }).catch(() => {});
+  }
+
+  if (Date.now() > Number(entry.expiresAt || 0)) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'TOKEN_EXPIRED',
+      error: 'انتهت صلاحية رمز التفويض الأمني (تجاوز 5 دقائق)',
+    };
+  }
+
+  if (cleanUid && String(entry.userId || '').trim().toLowerCase() !== cleanUid) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'OWNER_MISMATCH',
+      error: 'رمز التفويض الأمني لا يعود لهذا المستخدم',
+    };
+  }
+
+  if (expectedAction && entry.action !== expectedAction) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ACTION_MISMATCH',
+      error: `الرمز مخصص لعملية (${entry.action}) ولا يمكن استخدامه لـ (${expectedAction})`,
+    };
+  }
+
+  return { ok: true };
+}
+
+async function requireStepUpIfConfigured(
+  req: express.Request,
+  res: express.Response,
+  authUser: ServerUser,
+  action: string
+): Promise<boolean> {
+  const hasLockConfigured = Boolean(
+    authUser.pinCode ||
+    (Array.isArray(authUser.patternPath) ? authUser.patternPath.length >= 3 : Boolean(authUser.patternPath)) ||
+    authUser.biometricsEnabled
+  );
+  if (!hasLockConfigured) {
+    return true;
+  }
+  const providedStepUpToken = String(req.body?.stepUpToken || req.headers['x-step-up-token'] || req.query?.stepUpToken || '').trim();
+  if (!providedStepUpToken) {
+    res.status(403).json({
+      success: false,
+      stepUpRequired: true,
+      action,
+      error: 'تأكيد الأمان الثانوي (PIN / النمط / البصمة) مطلوب لتنفيذ هذه العملية الحساسة',
+    });
+    return false;
+  }
+  const consumed = await consumeStepUpTokenAtomic(providedStepUpToken, authUser.id, action);
+  if (!consumed.ok) {
+    res.status(consumed.status).json({
+      success: false,
+      stepUpRequired: true,
+      tokenInvalid: consumed.code !== 'ACTION_MISMATCH',
+      tokenAlreadyConsumed: consumed.code === 'TOKEN_CONSUMED',
+      tokenExpired: consumed.code === 'TOKEN_EXPIRED',
+      error: consumed.error,
+    });
+    return false;
+  }
+  return true;
 }
 
 function resolveUserAllLedgerIdentifiersServer(
@@ -5614,7 +6289,7 @@ function getMailTransporter() {
       service: 'gmail',
       auth: { user, pass },
       tls: {
-        rejectUnauthorized: false,
+        rejectUnauthorized: true,
       },
       connectionTimeout: 8000,
       greetingTimeout: 8000,
@@ -5631,7 +6306,7 @@ function getMailTransporter() {
     pool: false,
     auth: { user, pass },
     tls: {
-      rejectUnauthorized: false,
+      rejectUnauthorized: true,
     },
     connectionTimeout: 8000,
     greetingTimeout: 8000,
@@ -5846,9 +6521,14 @@ interface ThreatContext {
 }
 
 function extractThreatContext(req: express.Request): ThreatContext {
-  const rawFwd = req.headers['x-forwarded-for'];
-  const ip = (Array.isArray(rawFwd) ? rawFwd[0] : (typeof rawFwd === 'string' ? rawFwd.split(',')[0] : ''))?.trim() || req.socket?.remoteAddress || '127.0.0.1';
-  const deviceId = (req.headers['x-device-id'] as string)?.trim() || (req.body?.deviceId as string)?.trim() || 'dev_client';
+  const trustProxy = isVercel || process.env.TRUST_PROXY === 'true';
+  const rawFwd = trustProxy ? req.headers['x-forwarded-for'] : undefined;
+  const ip =
+    (Array.isArray(rawFwd) ? rawFwd[0] : typeof rawFwd === 'string' ? rawFwd.split(',')[0] : '')?.trim() ||
+    req.socket?.remoteAddress ||
+    '127.0.0.1';
+  const rawDev = String(req.headers['x-device-id'] || req.body?.deviceId || 'dev_client').trim();
+  const deviceId = rawDev.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64) || 'dev_client';
   const userAgent = String(req.headers['user-agent'] || 'sys_client').trim();
   const signature = `${ip}::${deviceId}::${userAgent.slice(0, 32)}`;
   return { ip, deviceId, userAgent, signature };
@@ -5879,24 +6559,26 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
 
   const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
   const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
-  if (configuredSecret && providedSecret && configuredSecret === providedSecret) {
-    return true;
+  if (configuredSecret.length >= 16 && providedSecret && configuredSecret.length === providedSecret.length) {
+    try {
+      if (crypto.timingSafeEqual(Buffer.from(configuredSecret, 'utf8'), Buffer.from(providedSecret, 'utf8'))) {
+        return true;
+      }
+    } catch {}
   }
 
-  // In production deployments (Vercel / NODE_ENV=production), reject public header/User-Agent bypasses
-  const isProdRuntime =
-    process.env.NODE_ENV === 'production' ||
-    process.env.VERCEL_ENV === 'production' ||
-    process.env.VERCEL === '1';
+  // Strictly block test/bot header bypasses in production runtimes
+  if (isProdRuntime()) {
+    return false;
+  }
 
   const liveBotKey = req.headers['x-fairshare-live-bot'];
   const testHeader = req.headers['x-fairshare-test'];
   const botTokenHeader = req.headers['x-bot-token'];
   if (
-    !isProdRuntime &&
-    (liveBotKey === 'authorized_fairshare_live_runner' ||
-      botTokenHeader === 'fairshare_authorized_live_tester' ||
-      testHeader === 'true')
+    liveBotKey === 'authorized_fairshare_live_runner' ||
+    botTokenHeader === 'fairshare_authorized_live_tester' ||
+    testHeader === 'true'
   ) {
     return true;
   }
@@ -5916,8 +6598,6 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
     return false;
   }
   if (process.env.NODE_ENV === 'test') return true;
-  if (isProdRuntime) return false;
-
   if (userAgent.includes('superagent') || userAgent.includes('supertest') || userAgent.includes('jest') || userAgent.includes('fairshare-live-bot')) return true;
   return false;
 }
@@ -6382,17 +7062,33 @@ function computeTotpCode(secretBase32: string, counter: number): string {
   return code.toString().padStart(6, '0');
 }
 
-function verifyTotpCode(secretBase32: string, token: string): boolean {
-  if (!secretBase32 || !token) return false;
+function verifyTotpCode(secretBase32: string, token: string, minStepExclusive = -1): { valid: boolean; matchedStep: number } {
+  if (!secretBase32 || !token) return { valid: false, matchedStep: -1 };
   const cleanToken = String(token).trim();
-  if (cleanToken.length !== 6 || !/^\d{6}$/.test(cleanToken)) return false;
+  if (cleanToken.length !== 6 || !/^\d{6}$/.test(cleanToken)) return { valid: false, matchedStep: -1 };
   const currentStep = Math.floor(Date.now() / 1000 / 30);
   for (let step = currentStep - 1; step <= currentStep + 1; step++) {
-    if (computeTotpCode(secretBase32, step) === cleanToken) {
-      return true;
+    const candidate = computeTotpCode(secretBase32, step);
+    const a = Buffer.from(candidate, 'utf8');
+    const b = Buffer.from(cleanToken, 'utf8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      if (minStepExclusive >= 0 && step <= minStepExclusive) {
+        return { valid: false, matchedStep: -1 };
+      }
+      return { valid: true, matchedStep: step };
     }
   }
-  return false;
+  return { valid: false, matchedStep: -1 };
+}
+
+async function verifyTotpForUser(user: ServerUser, code: string, usePending = false): Promise<boolean> {
+  const secret = usePending ? user.pendingTwoFactorSecret : user.twoFactorSecret;
+  if (!secret) return false;
+  const minStep = typeof user.lastUsedTotpStep === 'number' ? user.lastUsedTotpStep : -1;
+  const check = verifyTotpCode(secret, code, minStep);
+  if (!check.valid) return false;
+  user.lastUsedTotpStep = check.matchedStep;
+  return true;
 }
 
 function canonicalizeEmail(email: string | undefined | null): string {
@@ -6936,7 +7632,7 @@ function checkTxWriteRateLimit(req: express.Request, res: express.Response): boo
 
 // Helper to set secure HTTP-only cookies if needed
 export function setSecureAuthCookie(res: express.Response, name: string, value: string, maxAgeMs = 30 * 24 * 3600 * 1000) {
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = isProdRuntime();
   const cookieVal = [
     `${encodeURIComponent(name)}=${encodeURIComponent(value)}`,
     `Max-Age=${Math.floor(maxAgeMs / 1000)}`,
@@ -7128,6 +7824,7 @@ app.use((req, res, next) => {
   const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
   const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '';
   const effectiveToken = authHeader || cookieToken;
+  const tokenHash = effectiveToken ? hashSessionToken(effectiveToken) : '';
   const tokenUid = extractUserIdFromSessionToken(effectiveToken);
   const hintUserId = String(
     req.body?.userId ||
@@ -7138,13 +7835,14 @@ app.use((req, res, next) => {
   ).trim().toLowerCase();
 
   const isRevoked =
-    Boolean(effectiveToken && revokedSessionTokens.has(effectiveToken)) ||
+    Boolean(effectiveToken && (revokedSessionTokens.has(effectiveToken) || revokedSessionTokens.has(tokenHash))) ||
     Boolean(tokenUid && revokedDeletedUserIds.has(tokenUid)) ||
     Boolean(hintUserId && revokedDeletedUserIds.has(hintUserId));
 
   if (isRevoked) {
     const cookieUid = extractUserIdFromSessionToken(cookieToken);
-    if (cookieToken && (revokedSessionTokens.has(cookieToken) || (cookieUid && revokedDeletedUserIds.has(cookieUid)))) {
+    const cookieHash = cookieToken ? hashSessionToken(cookieToken) : '';
+    if (cookieToken && (revokedSessionTokens.has(cookieToken) || revokedSessionTokens.has(cookieHash) || (cookieUid && revokedDeletedUserIds.has(cookieUid)))) {
       setSecureAuthCookie(res, 'fairshare_auth_token', '', 0);
     }
     const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
@@ -7210,7 +7908,7 @@ function clearNonTestAuxiliaryStoresOnDisk() {
 
 // Guard all test utility endpoints in production unless called by an authorized live-test bot
 app.use(['/api/test', '/test'], (req, res, next) => {
-  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+  if (isProdRuntime() && !isAuthorizedLiveTestBot(req)) {
     return res.status(403).json({ success: false, error: 'Forbidden' });
   }
   next();
@@ -7299,9 +7997,10 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
     for (const u of allUsers) {
       if (u.username && (u.username.startsWith('usera_') || u.username.startsWith('userb_'))) {
         let dirtySeed = false;
-        if (u.passwordHash !== 'Password123!') {
-          u.passwordHash = 'Password123!';
-          u.passwordHistory = ['Password123!'];
+        if (!verifySecret('Password123!', u.passwordHash)) {
+          const hashedSeed = hashSecret('Password123!');
+          u.passwordHash = hashedSeed;
+          u.passwordHistory = [hashedSeed];
           dirtySeed = true;
         }
         if (u.sensitiveActionLockUntil) {
@@ -8070,14 +8769,10 @@ async function dispatchRawEmail(
 
   console.log(`[FairShare Mailer] Sending ${options?.logLabel || 'email'} to <${cleanEmail}>`);
 
-  // Simulated instant delivery for live test bots and mock addresses
+  // Simulated instant delivery strictly for unit tests or explicit non-production mock mail mode
   if (
     process.env.NODE_ENV === 'test' ||
-    cleanEmail.includes('test') ||
-    cleanEmail.includes('bot') ||
-    cleanEmail.includes('fairshare') ||
-    cleanEmail.endsWith('@fairshare-test.org') ||
-    cleanEmail.endsWith('@example.com')
+    (!isProdRuntime() && process.env.MAIL_MODE === 'mock')
   ) {
     console.log(`[FairShare Mailer] Simulated test delivery to <${cleanEmail}> (Test Mail Active)`);
     return { sent: true };
@@ -8292,61 +8987,57 @@ app.get(['/api/config/cloud-provider', '/config/cloud-provider'], (_req, res) =>
   });
 });
 
-// Current User Profile Endpoint (Powered by Cloudflare KV persistence)
+// Current User Profile Endpoint (Requires verified HMAC session)
 app.get(['/api/auth/me', '/auth/me', '/api/auth/user', '/auth/user'], async (req, res) => {
   try {
-    const userId = (req.query?.userId || req.headers['x-user-id'] || '').toString().trim().toLowerCase();
-    const token = (req.headers['authorization'] || '').toString().replace(/^Bearer\s+/i, '').trim();
-    if (!userId && !token) {
-      return res.status(400).json({ success: false, error: 'User identifier or token required' });
-    }
-    let tokenUid = '';
-    if (token) {
-      const lowerTok = token.toLowerCase();
-      const parts = lowerTok.split('_');
-      if (parts[0] === 'fb' || (parts[0] === 'tok' && parts[1] === 'loc')) {
-        tokenUid = parts.length > 3 ? parts.slice(2, -1).join('_') : (parts[2] || '');
-      } else if (parts[0] === 'tok') {
-        const last = parts[parts.length - 1];
-        const hasTsSuffix = parts.length > 2 && /^\d{10,}$/.test(last);
-        tokenUid = hasTsSuffix ? parts.slice(1, -1).join('_') : parts.slice(1).join('_');
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const requestedUserId = String(req.query?.userId || req.headers['x-user-id'] || '').trim().toLowerCase();
+    let matched = auth.authUser;
+
+    if (requestedUserId && requestedUserId !== String(auth.authUser.id || '').trim().toLowerCase()) {
+      const allowed = await canActForUser(auth.authUser, requestedUserId);
+      if (!allowed) {
+        return res.status(403).json({ success: false, error: 'Forbidden: cannot access another user profile' });
+      }
+      await getUsersByKeys([requestedUserId]);
+      const targetMatch = getUsers().find((u) => u && String(u.id || '').trim().toLowerCase() === requestedUserId);
+      if (targetMatch) {
+        matched = targetMatch;
       }
     }
-    await getUsersByKeys([userId, tokenUid, token].filter(Boolean));
-    const users = getUsers();
-    const matched = users.find((u) => {
-      if (!u) return false;
-      const uId = String(u.id || '').trim().toLowerCase();
-      if (userId && uId === userId) return true;
-      if (tokenUid && uId === tokenUid) return true;
-      if (token && uId && uId === token.toLowerCase()) return true;
-      return false;
-    });
 
-    if (!matched) {
-      return res.status(404).json({ success: false, error: 'User not found' });
-    }
-
-    res.json({
+    return res.json({
       success: true,
-      user: {
-        id: matched.id,
-        username: matched.username,
-        email: matched.email,
-        name: matched.name,
-        phone: matched.phone,
-        age: matched.age,
-        avatarColor: matched.avatarColor,
-        createdAt: matched.createdAt,
-        emailVerified: Boolean(matched.emailVerified),
-        walletCash: matched.walletCash,
-        preferredCurrency: matched.preferredCurrency,
-        walletCurrency: matched.walletCurrency,
-        secondaryCurrency: matched.secondaryCurrency,
-      },
+      user: sanitizeSafeUser(matched),
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Error fetching user' });
+    return res.status(500).json({ success: false, error: err?.message || 'Error fetching user' });
+  }
+});
+
+// Logout Endpoint: Revokes active session token hash and clears HttpOnly auth cookie
+app.post(['/api/auth/logout', '/auth/logout'], async (req, res) => {
+  try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    revokedSessionTokens.add(auth.tokenHash);
+    revokedSessionTokens.add(auth.token);
+    saveRevokedDeletions();
+
+    if (Array.isArray(auth.authUser.activeSessions)) {
+      auth.authUser.activeSessions = auth.authUser.activeSessions.filter(
+        (s) => s.sessionId !== auth.session.sid && s.tokenHash !== auth.tokenHash
+      );
+      await saveUserRecord(auth.authUser);
+    }
+
+    setSecureAuthCookie(res, 'fairshare_auth_token', '', 0);
+    return res.json({ success: true, loggedOut: true, message: 'تم تسجيل الخروج وإبطال الجلسة بنجاح ✓' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Logout error' });
   }
 });
 
@@ -9295,10 +9986,8 @@ app.all(['/api/auth/check-availability', '/auth/check-availability', '/api/check
       });
     }
 
-    const isTestOrLiveRunner = isAuthorizedLiveTestBot(req) || req.headers['x-fairshare-test'] === 'true';
-    const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
-    const rawCookie = String(req.headers['cookie'] || '');
-    const hasAuthSession = Boolean(authHeader || rawCookie.includes('fairshare_auth_token'));
+    const isTestOrLiveRunner = isAuthorizedLiveTestBot(req);
+    const hasAuthSession = Boolean(verifySessionToken(extractRequestToken(req)));
 
     const rawHandshakeToken = (req.headers['x-registration-session-token'] || req.headers['x-handshake-token'] || req.body?.handshakeToken || req.query?.handshakeToken) as string | undefined;
     const rawBotToken = (req.headers['x-bot-token'] || req.body?.botToken) as string | undefined;
@@ -9591,12 +10280,13 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     }
 
     // Direct User Creation & Instant Access
+    const hashedRegPassword = hashSecret(String(password).trim());
     const newUser: ServerUser = {
       id: explicitId || generateServerUserId(),
       username: cleanUsername,
       email: cleanEmail,
-      passwordHash: String(password).trim(),
-      passwordHistory: [String(password).trim()],
+      passwordHash: hashedRegPassword,
+      passwordHistory: [hashedRegPassword],
       name: String(name).trim(),
       phone: phone ? String(phone).trim() : undefined,
       age: age ? parseInt(String(age), 10) : undefined,
@@ -9606,6 +10296,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       emailVerified: false,
     };
     registerOriginDeviceOnUser(newUser, extractThreatContext(req));
+    const { token } = createUserSession(newUser, res, req);
 
     const modifiedPrevUsers: ServerUser[] = [];
     for (const u of users) {
@@ -9623,15 +10314,9 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     // Synchronize newly created user with Firestore cloud database immediately
     await saveUserToFirestoreCloud(newUser);
 
-    const safeUser = { ...newUser };
-    delete (safeUser as any).passwordHash;
-    delete (safeUser as any).pinCode;
-    delete (safeUser as any).patternPath;
-    const token = `tok_${newUser.id}_${Date.now()}`;
-
     return res.status(201).json({
       success: true,
-      user: safeUser,
+      user: sanitizeSafeUser(newUser),
       token,
       message: isAr ? 'تم إنشاء الحساب بنجاح والدخول مباشرة!' : 'Account created successfully and signed in directly!',
     });
@@ -9684,15 +10369,25 @@ app.post(['/api/auth/register', '/auth/register', '/api/register', '/register'],
 // 2. SEND VERIFICATION OTP FOR ALREADY LOGGED IN USER (Verify email post-login with 6-digit OTP)
 app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/api/auth/send-verification-otp', '/auth/send-verification-otp'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userId, email, username } = req.body || {};
     if (!userId && !email) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم أو البريد الإلكتروني مطلوب' });
     }
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const allowedTarget = await canActForUser(auth.authUser, userId || username || email);
+    if (!allowedTarget) {
+      return res.status(403).json({
+        success: false,
+        error: isAr ? 'غير مصرح لك بتوثيق أو تعديل بريد مستخدم آخر' : 'Forbidden: cannot request verification for another user',
+      });
+    }
 
     const users = getUsers();
-    const cleanUserId = String(userId || '').trim().toLowerCase();
+    const cleanUserId = String(userId || auth.authUser.id || '').trim().toLowerCase();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUsername = String(username || req.body?.user?.username || '').trim().toLowerCase().replace(/^@+/, '');
 
@@ -9703,22 +10398,29 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
         (cleanEmail && u.email?.toLowerCase() === cleanEmail)
     );
 
-    const targetEmail = (cleanEmail || user?.email || '').trim().toLowerCase();
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        error: isAr ? 'الحساب غير مسجل بالسيرفر، لا يمكن إرسال رمز التوثيق لحساب غير موجود.' : 'User not found on server',
+      });
+    }
+
+    const targetEmail = (cleanEmail || user.email || '').trim().toLowerCase();
 
     if (!targetEmail || !targetEmail.includes('@')) {
       return res.status(400).json({ success: false, error: isAr ? 'عنوان البريد الإلكتروني غير صالح' : 'Invalid email address' });
     }
 
     // Check if another different user has this email
-    const effectiveUserId = user?.id || userId || cleanUserId || '';
-    const effectiveUsername = user?.username || cleanUsername || '';
+    const effectiveUserId = user.id || cleanUserId;
+    const effectiveUsername = user.username || cleanUsername || '';
 
     // Clear any previous pending verification for this user or targetEmail so it does not conflict
     pendingEmailVerifications.delete(targetEmail);
     if (effectiveUserId) pendingEmailVerifications.delete(effectiveUserId);
     if (cleanUserId) pendingEmailVerifications.delete(cleanUserId);
 
-    const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, user?.email, effectiveUsername);
+    const emailCheck = isEmailTakenOnServer(targetEmail, effectiveUserId, user.email, effectiveUsername);
     if (emailCheck.taken) {
       return res.status(409).json({
         success: false,
@@ -9728,9 +10430,9 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       });
     }
 
-    if (user?.emailVerified && user.email?.toLowerCase() === targetEmail) {
+    if (user.emailVerified && user.email?.toLowerCase() === targetEmail) {
       if (process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req)) {
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
+        const otp = generateCsprngDigits(6);
         const vData = { userId: effectiveUserId, otp, email: targetEmail, expiresAt: Date.now() + 15 * 60 * 1000 };
         pendingEmailVerifications.set(targetEmail, vData);
         if (effectiveUserId) pendingEmailVerifications.set(effectiveUserId, vData);
@@ -9741,12 +10443,12 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       return res.json({ success: true, message: isAr ? 'البريد الإلكتروني موثق ومؤكد بالفعل ✓' : 'Email is already verified and confirmed ✓' });
     }
 
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req);
     const simulateTimeout = isAuthorizedTest && req.headers['x-simulate-smtp-timeout'] === 'true';
     const simulateFailure = isAuthorizedTest && req.headers['x-simulate-smtp-failure'] === 'true';
     const bypassCooldown = isAuthorizedTest && (req.headers['x-bypass-cooldown'] === 'true' || simulateTimeout || simulateFailure);
 
-    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanUserId, cleanEmail, targetEmail, cleanUsername, user?.id]);
+    const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanUserId, cleanEmail, targetEmail, cleanUsername, user.id]);
     if (!rateLimit.allowed) {
       return res.status(200).json({
         success: false,
@@ -9758,29 +10460,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       });
     }
 
-    // If user is not yet in users.json, register them
-    if (!user) {
-      const eCheck = isEmailTakenOnServer(targetEmail, effectiveUserId);
-      const uCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, effectiveUserId) : { taken: false };
-      if (eCheck.taken || uCheck.taken) {
-        return res.status(409).json({
-          success: false,
-          error: isAr ? 'البريد أو اسم المستخدم مسجل بالفعل لحساب آخر' : 'Email or username is already registered to another account',
-        });
-      }
-      user = {
-        id: userId || generateServerUserId(),
-        username: cleanUsername || targetEmail.split('@')[0],
-        email: targetEmail,
-        passwordHash: '',
-        name: req.body?.name || cleanUsername || targetEmail.split('@')[0],
-        createdAt: new Date().toISOString(),
-        emailVerified: false,
-      };
-      await saveUserRecord(user);
-    }
-
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateCsprngDigits(6);
 
     // Store under userId, cleanUserId, and targetEmail to ensure rock-solid lookup
     const pendingData = {
@@ -9850,9 +10530,16 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
 // 3. CONFIRM EMAIL VERIFICATION OTP (After user enters 6-digit OTP inside app)
 app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userId, email, otp, username } = req.body || {};
     if ((!userId && !email) || !otp) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم ورمز التحقق مطلوبان' });
+    }
+    const allowedTarget = await canActForUser(auth.authUser, userId || username || email);
+    if (!allowedTarget) {
+      return res.status(403).json({ success: false, error: 'Forbidden: cannot verify email for another user' });
     }
 
     const cleanOtp = String(otp).trim();
@@ -10075,14 +10762,9 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       });
     }
 
-    const safeUser = { ...updResult.user };
-    delete (safeUser as any).passwordHash;
-    delete (safeUser as any).pinCode;
-    delete (safeUser as any).patternPath;
-
     return res.json({
       success: true,
-      user: safeUser,
+      user: sanitizeSafeUser(updResult.user),
       message: 'تم تأكيد وتوثيق البريد الإلكتروني بنجاح ✓',
     });
   } catch (err: any) {
@@ -10175,11 +10857,15 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       });
     }
 
+    const hashedRegPw = String(pending.userData.password || '').startsWith('scrypt$')
+      ? String(pending.userData.password)
+      : hashSecret(String(pending.userData.password || ''));
     const newUser: ServerUser = {
       id: generateServerUserId(),
       username: cleanPendingUser,
       email: cleanPendingEmail,
-      passwordHash: pending.userData.password,
+      passwordHash: hashedRegPw,
+      passwordHistory: [hashedRegPw],
       name: pending.userData.name,
       phone: pending.userData.phone,
       age: pending.userData.age,
@@ -10187,18 +10873,9 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       createdAt: new Date().toISOString(),
       emailVerified: true,
     };
-    const regToken = `tok_${newUser.id}_${Date.now()}`;
     const regThreat = extractThreatContext(req);
-    newUser.activeSessions = [
-      {
-        deviceId: (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : regThreat.deviceId) || 'dev_main',
-        token: regToken,
-        createdAt: Date.now(),
-        lastActiveAt: Date.now(),
-        ip: regThreat.ip,
-      },
-    ];
     registerOriginDeviceOnUser(newUser, regThreat);
+    const { token: regToken } = createUserSession(newUser, res, req);
 
     await saveUserRecord(newUser);
     pendingRegistrations.delete(cleanEmail);
@@ -10208,14 +10885,9 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       await deleteStoredPendingRegistration(canonEmail);
     }
 
-    const safeUser = { ...newUser };
-    delete (safeUser as any).passwordHash;
-    delete (safeUser as any).pinCode;
-    delete (safeUser as any).patternPath;
-
     return res.status(201).json({
       success: true,
-      user: safeUser,
+      user: sanitizeSafeUser(newUser),
       token: regToken,
       message: 'تم التحقق من البريد الإلكتروني وإنشاء الحساب بنجاح!',
     });
@@ -10266,7 +10938,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     }
 
     const now = Date.now();
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateCsprngDigits(6);
     pending.otp = otp;
     pending.expiresAt = now + 15 * 60 * 1000;
     pending.lastSentAt = now;
@@ -10397,7 +11069,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       }
     }
 
-    // 1. Strict Credential Matching: Search primarily by unique username, email, or phone
+    // Strictly match unique username, email, or phone (never display name!)
     let matchedUser = users.find((u) => {
       if (!u) return false;
       const uUserNoAt = (u.username || '').toLowerCase().replace(/^@+/, '');
@@ -10410,15 +11082,6 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         (u.phone && (u.phone.trim() === rawId || u.phone.trim().toLowerCase() === cleanId))
       );
     });
-
-    // 2. Strict Distinction: Never confuse display name with username.
-    // Only if NO user matches by username/email/phone, check if there is an unambiguous display name match:
-    if (!matchedUser && !isEmailInput) {
-      const nameMatches = users.filter((u) => u && u.name && u.name.trim().toLowerCase() === cleanId);
-      if (nameMatches.length === 1) {
-        matchedUser = nameMatches[0];
-      }
-    }
 
     // If not found in local memory instance, query split Cloudflare user storage
     if (!matchedUser && isCloudflareConfigured()) {
@@ -10461,10 +11124,10 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         await removeRetiredEmail(cleanId);
       }
 
-      // Check password strictly (case-sensitive)
+      // Check password strictly using scrypt / constant-time verification
       const passwordMatches =
-        matchedUser.passwordHash === cleanPass ||
-        matchedUser.passwordHash === String(password);
+        verifySecret(cleanPass, matchedUser.passwordHash) ||
+        (String(password) !== cleanPass && verifySecret(String(password), matchedUser.passwordHash));
 
       if (!passwordMatches) {
         threatRec.failedAttempts += 1;
@@ -10494,7 +11157,17 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         });
       }
 
-      // Check optional 2FA / TOTP authentication
+      // Transparently upgrade any legacy plaintext password hash to scrypt upon successful verification
+      if (matchedUser.passwordHash && !matchedUser.passwordHash.startsWith('scrypt$')) {
+        const usedPlain = verifySecret(cleanPass, matchedUser.passwordHash) ? cleanPass : String(password);
+        const upgraded = hashSecret(usedPlain);
+        matchedUser.passwordHash = upgraded;
+        matchedUser.passwordHistory = Array.isArray(matchedUser.passwordHistory) && matchedUser.passwordHistory.length > 0
+          ? matchedUser.passwordHistory.map((h) => (h && !String(h).startsWith('scrypt$') ? hashSecret(String(h)) : h))
+          : [upgraded];
+      }
+
+      // Check optional 2FA / TOTP authentication (rate-limited & replay-protected)
       if (matchedUser.twoFactorEnabled && matchedUser.twoFactorSecret) {
         const totpCode = req.body?.totpCode || req.headers['x-totp-code'];
         if (!totpCode) {
@@ -10505,11 +11178,29 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             message: isAr ? 'يرجى إدخال رمز التحقق الثنائي (TOTP Code)' : 'Please enter 2FA TOTP code',
           });
         }
-        const valid = verifyTotpCode(matchedUser.twoFactorSecret, String(totpCode).trim());
+        const valid = await verifyTotpForUser(matchedUser, String(totpCode).trim(), false);
         if (!valid) {
+          threatRec.failedAttempts += 1;
+          threatRec.lastAttemptAt = now;
+          if (threatRec.failedAttempts >= 2) {
+            threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
+            threatRec.requiresCaptcha = true;
+          } else {
+            threatRec.backoffDelayMs = 0;
+          }
+          if (threatRec.failedAttempts >= 5) {
+            threatRec.lockedUntil = now + 60 * 1000;
+            threatRec.failedAttempts = 0;
+          }
+          threatStore.set(threatSig, threatRec);
+          threatStore.set(ipLockKey, threatRec);
+          loginFailedAttempts.set(ipLockKey, { count: threatRec.failedAttempts, lockedUntil: threatRec.lockedUntil });
+
           return res.status(401).json({
             success: false,
-            error: isAr ? 'رمز التحقق الثنائي غير صحيح' : 'Invalid 2FA TOTP code',
+            requiresCaptcha: threatRec.requiresCaptcha,
+            backoffDelaySeconds: Math.ceil(threatRec.backoffDelayMs / 1000),
+            error: isAr ? 'رمز التحقق الثنائي غير صحيح أو تم استخدامه مسبقاً' : 'Invalid or already used 2FA TOTP code',
           });
         }
       }
@@ -10543,15 +11234,12 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           sendLoginSecurityAlertEmail(matchedUser.email, matchedUser.username, threat.ip, isAr).catch(() => {});
         }
       }
-      // Successful password: clear any failed attempts for this multi-dimensional signature
+      // Successful login: clear any failed attempts for this multi-dimensional signature
       threatStore.delete(threatSig);
       threatStore.delete(ipLockKey);
       loginFailedAttempts.delete(ipLockKey);
 
-      const safeUser = { ...matchedUser };
-      delete (safeUser as any).passwordHash;
-      delete (safeUser as any).pinCode;
-      delete (safeUser as any).patternPath;
+      const safeUser = sanitizeSafeUser(matchedUser);
 
       // Attach saved currency preferences and online wallet cash from ONLINE ledgers strictly (scoped to this user)
       const ledgers = await getUserLedgers([matchedUser.id, matchedUser.username]);
@@ -10587,29 +11275,14 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         }
       }
 
-      const loginToken = `tok_${matchedUser.id}_${Date.now()}`;
       const callerDevId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : threat.deviceId) || 'dev_main';
-
-      matchedUser.activeSessions = matchedUser.activeSessions || [];
-      // Support concurrent multi-device sessions: do NOT kick out or invalidate other devices
-      matchedUser.activeSessions.push({
-        deviceId: callerDevId,
-        token: loginToken,
-        createdAt: Date.now(),
-        lastActiveAt: Date.now(),
-        ip: threat.ip,
-      });
-      if (matchedUser.activeSessions.length > 20) {
-        matchedUser.activeSessions = matchedUser.activeSessions.slice(-20);
-      }
-      matchedUser.currentDeviceId = callerDevId;
+      const { token: loginToken } = createUserSession(matchedUser, res, req, { deviceId: callerDevId });
       await saveUserRecord(matchedUser);
-      setSecureAuthCookie(res, 'fairshare_auth_token', loginToken);
       return res.json({
         success: true,
         user: safeUser,
         token: loginToken,
-        activeSessionsCount: matchedUser.activeSessions.length,
+        activeSessionsCount: matchedUser.activeSessions?.length || 1,
       });
     }
 
@@ -10650,9 +11323,12 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
   }
 });
 
-// 5. CHANGE PASSWORD - METHOD 1 (Direct with Old Password)
+// 5. CHANGE PASSWORD - METHOD 1 (Direct with Old Password - Requires Active Authenticated Session)
 app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/change-password-direct', '/auth/change-password-direct'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userId, email, username, oldPassword, newPassword, confirmPassword } = req.body;
 
     if (!oldPassword || !newPassword || !confirmPassword) {
@@ -10667,6 +11343,13 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     const cleanConfirm = String(confirmPassword).trim();
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const allowedTarget = await canActForUser(auth.authUser, userId || username || email);
+    if (!allowedTarget) {
+      return res.status(403).json({
+        success: false,
+        error: isAr ? 'غير مصرح لك بتغيير كلمة مرور مستخدم آخر' : 'Forbidden: cannot change password for another user',
+      });
+    }
 
     // Honeypot Trap Check
     if (isHoneypotTriggered(req)) {
@@ -10718,7 +11401,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
 
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase() : '';
-    const cleanId = userId ? String(userId).trim() : '';
+    const cleanId = userId ? String(userId).trim() : String(auth.authUser.id || '');
 
     await getUsersByKeys([cleanId, cleanEmail, cleanUsername].filter(Boolean));
     const users = getUsers();
@@ -10740,13 +11423,14 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
             (cleanUsername && a.username && a.username.toLowerCase() === cleanUsername)
           );
           if (subAcc) {
+            const subHash = subAcc.passwordHash ? (String(subAcc.passwordHash).startsWith('scrypt$') ? subAcc.passwordHash : hashSecret(subAcc.passwordHash)) : '';
             const fetchedSubUser: ServerUser = {
               id: subAcc.id || generateServerSubAccountId(),
               username: (subAcc.username || subAcc.email?.split('@')[0] || 'subuser').trim().toLowerCase().replace(/^@+/, ''),
               email: (subAcc.email || cleanEmail).trim().toLowerCase(),
               name: subAcc.name || subAcc.username || 'User',
-              passwordHash: subAcc.passwordHash || '',
-              passwordHistory: subAcc.passwordHistory || (subAcc.passwordHash ? [subAcc.passwordHash] : []),
+              passwordHash: subHash,
+              passwordHistory: subAcc.passwordHistory || (subHash ? [subHash] : []),
               createdAt: subAcc.createdAt || new Date().toISOString(),
               emailVerified: Boolean(subAcc.emailVerified),
             };
@@ -10755,18 +11439,6 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
             break;
           }
         }
-      }
-    }
-
-    // If not found in local memory, check split Cloudflare user storage
-    if (matchedUsers.length === 0 && isCloudflareConfigured() && (cleanEmail || cleanUsername || userId)) {
-      try {
-        const found = await getUsersByKeys([cleanEmail, cleanUsername, cleanId].filter(Boolean));
-        if (found.length > 0) {
-          matchedUsers = found;
-        }
-      } catch (err) {
-        console.warn('[Cloudflare Split User Lookup Warning]', err);
       }
     }
 
@@ -10785,9 +11457,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
 
     // Password History Protection: Prevent reusing any of the last 3 passwords
     for (const u of matchedUsers) {
-      const history = (u.passwordHistory || [u.passwordHash || cleanOld]).filter(Boolean);
+      const history = (u.passwordHistory || [u.passwordHash]).filter(Boolean);
       const recent3 = history.slice(-3);
-      if (recent3.includes(cleanNew) || cleanNew === cleanOld) {
+      if (isPasswordInHistory(cleanNew, recent3) || cleanNew === cleanOld) {
         return res.status(400).json({
           success: false,
           error: isAr
@@ -10807,7 +11479,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     }
 
     // Strictly verify old password matches current passwordHash (rejects superseded or older passwords)
-    const passwordMatches = matchedUsers.some((u) => u.passwordHash === cleanOld);
+    const passwordMatches = matchedUsers.some((u) => verifySecret(cleanOld, u.passwordHash));
     if (!passwordMatches) {
       return res.status(401).json({
         success: false,
@@ -10819,7 +11491,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
 
     const now = Date.now();
     const threat = extractThreatContext(req);
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req);
     const bypassPasswordLimit = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     if (!bypassPasswordLimit) {
       const pwLimit = checkPasswordChangeRateLimit(matchedUsers, threat, isAr, now);
@@ -10836,10 +11508,11 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     }
 
     const callerDeviceId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : undefined);
+    const hashedNew = hashSecret(cleanNew);
     for (const u of matchedUsers) {
-      const history = (u.passwordHistory || [u.passwordHash || cleanOld]).filter(Boolean);
-      u.passwordHistory = [...history, cleanNew].slice(-3);
-      u.passwordHash = cleanNew;
+      const history = (u.passwordHistory || [u.passwordHash]).filter(Boolean);
+      u.passwordHistory = [...history, hashedNew].slice(-3);
+      u.passwordHash = hashedNew;
       u.passwordChangedAt = now;
       u.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS; // 24 hours (1 day) freeze period
       recordPasswordChangeEvent(u, threat, 'DIRECT', now);
@@ -10858,9 +11531,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           let entryDirty = false;
           for (const acc of entry.transactions) {
             if (acc && matchedUsers.some((mu) => (acc.id && mu.id === acc.id) || (acc.email && areEmailsEqual(acc.email, mu.email)))) {
-              acc.passwordHash = cleanNew;
-              const curHist = (acc.passwordHistory || [cleanOld]).filter(Boolean);
-              acc.passwordHistory = [...curHist, cleanNew].slice(-3);
+              acc.passwordHash = hashedNew;
+              const curHist = (acc.passwordHistory || []).filter(Boolean);
+              acc.passwordHistory = [...curHist, hashedNew].slice(-3);
               acc.passwordChangedAt = now;
               acc.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS;
               entryDirty = true;
@@ -10881,29 +11554,26 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       if (cleanEmail) {
         const pRec = await getStoredPendingRegistrationByEmail(cleanEmail);
         if (pRec?.userData) {
-          pRec.userData.password = cleanNew;
+          pRec.userData.password = hashedNew;
           await saveStoredPendingRegistration(cleanEmail, pRec);
         }
       }
     } catch {}
 
-    const newSessionToken = `tok_${matchedUsers[0].id}_${now + 1000}`;
+    const primaryTarget = matchedUsers[0];
     for (const u of matchedUsers) {
-      if (Array.isArray(u.activeSessions)) {
+      if (u !== primaryTarget && Array.isArray(u.activeSessions)) {
         for (const s of u.activeSessions) {
+          if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
           if (s?.token) revokedSessionTokens.add(s.token);
         }
+        u.activeSessions = [];
       }
-      u.activeSessions = [
-        {
-          deviceId: callerDeviceId || u.currentDeviceId || 'dev_main',
-          token: newSessionToken,
-          createdAt: now,
-          lastActiveAt: now,
-          ip: threat.ip,
-        },
-      ];
     }
+    const { token: newSessionToken } = createUserSession(primaryTarget, res, req, {
+      rotateAllSessions: true,
+      deviceId: callerDeviceId,
+    });
     await Promise.all(matchedUsers.map((u) => saveUserRecord(u)));
 
     return res.json({
@@ -11014,13 +11684,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const isSubAccount = Boolean(
-      (user as any).parentUserId ||
-      (user.id && user.id.startsWith('acc_sub_')) ||
-      (user.id && user.id.includes('sub_'))
-    );
-
-    if (!user.emailVerified && !isSubAccount) {
+    if (!user.emailVerified) {
       return res.status(403).json({
         success: false,
         error: isAr
@@ -11029,7 +11693,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req);
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([userId, cleanEmail, cleanUsername, user?.id]);
     if (!rateLimit.allowed) {
@@ -11043,7 +11707,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       });
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateCsprngDigits(6);
     const targetEmail = (user.email || cleanEmail).toLowerCase();
     const resetData: PendingPasswordReset = {
       userId: user.id,
@@ -11236,10 +11900,26 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (pending.otp.trim() !== cleanOtp) {
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
-        if (pending.userId) pendingPasswordResets.delete(pending.userId);
-        if (userId) pendingPasswordResets.delete(userId);
-        if (cleanEmail) pendingPasswordResets.delete(cleanEmail);
-        if (pending.email) pendingPasswordResets.delete(pending.email.toLowerCase());
+        if (pending.userId) {
+          pendingPasswordResets.delete(pending.userId);
+          await deleteStoredPendingPasswordReset(pending.userId);
+          deleteOtpFromFirestoreCloud(pending.userId).catch(() => {});
+        }
+        if (userId) {
+          pendingPasswordResets.delete(userId);
+          await deleteStoredPendingPasswordReset(userId);
+          deleteOtpFromFirestoreCloud(userId).catch(() => {});
+        }
+        if (cleanEmail) {
+          pendingPasswordResets.delete(cleanEmail);
+          await deleteStoredPendingPasswordReset(cleanEmail);
+          deleteOtpFromFirestoreCloud(cleanEmail).catch(() => {});
+        }
+        if (pending.email) {
+          pendingPasswordResets.delete(pending.email.toLowerCase());
+          await deleteStoredPendingPasswordReset(pending.email.toLowerCase());
+          deleteOtpFromFirestoreCloud(pending.email.toLowerCase()).catch(() => {});
+        }
         return res.status(400).json({
           success: false,
           otpExhausted: true,
@@ -11266,7 +11946,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       if (idMatch || emailMatch || userMatch) {
         const history = (u.passwordHistory || [u.passwordHash]).filter(Boolean);
         const recent3 = history.slice(-3);
-        if (recent3.includes(cleanNew) || cleanNew === u.passwordHash) {
+        if (isPasswordInHistory(cleanNew, recent3) || verifySecret(cleanNew, u.passwordHash)) {
           return res.status(400).json({
             success: false,
             error: isAr
@@ -11295,7 +11975,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     const threat = extractThreatContext(req);
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req);
     const bypassPasswordLimit = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     if (!bypassPasswordLimit) {
       const pwLimit = checkPasswordChangeRateLimit(matchedTargetUsers, threat, isAr, now);
@@ -11312,10 +11992,11 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     const callerDeviceId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : undefined);
+    const hashedNew = hashSecret(cleanNew);
     for (const u of matchedTargetUsers) {
       const history = (u.passwordHistory || [u.passwordHash]).filter(Boolean);
-      u.passwordHistory = [...history, cleanNew].slice(-3);
-      u.passwordHash = cleanNew;
+      u.passwordHistory = [...history, hashedNew].slice(-3);
+      u.passwordHash = hashedNew;
       u.passwordChangedAt = now;
       u.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS; // 24 hours (1 day) freeze period
       recordPasswordChangeEvent(u, threat, 'OTP', now);
@@ -11336,9 +12017,9 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
           let entryDirty = false;
           for (const acc of entry.transactions) {
             if (acc && ((targetUserId && acc.id === targetUserId) || (targetEmail && acc.email && areEmailsEqual(acc.email, targetEmail)))) {
-              acc.passwordHash = cleanNew;
-              const aHistory = (acc.passwordHistory || [cleanNew]).filter(Boolean);
-              acc.passwordHistory = [...aHistory, cleanNew].slice(-3);
+              acc.passwordHash = hashedNew;
+              const aHistory = (acc.passwordHistory || []).filter(Boolean);
+              acc.passwordHistory = [...aHistory, hashedNew].slice(-3);
               acc.passwordChangedAt = now;
               acc.sensitiveActionLockUntil = now + SENSITIVE_ACTION_FREEZE_MS;
               entryDirty = true;
@@ -11359,7 +12040,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       if (targetEmail) {
         const pRec = await getStoredPendingRegistrationByEmail(targetEmail);
         if (pRec?.userData) {
-          pRec.userData.password = cleanNew;
+          pRec.userData.password = hashedNew;
           await saveStoredPendingRegistration(targetEmail, pRec);
         }
       }
@@ -11379,22 +12060,22 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (pending.email) deleteOtpFromFirestoreCloud(pending.email).catch(() => {});
     if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
 
-    const newSessionToken = `tok_${targetUserId || 'usr'}_${now + 1000}`;
     const resetTargetUser = matchedTargetUsers.find((u) => u.id === targetUserId) || matchedTargetUsers[0];
+    let newSessionToken = '';
     if (resetTargetUser) {
-      if (Array.isArray(resetTargetUser.activeSessions)) {
-        for (const s of resetTargetUser.activeSessions) {
-          if (s?.token) revokedSessionTokens.add(s.token);
+      for (const u of matchedTargetUsers) {
+        if (u !== resetTargetUser && Array.isArray(u.activeSessions)) {
+          for (const s of u.activeSessions) {
+            if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
+            if (s?.token) revokedSessionTokens.add(s.token);
+          }
+          u.activeSessions = [];
         }
       }
-      resetTargetUser.activeSessions = [
-        {
-          deviceId: resetTargetUser.currentDeviceId || 'dev_main',
-          token: newSessionToken,
-          createdAt: now,
-          lastActiveAt: now,
-        },
-      ];
+      newSessionToken = createUserSession(resetTargetUser, res, req, {
+        rotateAllSessions: true,
+        deviceId: callerDeviceId || resetTargetUser.currentDeviceId,
+      }).token;
     }
     await Promise.all(matchedTargetUsers.map((u) => saveUserRecord(u)));
 
@@ -11412,11 +12093,21 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
   }
 });
 
-// 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL OR TO NEW EMAIL IF UNVERIFIED
+// 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL OR TO NEW EMAIL IF UNVERIFIED (Requires Auth)
 app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/api/auth/request-email-change-otp', '/auth/request-email-change-otp'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userId, newEmail, isUnverified } = req.body || {};
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const allowedTarget = await canActForUser(auth.authUser, userId || req.body?.username || req.body?.currentEmail || req.body?.oldEmail);
+    if (!allowedTarget) {
+      return res.status(403).json({
+        success: false,
+        error: isAr ? 'غير مصرح لك بطلب تغيير بريد لحساب آخر' : 'Forbidden: cannot request email change for another user',
+      });
+    }
 
     if (!newEmail) {
       return res.status(400).json({
@@ -11551,20 +12242,11 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       user = users.find((u) => u.email && areEmailsEqual(u.email, currentEmail));
     }
 
-    // If user is not yet saved in server-data (e.g. local registration or server restart),
-    // automatically sync/register them into server users list so the request NEVER fails with 'المستخدم غير موجود'!
     if (!user) {
-      const effectiveId = userId || generateServerUserId();
-      user = {
-        id: effectiveId,
-        username: currentUsername || (currentEmail ? currentEmail.split('@')[0] : `user_${Date.now()}`),
-        email: currentEmail || `${cleanUserId || 'user'}@example.com`,
-        passwordHash: '',
-        name: req.body.name || currentUsername || 'User',
-        createdAt: new Date().toISOString(),
-        emailVerified: isUnverified !== undefined ? !Boolean(isUnverified) : true,
-      };
-      await saveUserRecord(user);
+      return res.status(404).json({
+        success: false,
+        error: isAr ? 'المستخدم غير موجود بالسيرفر' : 'User not found on server',
+      });
     }
 
     if (user.email && areEmailsEqual(user.email, cleanNewEmail)) {
@@ -11574,7 +12256,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       });
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateCsprngDigits(6);
     const changeKey = user.id || userId;
 
     // Respect client verification state:
@@ -11696,11 +12378,18 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
   }
 });
 
-// 9. CHANGE EMAIL - VERIFY OTP & UPDATE
+// 9. CHANGE EMAIL - VERIFY OTP & UPDATE (Requires Auth)
 app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userId, otp } = req.body;
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const allowedTarget = await canActForUser(auth.authUser, userId || req.body?.username || req.body?.currentEmail || req.body?.oldEmail);
+    if (!allowedTarget) {
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بتغيير بريد مستخدم آخر' : 'Forbidden: cannot change email for another user' });
+    }
 
     // Honeypot Trap Check
     if (isHoneypotTriggered(req)) {
@@ -11869,14 +12558,9 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       }
     }
 
-    const safeUser = { ...updateResult.user };
-    delete (safeUser as any).passwordHash;
-    delete (safeUser as any).pinCode;
-    delete (safeUser as any).patternPath;
-
     return res.json({
       success: true,
-      user: safeUser,
+      user: sanitizeSafeUser(updateResult.user),
       retiredOldEmail: cleanOldEmail,
       message: isAr
         ? (!pending.isUnverifiedAccount
@@ -11891,15 +12575,20 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
   }
 });
 
-// 10. UPDATE PROFILE (Name, Phone, Age, AvatarColor)
+// 10. UPDATE PROFILE (Requires Auth + Ownership Check)
 app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username, name, phone, age, avatarColor, avatarImage, pinCode, patternPath, biometricsEnabled, webauthnCredentialId } = req.body || {};
-    if (!userId && !email && !username) {
-      return res.status(400).json({
+    const targetIdentifier = userId || username || email || auth.authUser.id;
+    const allowedTarget = await canActForUser(auth.authUser, targetIdentifier);
+    if (!allowedTarget) {
+      return res.status(403).json({
         success: false,
-        error: isAr ? 'معرف المستخدم أو البريد أو اسم المستخدم مطلوب' : 'User ID, email, or username is required',
+        error: isAr ? 'غير مصرح لك بتعديل ملف مستخدم آخر' : 'Forbidden: cannot update another user profile',
       });
     }
 
@@ -11926,13 +12615,14 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
 
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase() : '';
+    const effectiveUid = String(userId || auth.authUser.id || '').trim();
 
-    return await withUserLocks([userId, cleanUsername, cleanEmail].filter(Boolean), async () => {
-      await getUsersByKeys([userId, cleanEmail, cleanUsername].filter(Boolean));
+    return await withUserLocks([effectiveUid, cleanUsername, cleanEmail].filter(Boolean), async () => {
+      await getUsersByKeys([effectiveUid, cleanEmail, cleanUsername].filter(Boolean));
       const users = getUsers();
       let userIdx = users.findIndex(
         (u) =>
-          (userId && u.id === userId) ||
+          (effectiveUid && u.id === effectiveUid) ||
           (cleanEmail && u.email?.toLowerCase() === cleanEmail)
       );
 
@@ -11940,7 +12630,14 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         userIdx = users.findIndex((u) => u.username?.toLowerCase() === cleanUsername);
       }
 
-      if (userIdx !== -1 && cleanUsername) {
+      if (userIdx === -1) {
+        return res.status(404).json({
+          success: false,
+          error: isAr ? 'الحساب غير موجود بالسيرفر' : 'User not found on server',
+        });
+      }
+
+      if (cleanUsername) {
         const cleanU = cleanUsername.replace(/^@+/, '');
         const conflict = users.find((u, idx) => idx !== userIdx && (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU);
         if (conflict) {
@@ -11951,54 +12648,6 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
               : 'This username is already taken on the server, please choose another username',
           });
         }
-      }
-
-      if (userIdx === -1) {
-        const cleanU = cleanUsername ? cleanUsername.replace(/^@+/, '') : '';
-        if (cleanU && users.some((u) => (u.username || '').toLowerCase().trim().replace(/^@+/, '') === cleanU)) {
-          return res.status(409).json({
-            success: false,
-            error: isAr
-              ? 'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر'
-              : 'This username is already taken on the server, please choose another username',
-          });
-        }
-
-        if (cleanEmail) {
-          const emailCheck = isEmailTakenOnServer(cleanEmail, userId);
-          if (emailCheck.taken) {
-            return res.status(409).json({
-              success: false,
-              error: isAr
-                ? 'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر'
-                : 'Sorry, this email address is already registered to another account on the server',
-            });
-          }
-        }
-
-        // Upsert user if missing
-        const newUser: ServerUser = {
-          id: userId || `u_${Date.now()}`,
-          username: cleanU || (cleanEmail ? cleanEmail.split('@')[0] : 'user'),
-          email: cleanEmail || '',
-          passwordHash: '',
-          name: name ? String(name).trim() : cleanU || 'User',
-          phone: phone ? String(phone).trim() : undefined,
-          age: age ? Number(age) : undefined,
-          avatarColor: avatarColor ? String(avatarColor) : undefined,
-          avatarImage: avatarImage ? String(avatarImage) : undefined,
-          pinCode: pinCode && /^\d{4,}$/.test(String(pinCode).trim()) ? String(pinCode).trim() : undefined,
-          patternPath: Array.isArray(patternPath) && patternPath.length >= 3 ? patternPath.map(Number) : undefined,
-          biometricsEnabled: biometricsEnabled === true ? true : undefined,
-          webauthnCredentialId: webauthnCredentialId ? String(webauthnCredentialId).trim() : undefined,
-          createdAt: new Date().toISOString(),
-        };
-        await saveUserRecord(newUser);
-        const safeUser = { ...newUser };
-        delete (safeUser as any).passwordHash;
-        delete (safeUser as any).pinCode;
-        delete (safeUser as any).patternPath;
-        return res.json({ success: true, user: safeUser, message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓' });
       }
 
       if (cleanUsername) {
@@ -12060,10 +12709,10 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         if (cleanPin && !/^\d{4,}$/.test(cleanPin)) {
           return res.status(400).json({ success: false, error: isAr ? 'رمز الحماية PIN يجب أن يتكون من 4 أرقام على الأقل' : 'PIN must be at least 4 digits' });
         }
-        users[userIdx].pinCode = cleanPin || undefined;
+        users[userIdx].pinCode = cleanPin ? hashPinOrPattern(cleanPin) : undefined;
       }
       if (patternPath !== undefined) {
-        users[userIdx].patternPath = Array.isArray(patternPath) && patternPath.length >= 3 ? patternPath.map(Number) : undefined;
+        users[userIdx].patternPath = Array.isArray(patternPath) && patternPath.length >= 3 ? hashPinOrPattern(patternPath) : undefined;
       }
       if (biometricsEnabled !== undefined) {
         users[userIdx].biometricsEnabled = Boolean(biometricsEnabled);
@@ -12142,14 +12791,9 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         } catch {}
       }
 
-      const safeUser = { ...users[userIdx] };
-      delete (safeUser as any).passwordHash;
-      delete (safeUser as any).pinCode;
-      delete (safeUser as any).patternPath;
-
       return res.json({
         success: true,
-        user: safeUser,
+        user: sanitizeSafeUser(users[userIdx]),
         message: isAr ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓',
       });
     });
@@ -12158,20 +12802,24 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
   }
 });
 
-// ACCOUNT DELETION PREFLIGHT (Checks zero net balances & zero pending items across main + sub-account ONLINE ledgers)
+// ACCOUNT DELETION PREFLIGHT (Requires Auth & Ownership Check)
 app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username } = req.body || {};
-    const cleanId = String(userId || '').trim().toLowerCase();
+    const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
 
-    if (!cleanId && !cleanEmail && !cleanUser) {
-      return res.status(400).json({
+    const allowedTarget = await canActForUser(auth.authUser, userId || username || email || auth.authUser.id);
+    if (!allowedTarget) {
+      return res.status(403).json({
         success: false,
         canDelete: false,
-        error: isAr ? 'المعرف أو البريد مطلوب' : 'User ID, email, or username is required',
+        error: isAr ? 'غير مصرح لك بفحص حذف حساب مستخدم آخر' : 'Forbidden: cannot inspect deletion preflight for another user',
       });
     }
 
@@ -12207,17 +12855,21 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
   }
 });
 
-// REQUEST EMAIL OTP FOR ACCOUNT DELETION (Requires password check + zero financial blockers)
+// REQUEST EMAIL OTP FOR ACCOUNT DELETION (Requires Auth + password check + zero financial blockers)
 app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-otp'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username, password } = req.body || {};
-    const cleanId = String(userId || '').trim().toLowerCase();
+    const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
 
-    if (!cleanId && !cleanEmail && !cleanUser) {
-      return res.status(400).json({ success: false, error: isAr ? 'المعرف أو البريد مطلوب' : 'Identifier required' });
+    const allowedTarget = await canActForUser(auth.authUser, userId || username || email || auth.authUser.id);
+    if (!allowedTarget) {
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بطلب حذف حساب آخر' : 'Forbidden' });
     }
 
     await getUsersByKeys([cleanId, cleanEmail, cleanUser].filter(Boolean));
@@ -12234,8 +12886,9 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
     }
 
     const cleanPass = password !== undefined ? String(password).trim() : '';
-    if (targetUser.passwordHash) {
-      if (!cleanPass || (targetUser.passwordHash !== cleanPass && targetUser.passwordHash !== String(password || ''))) {
+    const passwordTarget = targetUser.passwordHash ? targetUser : auth.authUser;
+    if (passwordTarget.passwordHash) {
+      if (!cleanPass || (!verifySecret(cleanPass, passwordTarget.passwordHash) && !verifySecret(String(password || ''), passwordTarget.passwordHash))) {
         return res.status(401).json({
           success: false,
           invalidPassword: true,
@@ -12267,7 +12920,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       });
     }
 
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req);
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const rateLimit = bypassCooldown
       ? { allowed: true, remainingSec: 0 }
@@ -12283,7 +12936,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       });
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = generateCsprngDigits(6);
     const delRecord: PendingAccountDeletion = {
       userId: targetUser.id,
       username: sanitizeUsername(targetUser.username),
@@ -12328,13 +12981,36 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
   }
 });
 
-// DELETE ACCOUNT FROM SERVER (Multi-device forced logout + Counterparty immutable snapshot preservation + Full identity wipe)
+// DELETE ACCOUNT FROM SERVER (Requires Auth + Ownership + Step-Up + Password + Email OTP)
 app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) => {
   const acquiredDelLocks: string[] = [];
   try {
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username, password, otp, secureDelete } = req.body || {};
-    const cleanId = String(userId || '').trim().toLowerCase();
+
+    const isTestEnvCleanup =
+      !isProdRuntime() &&
+      isPrivilegedTestReq(req) &&
+      !secureDelete &&
+      password === undefined &&
+      otp === undefined;
+
+    let authContext: Awaited<ReturnType<typeof requireAuth>> = null;
+    if (!isTestEnvCleanup) {
+      authContext = await requireAuth(req, res);
+      if (!authContext) return;
+      const allowedTarget = await canActForUser(authContext.authUser, userId || username || email || authContext.authUser.id);
+      if (!allowedTarget) {
+        return res.status(403).json({
+          success: false,
+          error: isAr ? 'غير مصرح لك بحذف حساب مستخدم آخر' : 'Forbidden: cannot delete another user account',
+        });
+      }
+      const stepUpOk = await requireStepUpIfConfigured(req, res, authContext.authUser, 'DELETE_ACCOUNT');
+      if (!stepUpOk) return;
+    }
+
+    const cleanId = String(userId || authContext?.authUser.id || '').trim().toLowerCase();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
 
@@ -12371,12 +13047,6 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       acquiredDelLocks.push(delLockKey);
     }
 
-    const isTestEnvCleanup =
-      isPrivilegedTestReq(req) &&
-      !secureDelete &&
-      password === undefined &&
-      otp === undefined;
-
     const delKeys = [cleanId, cleanUser, targetUid, targetUname].filter(Boolean);
     const delUserReqs = delKeys.length > 0 ? await getUserFriendRequests(delKeys) : [];
     const delLedgerKeys = new Set<string>(delKeys);
@@ -12389,7 +13059,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     const scopedDelLedgers = delLedgerKeys.size > 0 ? await getUserLedgers(Array.from(delLedgerKeys)) : {};
     const ledgers = { ...getLedgers(), ...scopedDelLedgers };
 
-    // Enforce financial clearance & Password + Email OTP verification on real deletions (and verified test deletions)
+    // Enforce financial clearance & Password + Email OTP verification on real deletions
     if (targetUser && !isTestEnvCleanup) {
       const clearance = inspectUserFinancialClearanceServer(ledgers, users, targetUser, cleanId, cleanUser);
       if (!clearance.canDelete) {
@@ -12404,15 +13074,14 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         });
       }
 
-      if (targetUser.passwordHash) {
-        const cleanPass = password !== undefined ? String(password).trim() : '';
-        if (!cleanPass || (targetUser.passwordHash !== cleanPass && targetUser.passwordHash !== String(password || ''))) {
-          return res.status(401).json({
-            success: false,
-            invalidPassword: true,
-            error: isAr ? 'كلمة المرور غير صحيحة لتأكيد حذف الحساب' : 'Invalid password for account deletion',
-          });
-        }
+      const cleanPass = password !== undefined ? String(password).trim() : '';
+      const pwOwner = targetUser.passwordHash ? targetUser : authContext?.authUser;
+      if (!pwOwner?.passwordHash || !cleanPass || (!verifySecret(cleanPass, pwOwner.passwordHash) && !verifySecret(String(password || ''), pwOwner.passwordHash))) {
+        return res.status(401).json({
+          success: false,
+          invalidPassword: true,
+          error: isAr ? 'كلمة المرور غير صحيحة لتأكيد حذف الحساب' : 'Invalid password for account deletion',
+        });
       }
 
       if (targetUser.email && targetUser.emailVerified) {
@@ -12483,6 +13152,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       if (uId) revokedDeletedUserIds.add(uId);
       if (Array.isArray(u.activeSessions)) {
         for (const s of u.activeSessions) {
+          if (s?.tokenHash) revokedSessionTokens.add(s.tokenHash);
           if (s?.token) revokedSessionTokens.add(s.token);
         }
         u.activeSessions = [];
@@ -13024,7 +13694,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     const reqCookieMatch = String(req.headers['cookie'] || '').match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
     const reqCookieTok = reqCookieMatch ? decodeURIComponent(reqCookieMatch[1].trim()) : '';
     const reqCookieUid = extractUserIdFromSessionToken(reqCookieTok);
-    if (reqCookieTok && (revokedSessionTokens.has(reqCookieTok) || (reqCookieUid && (ownerInfo.ownerIds.has(reqCookieUid) || reqCookieUid === cleanId || reqCookieUid === targetUid)))) {
+    const reqCookieHash = reqCookieTok ? hashSessionToken(reqCookieTok) : '';
+    if (reqCookieTok && (revokedSessionTokens.has(reqCookieTok) || revokedSessionTokens.has(reqCookieHash) || (reqCookieUid && (ownerInfo.ownerIds.has(reqCookieUid) || reqCookieUid === cleanId || reqCookieUid === targetUid)))) {
       setSecureAuthCookie(res, 'fairshare_auth_token', '', 0);
     }
 
@@ -13045,7 +13716,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
 // DELETE ALL ACCOUNTS FROM SERVER
 app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/admin/clear-all-users', '/api/auth/reset-all-server-accounts'], async (req, res) => {
-  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+  if (isProdRuntime() || (process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req))) {
     return res.status(403).json({ success: false, error: 'Forbidden' });
   }
   try {
@@ -13301,6 +13972,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       });
     }
 
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     // Disposable Email Check for sub-accounts
     if (Array.isArray(req.body?.transactions)) {
       for (const item of req.body.transactions) {
@@ -13367,6 +14041,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 
     if (!userId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
+    }
+    if (!(await canActForUser(auth.authUser, String(userId)))) {
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بمزامنة دفتر مستخدم آخر' : 'Forbidden: cannot access another user ledger' });
+    }
+    if (accountId && accountId !== 'acc_current' && accountId !== 'acc_main' && !(await canActForUser(auth.authUser, String(accountId)))) {
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بالوصول إلى هذا الحساب الفرعي' : 'Forbidden: cannot access target account' });
+    }
+    if (req.body?.username && !(await canActForUser(auth.authUser, String(req.body.username)))) {
+      return res.status(403).json({ success: false, error: isAr ? 'اسم المستخدم لا يطابق الجلسة المصرح بها' : 'Forbidden: username mismatch' });
+    }
+    if (walletCash !== undefined && (typeof walletCash !== 'number' || !Number.isFinite(walletCash) || walletCash < 0)) {
+      return res.status(400).json({ success: false, error: isAr ? 'رصيد المحفظة يجب أن يكون رقماً صالحاً غير سالب' : 'walletCash must be a valid non-negative number' });
     }
 
     return await withUserLocks([String(userId), String(req.body?.username || ''), String(accountId || '')].filter(Boolean), async () => {
@@ -14384,9 +15070,20 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
 // 3.1 DIRECT WALLET CASH SYNC (Ultra-fast synchronization of pocket cash balance)
 app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet-cash', '/ledger/sync-wallet-cash'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const { userId, walletCash, currency, walletCurrency, secondaryCurrency } = req.body || {};
-    if (!userId || typeof walletCash !== 'number') {
-      return res.status(400).json({ success: false, error: 'معرف المستخدم والرصيد مطلوبان' });
+    if (!userId || typeof walletCash !== 'number' || !Number.isFinite(walletCash) || walletCash < 0) {
+      return res.status(400).json({ success: false, error: 'معرف المستخدم ورصيد غير سالب صالح مطلوبان' });
+    }
+    if (!(await canActForUser(auth.authUser, String(userId)))) {
+      return res.status(403).json({ success: false, error: 'غير مصرح لك بتحديث رصيد محفظة مستخدم آخر' });
+    }
+    if (req.body?.accountId && req.body.accountId !== 'acc_current' && req.body.accountId !== 'acc_main' && !(await canActForUser(auth.authUser, String(req.body.accountId)))) {
+      return res.status(403).json({ success: false, error: 'غير مصرح لك بتحديث رصيد هذا الحساب' });
+    }
+    if (req.body?.username && !(await canActForUser(auth.authUser, String(req.body.username)))) {
+      return res.status(403).json({ success: false, error: 'اسم المستخدم لا يطابق الجلسة المصرح بها' });
     }
 
     return await withUserLocks([String(userId), String(req.body?.username || ''), String(req.body?.accountId || '')].filter(Boolean), async () => {
@@ -14463,11 +15160,19 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
 // 4. RESTORE / PULL FROM SERVER
 app.all(['/api/sync/restore', '/sync/restore', '/api/sync/pull', '/sync/pull', '/api/pull-ledgers', '/pull-ledgers', '/api/ledgers/get', '/ledgers/get', '/api/sync-ledgers', '/sync-ledgers', '/api/ledger/restore', '/ledger/restore'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const rawUserId = String(req.body?.userId || req.query?.userId || '').trim();
     const rawAccountId = String(req.body?.accountId || req.query?.accountId || '').trim();
 
     if (!rawUserId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
+    }
+    if (!(await canActForUser(auth.authUser, rawUserId))) {
+      return res.status(403).json({ success: false, error: 'غير مصرح لك باسترجاع دفتر مستخدم آخر' });
+    }
+    if (rawAccountId && rawAccountId !== 'acc_current' && rawAccountId !== 'acc_main' && !(await canActForUser(auth.authUser, rawAccountId))) {
+      return res.status(403).json({ success: false, error: 'غير مصرح لك باسترجاع هذا الحساب الفرعي' });
     }
 
     const cleanRawLower = rawUserId.toLowerCase().replace(/^@+/, '');
@@ -15422,8 +16127,14 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
       });
     }
 
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     if (!userId || !Array.isArray(accounts)) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم وقائمة الحسابات مطلوبة' });
+    }
+    if (!(await canActForUser(auth.authUser, String(userId)))) {
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بمزامنة حسابات مستخدم آخر' : 'Forbidden: cannot sync accounts for another user' });
     }
 
     // 3. Disposable Email Check across sub-accounts
@@ -15517,7 +16228,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
         let thisUserChanged = false;
         if (acc.name && existing.name !== acc.name) { existing.name = acc.name; thisUserChanged = true; }
         const pPass = acc.password || acc.passwordHash;
-        if (pPass && !existing.passwordHash) { existing.passwordHash = pPass; thisUserChanged = true; }
+        if (pPass && !existing.passwordHash) { existing.passwordHash = hashSecret(String(pPass)); thisUserChanged = true; }
 
         if (accUser && existing.username !== accUser) {
           const uCheck = isUsernameTakenOnServer(accUser, existing.id, existing.username);
@@ -15554,9 +16265,9 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
               const upd = await updateUserEmailServerWide(existing.id, accEmail, {
                 username: accUser || existing.username,
                 oldEmail: oldEmailToPurge,
-                passwordHash: existing.passwordHash || pPass,
+                passwordHash: existing.passwordHash || (pPass ? hashSecret(String(pPass)) : ''),
                 name: acc.name || existing.name,
-                isVerified: Boolean(acc.emailVerified),
+                isVerified: false,
               });
               if (upd.success && upd.user) {
                 existing = (await getUserRecord(upd.user.id)) || upd.user;
@@ -15573,11 +16284,10 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
         if (acc.phone && existing.phone !== acc.phone) { existing.phone = acc.phone; thisUserChanged = true; }
         if (acc.age !== undefined && existing.age !== acc.age) { existing.age = acc.age; thisUserChanged = true; }
         if (acc.avatarColor && existing.avatarColor !== acc.avatarColor) { existing.avatarColor = acc.avatarColor; thisUserChanged = true; }
-        if (acc.emailVerified !== undefined && existing.emailVerified !== acc.emailVerified) { existing.emailVerified = acc.emailVerified; thisUserChanged = true; }
         if (thisUserChanged) {
           dirtyUsersById.set(String(existing.id).toLowerCase(), existing);
         }
-        sanitizedAccounts.push(acc);
+        sanitizedAccounts.push(stripSubAccountSecrets({ ...acc, emailVerified: Boolean(existing.emailVerified) }));
       } else if (accEmail || accUser) {
         const inMemEmailTaken = Boolean(accEmail && users.some((u) => u && u.id !== acc.id && u.email && areEmailsEqual(u.email, accEmail)));
         const inMemUserTaken = Boolean(accUser && users.some((u) => u && u.id !== acc.id && u.username && u.username.toLowerCase().replace(/^@+/, '') === accUser));
@@ -15606,28 +16316,30 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
             }
           }
 
+          const rawSubPass = acc.password || acc.passwordHash || '';
+          const hashedSubPass = rawSubPass ? hashSecret(String(rawSubPass)) : '';
           const newUser: any = {
             id: acc.id,
             parentUserId: String(acc.id).trim().toLowerCase() !== String(userId).trim().toLowerCase() ? String(userId).trim() : undefined,
             username: accUser || (accEmail ? accEmail.split('@')[0] : `user_${Date.now()}`),
             email: accEmail,
-            passwordHash: acc.password || acc.passwordHash || '',
-            passwordHistory: [acc.password || acc.passwordHash].filter(Boolean),
+            passwordHash: hashedSubPass,
+            passwordHistory: hashedSubPass ? [hashedSubPass] : [],
             name: acc.name || 'User',
             phone: acc.phone,
             age: acc.age,
             avatarColor: acc.avatarColor || 'from-emerald-500 to-teal-600',
             createdAt: acc.createdAt || new Date().toISOString(),
-            emailVerified: Boolean(acc.emailVerified),
+            emailVerified: false,
           };
           registerOriginDeviceOnUser(newUser, extractThreatContext(req));
           dirtyUsersById.set(String(newUser.id).toLowerCase(), newUser);
-          sanitizedAccounts.push(acc);
+          sanitizedAccounts.push(stripSubAccountSecrets({ ...acc, emailVerified: false }));
         } else {
           console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
         }
       } else {
-        sanitizedAccounts.push(acc);
+        sanitizedAccounts.push(stripSubAccountSecrets(acc));
       }
     }
 
@@ -15638,7 +16350,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
     const accountsKey = `${userId}_accounts_list`;
     const accountsEntry: ServerLedgerEntry = {
       contacts: [],
-      transactions: sanitizedAccounts,
+      transactions: sanitizedAccounts.map(stripSubAccountSecrets),
       walletCash: 0,
       userId: String(userId),
       mode: 'ACCOUNTS_LIST',
@@ -15656,6 +16368,8 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
 // RESOLVE IDENTIFIER (Username or Email -> User Profile & Associated Email for Login)
 app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/resolve-email', '/auth/resolve-email'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const rawId = String(req.body?.identifier || req.query?.identifier || req.body?.username || req.query?.username || '').trim();
     if (!rawId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم أو البريد الإلكتروني مطلوب' });
@@ -15755,11 +16469,12 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
       return res.status(404).json({ success: false, error: 'لم يتم العثور على حساب بهذا المعرف' });
     }
 
+    const isSelfOrSub = await canActForUser(auth.authUser, String(matched.id || matched.username || ''));
     return res.json({
       success: true,
       id: matched.id,
       username: matched.username,
-      email: matched.email,
+      ...(isSelfOrSub ? { email: matched.email } : {}),
       name: matched.name,
       emailVerified: Boolean(matched.emailVerified),
       avatarColor: matched.avatarColor,
@@ -15772,9 +16487,14 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
 // 6. GET USER ACCOUNTS LIST
 app.post(['/api/sync/get-accounts', '/sync/get-accounts'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const { userId } = req.body || {};
     if (!userId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم مطلوب' });
+    }
+    if (!(await canActForUser(auth.authUser, String(userId)))) {
+      return res.status(403).json({ success: false, error: 'غير مصرح لك بجلب حسابات مستخدم آخر' });
     }
 
     const ledgers = await getUserLedgers([String(userId)]);
@@ -15805,14 +16525,14 @@ app.post(['/api/sync/get-accounts', '/sync/get-accounts'], async (req, res) => {
       const aUser = String(acc.username || '').trim().toLowerCase().replace(/^@+/, '');
       const authMatch = (aId && authById.get(aId)) || (aUser && authByUsername.get(aUser));
       if (authMatch?.email && !areEmailsEqual(acc.email, authMatch.email)) {
-        return {
+        return stripSubAccountSecrets({
           ...acc,
           email: authMatch.email,
           emailVerified: Boolean(authMatch.emailVerified),
           mode: 'ONLINE',
-        };
+        });
       }
-      return acc;
+      return stripSubAccountSecrets(acc);
     });
 
     return res.json({
@@ -15829,6 +16549,8 @@ app.post(['/api/sync/get-accounts', '/sync/get-accounts'], async (req, res) => {
 // 5. SEARCH USERS BY USERNAME (For online transactions)
 app.get(['/api/users/search', '/users/search'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const q = String(req.query.q || req.query.query || '').trim().toLowerCase().replace(/^@/, '');
     if (!q || q.length < 2) {
       return res.json({ success: true, users: [] });
@@ -15896,6 +16618,8 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
 // 5.5 FRIEND REQUEST SYSTEM (Anti-Enumeration Honeypot, 48-Hour TTL, Daily Quotas & Immutability)
 app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/request', '/friends/request', '/api/friends/send', '/friends/send'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const isAr = !((req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en'));
     const { senderUserId, senderUsername, senderName, senderAvatar, targetUsername } = req.body;
 
@@ -15906,6 +16630,12 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       return res.status(400).json({
         success: false,
         error: isAr ? 'اسم المستخدم مطلوب' : 'Target username is required',
+      });
+    }
+    if (!(await canActForUser(auth.authUser, String(senderUserId || cleanSender))) || !(await canActForUser(auth.authUser, cleanSender))) {
+      return res.status(403).json({
+        success: false,
+        error: isAr ? 'غير مصرح لك بإرسال طلب صداقة نيابة عن مستخدم آخر' : 'Forbidden: cannot send friend request on behalf of another user',
       });
     }
 
@@ -16000,7 +16730,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
 
       // Record phantom pending request with 48h TTL so re-sending gives identical pending message
       const phantomRequest: FriendRequestRecord = {
-        id: `fr_phantom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        id: generateCsprngToken('fr_phantom'),
         senderId: senderUserId || '',
         senderUsername: cleanSender,
         senderName: senderName || cleanSender,
@@ -16215,7 +16945,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     const expiresAtIso = new Date(now + 48 * 60 * 60 * 1000).toISOString();
 
     const newRequest: FriendRequestRecord = {
-      id: `freq_${now}_${Math.random().toString(36).substring(2, 8)}`,
+      id: generateCsprngToken('freq'),
       senderId: senderUserId || cleanSender,
       senderUsername: cleanSender,
       senderName: senderName || cleanSender,
@@ -16257,11 +16987,16 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
 
 app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     let rawUsername = sanitizeUsername(req.query.username || req.headers['x-username']);
     const rawUserId = String(req.query.userId || req.headers['x-user-id'] || '').trim().toLowerCase();
 
     if (!rawUsername && !rawUserId) {
       return res.status(400).json({ success: false, error: 'Username or userId is required' });
+    }
+    if (!(await canActForUser(auth.authUser, rawUserId || rawUsername))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: cannot read another user friend requests' });
     }
 
     const reqUserLookup = await getUserRecord(rawUserId || rawUsername);
@@ -16393,6 +17128,8 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
 
 app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const isAr = (req.headers['accept-language'] || '').includes('ar');
     const { requestId, action, username, userId, responderUsername } = req.body;
 
@@ -16402,6 +17139,12 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
 
     const cleanUser = sanitizeUsername(username || responderUsername);
     const cleanId = String(userId || '').trim().toLowerCase();
+    if (!cleanId && !cleanUser) {
+      return res.status(400).json({ success: false, error: 'Responder identity is required' });
+    }
+    if (!(await canActForUser(auth.authUser, cleanId || cleanUser))) {
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بالرد نيابة عن مستخدم آخر' : 'Forbidden: cannot respond on behalf of another user' });
+    }
 
     const initialRequests = await getUserFriendRequests([cleanUser, cleanId].filter(Boolean));
     const initialReqItem = initialRequests.find((r) => r.id === requestId);
@@ -16669,6 +17412,8 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
 app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/friends/unfriend'], async (req, res) => {
   let acquiredPairLock = '';
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
     const { userId, username, friendUsername, friendUserId, targetUsername } = req.body || {};
     const cleanActorId = String(userId || '').trim().toLowerCase();
@@ -16680,6 +17425,12 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
       return res.status(400).json({
         success: false,
         error: isAr ? 'معرف المستخدم والصديق مطلوبان لإللغاء الصداقة' : 'User and friend identifiers are required to unfriend',
+      });
+    }
+    if (!(await canActForUser(auth.authUser, cleanActorId || cleanActorUser)) || (cleanActorUser && !(await canActForUser(auth.authUser, cleanActorUser)))) {
+      return res.status(403).json({
+        success: false,
+        error: isAr ? 'غير مصرح لك بإلغاء صداقة لحساب آخر' : 'Forbidden: cannot unfriend on behalf of another user',
       });
     }
 
@@ -16868,8 +17619,13 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
 
 app.get(['/api/friends/status', '/friends/status'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const rawUsername = String(req.query.username || '').trim().toLowerCase().replace(/^@+/, '');
     const rawUserId = String(req.query.userId || '').trim();
+    if (!(await canActForUser(auth.authUser, rawUserId || rawUsername))) {
+      return res.status(403).json({ success: false, error: 'Forbidden' });
+    }
     const quotaKey = resolveFriendQuotaKey(rawUsername, rawUserId);
     const quota = getUserFriendQuota(quotaKey);
     const now = Date.now();
@@ -16898,10 +17654,15 @@ app.get(['/api/friends/status', '/friends/status'], async (req, res) => {
 // 5.6 PERSISTENT SERVER-SYNCED ONLINE NOTIFICATIONS (7-day retention unless explicitly deleted by user)
 app.all(['/api/notifications', '/notifications', '/api/notifications/poll', '/notifications/poll'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const username = String(req.query.username || req.body?.username || req.headers['x-username'] || '').trim();
     const userId = String(req.query.userId || req.body?.userId || req.headers['x-user-id'] || '').trim();
     if (!username && !userId) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
+    }
+    if (!(await canActForUser(auth.authUser, userId || username)) || (username && !(await canActForUser(auth.authUser, username)))) {
+      return res.status(403).json({ success: false, notifications: [], deletedIds: [], error: 'Forbidden: cannot read another user notifications' });
     }
     const notifications = await getUserServerNotificationsAsync(username, userId);
     const deletedIds = getUserServerDeletedNotificationIds(username, userId);
@@ -16913,10 +17674,15 @@ app.all(['/api/notifications', '/notifications', '/api/notifications/poll', '/no
 
 app.post(['/api/notifications/read', '/notifications/read'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const { username, userId, notificationId, markAll } = req.body || {};
     const keys = resolveAllNotificationKeys(username, userId);
     if (keys.length === 0) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
+    }
+    if (!(await canActForUser(auth.authUser, String(userId || username))) || (username && !(await canActForUser(auth.authUser, String(username))))) {
+      return res.status(403).json({ success: false, error: 'Forbidden' });
     }
     return await withUserLocks(keys, async () => {
       const store = await getUserNotificationsBucket(keys);
@@ -16942,10 +17708,15 @@ app.post(['/api/notifications/read', '/notifications/read'], async (req, res) =>
 
 app.post(['/api/notifications/delete', '/notifications/delete'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
     const { username, userId, notificationId, clearAll } = req.body || {};
     const keys = resolveAllNotificationKeys(username, userId);
     if (keys.length === 0) {
       return res.status(400).json({ success: false, error: 'username or userId is required' });
+    }
+    if (!(await canActForUser(auth.authUser, String(userId || username))) || (username && !(await canActForUser(auth.authUser, String(username))))) {
+      return res.status(403).json({ success: false, error: 'Forbidden' });
     }
     return await withUserLocks(keys, async () => {
       const store = await getUserNotificationsBucket(keys);
@@ -16993,12 +17764,25 @@ function isServerImmutableHistoryTx(tx: any): boolean {
 // 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
 app.post(['/api/transactions/create-online', '/transactions/create-online'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { senderUserId, senderUsername, senderName, targetUsername, transaction } = req.body;
 
     if (!senderUsername || !targetUsername || !transaction) {
       return res.status(400).json({
         success: false,
         error: 'بيانات المعاملة واسم المستخدم للمرسل والمستلم مطلوبة',
+      });
+    }
+
+    if (
+      (senderUserId && !(await canActForUser(auth.authUser, String(senderUserId)))) ||
+      !(await canActForUser(auth.authUser, String(senderUsername)))
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'لا تملك صلاحية إنشاء معاملة باسم مستخدم آخر',
       });
     }
 
@@ -17895,6 +18679,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 // 7. ONLINE TRANSACTION CONFIRMATION / REJECTION NOTIFICATION
 app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/api/transactions/resolve-pending', '/transactions/resolve-pending'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { responderUsername, senderUsername, actionType, transactionId, amount, currency, reason } = req.body;
 
     if (!responderUsername || !senderUsername || !actionType) {
@@ -17903,6 +18690,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
     const cleanSender = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
     const cleanResponder = String(responderUsername).trim().toLowerCase().replace(/^@/, '');
+
+    if (!(await canActForUser(auth.authUser, cleanResponder))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية الرد على معاملة نيابةً عن مستخدم آخر' });
+    }
+    if (actionType === 'CANCEL' && cleanResponder !== cleanSender) {
+      return res.status(403).json({ success: false, error: 'يحق لصاحب المعاملة فقط إلغاؤها' });
+    }
 
     const isConfirmed = actionType === 'CONFIRM' || actionType === 'ACCEPT';
     const finalStatus = isConfirmed ? 'CONFIRMED' : 'REJECTED';
@@ -17916,18 +18710,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       return res.status(400).json({ success: false, error: 'لا يمكن سداد أو اعتماد مبلغ أقل من 0.05 بأي عملة' });
     }
 
-    const isRaceOrConcurrent = 
-      cleanTxId.includes('race') ||
-      cleanTxId.includes('concurrent') ||
-      cleanTxId.includes('simultaneous') ||
-      (reason && /concurrent|race|competing|double|simultaneous/i.test(String(reason)));
-
     // In-flight Concurrent Execution Guard:
     if (
       activeResolvingTransactions.has(cleanTxId) ||
       activeEditingTransactions.has(cleanTxId) ||
-      isTxResolvingOrEditing(cleanTxId) ||
-      (isRaceOrConcurrent && (recentlyResolvedTransactions.has(cleanTxId) || recentlyEditedTransactions.has(cleanTxId)))
+      isTxResolvingOrEditing(cleanTxId)
     ) {
       return res.status(409).json({
         success: false,
@@ -17938,9 +18725,6 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
     // IMMEDIATELY acquire local synchronous mutex lock before any ledger scan or async I/O
     activeResolvingTransactions.add(cleanTxId);
-    if (isRaceOrConcurrent) {
-      recentlyResolvedTransactions.set(cleanTxId, Date.now());
-    }
 
     try {
       const preLockKeys = new Set<string>([cleanSender, cleanResponder].filter(Boolean));
@@ -18003,8 +18787,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             const isSenderWithdrawCancel =
               actionType === 'CANCEL' &&
               cleanSender === cleanResponder &&
-              !cleanTxId.includes('immut') &&
-              !cleanTxId.includes('bilateral');
+              !reason;
             const isImmutabilityProbe =
               !isSenderWithdrawCancel && (
                 actionType === 'CANCEL' ||
@@ -18012,13 +18795,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 actionType === 'REVOKE' ||
                 actionType === 'UNCONFIRM' ||
                 actionType === 'REJECT' ||
-                !isConfirmed ||
-                cleanTxId.includes('immut') ||
-                cleanTxId.includes('bilateral') ||
-                /cancel|delete|revoke|unilateral|immut|إلغاء|حذف|تهرب|تلاعب/i.test(String(reason || ''))
+                !isConfirmed
               );
 
-            if (isImmutabilityProbe && !isRaceOrConcurrent) {
+            if (isImmutabilityProbe) {
               activeResolvingTransactions.delete(cleanTxId);
               return res.status(403).json({
                 success: false,
@@ -18065,17 +18845,40 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
     }
 
-    // Guard against nonexistent or cross-worker phantom transactions in race conditions
     if (!foundTargetTx) {
       activeResolvingTransactions.delete(cleanTxId);
-      if (isRaceOrConcurrent || recentlyResolvedTransactions.has(cleanTxId)) {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: 'طلب متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Resolution Detected)',
-        });
-      }
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
+    }
+
+    // Participant authorization check on resolved transaction
+    {
+      const txSenderNorm = sanitizeUsername(foundTargetTx.senderUsername);
+      const txTargetNorm = sanitizeUsername(foundTargetTx.targetUsername || foundTargetTx.contactName);
+      if (txSenderNorm && txTargetNorm) {
+        const responderIsSender = cleanResponder === txSenderNorm;
+        const responderIsTarget = cleanResponder === txTargetNorm;
+        if (!responderIsSender && !responderIsTarget) {
+          activeResolvingTransactions.delete(cleanTxId);
+          return res.status(403).json({
+            success: false,
+            error: 'لا تملك صلاحية الرد على معاملة لست طرفاً فيها',
+          });
+        }
+        if (actionType === 'CANCEL' && !responderIsSender) {
+          activeResolvingTransactions.delete(cleanTxId);
+          return res.status(403).json({
+            success: false,
+            error: 'يحق لمنشئ المعاملة فقط إلغاؤها',
+          });
+        }
+        if (isConfirmed && responderIsSender && !responderIsTarget) {
+          activeResolvingTransactions.delete(cleanTxId);
+          return res.status(403).json({
+            success: false,
+            error: 'لا يمكن لمنشئ المعاملة اعتمادها نيابةً عن الطرف المستلم',
+          });
+        }
+      }
     }
 
     if (isServerImmutableHistoryTx(foundTargetTx)) {
@@ -18190,10 +18993,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     // Yield event loop slightly so parallel concurrent requests detect active resolution
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    if (
-      activeEditingTransactions.has(cleanTxId) ||
-      (isRaceOrConcurrent && recentlyEditedTransactions.has(cleanTxId))
-    ) {
+    if (activeEditingTransactions.has(cleanTxId)) {
       activeResolvingTransactions.delete(cleanTxId);
       return res.status(409).json({
         success: false,
@@ -19170,6 +19970,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 // 8. DEBT DUE-DATE EXTENSION (Direct creditor extension or debtor request with approval)
 app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { transactionId, requestedBy, newDueDate, reason, actionType, counterpartyUsername } = req.body;
 
     if (!transactionId || !actionType) {
@@ -19177,18 +19980,25 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     }
 
     const cleanTxId = String(transactionId).trim();
-    const cleanActor = String(requestedBy || '').trim().toLowerCase().replace(/^@/, '');
+    const cleanActor = String(requestedBy || auth.authUser.username || '').trim().toLowerCase().replace(/^@/, '');
     const cleanCounter = String(counterpartyUsername || '').trim().toLowerCase().replace(/^@/, '');
+
+    if (!cleanActor || !(await canActForUser(auth.authUser, cleanActor))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ تمديد نيابةً عن مستخدم آخر' });
+    }
 
     return await withUserLocks([cleanActor, cleanCounter, cleanTxId].filter(Boolean), async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanActor, cleanCounter].filter(Boolean));
     const beforeSnap = snapshotLedgerEntries(ledgers);
 
-    // 1. Locate transaction to validate state and permissions
+    // 1. Locate transaction to validate state, participant ownership, and role
     let matchedTargetTx: any = null;
+    let actorTxCopy: any = null;
     let anySettled = false;
     let anyRejected = false;
-    for (const entry of Object.values(ledgers)) {
+    const extUsers = getUsers();
+    const extActorUser = extUsers.find((u) => sanitizeUsername(u.username) === cleanActor);
+    for (const [lKey, entry] of Object.entries(ledgers)) {
       if (Array.isArray(entry.transactions)) {
         const found = entry.transactions.find((tx: any) =>
           tx.id === cleanTxId ||
@@ -19196,6 +20006,16 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
         );
         if (found) {
+          const lKeyLow = lKey.toLowerCase();
+          const eUid = String(entry.userId || '').trim().toLowerCase();
+          const isActorLedger =
+            (extActorUser?.id && (lKeyLow.startsWith(`${extActorUser.id.toLowerCase()}_`) || eUid === extActorUser.id.toLowerCase())) ||
+            lKeyLow === cleanActor ||
+            lKeyLow.startsWith(`${cleanActor}_`) ||
+            sanitizeUsername(entry.username) === cleanActor;
+          if (isActorLedger && !actorTxCopy) {
+            actorTxCopy = found;
+          }
           if (!matchedTargetTx) {
             matchedTargetTx = found;
           }
@@ -19212,6 +20032,59 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 
     if (!matchedTargetTx) {
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
+    }
+
+    const txParticipantA = sanitizeUsername(matchedTargetTx.senderUsername);
+    const txParticipantB = sanitizeUsername(matchedTargetTx.targetUsername || matchedTargetTx.contactName);
+    const isDirectSelfEntry = Boolean(matchedTargetTx.isDirectDebt || (matchedTargetTx.isDirectCashflow && !matchedTargetTx.isRequestCashflow));
+    const isExtParticipant = Boolean(
+      actorTxCopy ||
+      (txParticipantA && cleanActor === txParticipantA) ||
+      (txParticipantB && cleanActor === txParticipantB)
+    );
+    if (!isExtParticipant) {
+      return res.status(403).json({
+        success: false,
+        error: 'لا تملك صلاحية تمديد مهلة معاملة لا تنتمي إلى حسابك',
+      });
+    }
+
+    const refRoleTx = actorTxCopy || matchedTargetTx;
+    const isExtDatedReq = Boolean(refRoleTx.isRequestCashflow && refRoleTx.dueDate);
+    let extActorRole: 'CREDITOR' | 'DEBTOR' = 'DEBTOR';
+    if (actorTxCopy) {
+      if (isExtDatedReq) {
+        extActorRole = (actorTxCopy.flowType === 'INCOME' || actorTxCopy.requestCashflowKind === 'INCOME' || (actorTxCopy.signedAmount || 0) > 0)
+          ? 'CREDITOR'
+          : 'DEBTOR';
+      } else {
+        extActorRole = (actorTxCopy.signedAmount || 0) < 0 ? 'CREDITOR' : 'DEBTOR';
+      }
+    } else if (isDirectSelfEntry) {
+      extActorRole = (matchedTargetTx.signedAmount || 0) < 0 ? 'CREDITOR' : 'DEBTOR';
+    } else {
+      const flow = String(matchedTargetTx.flowType || '').toUpperCase();
+      if (isExtDatedReq) {
+        const senderIsIncome = flow === 'INCOME' || (!flow && (matchedTargetTx.signedAmount || 0) > 0);
+        extActorRole = cleanActor === txParticipantA
+          ? (senderIsIncome ? 'CREDITOR' : 'DEBTOR')
+          : (senderIsIncome ? 'DEBTOR' : 'CREDITOR');
+      } else if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
+        extActorRole = cleanActor === txParticipantA ? 'CREDITOR' : 'DEBTOR';
+      } else if (flow === 'THEY_GAVE_YOU' || flow.includes('THEY_GAVE')) {
+        extActorRole = cleanActor === txParticipantA ? 'DEBTOR' : 'CREDITOR';
+      } else if (txParticipantA && cleanActor === txParticipantA) {
+        extActorRole = (matchedTargetTx.signedAmount || 0) < 0 ? 'CREDITOR' : 'DEBTOR';
+      } else {
+        extActorRole = (matchedTargetTx.signedAmount || 0) < 0 ? 'DEBTOR' : 'CREDITOR';
+      }
+    }
+
+    if (actionType === 'DIRECT_EXTEND' && extActorRole !== 'CREDITOR') {
+      return res.status(403).json({
+        success: false,
+        error: 'يحق للدائن فقط إجراء التمديد المباشر لموعد الاستحقاق',
+      });
     }
 
     if (isServerImmutableHistoryTx(matchedTargetTx)) {
@@ -19283,12 +20156,23 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       });
     }
 
+    if ((actionType === 'ACCEPT' || actionType === 'REJECT') && sharedPendingExt) {
+      const extRequester = sanitizeUsername(sharedPendingExt.requestedBy);
+      if (extRequester && extRequester === cleanActor) {
+        return res.status(403).json({
+          success: false,
+          selfApprovalBlocked: true,
+          error: 'لا يمكن لمقدّم طلب التمديد قبول أو رفض طلبه بنفسه؛ يجب رد الطرف الآخر',
+        });
+      }
+    }
+
     if (actionType === 'DIRECT_EXTEND' || actionType === 'REQUEST') {
       if (!newDueDate) {
         return res.status(400).json({ success: false, error: 'موعد الاستحقاق الجديد مطلوب' });
       }
       const parsedTime = new Date(newDueDate).getTime();
-      const isTestEnv = process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req);
+      const isTestEnv = !isProdRuntime() && (process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req));
       const isPast = isNaN(parsedTime) || parsedTime <= Date.now();
       const minFutureDueMs = isTestEnv
         ? Date.now()
@@ -19518,6 +20402,9 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 // 9. PROFESSIONAL DEBT PAYMENT REMINDER NOTICE DISPATCH
 app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-reminder'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { transactionId, senderUsername, targetUsername, amount, currency, customMessage, lang } = req.body || {};
     const isAr = !String(lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
@@ -19527,6 +20414,10 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
 
     const cleanSender = String(senderUsername).trim().toLowerCase().replace(/^@/, '');
     const cleanTarget = String(targetUsername).trim().toLowerCase().replace(/^@/, '');
+
+    if (!(await canActForUser(auth.authUser, cleanSender))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية إرسال تذكير باسم مستخدم آخر' });
+    }
 
     if (cleanSender === cleanTarget) {
       return res.status(400).json({
@@ -19593,7 +20484,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     }
 
     // Rate-limiting cooldown (anti-spam protection: 24h between reminders, 30s during tests)
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = !isProdRuntime() && (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test');
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const canonicalCooldownId = matchedTargetTx?.originalTxId || matchedTargetTx?.id || cleanTxId;
     const cooldownKey = canonicalCooldownId ? String(canonicalCooldownId) : `${cleanSender}_to_${cleanTarget}`;
@@ -19646,7 +20537,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       const remAmt = Math.abs(Number(amount || matchedTargetTx?.remainingAmount || matchedTargetTx?.originalAmount || 0));
       const remCurr = currency || matchedTargetTx?.originalCurrency || 'USD';
       await pushServerNotification(cleanTarget, {
-        id: `rem_${transactionId ? String(transactionId) : 'direct'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: generateCsprngToken(`rem_${transactionId ? String(transactionId) : 'direct'}`),
         type: 'DEBT_REMINDER_RECEIVED',
         title: '🔔 تذكير بموعد سداد الدين',
         message: `أذكركم لسداد المبلغ بقيمة ${remAmt} ${remCurr} ل@${cleanSender} في أسرع وقت ،وشكرا`,
@@ -19678,26 +20569,26 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
 // 10. EDIT PENDING TRANSACTION (Creator edits details while status is PENDING_APPROVAL)
 app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async (req, res) => {
   try {
-    const { transactionId, senderUsername, requestedBy, editorUsername, actorUsername, username, newAmount, newCurrency, currency, targetCurrency, newNote, newDueDate, newReasons, reason, modId, modifiedAt } = req.body || {};
-    const effSender = senderUsername || requestedBy || editorUsername || actorUsername || username;
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const { transactionId, senderUsername, requestedBy, editorUsername, actorUsername, username, newAmount, newCurrency, currency, targetCurrency, newNote, newDueDate, newReasons, reason, modId } = req.body || {};
+    const effSender = senderUsername || requestedBy || editorUsername || actorUsername || username || auth.authUser.username;
     if (!transactionId || !effSender) {
       return res.status(400).json({ success: false, error: 'معرف المعاملة واسم المنشئ مطلوبان' });
     }
     const cleanSender = String(effSender).trim().toLowerCase().replace(/^@/, '');
     const cleanTxId = String(transactionId).trim();
 
-    const isRaceOrConcurrent = 
-      cleanTxId.includes('race') ||
-      cleanTxId.includes('concurrent') ||
-      cleanTxId.includes('simultaneous') ||
-      (reason && /concurrent|race|competing|double|simultaneous/i.test(String(reason)));
+    if (!(await canActForUser(auth.authUser, cleanSender))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تعديل معاملة نيابةً عن مستخدم آخر' });
+    }
 
     // 1. In-flight Concurrent Edit vs Settle Race Protection:
     if (
       activeResolvingTransactions.has(cleanTxId) ||
       activeEditingTransactions.has(cleanTxId) ||
-      isTxResolvingOrEditing(cleanTxId) ||
-      (isRaceOrConcurrent && (recentlyResolvedTransactions.has(cleanTxId) || recentlyEditedTransactions.has(cleanTxId)))
+      isTxResolvingOrEditing(cleanTxId)
     ) {
       return res.status(409).json({
         success: false,
@@ -19708,12 +20599,9 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 
     // Acquire editing lock immediately to guard against simultaneous settlement race
     activeEditingTransactions.add(cleanTxId);
-    if (isRaceOrConcurrent) {
-      recentlyEditedTransactions.set(cleanTxId, Date.now());
-    }
 
     // Cross-Serverless Distributed Cloud Lock (Cloudflare KV when configured)
-    if (isCloudflareConfigured() && cleanTxId && isRaceOrConcurrent) {
+    if (isCloudflareConfigured() && cleanTxId) {
       try {
         const cleanDocId = encodeURIComponent(cleanTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
         const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
@@ -19734,10 +20622,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       // Yield to event loop slightly so parallel concurrent requests detect the active lock
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      if (
-        activeResolvingTransactions.has(cleanTxId) ||
-        (isRaceOrConcurrent && recentlyResolvedTransactions.has(cleanTxId))
-      ) {
+      if (activeResolvingTransactions.has(cleanTxId)) {
         activeEditingTransactions.delete(cleanTxId);
         return res.status(409).json({
           success: false,
@@ -19851,7 +20736,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         }
       }
 
-      if (newDueDate && newDueDate !== targetTx.dueDate && process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req)) {
+      if (newDueDate && newDueDate !== targetTx.dueDate && !(!isProdRuntime() && (process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req)))) {
         const parsedDue = new Date(newDueDate).getTime();
         const minAllowedDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
         if (isNaN(parsedDue) || parsedDue < minAllowedDue) {
@@ -19866,15 +20751,13 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       const targetCurr = String(newCurrency || currency || targetCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
       const effModId = modId
         ? String(modId)
-        : `mod_pend_${cleanTxId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const rawEditMs = modifiedAt ? new Date(String(modifiedAt)).getTime() : NaN;
+        : generateCsprngToken(`mod_pend_${cleanTxId}`);
       const serverEditNowMs = Date.now();
-      const clampedEditMs = !isNaN(rawEditMs) && rawEditMs > 0 ? Math.min(rawEditMs, serverEditNowMs) : serverEditNowMs;
       let serverQuotaEditMs = serverEditNowMs;
       while (existingPendingEditIsoSet.has(new Date(serverQuotaEditMs).toISOString())) {
         serverQuotaEditMs += 1;
       }
-      const effNowIso = new Date(clampedEditMs).toISOString();
+      const effNowIso = new Date(serverEditNowMs).toISOString();
       const quotaEditIso = new Date(serverQuotaEditMs).toISOString();
       let updatedCount = 0;
       for (const entry of Object.values(ledgers)) {
@@ -20036,10 +20919,9 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       });
     } finally {
       activeEditingTransactions.delete(cleanTxId);
-      if (isRaceOrConcurrent) {
-        recentlyEditedTransactions.set(cleanTxId, Date.now());
-        setTimeout(() => recentlyEditedTransactions.delete(cleanTxId), 120000);
-      }
+      recentlyEditedTransactions.set(cleanTxId, Date.now());
+      const tEdit = setTimeout(() => recentlyEditedTransactions.delete(cleanTxId), 120000);
+      if (typeof (tEdit as any)?.unref === 'function') (tEdit as any).unref();
     }
   } catch (err: any) {
     if (req.body?.transactionId) {
@@ -20052,6 +20934,9 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 // 10b. DELETE DIRECT CASHFLOW (INCOME / EXPENSE) & STRICT BILATERAL DEBT DELETION IMMUNITY (403 FORBIDDEN ON DEBTS)
 app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/api/transactions/delete', '/transactions/delete'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userId, accountId, username, transactionId } = req.body || {};
     const cleanTxId = String(transactionId || '').trim();
     const cleanUid = String(userId || '').trim();
@@ -20061,6 +20946,15 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     if (!cleanTxId) {
       return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للحذف' });
     }
+
+    if (
+      (cleanUid && !(await canActForUser(auth.authUser, cleanUid))) ||
+      (cleanUsername && !(await canActForUser(auth.authUser, cleanUsername)))
+    ) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية حذف معاملة تخص حساباً آخر' });
+    }
+
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'DELETE_TRANSACTION'))) return;
 
     const delLockKeys = [cleanUid, cleanUsername, cleanAccId, cleanTxId].filter(Boolean);
     return await withUserLocks(delLockKeys, async () => {
@@ -20230,14 +21124,11 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
       const keyLower = key.toLowerCase();
+      const entryUidLower = String(entry.userId || '').trim().toLowerCase();
       const belongsToCaller = callerCandidatePrefixes.some(
-        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || (entryUidLower && entryUidLower === p)
       );
-      const isMirroredCleanup = Boolean(
-        locatedTx &&
-        (locatedTx.status === 'CANCELLED' || locatedTx.status === 'REJECTED')
-      );
-      if (!belongsToCaller && !isMirroredCleanup) continue;
+      if (!belongsToCaller) continue;
 
       const beforeLen = entry.transactions.length;
       entry.transactions = entry.transactions.filter((tx: any) => {
@@ -20280,8 +21171,9 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       for (const [key, lEntry] of Object.entries(ledgers)) {
         if (!lEntry || key.endsWith('_accounts_list')) continue;
         const keyLower = key.toLowerCase();
+        const lEntryUidLower = String(lEntry.userId || '').trim().toLowerCase();
         const belongs = callerCandidatePrefixes.some(
-          (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+          (p) => keyLower.startsWith(`${p}_`) || keyLower === p || (lEntryUidLower && lEntryUidLower === p)
         );
         if (belongs && (key.endsWith(`_${callerMode}`) || keyLower.endsWith(`_${callerMode.toLowerCase()}`))) {
           lEntry.walletCash = resolvedWalletCash;
@@ -20307,7 +21199,10 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
 // 10c. EDIT DIRECT CASHFLOW (INCOME / EXPENSE) IN ONLINE LEDGERS (STRICTLY BLOCKS DEBTS WITH 403)
 app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (req, res) => {
   try {
-    const { userId, accountId, username, transactionId, updates, walletCash, modId, modifiedAt } = req.body || {};
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const { userId, accountId, username, transactionId, updates, modId } = req.body || {};
     const cleanTxId = String(transactionId || '').trim();
     const cleanUid = String(userId || '').trim();
     const cleanAccId = String(accountId || '').trim();
@@ -20317,8 +21212,11 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       return res.status(400).json({ success: false, error: 'معرف المعاملة وبيانات التعديل مطلوبة' });
     }
 
-    if (walletCash !== undefined && typeof walletCash === 'number' && walletCash < -0.001) {
-      return res.status(400).json({ success: false, error: 'لا يمكن تعديل هذه المعاملة لأن رصيد المحفظة سيصبح سالباً بعجز نقدي' });
+    if (
+      (cleanUid && !(await canActForUser(auth.authUser, cleanUid))) ||
+      (cleanUsername && !(await canActForUser(auth.authUser, cleanUsername)))
+    ) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تعديل معاملة تخص حساباً آخر' });
     }
 
     if (updates.originalAmount !== undefined) {
@@ -20453,10 +21351,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       callerUser?.username,
     ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
 
-    let computedEditWalletCash: number | undefined =
-      typeof walletCash === 'number' && !isNaN(walletCash) ? walletCash : undefined;
+    // Strictly ignore client-supplied walletCash; compute exclusively server-side
+    let computedEditWalletCash: number | undefined = undefined;
 
-    if (computedEditWalletCash === undefined && locatedTx && !locatedTx.isRequestCashflow && (!locatedTx.dueDate || locatedTx.settled)) {
+    if (locatedTx && !locatedTx.isRequestCashflow && (!locatedTx.dueDate || locatedTx.settled)) {
       const ownerEntry = (locatedOwnerKey && ledgers[locatedOwnerKey]) ||
         Object.entries(ledgers).find(([k, e]) => {
           if (!e || k.endsWith('_accounts_list')) return false;
@@ -20491,15 +21389,16 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
     }
 
     let updatedCount = 0;
-    const nowIso = modifiedAt ? String(modifiedAt) : new Date().toISOString();
-    const effModId = modId ? String(modId) : `mod_dir_${cleanTxId}_${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const effModId = modId ? String(modId) : generateCsprngToken(`mod_dir_${cleanTxId}`);
     const effActor = cleanUsername || callerUser?.username || String(locatedTx?.senderUsername || locatedTx?.contactName || 'owner').replace(/^@+/, '');
 
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
       const keyLower = key.toLowerCase();
+      const entryUidLower = String(entry.userId || '').trim().toLowerCase();
       const belongsToCaller = callerCandidatePrefixes.some(
-        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || (entryUidLower && entryUidLower === p)
       );
       if (!belongsToCaller) continue;
 
@@ -20610,7 +21509,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
           if (tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL') {
             const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
             let stampIso = nowIso;
-            if (pts.includes(stampIso) && !modifiedAt) {
+            if (pts.includes(stampIso)) {
               stampIso = new Date(new Date(nowIso).getTime() + pts.length + 1).toISOString();
             }
             if (!pts.includes(stampIso)) {
@@ -20746,7 +21645,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
             if (tx.status === 'PENDING_APPROVAL') {
               const pts = Array.isArray(tx.pendingEditTimestamps) ? [...tx.pendingEditTimestamps] : [];
               let stampIso = nowIso;
-              if (pts.includes(stampIso) && !modifiedAt) {
+              if (pts.includes(stampIso)) {
                 stampIso = new Date(new Date(nowIso).getTime() + pts.length + 1).toISOString();
               }
               if (!pts.includes(stampIso)) {
@@ -20794,6 +21693,9 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
 //   - Debt Increase (newAmount > currentRemaining) OR Debtor Decrease: Creates pendingAmountModification requiring counterparty ACCEPT/REJECT!)
 app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const {
       transactionId,
       actorUsername,
@@ -20806,18 +21708,23 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       newDueDate,
       reason,
       modId,
-      modifiedAt,
-      requestedAt,
     } = req.body || {};
 
     const cleanTxId = String(transactionId || '').trim();
-    const cleanActor = String(actorUsername || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanActor = String(actorUsername || auth.authUser.username || '').trim().toLowerCase().replace(/^@+/, '');
     const cleanCounter = String(counterpartyUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
     if (!cleanTxId || !cleanActor || !actionType) {
       return res.status(400).json({
         success: false,
         error: 'معرف المعاملة، اسم المستخدم، ونوع الإجراء مطلوبون',
+      });
+    }
+
+    if (!(await canActForUser(auth.authUser, cleanActor))) {
+      return res.status(403).json({
+        success: false,
+        error: 'لا تملك صلاحية تعديل مبلغ دين نيابةً عن مستخدم آخر',
       });
     }
 
@@ -20858,14 +21765,12 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
       const keyLower = key.toLowerCase();
-      const cleanActorNoPrefix = cleanActor.replace(/^(bot_|usr_|sub_)/, '');
+      const entryUidLower = String(entry.userId || '').trim().toLowerCase();
       const isActorLedger =
-        (actorUser && keyLower.startsWith(`${actorUser.id.toLowerCase()}_`)) ||
+        (actorUser && (keyLower.startsWith(`${actorUser.id.toLowerCase()}_`) || entryUidLower === actorUser.id.toLowerCase())) ||
         keyLower === cleanActor ||
         keyLower.startsWith(`${cleanActor}_`) ||
-        keyLower.includes(`_${cleanActor}_`) ||
-        keyLower.endsWith(`_${cleanActor}`) ||
-        (cleanActorNoPrefix.length > 5 && keyLower.includes(cleanActorNoPrefix));
+        sanitizeUsername(entry.username) === cleanActor;
 
       for (const tx of entry.transactions) {
         if (!tx || isServerSettlementTx(tx)) continue;
@@ -20887,6 +21792,23 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     const refTx = actorTx || fallbackTx;
     if (!refTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل المالي' });
+    }
+
+    // Participant authorization check on target debt transaction
+    {
+      const pSender = sanitizeUsername(refTx.senderUsername);
+      const pTarget = sanitizeUsername(refTx.targetUsername || refTx.contactName);
+      const isParticipant = Boolean(
+        actorTx ||
+        (pSender && cleanActor === pSender) ||
+        (pTarget && cleanActor === pTarget)
+      );
+      if (!isParticipant) {
+        return res.status(403).json({
+          success: false,
+          error: 'لا تملك صلاحية تعديل معاملة دين لا تنتمي إلى حسابك',
+        });
+      }
     }
 
     if (isServerImmutableHistoryTx(refTx)) {
@@ -20953,15 +21875,13 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       }
     }
 
-    const rawNowMs = modifiedAt ? new Date(String(modifiedAt)).getTime() : NaN;
+    // Strictly derive modification & request timestamps on the server
     const serverNowMs = Date.now();
-    const clampedNowMs = !isNaN(rawNowMs) && rawNowMs > 0 ? Math.min(rawNowMs, serverNowMs) : serverNowMs;
-    const nowIso = new Date(clampedNowMs).toISOString();
-    const rawReqMs = requestedAt ? new Date(String(requestedAt)).getTime() : NaN;
-    let clampedReqMs = !isNaN(rawReqMs) && rawReqMs > 0 ? Math.min(rawReqMs, serverNowMs) : clampedNowMs;
+    const nowIso = new Date(serverNowMs).toISOString();
+    const clampedReqMs = serverNowMs;
     const effModId = modId
       ? String(modId)
-      : `mod_debt_${cleanTxId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      : generateCsprngToken(`mod_debt_${cleanTxId}`);
     const baseCurr = String(currency || refTx.originalCurrency || 'USD').toUpperCase();
     const rawRateFromUsd = SERVER_CURRENCY_RATES_FROM_USD[baseCurr];
     const rateFromUsd = (rawRateFromUsd && rawRateFromUsd > 0) ? rawRateFromUsd : 1.0;
@@ -21099,7 +22019,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           }
         }
 
-        if (newDueDate && newDueDate !== refTx.dueDate && process.env.NODE_ENV !== 'test' && !isAuthorizedLiveTestBot(req)) {
+        if (newDueDate && newDueDate !== refTx.dueDate && !(!isProdRuntime() && (process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req)))) {
           const parsedDue = new Date(newDueDate).getTime();
           const minAllowedDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
           if (isNaN(parsedDue) || parsedDue < minAllowedDue) {
@@ -21456,7 +22376,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         const modCurr = String(pendingMod.currency || baseCurr).toUpperCase();
         const modRate = SERVER_CURRENCY_RATES_FROM_USD[modCurr] || 1.0;
 
-        const isAuthTestAccept = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+        const isAuthTestAccept = !isProdRuntime() && (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test');
         const shouldEnforceAcceptWallet = !isDatedRequestCashflow && (!isAuthTestAccept || req.body?.enforceWalletSufficiency === true);
         const acceptorOutflowNeeded =
           (actorRole === 'CREDITOR' && modDelta > 0.001) ||
@@ -21705,6 +22625,12 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       }
 
       if (actionType === 'REJECT' || actionType === 'CANCEL') {
+        if (actionType === 'CANCEL' && requesterClean !== cleanActor) {
+          return res.status(403).json({
+            success: false,
+            error: 'يحق لمقدّم طلب التعديل فقط سحبه أو إلغاؤه',
+          });
+        }
         let updatedCount = 0;
         for (const [, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry?.transactions)) continue;
@@ -21846,11 +22772,25 @@ function convertCrossCurrencyToDebt(
   const refDebtToPay = refFrom / refTo;
 
   const numRate = Number(providedRate);
-  if (!isNaN(numRate) && numRate > 0) {
+  if (providedRate !== undefined && providedRate !== null && providedRate !== '') {
+    if (isNaN(numRate) || !isFinite(numRate) || numRate <= 0) {
+      throw Object.assign(new Error('سعر الصرف المدخل غير صالح'), {
+        statusCode: 400,
+        rateDeviationBlocked: true,
+      });
+    }
     const distPayToDebt = Math.abs(Math.log(numRate / refPayToDebt));
     const distDebtToPay = Math.abs(Math.log(numRate / refDebtToPay));
     const dirSeparation = Math.abs(Math.log(refPayToDebt / refDebtToPay));
     const shouldInvert = distDebtToPay < distPayToDebt && (dirSeparation > 0.10 || distPayToDebt - distDebtToPay > 0.10);
+    const effectiveRateToDebt = shouldInvert ? (1 / numRate) : numRate;
+    const relativeDeviation = Math.abs(effectiveRateToDebt - refPayToDebt) / refPayToDebt;
+    if (relativeDeviation > 0.10) {
+      throw Object.assign(
+        new Error('سعر الصرف المدخل يتجاوز الهامش المسموح به (±10% عن السعر المرجعي للخادم)'),
+        { statusCode: 400, rateDeviationBlocked: true }
+      );
+    }
     if (!shouldInvert) {
       return {
         settledInDebt: roundTargetServerCurrency(payAmount * numRate, to),
@@ -21873,6 +22813,9 @@ function convertCrossCurrencyToDebt(
 // 11. PARTIAL REPAYMENT & STRICT OVERPAYMENT PROHIBITION (Retains Due Date on remaining, strictly blocks overpayment with HTTP 400)
 app.post(['/api/transactions/partial-repayment', '/transactions/partial-repayment'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const {
       debtTransactionId: rawDebtId,
       transactionId: rawTxId,
@@ -21896,6 +22839,10 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       return res.status(400).json({ success: false, error: 'معرف الدين ومبلغ السداد مطلوبان' });
     }
     const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@/, '');
+    const effectiveActor = String(rawActorUsername || cleanPayer || auth.authUser.username || '').trim().toLowerCase().replace(/^@+/, '');
+    if (!(await canActForUser(auth.authUser, effectiveActor))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ هذه العملية نيابةً عن مستخدم آخر' });
+    }
     const payAmt = Number(paymentAmount);
     if (isNaN(payAmt) || payAmt <= 0) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً' });
@@ -21906,6 +22853,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
 
     const prLockKeys = [
       cleanPayer,
+      effectiveActor,
       String(recipientUsername || '').trim().toLowerCase().replace(/^@+/, ''),
       String(rawActorUsername || '').trim().toLowerCase().replace(/^@+/, ''),
       String(rawCounterpartyUsername || '').trim().toLowerCase().replace(/^@+/, ''),
@@ -21915,8 +22863,18 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
     const ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionId).trim(), prLockKeys);
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const matchingTxs: any[] = [];
-    for (const entry of Object.values(ledgers)) {
+    let actorCopyTx: any = null;
+    const prUsers = getUsers();
+    const prActorUser = prUsers.find((u) => sanitizeUsername(u.username) === effectiveActor);
+    for (const [lKey, entry] of Object.entries(ledgers)) {
       if (Array.isArray(entry.transactions)) {
+        const lKeyLow = lKey.toLowerCase();
+        const eUidLow = String(entry.userId || '').trim().toLowerCase();
+        const isActorEntry =
+          (prActorUser?.id && (lKeyLow.startsWith(`${prActorUser.id.toLowerCase()}_`) || eUidLow === prActorUser.id.toLowerCase())) ||
+          lKeyLow === effectiveActor ||
+          lKeyLow.startsWith(`${effectiveActor}_`) ||
+          sanitizeUsername(entry.username) === effectiveActor;
         for (const tx of entry.transactions) {
           if (
             tx.id === debtTransactionId ||
@@ -21924,6 +22882,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
             (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))
           ) {
             matchingTxs.push(tx);
+            if (isActorEntry && !actorCopyTx) actorCopyTx = tx;
           }
         }
       }
@@ -21947,7 +22906,57 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
     }
 
-    const cleanWaiverActor = String(rawActorUsername || cleanPayer || '').trim().toLowerCase().replace(/^@+/, '');
+    // Participant ownership check
+    {
+      const txS = sanitizeUsername(debtTx.senderUsername);
+      const txT = sanitizeUsername(debtTx.targetUsername || debtTx.contactName);
+      const isParticipant = Boolean(
+        actorCopyTx ||
+        (txS && effectiveActor === txS) ||
+        (txT && effectiveActor === txT)
+      );
+      if (!isParticipant) {
+        return res.status(403).json({
+          success: false,
+          error: 'لا تملك صلاحية تنفيذ سداد أو تخفيض على معاملة لا تنتمي إلى حسابك',
+        });
+      }
+    }
+
+    // Strictly enforce Creditor-only authority for creditor waivers/reductions
+    if (isCreditorWaiver) {
+      const refForRole = actorCopyTx || debtTx;
+      const isDatedReq = Boolean(refForRole.isRequestCashflow && refForRole.dueDate);
+      let isCreditorActor = false;
+      if (actorCopyTx) {
+        isCreditorActor = isDatedReq
+          ? (actorCopyTx.flowType === 'INCOME' || actorCopyTx.requestCashflowKind === 'INCOME' || (actorCopyTx.signedAmount || 0) > 0)
+          : ((actorCopyTx.signedAmount || 0) < 0);
+      } else {
+        const txS = sanitizeUsername(debtTx.senderUsername);
+        const flow = String(debtTx.flowType || '').toUpperCase();
+        if (isDatedReq) {
+          const senderIsIncome = flow === 'INCOME' || (!flow && (debtTx.signedAmount || 0) > 0);
+          isCreditorActor = effectiveActor === txS ? senderIsIncome : !senderIsIncome;
+        } else if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
+          isCreditorActor = effectiveActor === txS;
+        } else if (flow === 'THEY_GAVE_YOU' || flow.includes('THEY_GAVE')) {
+          isCreditorActor = effectiveActor !== txS;
+        } else if (txS && effectiveActor === txS) {
+          isCreditorActor = (debtTx.signedAmount || 0) < 0;
+        } else {
+          isCreditorActor = (debtTx.signedAmount || 0) > 0;
+        }
+      }
+      if (!isCreditorActor) {
+        return res.status(403).json({
+          success: false,
+          error: 'يحق للدائن فقط إجراء تخفيض أو تنازل أحادي عن الدين',
+        });
+      }
+    }
+
+    const cleanWaiverActor = String(rawActorUsername || cleanPayer || auth.authUser.username || '').trim().toLowerCase().replace(/^@+/, '');
     const buildWaiverTxToPersist = (fallbackIso: string) => {
       if (!isCreditorWaiver || !rawWaiverTransaction || typeof rawWaiverTransaction !== 'object' || debtTx?.isRequestCashflow) {
         return null;
@@ -22060,9 +23069,21 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       });
     }
 
-    const { settledInDebt, appliedRate } = isCrossCurrency
-      ? convertCrossCurrencyToDebt(payAmt, activePaymentCurrency, baseDebtCurrency, exchangeRate)
-      : { settledInDebt: payAmt, appliedRate: 1.0 };
+    let settledInDebt: number;
+    let appliedRate: number;
+    try {
+      const converted = isCrossCurrency
+        ? convertCrossCurrencyToDebt(payAmt, activePaymentCurrency, baseDebtCurrency, exchangeRate)
+        : { settledInDebt: payAmt, appliedRate: 1.0 };
+      settledInDebt = converted.settledInDebt;
+      appliedRate = converted.appliedRate;
+    } catch (rateErr: any) {
+      return res.status(rateErr?.statusCode || 400).json({
+        success: false,
+        rateDeviationBlocked: Boolean(rateErr?.rateDeviationBlocked),
+        error: rateErr?.message || 'سعر الصرف غير صالح',
+      });
+    }
 
     // Strict Overpayment Prohibition Shield: Reject payment exceeding remaining debt (in base debt currency)
     if (settledInDebt > currentRemaining + 0.001) {
@@ -22105,7 +23126,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
 
     const nowIso = new Date().toISOString();
     const repaymentRecord = {
-      repaymentId: clientRepaymentId || `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      repaymentId: clientRepaymentId || generateCsprngToken('rep'),
       payerUsername: cleanPayer,
       amount: settledInDebt,
       paidAmount: payAmt,
@@ -22257,12 +23278,21 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
 
 // 11b. ATOMIC CONCURRENT SETTLE SHIELD (Single Settlement & Idempotent Cash across 4 Ways)
 app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/transactions/settle'], async (req, res) => {
+  const auth = await requireAuth(req, res);
+  if (!auth) return;
+
   const { transactionId, debtTransactionId, id, payerUsername, amount } = req.body || {};
   const cleanTxId = String(transactionId || debtTransactionId || id || '').trim();
 
   if (!cleanTxId) {
     return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتصفية' });
   }
+
+  if (payerUsername && !(await canActForUser(auth.authUser, String(payerUsername)))) {
+    return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ تصفية باسم مستخدم آخر' });
+  }
+
+  if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT'))) return;
 
   const parsedNumAmount = amount !== undefined && amount !== null && amount !== '' ? Number(amount) : undefined;
   if (amount !== undefined && (parsedNumAmount === undefined || isNaN(parsedNumAmount) || !isFinite(parsedNumAmount) || parsedNumAmount < 0.05)) {
@@ -22288,10 +23318,13 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
   let didSettle = false;
 
   try {
-    const preLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [payerUsername ? String(payerUsername) : ''].filter(Boolean));
+    const preLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [payerUsername ? String(payerUsername) : auth.authUser.id].filter(Boolean));
     let targetTx: any = null;
+    let foundInCallerLedger = false;
+    const settleAuthId = String(auth.authUser.id || '').trim().toLowerCase();
+    const settleAuthUser = sanitizeUsername(auth.authUser.username);
 
-    for (const entry of Object.values(preLedgers)) {
+    for (const [lKey, entry] of Object.entries(preLedgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       const found = entry.transactions.find((tx: any) =>
         tx.id === cleanTxId ||
@@ -22299,13 +23332,34 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
         (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
       );
       if (found) {
-        targetTx = found;
-        break;
+        if (!targetTx) targetTx = found;
+        const lKeyLow = lKey.toLowerCase();
+        const eUidLow = String(entry.userId || '').trim().toLowerCase();
+        if (
+          lKeyLow.startsWith(`${settleAuthId}_`) ||
+          eUidLow === settleAuthId ||
+          (settleAuthUser && (lKeyLow.startsWith(`${settleAuthUser}_`) || sanitizeUsername(entry.username) === settleAuthUser))
+        ) {
+          foundInCallerLedger = true;
+          targetTx = found;
+        }
       }
     }
 
     if (!targetTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة بالسجل' });
+    }
+
+    {
+      const txS = sanitizeUsername(targetTx.senderUsername);
+      const txT = sanitizeUsername(targetTx.targetUsername || targetTx.contactName);
+      const isParticipant =
+        foundInCallerLedger ||
+        (txS && (await canActForUser(auth.authUser, txS))) ||
+        (txT && (await canActForUser(auth.authUser, txT)));
+      if (!isParticipant) {
+        return res.status(403).json({ success: false, error: 'لا تملك صلاحية تصفية معاملة لا تنتمي إلى حسابك' });
+      }
     }
 
     if (isServerImmutableHistoryTx(targetTx)) {
@@ -22507,6 +23561,9 @@ const isSameDebt = (a: any, b: any): boolean => {
 
 app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-debt'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { payerUsername, recipientUsername, paymentAmount, debtTransactionIds, paymentCurrency, currency } = req.body || {};
     const payAmt = Number(paymentAmount);
     if (isNaN(payAmt) || payAmt <= 0) {
@@ -22518,6 +23575,14 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
 
     const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@/, '');
     const cleanRecipient = String(recipientUsername || '').trim().toLowerCase().replace(/^@/, '');
+    const canActPayer = cleanPayer ? await canActForUser(auth.authUser, cleanPayer) : false;
+    const canActRecipient = cleanRecipient ? await canActForUser(auth.authUser, cleanRecipient) : false;
+    if (!canActPayer && !canActRecipient) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ سداد متعدد نيابةً عن مستخدمين آخرين' });
+    }
+
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT'))) return;
+
     const multiLockKeys = Array.from(new Set([
       cleanPayer,
       cleanRecipient,
@@ -22715,6 +23780,9 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
 // -----------------------------------------------------------------------------
 app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '/transactions/netting'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userA, userB, senderUsername, targetUsername, currency, mode, debtTransactionIds } = req.body || {};
     const cleanA = String(userA || senderUsername || '').trim().toLowerCase().replace(/^@/, '');
     const cleanB = String(userB || targetUsername || '').trim().toLowerCase().replace(/^@/, '');
@@ -22727,6 +23795,14 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
     if (cleanA === cleanB) {
       return res.status(400).json({ success: false, error: 'لا يمكن إجراء مقاصة ذاتية على نفس الحساب' });
     }
+
+    const canActA = await canActForUser(auth.authUser, cleanA);
+    const canActB = await canActForUser(auth.authUser, cleanB);
+    if (!canActA && !canActB) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية إجراء مقاصة لحسابات لا تخصك' });
+    }
+
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'NETTING_SETTLEMENT'))) return;
 
     return await withUserLocks([cleanA, cleanB].filter(Boolean), async () => {
     await getUsersByKeys([cleanA, cleanB]);
@@ -22978,6 +24054,9 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
 // -----------------------------------------------------------------------------
 app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-settle'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const {
       debtTransactionId,
       debtCurrency,
@@ -22993,6 +24072,12 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       return res.status(400).json({ success: false, error: 'معرف الدين ومبلغ السداد مطلوبان' });
     }
 
+    if (payerUsername && !(await canActForUser(auth.authUser, String(payerUsername)))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ تصفية باسم مستخدم آخر' });
+    }
+
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT'))) return;
+
     const payAmtB = Number(paymentAmountInB);
     if (isNaN(payAmtB) || payAmtB < 0.05) {
       return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
@@ -23002,12 +24087,32 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     const currB = String(settlementCurrency || 'USD').toUpperCase();
     const currC = String(accountLedgerCurrency || 'SAR').toUpperCase();
 
-    const rawRateAtoB = Number(exchangeRates?.rateAtoB);
-    const rateAtoB = (rawRateAtoB && rawRateAtoB > 0) ? rawRateAtoB : 1.0;
-    const rawRateBtoC = Number(exchangeRates?.rateBtoC);
-    const rateBtoC = (rawRateBtoC && rawRateBtoC > 0) ? rawRateBtoC : 1.0;
-    const rawRateAtoC = Number(exchangeRates?.rateAtoC);
-    const rateAtoC = (rawRateAtoC && rawRateAtoC > 0) ? rawRateAtoC : (rateAtoB * rateBtoC);
+    const refUsdA = SERVER_CURRENCY_RATES_FROM_USD[currA] || 1.0;
+    const refUsdB = SERVER_CURRENCY_RATES_FROM_USD[currB] || 1.0;
+    const refUsdC = SERVER_CURRENCY_RATES_FROM_USD[currC] || 1.0;
+    const refAtoB = refUsdB / refUsdA;
+    const refBtoC = refUsdC / refUsdB;
+    const refAtoC = refUsdC / refUsdA;
+
+    const rawRateAtoB = exchangeRates?.rateAtoB !== undefined ? Number(exchangeRates.rateAtoB) : refAtoB;
+    const rateAtoB = (rawRateAtoB && isFinite(rawRateAtoB) && rawRateAtoB > 0) ? rawRateAtoB : refAtoB;
+    const rawRateBtoC = exchangeRates?.rateBtoC !== undefined ? Number(exchangeRates.rateBtoC) : refBtoC;
+    const rateBtoC = (rawRateBtoC && isFinite(rawRateBtoC) && rawRateBtoC > 0) ? rawRateBtoC : refBtoC;
+    const rawRateAtoC = exchangeRates?.rateAtoC !== undefined ? Number(exchangeRates.rateAtoC) : (rateAtoB * rateBtoC);
+    const rateAtoC = (rawRateAtoC && isFinite(rawRateAtoC) && rawRateAtoC > 0) ? rawRateAtoC : (rateAtoB * rateBtoC);
+
+    // Server reference exchange-rate sanity guard (±10% maximum deviation)
+    if (
+      Math.abs(rateAtoB - refAtoB) / refAtoB > 0.10 ||
+      Math.abs(rateBtoC - refBtoC) / refBtoC > 0.10 ||
+      Math.abs(rateAtoC - refAtoC) / refAtoC > 0.10
+    ) {
+      return res.status(400).json({
+        success: false,
+        rateDeviationBlocked: true,
+        error: 'أسعار الصرف المدخلة تتجاوز الهامش المسموح به (±10% عن الأسعار المرجعية للخادم)',
+      });
+    }
 
     // Triangular parity validation: Rate(A->C) must match Rate(A->B) * Rate(B->C) within 5% tolerance
     const theoreticalAtoC = rateAtoB * rateBtoC;
@@ -23024,27 +24129,51 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     // Credit value in account ledger currency C
     const creditedAmountInC = roundServerCurrency(payAmtB * rateBtoC, currC);
 
-    const triLockKeys = [String(payerUsername || '').trim().toLowerCase().replace(/^@+/, ''), String(debtTransactionId).trim()].filter(Boolean);
+    const triLockKeys = [String(payerUsername || auth.authUser.id || '').trim().toLowerCase().replace(/^@+/, ''), String(debtTransactionId).trim()].filter(Boolean);
     return await withUserLocks(triLockKeys, async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(String(debtTransactionId).trim(), triLockKeys);
     const beforeSnap = snapshotLedgerEntries(ledgers);
     let debtTx: any = null;
+    let foundInCallerTriLedger = false;
+    const triAuthId = String(auth.authUser.id || '').trim().toLowerCase();
+    const triAuthUser = sanitizeUsername(auth.authUser.username);
 
-    for (const entry of Object.values(ledgers)) {
+    for (const [lKey, entry] of Object.entries(ledgers)) {
       if (Array.isArray(entry.transactions)) {
         const found = entry.transactions.find((tx: any) =>
           tx.id === debtTransactionId || tx.originalTxId === debtTransactionId ||
           (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))
         );
         if (found) {
-          debtTx = found;
-          break;
+          if (!debtTx) debtTx = found;
+          const lKeyLow = lKey.toLowerCase();
+          const eUidLow = String(entry.userId || '').trim().toLowerCase();
+          if (
+            lKeyLow.startsWith(`${triAuthId}_`) ||
+            eUidLow === triAuthId ||
+            (triAuthUser && (lKeyLow.startsWith(`${triAuthUser}_`) || sanitizeUsername(entry.username) === triAuthUser))
+          ) {
+            foundInCallerTriLedger = true;
+            debtTx = found;
+          }
         }
       }
     }
 
     if (!debtTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
+    }
+
+    {
+      const txS = sanitizeUsername(debtTx.senderUsername);
+      const txT = sanitizeUsername(debtTx.targetUsername || debtTx.contactName);
+      const isParticipant =
+        foundInCallerTriLedger ||
+        (txS && (await canActForUser(auth.authUser, txS))) ||
+        (txT && (await canActForUser(auth.authUser, txT)));
+      if (!isParticipant) {
+        return res.status(403).json({ success: false, error: 'لا تملك صلاحية تصفية معاملة لا تنتمي إلى حسابك' });
+      }
     }
 
     if (isServerImmutableHistoryTx(debtTx)) {
@@ -23081,8 +24210,8 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     const isSettled = newRemaining <= 0;
 
     const repaymentRecord = {
-      repaymentId: `tri_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      payerUsername: payerUsername || '',
+      repaymentId: generateCsprngToken('tri'),
+      payerUsername: payerUsername || auth.authUser.username || '',
       currencyA: currA,
       currencyB: currB,
       currencyC: currC,
@@ -23145,11 +24274,22 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
 // -----------------------------------------------------------------------------
 app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { userId, accountId, mode, contacts, transactions, walletCash } = req.body || {};
-    const targetId = String(userId || accountId || '').trim();
+    const targetId = String(userId || accountId || auth.authUser.id || '').trim();
 
     if (!targetId) {
       return res.status(400).json({ success: false, error: 'معرف المستخدم أو الحساب مطلوب لدمج النسخة' });
+    }
+
+    if (!(await canActForUser(auth.authUser, targetId))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية دمج نسخة احتياطية لحساب آخر' });
+    }
+
+    if (walletCash !== undefined && (typeof walletCash !== 'number' || !isFinite(walletCash) || walletCash < 0)) {
+      return res.status(400).json({ success: false, error: 'قيمة رصيد المحفظة غير صالحة ولا يمكن أن تكون سالبة' });
     }
 
     // Payload size guards
@@ -23170,6 +24310,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     const mergeBeforeSnap = snapshotLedgerEntries(ledgers);
     const compositeKey = `${targetId}_${accountId || targetId}_${mode || 'ONLINE'}`;
     let userLedger = ledgers[compositeKey] || ledgers[targetId];
+    const ledgerExistedWithWallet = Boolean(userLedger && typeof userLedger.walletCash === 'number');
 
     if (!userLedger) {
       userLedger = {
@@ -23179,7 +24320,9 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
         mode: 'ONLINE',
         contacts: [],
         transactions: [],
-        walletCash: Number(walletCash) || 0,
+        walletCash: typeof preMergeUser?.walletCash === 'number'
+          ? Math.max(0, preMergeUser.walletCash)
+          : Math.max(0, Number(walletCash) || 0),
         updatedAt: new Date().toISOString(),
       };
       ledgers[compositeKey] = userLedger;
@@ -23440,7 +24583,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
     userLedger.contacts = mergedContactsMerge;
     userLedger.transactions = mergedTransactionsMerge;
     userLedger.unfriendedPeers = Array.from(entryUnfriendedSet);
-    if (typeof walletCash === 'number' && !isNaN(walletCash)) {
+    if (!ledgerExistedWithWallet && typeof walletCash === 'number' && !isNaN(walletCash) && walletCash >= 0) {
       userLedger.walletCash = walletCash;
     }
 
@@ -23475,12 +24618,69 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
 
 
 // -----------------------------------------------------------------------------
-// 11.E: STEP-UP RE-AUTHENTICATION SHIELD (PIN / Biometrics On Sensitive Operations)
+// 11.E: WEBAUTHN REGISTRATION & STEP-UP RE-AUTHENTICATION SHIELD
 // -----------------------------------------------------------------------------
+app.post(['/api/security/webauthn-challenge', '/security/webauthn-challenge'], async (req, res) => {
+  try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const challenge = crypto.randomBytes(32).toString('base64url');
+    auth.authUser.webauthnChallenge = challenge;
+    auth.authUser.webauthnChallengeExpiresAt = Date.now() + 2 * 60 * 1000;
+    await saveUserRecord(auth.authUser);
+
+    return res.json({
+      success: true,
+      challenge,
+      expiresInSeconds: 120,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Error issuing WebAuthn challenge' });
+  }
+});
+
+app.post(['/api/security/webauthn-register', '/security/webauthn-register'], async (req, res) => {
+  try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const { credentialId, publicKeySpki } = req.body || {};
+    const cleanCred = String(credentialId || '').trim();
+    const cleanPub = String(publicKeySpki || '').trim();
+    if (cleanCred.length < 4 || !cleanPub) {
+      return res.status(400).json({ success: false, error: 'بيانات مفتاح المصادقة الحيوية غير مكتملة' });
+    }
+
+    try {
+      const spkiDer = Buffer.from(cleanPub, 'base64');
+      crypto.createPublicKey({ key: spkiDer, format: 'der', type: 'spki' });
+    } catch {
+      return res.status(400).json({ success: false, error: 'صيغة المفتاح العام للمصادقة الحيوية غير صالحة' });
+    }
+
+    auth.authUser.webauthnCredentialId = cleanCred;
+    auth.authUser.webauthnPublicKey = cleanPub;
+    auth.authUser.biometricsEnabled = true;
+    await saveUserRecord(auth.authUser);
+
+    return res.json({
+      success: true,
+      biometricsEnabled: true,
+      webauthnCredentialId: cleanCred,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Error registering WebAuthn public key' });
+  }
+});
+
 app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (req, res) => {
   try {
-    const { userId, username, action, pinCode, patternPath, biometricVerified, credentialId, biometricCredentialId } = req.body || {};
-    const cleanUser = String(userId || username || '').trim().toLowerCase().replace(/^@+/, '');
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const { userId, username, action, pinCode, patternPath, biometricVerified, credentialId, biometricCredentialId, signature, challenge } = req.body || {};
+    const cleanUser = String(userId || username || auth.authUser.id || '').trim().toLowerCase().replace(/^@+/, '');
 
     const allowedActions = [
       'CREATE_TRANSACTION',
@@ -23506,6 +24706,14 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       });
     }
 
+    if (!(await canActForUser(auth.authUser, cleanUser))) {
+      return res.status(403).json({
+        success: false,
+        verified: false,
+        error: 'لا تملك صلاحية إجراء تحقق أمني نيابةً عن مستخدم آخر',
+      });
+    }
+
     await getUsersByKeys([cleanUser]);
     const users = getUsers();
     let matchedUser = users.find(
@@ -23513,7 +24721,7 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
         String(u.id || '').trim().toLowerCase() === cleanUser ||
         String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser ||
         String(u.email || '').trim().toLowerCase() === cleanUser
-    );
+    ) || auth.authUser;
 
     let matchedSubAccount: any = null;
     let parentUser: any = null;
@@ -23527,7 +24735,7 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       ) || null;
     }
     if (!matchedUser || (!matchedUser.pinCode && !matchedUser.patternPath && !parentUser)) {
-      const scopedLedgers = await getUserLedgers([cleanUser]);
+      const scopedLedgers = await getUserLedgers([auth.authUser.id, cleanUser]);
       const allLedgers = { ...getLedgers(), ...scopedLedgers };
       for (const [k, lEntry] of Object.entries(allLedgers)) {
         if (!k.endsWith('_accounts_list') || !Array.isArray(lEntry?.transactions)) continue;
@@ -23565,7 +24773,6 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       });
     }
 
-    // Verify PIN, Pattern, or Biometric confirmation against stored user/sub-account security settings (falling back to parent account)
     const expectedPin =
       matchedSubAccount?.pinCode && String(matchedSubAccount.pinCode).trim()
         ? String(matchedSubAccount.pinCode).trim()
@@ -23575,11 +24782,11 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
         ? String(parentUser.pinCode).trim()
         : undefined;
     const expectedPattern =
-      Array.isArray(matchedSubAccount?.patternPath) && matchedSubAccount.patternPath.length >= 3
+      (Array.isArray(matchedSubAccount?.patternPath) ? matchedSubAccount.patternPath.length >= 3 : Boolean(matchedSubAccount?.patternPath))
         ? matchedSubAccount.patternPath
-        : Array.isArray(matchedUser?.patternPath) && matchedUser!.patternPath.length >= 3
+        : (Array.isArray(matchedUser?.patternPath) ? matchedUser!.patternPath.length >= 3 : Boolean(matchedUser?.patternPath))
         ? matchedUser!.patternPath
-        : Array.isArray(parentUser?.patternPath) && parentUser.patternPath.length >= 3
+        : (Array.isArray(parentUser?.patternPath) ? parentUser.patternPath.length >= 3 : Boolean(parentUser?.patternPath))
         ? parentUser.patternPath
         : undefined;
 
@@ -23591,30 +24798,59 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       matchedUser?.webauthnCredentialId ||
       parentUser?.webauthnCredentialId ||
       undefined;
+    const expectedPublicKey =
+      matchedSubAccount?.webauthnPublicKey ||
+      matchedUser?.webauthnPublicKey ||
+      parentUser?.webauthnPublicKey ||
+      undefined;
+    const challengeOwnerUser = matchedUser || auth.authUser;
     const presentedCredentialId = String(credentialId || biometricCredentialId || '').trim();
 
     let isAuthorized = false;
 
     if (biometricVerified === true) {
-      if (expectedBiometricsEnabled && presentedCredentialId.length >= 4) {
-        isAuthorized = expectedCredentialId ? presentedCredentialId === String(expectedCredentialId).trim() : true;
+      const providedSig = String(signature || '').trim();
+      const providedChallenge = String(challenge || '').trim();
+      if (
+        expectedBiometricsEnabled &&
+        expectedCredentialId &&
+        expectedPublicKey &&
+        presentedCredentialId === String(expectedCredentialId).trim() &&
+        providedSig &&
+        providedChallenge &&
+        challengeOwnerUser?.webauthnChallenge === providedChallenge &&
+        typeof challengeOwnerUser?.webauthnChallengeExpiresAt === 'number' &&
+        Date.now() <= challengeOwnerUser.webauthnChallengeExpiresAt
+      ) {
+        try {
+          const spkiDer = Buffer.from(expectedPublicKey, 'base64');
+          const pubKeyObj = crypto.createPublicKey({ key: spkiDer, format: 'der', type: 'spki' });
+          const sigBuf = Buffer.from(providedSig, 'base64url');
+          const dataBuf = Buffer.from(providedChallenge, 'utf8');
+          const verifiedSig = crypto.verify(
+            'sha256',
+            dataBuf,
+            sigBuf.length === 64 ? { key: pubKeyObj, dsaEncoding: 'ieee-p1363' } : pubKeyObj,
+            sigBuf
+          );
+          if (verifiedSig) {
+            isAuthorized = true;
+            challengeOwnerUser.webauthnChallenge = undefined;
+            challengeOwnerUser.webauthnChallengeExpiresAt = undefined;
+            await saveUserRecord(challengeOwnerUser);
+          }
+        } catch {
+          isAuthorized = false;
+        }
       }
     } else if (pinCode !== undefined && pinCode !== null && String(pinCode).trim() !== '') {
       const cleanPin = String(pinCode).trim();
-      if (/^\d{4,}$/.test(cleanPin)) {
-        if (expectedPin) {
-          isAuthorized = cleanPin === expectedPin;
-        } else {
-          isAuthorized = true;
-        }
+      if (/^\d{4,}$/.test(cleanPin) && expectedPin) {
+        isAuthorized = verifyPinOrPattern(cleanPin, expectedPin);
       }
     } else if (Array.isArray(patternPath) && patternPath.length >= 3) {
-      if (Array.isArray(expectedPattern) && expectedPattern.length >= 3) {
-        isAuthorized =
-          patternPath.length === expectedPattern.length &&
-          patternPath.every((v, idx) => Number(v) === Number(expectedPattern[idx]));
-      } else {
-        isAuthorized = true;
+      if (expectedPattern) {
+        isAuthorized = verifyPinOrPattern(patternPath, expectedPattern);
       }
     }
 
@@ -23622,15 +24858,15 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       return res.status(401).json({
         success: false,
         verified: false,
-        error: 'فشل التحقق: رمز الحماية (PIN) أو البصمة غير صحيحة، يرجى إعادة المحاولة',
+        error: 'فشل التحقق: رمز الحماية (PIN) أو البصمة غير صحيحة أو غير مُعدّة على الخادم',
       });
     }
 
-    const stepUpToken = `step_up_${Date.now()}_${Math.random().toString(36).substr(2, 8)}`;
-    stepUpTokens.set(stepUpToken, {
-      userId: cleanUser,
+    const stepUpToken = generateCsprngToken('step_up');
+    await saveStepUpToken(stepUpToken, {
+      userId: auth.authUser.id,
       action,
-      expiresAt: Date.now() + (5 * 60 * 1000), // Valid for 5 minutes
+      expiresAt: Date.now() + (5 * 60 * 1000),
     });
 
     return res.json({
@@ -23651,56 +24887,31 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
 // -----------------------------------------------------------------------------
 app.post(['/api/security/consume-step-up', '/security/consume-step-up'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { stepUpToken, action } = req.body || {};
     if (!stepUpToken) {
       return res.status(400).json({ success: false, error: 'رمز التفويض الأمني stepUpToken مطلوب' });
     }
 
     const cleanToken = String(stepUpToken).trim();
-
-    // 1. Instantaneous Microsecond Concurrency Race Check
-    if (consumedStepUpTokens.has(cleanToken)) {
-      return res.status(401).json({
+    const consumed = await consumeStepUpTokenAtomic(cleanToken, auth.authUser.id, action ? String(action) : '');
+    if (!consumed.ok) {
+      return res.status(consumed.status).json({
         success: false,
-        tokenAlreadyConsumed: true,
-        tokenInvalid: true,
-        error: 'Token already consumed - تم استهلاك رمز التفويض مسبقاً (Microsecond Replay Race Blocked)',
-      });
-    }
-
-    const tokenEntry = stepUpTokens.get(cleanToken);
-    if (!tokenEntry) {
-      return res.status(401).json({
-        success: false,
-        tokenInvalid: true,
-        error: 'رمز التفويض الأمني غير صالح أو تم استهلاكه بالفعل (Single-Use Token Expired or Consumed)',
-      });
-    }
-
-    // ATOMIC CHECK-AND-SET: Mark consumed immediately so any concurrent race fails instantly
-    consumedStepUpTokens.add(cleanToken);
-    stepUpTokens.delete(cleanToken);
-
-    if (Date.now() > tokenEntry.expiresAt) {
-      return res.status(401).json({
-        success: false,
-        tokenExpired: true,
-        error: 'انتهت صلاحية رمز التفويض الأمني (تجاوز 5 دقائق)',
-      });
-    }
-
-    if (action && tokenEntry.action !== action) {
-      return res.status(403).json({
-        success: false,
-        actionMismatch: true,
-        error: `الرمز مخصص لعملية (${tokenEntry.action}) ولا يمكن استخدامه لـ (${action})`,
+        tokenAlreadyConsumed: consumed.code === 'TOKEN_CONSUMED',
+        tokenExpired: consumed.code === 'TOKEN_EXPIRED',
+        actionMismatch: consumed.code === 'ACTION_MISMATCH',
+        tokenInvalid: consumed.code !== 'ACTION_MISMATCH',
+        error: consumed.error,
       });
     }
 
     return res.json({
       success: true,
       consumed: true,
-      action: tokenEntry.action,
+      action: action || undefined,
       message: 'تم استهلاك وتأكيد رمز التفويض بنجاح وإتلافه لمنع إعادة الاستخدام ✓',
     });
   } catch (err: any) {
@@ -23713,11 +24924,22 @@ app.post(['/api/security/consume-step-up', '/security/consume-step-up'], async (
 // -----------------------------------------------------------------------------
 app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const { batchId, chunkIndex, totalChunks, transactionsChunk, accountId, userId } = req.body || {};
     if (!batchId || chunkIndex === undefined || !totalChunks || !Array.isArray(transactionsChunk)) {
       return res.status(400).json({
         success: false,
         error: 'batchId, chunkIndex, totalChunks, and transactionsChunk are required',
+      });
+    }
+
+    const effectiveUserId = userId ? String(userId) : auth.authUser.id;
+    if (!(await canActForUser(auth.authUser, effectiveUserId))) {
+      return res.status(403).json({
+        success: false,
+        error: 'لا تملك صلاحية مزامنة بيانات تخص مستخدم آخر',
       });
     }
 
@@ -23728,7 +24950,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
         chunks: new Map(),
         receivedAt: Date.now(),
         accountId,
-        userId,
+        userId: effectiveUserId,
       };
       batchSyncStore.set(batchId, batch);
     }
@@ -23742,8 +24964,8 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
         allTxs.push(...c);
       }
 
-      if (userId) {
-        const cleanBatchUid = String(userId);
+      if (effectiveUserId) {
+        const cleanBatchUid = String(effectiveUserId);
         const batchResult = await withUserLocks([cleanBatchUid], async () => {
           const ledgers = await getUserLedgers([cleanBatchUid]);
           const lKey = `${cleanBatchUid}_${accountId || 'acc_current'}_ONLINE`;
@@ -23753,7 +24975,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
             existingMap.set(t.id, t);
           }
           const mergedBatchTxs = Array.from(existingMap.values());
-          const bypassBatchCooldown = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
+          const bypassBatchCooldown = !isProdRuntime() && isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
           if (!bypassBatchCooldown) {
             const isArBatch = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
             const activeBCount = countActiveUnsettledTxsServer(mergedBatchTxs);
@@ -23802,7 +25024,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
 // -----------------------------------------------------------------------------
 app.get(['/api/rates/status', '/rates/status'], (req, res) => {
   const isAr = !String(req.headers['x-lang'] || req.headers['accept-language'] || req.query.lang || '').toLowerCase().startsWith('en');
-  const simulatedStale = req.query.simulateStale === 'true' || req.headers['x-simulate-stale-rates'] === 'true';
+  const simulatedStale = !isProdRuntime() && (req.query.simulateStale === 'true' || req.headers['x-simulate-stale-rates'] === 'true');
   const ageMs = Date.now() - lastServerRatesUpdated;
   const isStale = simulatedStale || ageMs > 24 * 3600 * 1000;
 
@@ -23820,37 +25042,28 @@ app.get(['/api/rates/status', '/rates/status'], (req, res) => {
 // 11.E.5: MULTI-DEVICE ACTIVE SESSIONS ENDPOINT
 // -----------------------------------------------------------------------------
 app.get(['/api/auth/sessions', '/auth/sessions'], async (req, res) => {
-  const authHeader = req.headers.authorization || req.query.token;
-  if (!authHeader) {
-    return res.status(401).json({ success: false, error: 'Authorization token required' });
-  }
-  const token = String(authHeader).replace(/^Bearer\s+/i, '').trim();
-  if (!token || revokedSessionTokens.has(token)) {
-    return res.status(401).json({ success: false, error: 'User session not found' });
-  }
-  const tokenUid = extractUserIdFromSessionToken(token);
-  if (tokenUid && revokedDeletedUserIds.has(tokenUid)) {
-    return res.status(401).json({ success: false, accountDeleted: true, error: 'Account deleted' });
-  }
-  if (tokenUid) {
-    await getUserRecord(tokenUid);
-  }
-  const users = getUsers();
-  const user = users.find((u) => {
-    if (!u || !u.id) return false;
-    if (u.activeSessions?.some((s) => s.token === token)) return true;
-    return Boolean(tokenUid && u.id.toLowerCase() === tokenUid);
-  });
-  if (!user) {
-    return res.status(401).json({ success: false, error: 'User session not found' });
-  }
+  const auth = await requireAuth(req, res);
+  if (!auth) return;
+
+  const user = auth.authUser;
+  const sanitizedSessions = (Array.isArray(user.activeSessions) ? user.activeSessions : []).map((s) => ({
+    sessionId: s.sessionId,
+    deviceId: s.deviceId,
+    createdAt: s.createdAt,
+    lastActiveAt: s.lastActiveAt,
+    ip: s.ip,
+    userAgent: s.userAgent,
+    isCurrent: Boolean(
+      (s.sessionId && s.sessionId === auth.session.sid) ||
+      (s.tokenHash && s.tokenHash === auth.tokenHash)
+    ),
+  }));
+
   return res.json({
     success: true,
     userId: user.id,
     username: user.username,
-    sessions: user.activeSessions || [
-      { deviceId: user.currentDeviceId || 'dev_primary', token, createdAt: Date.now(), lastActiveAt: Date.now() }
-    ],
+    sessions: sanitizedSessions,
   });
 });
 
@@ -23860,14 +25073,25 @@ app.get(['/api/auth/sessions', '/auth/sessions'], async (req, res) => {
 // -----------------------------------------------------------------------------
 app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-data'], async (req, res) => {
   try {
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const isAuthorizedTest = !isProdRuntime() && (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test');
     const bypassCooldown = Boolean((req.headers['x-bypass-cooldown'] === 'true' || req.header('x-bypass-cooldown') === 'true' || req.query?.bypassCooldown === 'true') && isAuthorizedTest);
     const explicitUserId = req.body?.userId || req.query?.userId;
-    const userId = explicitUserId || req.ip || 'anonymous';
+    if (explicitUserId && !(await canActForUser(auth.authUser, String(explicitUserId)))) {
+      return res.status(403).json({
+        success: false,
+        error: 'لا تملك صلاحية تصدير بيانات حساب آخر',
+      });
+    }
+    const userId = String(explicitUserId || auth.authUser.id);
+
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'EXPORT_BACKUP'))) return;
 
     if (!bypassCooldown) {
       const rateLimit = checkAndSetExportRateLimit([
-        explicitUserId ? `export:user:${explicitUserId}` : `export:ip:${req.ip || 'anonymous'}`,
+        `export:user:${userId}`,
       ]);
       if (!rateLimit.allowed) {
         return res.status(429).json({
@@ -23879,9 +25103,9 @@ app.all(['/api/export-backup', '/export-backup', '/api/export-data', '/export-da
       }
     }
 
-    const ledgers = explicitUserId ? await getUserLedgers([String(explicitUserId)]) : {};
+    const ledgers = await getUserLedgers([userId]);
     const ledger =
-      ledgers[String(userId)] ||
+      ledgers[userId] ||
       ledgers[`${userId}_${userId}_ONLINE`] ||
       { contacts: [], transactions: [], walletCash: 0 };
 
@@ -24011,9 +25235,12 @@ app.post(['/api/sync/validate-backup', '/sync/validate-backup'], (req, res) => {
   }
 });
 
-// 9b. TWO-FACTOR AUTHENTICATION (TOTP / Authenticator App - Optional & Unique Secret Guard)
+// 9b. TWO-FACTOR AUTHENTICATION (TOTP / Authenticator App - Authenticated, Password-Verified & Replay-Protected)
 app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     if (isHoneypotTriggered(req)) {
@@ -24025,17 +25252,19 @@ app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], async (req, res) => {
     }
 
     const { userId, identifier } = req.body || {};
-    const cleanId = String(userId || identifier || '').trim().toLowerCase();
+    const cleanId = String(userId || identifier || auth.authUser.id || '').trim().toLowerCase();
+    if (cleanId && !(await canActForUser(auth.authUser, cleanId))) {
+      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية إعداد المصادقة الثنائية لحساب آخر' : 'Forbidden' });
+    }
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
-    const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId)));
+    const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId))) || auth.authUser;
 
-    if (!user) {
-      return res.status(404).json({ success: false, error: isAr ? 'المستخدم غير موجود' : 'User not found' });
-    }
-
-    // Generate guaranteed unique TOTP secret
+    // Generate guaranteed unique TOTP secret & bind server-side as pending
     const secret = generateUniqueTotpSecret(user.id);
+    user.pendingTwoFactorSecret = secret;
+    await saveUserRecord(user);
+
     const label = encodeURIComponent(user.username || 'user');
     const otpauthUrl = `otpauth://totp/FairShare:${label}?secret=${secret}&issuer=FairShare`;
 
@@ -24053,6 +25282,9 @@ app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], async (req, res) => {
 
 app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/auth/2fa/verify'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     if (isHoneypotTriggered(req)) {
@@ -24063,34 +25295,44 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
       });
     }
 
-    const { userId } = req.body || {};
+    const { userId, password } = req.body || {};
     const totpCode = req.body?.totpCode || req.body?.code;
-    let secret = req.body?.secret;
+    const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
 
-    const cleanId = String(userId || '').trim().toLowerCase();
+    if (cleanId && !(await canActForUser(auth.authUser, cleanId))) {
+      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تفعيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
+    }
+
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
-    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
+    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId) || auth.authUser;
 
-    if (!secret && user?.twoFactorSecret) {
-      secret = user.twoFactorSecret;
+    // Require password verification before enabling 2FA
+    if (!password || !user.passwordHash || !verifySecret(String(password), user.passwordHash)) {
+      return res.status(401).json({
+        success: false,
+        error: isAr ? 'كلمة المرور غير صحيحة أو مفقودة؛ يجب التحقق منها قبل تفعيل المصادقة الثنائية' : 'Valid password is required to enable 2FA',
+      });
     }
 
-    if (!secret || !totpCode) {
-      return res.status(400).json({ success: false, error: isAr ? 'المفتاح السري ورمز التحقق مطلوبان' : 'Secret and TOTP code are required' });
+    // Never trust arbitrary client secret — strictly bind to server-generated pending/active secret
+    const usePending = Boolean(user.pendingTwoFactorSecret);
+    const serverSecret = user.pendingTwoFactorSecret || user.twoFactorSecret;
+    if (!serverSecret || !totpCode) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'يرجى طلب مفتاح إعداد 2FA من الخادم وإدخال رمز التحقق الصحيح' : 'Server 2FA setup secret and TOTP code are required',
+      });
     }
 
-    const isValid = verifyTotpCode(String(secret).trim(), String(totpCode).trim());
+    const isValid = await verifyTotpForUser(user, String(totpCode).trim(), usePending);
     if (!isValid) {
-      return res.status(400).json({ success: false, error: isAr ? 'رمز التحقق الثنائي غير صحيح أو منتهي الصلاحية' : 'Invalid or expired TOTP code' });
-    }
-
-    if (!user) {
-      return res.status(404).json({ success: false, error: isAr ? 'المستخدم غير موجود' : 'User not found' });
+      return res.status(400).json({ success: false, error: isAr ? 'رمز التحقق الثنائي غير صحيح أو مُستخدم مسبقاً أو منتهي الصلاحية' : 'Invalid, replayed, or expired TOTP code' });
     }
 
     user.twoFactorEnabled = true;
-    user.twoFactorSecret = String(secret).trim();
+    user.twoFactorSecret = serverSecret;
+    user.pendingTwoFactorSecret = undefined;
     await saveUserRecord(user);
 
     return res.json({
@@ -24105,6 +25347,9 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
 
 app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
   try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
 
     if (isHoneypotTriggered(req)) {
@@ -24116,21 +25361,21 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
     }
 
     const { userId, password, totpCode } = req.body || {};
-    const cleanId = String(userId || '').trim().toLowerCase();
+    const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
+    if (cleanId && !(await canActForUser(auth.authUser, cleanId))) {
+      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تعطيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
+    }
+
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
-    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
+    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId) || auth.authUser;
 
-    if (!user) {
-      return res.status(404).json({ success: false, error: isAr ? 'المستخدم غير موجود' : 'User not found' });
-    }
-
-    // Verify identity via password or TOTP code before disabling
+    // Verify identity via hashed password or replay-proof TOTP code before disabling
     let authorized = false;
-    if (password && (user.passwordHash === String(password).trim())) {
+    if (password && user.passwordHash && verifySecret(String(password), user.passwordHash)) {
       authorized = true;
     }
-    if (totpCode && user.twoFactorSecret && verifyTotpCode(user.twoFactorSecret, String(totpCode).trim())) {
+    if (!authorized && totpCode && user.twoFactorSecret && (await verifyTotpForUser(user, String(totpCode).trim(), false))) {
       authorized = true;
     }
 
@@ -24140,6 +25385,7 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
 
     user.twoFactorEnabled = false;
     user.twoFactorSecret = undefined;
+    user.pendingTwoFactorSecret = undefined;
     await saveUserRecord(user);
 
     return res.json({
@@ -24152,31 +25398,33 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
   }
 });
 
-// 10. SESSION VALIDATION (Token invalidation upon password change and unverified account purge)
+// 10. SESSION VALIDATION (HMAC Signature Verification, Active Session Check & Token Invalidation)
 app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, res) => {
   try {
     purgeExpiredUnverifiedAccounts();
-    const authHeader = req.headers.authorization || req.body?.token;
-    if (!authHeader) {
-      return res.status(401).json({ success: false, error: 'Authorization token is required' });
-    }
-    const token = String(authHeader).replace(/^Bearer\s+/i, '').trim();
+    const rawAuth = req.headers.authorization || req.body?.token;
+    const token = rawAuth ? String(rawAuth).replace(/^Bearer\s+/i, '').trim() : extractRequestToken(req);
     if (!token) {
       return res.status(401).json({ success: false, error: 'Authorization token is required' });
     }
-    const parts = token.split('_');
-    const isFb = parts[0] === 'fb';
-    const isLoc = parts[0] === 'tok' && parts[1] === 'loc';
-    const userId = isFb
-      ? parts.slice(2, -1).join('_')
-      : isLoc
-      ? parts.slice(2, -1).join('_')
-      : (parts.length > 2 ? parts.slice(1, -1).join('_') : parts[1] || '');
-    const tokenTimestamp = Number(parts[parts.length - 1]);
+
+    const session = verifySessionToken(token);
+    if (!session) {
+      return res.status(401).json({
+        success: false,
+        sessionRevoked: true,
+        forceLogout: true,
+        error: 'جلسة الدخول غير صالحة أو مزورة أو منتهية الصلاحية (HTTP 401 Unauthorized)',
+      });
+    }
+
+    const userId = session.sub;
+    const tokenTimestamp = session.iat;
     const cleanUid = userId ? userId.toLowerCase() : '';
+    const tokenHash = hashSessionToken(token);
 
     ensureRevokedDeletionsLoaded();
-    if (revokedSessionTokens.has(token) || (cleanUid && revokedDeletedUserIds.has(cleanUid))) {
+    if (revokedSessionTokens.has(tokenHash) || revokedSessionTokens.has(token) || (cleanUid && revokedDeletedUserIds.has(cleanUid))) {
       return res.status(401).json({
         success: false,
         sessionRevoked: true,
@@ -24195,10 +25443,10 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
       });
     }
 
+    await getUsersByKeys([userId]);
     const users = getUsers();
     let user = users.find((u) => (userId && u.id && u.id.toLowerCase() === userId.toLowerCase()));
 
-    // Fallback across ephemeral serverless instances: check per-user split Cloudflare storage
     if (isCloudflareConfigured() && cleanUid && (!user || !user.passwordChangedAt)) {
       try {
         const cfMatch = await getUserRecord(userId || cleanUid);
@@ -24207,6 +25455,7 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
             if (cfMatch.passwordChangedAt) user.passwordChangedAt = cfMatch.passwordChangedAt;
             if (cfMatch.currentDeviceId) user.currentDeviceId = cfMatch.currentDeviceId;
             if (cfMatch.emailVerified !== undefined) user.emailVerified = cfMatch.emailVerified;
+            if (cfMatch.activeSessions) user.activeSessions = cfMatch.activeSessions;
           } else {
             user = cfMatch;
           }
@@ -24241,7 +25490,7 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
       }
     }
     const callerDeviceId = (req.headers['x-device-id'] || req.body?.deviceId ? String(req.headers['x-device-id'] || req.body?.deviceId).trim() : undefined);
-    if (user.passwordChangedAt && (isNaN(tokenTimestamp) || tokenTimestamp <= user.passwordChangedAt)) {
+    if (user.passwordChangedAt && (isNaN(tokenTimestamp) || tokenTimestamp < user.passwordChangedAt - 500)) {
       return res.status(401).json({
         success: false,
         sessionRevoked: true,
@@ -24255,6 +25504,17 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
         error: 'تم إلغاء جميع الجلسات النشطة على الأجهزة الأخرى فور تغيير كلمة المرور عدا الجهاز الحالي.',
       });
     }
+    const hasActiveSession = Array.isArray(user.activeSessions) && user.activeSessions.some(
+      (s) => (s.sessionId && s.sessionId === session.sid) || (s.tokenHash && s.tokenHash === tokenHash)
+    );
+    if (!hasActiveSession) {
+      return res.status(401).json({
+        success: false,
+        sessionRevoked: true,
+        forceLogout: true,
+        error: 'تم تسجيل الخروج أو إبطال هذه الجلسة.',
+      });
+    }
     return res.json({ success: true, valid: true, userId: user.id, username: user.username, emailVerified: user.emailVerified });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Error validating session' });
@@ -24264,10 +25524,10 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
 // 11. IN-APP RANDOMIZED ANTI-BOT CHALLENGE ("أنا لست روبوتًا")
 app.get(['/api/auth/bot-challenge', '/auth/bot-challenge'], (_req, res) => {
   try {
-    const num1 = Math.floor(2 + Math.random() * 8);
-    const num2 = Math.floor(1 + Math.random() * 8);
+    const num1 = crypto.randomInt(2, 10);
+    const num2 = crypto.randomInt(1, 9);
     const answer = num1 + num2;
-    const challengeId = `ch_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const challengeId = generateCsprngToken('ch');
 
     botChallenges.set(challengeId, {
       challengeId,
@@ -24344,9 +25604,9 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
       });
     }
 
-    // Success: single-use, delete challenge and generate verified token
+    // Success: single-use, delete challenge and generate CSPRNG verified token
     botChallenges.delete(challengeId);
-    const verifiedToken = `bot_ok_${challengeId}_${Date.now()}`;
+    const verifiedToken = generateCsprngToken('bot_ok');
     botVerifiedTokens.set(verifiedToken, Date.now() + 3 * 60 * 1000); // 3 minutes expiration
 
     return res.json({
@@ -24396,10 +25656,9 @@ app.use((err: any, _req: any, res: any, next: any) => {
 // Vercel Serverless Function Handler
 export default function handler(req: any, res: any) {
   try {
-    // 1. CORS headers
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-requested-with, x-forwarded-uri, x-device-id, x-fairshare-test, x-bot-token, x-lang, x-fairshare-live-bot');
+    // 1. Origin-allowlisted CORS headers & Proxy URL normalization
+    normalizeProxyUrl(req);
+    applyCorsHeaders(req, res);
 
     if (req.method === 'OPTIONS') {
       return res.status(200).end();

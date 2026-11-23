@@ -104,8 +104,24 @@ function utf8ByteLength(str: string): number {
   return str.length;
 }
 
-function getAuthHeadersSnapshot(): Record<string, string> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+function getSecureRandomHex(byteLen: number = 8): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const buf = new Uint8Array(byteLen);
+      crypto.getRandomValues(buf);
+      return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {}
+  return Date.now().toString(16);
+}
+
+function getAuthHeadersSnapshot(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'x-device-id': getOrCreateDeviceId(),
+    ...(extra || {}),
+  };
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('fairshare_auth_session_v1') : null;
     const token = raw ? JSON.parse(raw)?.token : undefined;
@@ -115,7 +131,7 @@ function getAuthHeadersSnapshot(): Record<string, string> {
 }
 
 let unloadBackupSeq = 0;
-const UNLOAD_BACKUP_TAB_ID = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const UNLOAD_BACKUP_TAB_ID = `${Date.now()}_${getSecureRandomHex(4)}`;
 
 export function savePendingUnloadBackup(queueKey: string, params: BackupLedgerParams): void {
   try {
@@ -415,7 +431,7 @@ export function getOrCreateDeviceId(): string {
     if (typeof window !== 'undefined' && window.localStorage) {
       let devId = window.localStorage.getItem('fs_device_id');
       if (!devId) {
-        devId = `dev_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
+        devId = `dev_${getSecureRandomHex(8)}_${Date.now()}`;
         window.localStorage.setItem('fs_device_id', devId);
       }
       return devId;
@@ -439,12 +455,18 @@ export interface AuthUser {
   preferredCurrency?: CurrencyCode;
   walletCurrency?: CurrencyCode;
   secondaryCurrency?: CurrencyCode;
+  twoFactorEnabled?: boolean;
+  biometricsEnabled?: boolean;
+  hasPinCode?: boolean;
+  hasPatternPath?: boolean;
+  webauthnCredentialId?: string;
 }
 
 export interface AuthResponse {
   success: boolean;
   user?: AuthUser;
   token?: string;
+  requires2FA?: boolean;
   message?: string;
   error?: string;
   email?: string;
@@ -482,34 +504,49 @@ export function normalizeAuthResponse(data: any): AuthResponse {
 const CREDENTIALS_KEY = 'fairshare_user_credentials_v1';
 const USERS_REGISTRY_KEY = 'fairshare_registered_users_registry_v2';
 
+// Scrub any legacy plaintext credentials on startup
+try {
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem(CREDENTIALS_KEY);
+    const rawReg = localStorage.getItem(USERS_REGISTRY_KEY);
+    if (rawReg) {
+      const parsed = JSON.parse(rawReg);
+      let scrubbed = false;
+      if (parsed && typeof parsed === 'object') {
+        for (const rec of Object.values(parsed) as any[]) {
+          if (rec && 'password' in rec) {
+            delete rec.password;
+            scrubbed = true;
+          }
+        }
+        if (scrubbed) {
+          localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(parsed));
+        }
+      }
+    }
+  }
+} catch {}
+
 export interface StoredUserRecord {
   user: AuthUser;
-  password?: string;
   savedAt: string;
 }
 
-export function saveRegisteredUser(user: AuthUser, password?: string) {
+export function saveRegisteredUser(user: AuthUser, _password?: string) {
   try {
+    localStorage.removeItem(CREDENTIALS_KEY);
     const raw = localStorage.getItem(USERS_REGISTRY_KEY);
     const registry: Record<string, StoredUserRecord> = raw ? JSON.parse(raw) : {};
     const cleanUid = String(user.id || '').trim().toLowerCase();
     const cleanUname = String(user.username || '').trim().toLowerCase().replace(/^@+/, '');
-    const cleanEmail = String(user.email || '').trim().toLowerCase();
 
-    // Purge any stale keys/emails belonging to this exact user before saving updated record
+    // Purge any stale keys belonging to this exact user before saving updated metadata (no passwords ever cached)
     for (const [key, val] of Object.entries(registry)) {
       if (!val?.user) continue;
       const rUid = String(val.user.id || '').trim().toLowerCase();
       const rUname = String(val.user.username || '').trim().toLowerCase().replace(/^@+/, '');
       if ((cleanUid && (key.toLowerCase() === cleanUid || rUid === cleanUid)) || (cleanUname && rUname && rUname === cleanUname)) {
-        const oldE = String(val.user.email || '').trim().toLowerCase();
-        if (oldE && cleanEmail && !areEmailsEqual(oldE, cleanEmail)) {
-          removeLocalCredential(oldE);
-        }
         if (key !== user.id) {
-          if (!password && val.password) {
-            password = val.password;
-          }
           delete registry[key];
         }
       }
@@ -517,19 +554,12 @@ export function saveRegisteredUser(user: AuthUser, password?: string) {
 
     registry[user.id] = {
       user: { ...user },
-      password: password || registry[user.id]?.password,
       savedAt: new Date().toISOString(),
     };
 
     localStorage.setItem(USERS_REGISTRY_KEY, JSON.stringify(registry));
     if (user.email) {
       unretireEmailLocally(user.email);
-    }
-
-    if (password) {
-      saveLocalCredential(user.username, password, user);
-      saveLocalCredential(user.email, password, user);
-      if (user.phone) saveLocalCredential(user.phone, password, user);
     }
   } catch {}
 }
@@ -598,9 +628,6 @@ export function reconcileLocalUserRegistries(
           const winner = pickCurrent ? rec : prev.rec;
           if (loser.user?.email && winner.user?.email && !areEmailsEqual(loser.user.email, winner.user.email)) {
             removeLocalCredential(loser.user.email);
-          }
-          if (!winner.password && loser.password) {
-            winner.password = loser.password;
           }
           bestById.set(identityKey, { key: winner.user.id || prev.key, rec: winner });
           regChanged = true;
@@ -913,16 +940,11 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
   } catch {}
 }
 
-export function saveLocalCredential(identifier: string, password: string, user?: Partial<AuthUser>) {
+export function saveLocalCredential(_identifier: string, _password: string, _user?: Partial<AuthUser>) {
   try {
-    const creds = JSON.parse(localStorage.getItem(CREDENTIALS_KEY) || '{}');
-    const cleanId = identifier.trim().toLowerCase().replace(/^@+/, '');
-    creds[cleanId] = password;
-    if (user?.id) creds[user.id.trim().toLowerCase()] = password;
-    if (user?.email) creds[user.email.trim().toLowerCase()] = password;
-    if (user?.username) creds[user.username.trim().toLowerCase().replace(/^@+/, '')] = password;
-    if (user?.phone) creds[user.phone.trim().toLowerCase()] = password;
-    localStorage.setItem(CREDENTIALS_KEY, JSON.stringify(creds));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(CREDENTIALS_KEY);
+    }
   } catch {}
 }
 
@@ -1021,6 +1043,18 @@ export const apiService = {
     localStorage.removeItem(AUTH_STORAGE_KEY);
   },
 
+  async logout(): Promise<void> {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        keepalive: true,
+      });
+    } catch {}
+    this.clearSession();
+  },
+
   /**
    * Fetches authoritative user state directly from the server (/api/auth/me) without relying on localStorage
    */
@@ -1032,11 +1066,8 @@ export const apiService = {
       const q = new URLSearchParams();
       if (cleanUid) q.set('userId', cleanUid);
       if (cleanUname) q.set('username', cleanUname);
-      const session = this.getCurrentSession();
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      if (session?.token) headers['Authorization'] = `Bearer ${session.token}`;
-      if (cleanUid) headers['x-user-id'] = cleanUid;
-      const res = await fetch(`/api/auth/me?${q.toString()}`, { headers });
+      const headers = getAuthHeadersSnapshot(cleanUid ? { 'x-user-id': cleanUid } : undefined);
+      const res = await fetch(`/api/auth/me?${q.toString()}`, { headers, credentials: 'include' });
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && data.user) {
@@ -1048,7 +1079,7 @@ export const apiService = {
   },
 
   /**
-   * Resolves an identifier (Username or Email) strictly from the authoritative server
+   * Resolves an identifier (Username or Email) strictly from the authenticated server
    */
   async resolveIdentifier(identifier: string): Promise<{ success: boolean; email?: string; username?: string; user?: AuthUser } | null> {
     if (!identifier) return null;
@@ -1056,14 +1087,12 @@ export const apiService = {
 
     try {
       const res = await fetch(`/api/auth/resolve-identifier?identifier=${encodeURIComponent(rawId)}`, {
-        headers: {
-          Accept: 'application/json',
-          'Cache-Control': 'no-cache',
-        },
+        headers: getAuthHeadersSnapshot({ 'Cache-Control': 'no-cache' }),
+        credentials: 'include',
       });
       if (res.ok) {
         const data = await res.json();
-        if (data && data.success && data.email) {
+        if (data && data.success) {
           return { success: true, email: data.email, username: data.username, user: data };
         }
       }
@@ -1407,10 +1436,8 @@ export const apiService = {
           endpoint,
           {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
+            headers: getAuthHeadersSnapshot(),
+            credentials: 'include',
             body: JSON.stringify({ userId: cleanUserId, email: cleanEmail, username: cleanUsername }),
           },
           1,
@@ -1453,10 +1480,8 @@ export const apiService = {
           endpoint,
           {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
+            headers: getAuthHeadersSnapshot(),
+            credentials: 'include',
             body: JSON.stringify({ userId, otp, email, username: cleanUsername }),
           },
           1,
@@ -1474,9 +1499,10 @@ export const apiService = {
               ...data.user,
               emailVerified: true,
             };
-            const currentTok = currentSession?.token || `tok_${data.user.id || userId}`;
-            this.saveSession(updatedUser, currentTok);
-
+            const currentTok = data.token || currentSession?.token || '';
+            if (currentTok) {
+              this.saveSession(updatedUser, currentTok);
+            }
 
             return {
               success: true,
@@ -1600,6 +1626,7 @@ export const apiService = {
   async login(params: {
     identifier: string;
     password: string;
+    totpCode?: string;
     fax_number?: string;
     botToken?: string;
   }): Promise<AuthResponse> {
@@ -1612,19 +1639,6 @@ export const apiService = {
       };
     }
 
-    let targetEmail = cleanId.includes('@') ? cleanId : '';
-
-    // If identifier is a username, resolve its associated email in advance for authentication
-    if (!targetEmail) {
-      try {
-        const resolved = await this.resolveIdentifier(cleanId);
-        if (resolved?.email && resolved.email.includes('@')) {
-          targetEmail = resolved.email.toLowerCase().trim();
-        }
-      } catch {}
-    }
-
-    // 1. Call server auth endpoint FIRST (authoritative source of truth, fast and handles usernames & emails)
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 5000);
@@ -1633,8 +1647,10 @@ export const apiService = {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
           'x-device-id': getOrCreateDeviceId(),
         },
+        credentials: 'include',
         body: JSON.stringify(params),
         signal: controller.signal,
       });
@@ -1646,7 +1662,6 @@ export const apiService = {
         data = JSON.parse(text);
       } catch {}
 
-      // If server explicitly reported this email as retired/revoked, stop immediately
       if (data && data.retiredEmail) {
         if (cleanId.includes('@')) {
           freeEmailFromLocalRegistries(cleanId, data.newEmail);
@@ -1654,7 +1669,6 @@ export const apiService = {
         return normalizeAuthResponse(data);
       }
 
-      // If Honeypot triggered or bot challenge failed, reject immediately
       if (res.status === 403 || data?.isBot) {
         return normalizeAuthResponse(data || { success: false, error: 'تم حظر الطلب بواسطة نظام الحماية' });
       }
@@ -1662,7 +1676,7 @@ export const apiService = {
       if (res.ok && data && data.success && data.user && data.token) {
         const normalized = normalizeAuthResponse(data);
         if (normalized.user && normalized.token) {
-          saveRegisteredUser(normalized.user, params.password);
+          saveRegisteredUser(normalized.user);
           this.saveSession(normalized.user, normalized.token);
           if (cleanId.includes('@')) {
             unretireEmailLocally(cleanId);
@@ -1705,18 +1719,12 @@ export const apiService = {
     try {
       const res = await fetch('/api/auth/change-password-direct', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       const serverRes = await res.json();
       if (serverRes && serverRes.success) {
-        saveLocalCredential(params.userId, params.newPassword, {
-          id: params.userId,
-          email: params.email,
-          username: params.username,
-        });
-
-
         return {
           ...serverRes,
           success: true,
@@ -1753,7 +1761,8 @@ export const apiService = {
     try {
       const res = await fetch('/api/auth/send-reset-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       const data = await res.json();
@@ -1788,19 +1797,13 @@ export const apiService = {
     try {
       const res = await fetch('/api/auth/reset-password-with-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       const data = await res.json();
 
       if (data && data.success) {
-        saveLocalCredential(params.userId || params.email || '', params.newPassword, {
-          id: params.userId,
-          email: params.email,
-          username: params.username,
-        });
-
-
         return {
           ...data,
           success: true,
@@ -1837,18 +1840,10 @@ export const apiService = {
       };
     }
     try {
-      const session = this.getCurrentSession();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'x-lang': params.lang || 'ar',
-      };
-      if (session?.token) {
-        headers['Authorization'] = `Bearer ${session.token}`;
-      }
-
       const res = await fetch('/api/auth/send-email-change-otp', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       const data = await res.json();
@@ -1881,18 +1876,10 @@ export const apiService = {
       };
     }
     try {
-      const session = this.getCurrentSession();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'x-lang': params.lang || 'ar',
-      };
-      if (session?.token) {
-        headers['Authorization'] = `Bearer ${session.token}`;
-      }
-
       const res = await fetch('/api/auth/verify-email-change', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
+        credentials: 'include',
         body: JSON.stringify(params),
       });
       const data = await res.json();
@@ -1903,13 +1890,11 @@ export const apiService = {
         const retiredOld = data.retiredOldEmail ? String(data.retiredOldEmail).trim().toLowerCase() : '';
         const callerOld = (params.currentEmail || '').trim().toLowerCase();
 
-        // Update cached session strictly from authoritative server response
         this.updateSessionUser({
           email: serverUser.email,
           emailVerified: Boolean(serverUser.emailVerified),
         });
 
-        // Clean stale email references from local UI caches so UI reflects server truth
         const oldCandidates = new Set<string>();
         if (retiredOld && !areEmailsEqual(retiredOld, serverUser.email)) oldCandidates.add(retiredOld);
         if (callerOld && !areEmailsEqual(callerOld, serverUser.email)) oldCandidates.add(callerOld);
@@ -1990,12 +1975,12 @@ export const apiService = {
 
     const current = this.getCurrentSession();
 
-    // Save to Server database
     try {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/auth/update-profile', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2290,23 +2275,18 @@ export const apiService = {
       };
     }
 
-    // 2. Generate unique idempotency key for this transaction
     const idempotencyKey =
       params.idempotencyKey ||
       params.transaction?.idempotencyKey ||
-      `idemp_${params.transaction?.id || Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      `idemp_${params.transaction?.id || Date.now()}_${getSecureRandomHex(4)}`;
     params.idempotencyKey = idempotencyKey;
     if (params.transaction && typeof params.transaction === 'object') {
       params.transaction.idempotencyKey = idempotencyKey;
     }
 
     const payload = JSON.stringify(params);
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'x-idempotency-key': idempotencyKey,
-    };
+    const headers = getAuthHeadersSnapshot({ 'x-idempotency-key': idempotencyKey });
 
-    // 3. Resilient fetch with exponential retry on mid-flight network drops
     let attempt = 0;
     const maxAttempts = 3;
     let delayMs = 300;
@@ -2317,6 +2297,7 @@ export const apiService = {
         const res = await fetch('/api/transactions/create-online', {
           method: 'POST',
           headers,
+          credentials: 'include',
           body: payload,
           ...(canKeepAliveCreate ? { keepalive: true } : {}),
         });
@@ -2326,7 +2307,6 @@ export const apiService = {
         if (attempt >= maxAttempts) {
           return { success: false, message: 'تعذر إرسال إشعار المعاملة أونلاين بعد عدة محاولات بسبب انقطاع الاتصال' };
         }
-        // Exponential backoff wait
         await new Promise((r) => setTimeout(r, delayMs));
         delayMs *= 2;
       }
@@ -2352,7 +2332,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/respond-online', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2390,7 +2371,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/edit-pending', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2410,11 +2392,13 @@ export const apiService = {
     username?: string;
     transactionId: string;
     mode?: string;
+    stepUpToken?: string;
   }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; walletCash?: number; message?: string; error?: string }> {
     try {
       const res = await fetch('/api/transactions/delete-direct', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify(params),
         keepalive: true,
       });
@@ -2452,7 +2436,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/edit-direct', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2463,9 +2448,7 @@ export const apiService = {
   },
 
   /**
-   * Modify a Confirmed Debt transaction amount with smart asymmetric bilateral rules:
-   * - Creditor Decrease: applied immediately & unilaterally without debtor approval.
-   * - Debt Increase (either party) or Debtor Decrease: creates pendingAmountModification requiring counterparty ACCEPT/REJECT.
+   * Modify a Confirmed Debt transaction amount with smart asymmetric bilateral rules
    */
   async modifyConfirmedDebt(params: {
     transactionId: string;
@@ -2500,7 +2483,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/modify-debt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2546,7 +2530,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/partial-repayment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2697,7 +2682,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/extend-debt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2722,7 +2708,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/send-debt-reminder', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2741,12 +2728,14 @@ export const apiService = {
     paymentAmount: number;
     currency?: string;
     debtTransactionIds?: string[];
+    stepUpToken?: string;
   }): Promise<{ success: boolean; settledTxIds?: string[]; partiallySettledTxIds?: string[]; totalApplied?: number; message?: string; error?: string }> {
     try {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/transactions/settle-multi-debt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2765,6 +2754,7 @@ export const apiService = {
     currency?: string;
     mode?: string;
     debtTransactionIds?: string[];
+    stepUpToken?: string;
   }): Promise<{
     success: boolean;
     isNetting?: boolean;
@@ -2782,7 +2772,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/debts/netting', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2792,10 +2783,102 @@ export const apiService = {
     }
   },
 
+  async getWebAuthnChallenge(): Promise<{ success: boolean; challenge?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/security/webauthn-challenge', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: JSON.stringify({}),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error requesting challenge' };
+    }
+  },
+
+  async registerWebAuthnKey(credentialId: string, publicKeySpki: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/security/webauthn-register', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: JSON.stringify({ credentialId, publicKeySpki }),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error registering biometric key' };
+    }
+  },
+
+  async verifyStepUp(params: {
+    userId: string;
+    username?: string;
+    action: string;
+    pinCode?: string;
+    patternPath?: number[];
+    biometricVerified?: boolean;
+    credentialId?: string;
+    signature?: string;
+    challenge?: string;
+  }): Promise<{ success: boolean; verified?: boolean; stepUpToken?: string; error?: string }> {
+    try {
+      const res = await fetch('/api/security/verify-step-up', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر التحقق الأمني' };
+    }
+  },
+
+  async setup2FA(userId: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/2fa/setup', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: JSON.stringify({ userId }),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error setting up 2FA' };
+    }
+  },
+
+  async enable2FA(params: { userId: string; password: string; totpCode: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/2fa/enable', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error enabling 2FA' };
+    }
+  },
+
+  async disable2FA(params: { userId: string; password?: string; totpCode?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/auth/2fa/disable', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Error disabling 2FA' };
+    }
+  },
 
   /**
    * Consume Step-Up Token (Strict Single-Use Anti-Replay Guard)
-   * UI: locks the submit click, prevents instantaneous double submit, and wipes token immediately upon first call.
    */
   async consumeStepUpToken(stepUpToken: string, action?: string): Promise<{
     success: boolean;
@@ -2807,7 +2890,6 @@ export const apiService = {
     if (!stepUpToken) {
       return { success: false, error: 'رمز التفويض الأمني مطلوب' };
     }
-    // Lock submission click and prevent instantaneous double submit
     if (inFlightStepUpTokens.has(stepUpToken) || consumedStepUpTokensLocal.has(stepUpToken)) {
       return {
         success: false,
@@ -2820,7 +2902,8 @@ export const apiService = {
     try {
       const res = await fetch('/api/security/consume-step-up', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify({ stepUpToken, action }),
       });
       const data = await res.json();
@@ -2863,7 +2946,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/friends/send-request', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2889,13 +2973,12 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
+      const headers = getAuthHeadersSnapshot();
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/friends/requests?${query.toString()}`, {
         method: 'GET',
         headers,
+        credentials: 'include',
       });
       const data = await res.json();
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
@@ -2942,7 +3025,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/friends/respond', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -2970,7 +3054,8 @@ export const apiService = {
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/friends/status?${query.toString()}`, {
         method: 'GET',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
       });
       const data = await res.json();
       return data;
@@ -2997,13 +3082,12 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
+      const headers = getAuthHeadersSnapshot();
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/notifications?${query.toString()}`, {
         method: 'GET',
         headers,
+        credentials: 'include',
       });
       const data = await res.json();
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
@@ -3039,7 +3123,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/notifications/read', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -3063,7 +3148,8 @@ export const apiService = {
       const bodyStr = JSON.stringify(params);
       const res = await fetch('/api/notifications/delete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
       });
@@ -3253,6 +3339,7 @@ export const apiService = {
     username?: string;
     password?: string;
     otp?: string;
+    stepUpToken?: string;
     secureDelete?: boolean;
     lang?: string;
   }): Promise<{
@@ -3269,17 +3356,32 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const token = this.getCurrentSession()?.token;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/auth/delete-account', {
         method: 'POST',
-        headers,
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
         body: JSON.stringify({ ...params, secureDelete: true }),
       });
       return await res.json();
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر حذف الحساب من الخادم' };
+    }
+  },
+
+  async exportBackup(params: {
+    userId: string;
+    stepUpToken?: string;
+  }): Promise<{ success: boolean; data?: any; error?: string }> {
+    try {
+      const res = await fetch('/api/export-backup', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: JSON.stringify(params),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر تصدير النسخة الاحتياطية' };
     }
   },
 };

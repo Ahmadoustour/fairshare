@@ -7977,7 +7977,9 @@ export default function App() {
       isEnabled: false,
       method: 'none',
       pinCode: '',
+      pinHash: '',
       patternPath: [],
+      patternHash: '',
       biometricsEnabled: false,
       hideBalances: false,
     };
@@ -9550,11 +9552,10 @@ export default function App() {
       authUserRef.current = updatedAuth;
       setAuthUser(updatedAuth);
       const existingSession = apiService.getCurrentSession();
-      const preservedToken =
-        (existingSession?.user?.id === updatedAuth.id && existingSession?.token)
-          ? existingSession.token
-          : (existingSession?.token || `tok_${id}_${Date.now()}`);
-      apiService.saveSession(updatedAuth, preservedToken);
+      const preservedToken = existingSession?.token || '';
+      if (preservedToken) {
+        apiService.saveSession(updatedAuth, preservedToken);
+      }
       saveRegisteredUser(updatedAuth);
 
       const hasProfileFieldUpdates =
@@ -9625,7 +9626,10 @@ export default function App() {
     // until loadAccountLedger saves the outgoing account's ledger state first.
     authUserRef.current = newAuth;
     deletedAccountIdsRef.current.delete(finalSwitched.id);
-    apiService.saveSession(newAuth, `tok_${finalSwitched.id}_${Date.now()}`);
+    const activeSessionTok = apiService.getCurrentSession()?.token || '';
+    if (activeSessionTok) {
+      apiService.saveSession(newAuth, activeSessionTok);
+    }
     setAuthUser(newAuth);
     setActiveAccount(finalSwitched);
     setAccounts(storageService.getAccounts());
@@ -9653,8 +9657,10 @@ export default function App() {
         };
         authUserRef.current = syncedAuth;
         const curSess = apiService.getCurrentSession();
-        const keepTok = (curSess?.user?.id === syncedAuth.id && curSess?.token) ? curSess.token : `tok_${syncedAuth.id}_${Date.now()}`;
-        apiService.saveSession(syncedAuth, keepTok);
+        const keepTok = curSess?.token || '';
+        if (keepTok) {
+          apiService.saveSession(syncedAuth, keepTok);
+        }
         saveRegisteredUser(syncedAuth);
         return syncedAuth;
       });
@@ -9907,7 +9913,12 @@ export default function App() {
         };
         deletedAccountIdsRef.current.delete(nextActive.id);
         authUserRef.current = nextAuth;
-        apiService.saveSession(nextAuth, `tok_${nextActive.id}_${Date.now()}`);
+        const keepDelTok = apiService.getCurrentSession()?.token || '';
+        if (keepDelTok) {
+          apiService.saveSession(nextAuth, keepDelTok);
+        } else {
+          apiService.clearSession();
+        }
         setAuthUser(nextAuth);
         syncUserAccounts(updatedAccountsList, nextActive.id);
         loadAccountLedger(nextActive);
@@ -10405,8 +10416,8 @@ export default function App() {
       }
     }
 
-    // 2. Clear auth session token
-    apiService.clearSession();
+    // 2. Revoke session on server and clear local auth session token
+    void apiService.logout();
     authUserRef.current = null;
     setAuthUser(null);
 

@@ -6,7 +6,8 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "maxDuration": 15
+      "maxDuration": 15,
+      "excludeFiles": "{server-data/**,api/server-data/**,tests/**,scripts/**,*.md}"
     }
   },
   "rewrites": [

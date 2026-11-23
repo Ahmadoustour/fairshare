@@ -3,7 +3,7 @@ import { Lock, Fingerprint, AlertCircle } from 'lucide-react';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
 import { SecurityConfig } from '../services/storageService';
-import { promptBiometricAuth } from '../utils/biometrics';
+import { promptBiometricAuth, verifyLockSecret } from '../utils/biometrics';
 import { Language } from '../utils/translations';
 
 interface SecurityLockScreenProps {
@@ -46,18 +46,18 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
     }
   };
 
-  const handlePinDigit = (digit: string) => {
+  const handlePinDigit = async (digit: string) => {
+    if (pin.length >= 4) return;
     setIsError(false);
     setErrorMessage('');
     const nextPin = pin + digit;
     setPin(nextPin);
 
     if (nextPin.length === 4) {
-      if (nextPin === (security.pinCode || '')) {
-        // Successful PIN
+      const ok = await verifyLockSecret(nextPin, security.pinHash, security.pinCode);
+      if (ok) {
         onUnlock();
       } else {
-        // Failed PIN
         setIsError(true);
         setErrorMessage(isArabic ? 'رمز PIN غير صحيح!' : 'Incorrect PIN!');
         if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -77,7 +77,7 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
     setPin((prev) => prev.slice(0, -1));
   };
 
-  const handlePatternComplete = (pattern: number[]) => {
+  const handlePatternComplete = async (pattern: number[]) => {
     setIsError(false);
     setErrorMessage('');
 
@@ -95,10 +95,11 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       return;
     }
 
-    const savedPattern = security.patternPath || [];
-    const isMatch =
-      pattern.length === savedPattern.length &&
-      pattern.every((val, index) => val === savedPattern[index]);
+    const savedPatternStr =
+      Array.isArray(security.patternPath) && security.patternPath.length >= 4
+        ? JSON.stringify(security.patternPath)
+        : undefined;
+    const isMatch = await verifyLockSecret(JSON.stringify(pattern), security.patternHash, savedPatternStr);
 
     if (isMatch) {
       onUnlock();

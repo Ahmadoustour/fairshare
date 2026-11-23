@@ -79,6 +79,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     return CooldownStorage.get('password_reset_' + id);
   };
 
+  // Login 2FA TOTP Fields
+  const [loginRequires2FA, setLoginRequires2FA] = useState(false);
+  const [loginTotpCode, setLoginTotpCode] = useState('');
+
   // Forgot Password Fields
   const [forgotIdentifier, setForgotIdentifier] = useState('');
   const [forgotOtp, setForgotOtp] = useState('');
@@ -429,13 +433,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const res = await apiService.login({
         identifier: identifier.trim(),
         password,
+        ...(loginRequires2FA && loginTotpCode.trim() ? { totpCode: loginTotpCode.trim() } : {}),
         fax_number: faxNumber,
       });
       clearTimeout(safetyTimer);
       setLoading(false);
 
       if (res.success && res.user) {
+        setLoginRequires2FA(false);
+        setLoginTotpCode('');
         onSuccess(res.user);
+      } else if (res.requires2FA) {
+        setLoginRequires2FA(true);
+        setErrorMessage(
+          translateServerMessage(res.error, lang) ||
+            (isArabic ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter your 2FA authenticator code (6 digits)')
+        );
       } else {
         setErrorMessage(
           translateServerMessage(res.error, lang) || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid sign-in credentials')
@@ -992,6 +1005,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+                {loginRequires2FA && (
+                  <div className="space-y-1 pt-2">
+                    <label className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      {isArabic ? 'رمز المصادقة الثنائية (2FA)' : 'Two-Factor Authenticator Code (2FA)'}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={loginTotpCode}
+                      dir="ltr"
+                      onChange={(e) => setLoginTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="••••••"
+                      className="w-full px-4 py-2.5 text-center tracking-[6px] rounded-xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
                 <div className="flex justify-end pt-1">
                   <button
                     type="button"

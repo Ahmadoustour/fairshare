@@ -41,6 +41,7 @@ import { safeString } from '../utils/safeString';
 import { CooldownStorage } from '../utils/cooldown';
 import { compressImageFileToBase64 } from '../utils/imageUtils';
 import { AntiBotChallenge } from './AntiBotChallenge';
+import { hashLockSecret, registerBiometricCredential } from '../utils/biometrics';
 import {
   UNIFIED_AVATAR_COLORS,
   DEFAULT_AVATAR_COLOR,
@@ -1234,7 +1235,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         isEnabled: false,
         method: 'none',
         pinCode: '',
+        pinHash: '',
         patternPath: [],
+        patternHash: '',
       });
       setSecurityStep('main');
       return;
@@ -1265,14 +1268,23 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         setPinConfirm(next);
         if (next.length === 4) {
           if (next === pinInput) {
-            onSaveSecurity({
-              ...security,
-              isEnabled: true,
-              method: 'pin',
-              pinCode: pinInput,
-            });
-            setSecurityStep('main');
-            onShowToast(isArabic ? 'تم تفعيل رمز PIN بنجاح' : 'PIN lock activated successfully');
+            hashLockSecret(pinInput)
+              .then((pinHash) => {
+                onSaveSecurity({
+                  ...security,
+                  isEnabled: true,
+                  method: 'pin',
+                  pinCode: '',
+                  pinHash,
+                  patternPath: [],
+                  patternHash: '',
+                });
+                setSecurityStep('main');
+                onShowToast(isArabic ? 'تم تفعيل رمز PIN بنجاح' : 'PIN lock activated successfully');
+              })
+              .catch(() => {
+                setErrorMsg(isArabic ? 'تعذر تشفير رمز الحماية على هذا المتصفح' : 'Could not hash PIN in this browser');
+              });
           } else {
             setErrorMsg(isArabic ? 'الرمز غير متطابق، أعد المحاولة' : 'PIN does not match, please try again');
             setPinConfirm('');
@@ -1299,17 +1311,26 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         points.length === patternInput.length &&
         points.every((pt, idx) => pt === patternInput[idx]);
       if (match) {
-        onSaveSecurity({
-          ...security,
-          isEnabled: true,
-          method: 'pattern',
-          patternPath: patternInput,
-        });
-        setSecurityStep('main');
-        setIsConfirmingPattern(false);
-        setPatternInput([]);
-        setPatternAttemptKey(0);
-        onShowToast(isArabic ? 'تم تفعيل قفل النمط بنجاح' : 'Pattern lock activated successfully');
+        hashLockSecret(JSON.stringify(patternInput))
+          .then((patternHash) => {
+            onSaveSecurity({
+              ...security,
+              isEnabled: true,
+              method: 'pattern',
+              pinCode: '',
+              pinHash: '',
+              patternPath: [],
+              patternHash,
+            });
+            setSecurityStep('main');
+            setIsConfirmingPattern(false);
+            setPatternInput([]);
+            setPatternAttemptKey(0);
+            onShowToast(isArabic ? 'تم تفعيل قفل النمط بنجاح' : 'Pattern lock activated successfully');
+          })
+          .catch(() => {
+            setErrorMsg(isArabic ? 'تعذر تشفير النمط على هذا المتصفح' : 'Could not hash pattern in this browser');
+          });
       } else {
         setErrorMsg(isArabic ? 'النمط غير متطابق، حاول مجدداً' : 'Pattern does not match, try again');
         setPatternAttemptKey((k) => k + 1);
@@ -2806,13 +2827,28 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         type="checkbox"
                         aria-label={isArabic ? 'تفعيل فتح القفل بالبصمة' : 'Enable biometric unlock'}
                         checked={Boolean(security.biometricsEnabled)}
-                        onChange={(e) => {
+                        onChange={async (e) => {
+                          const enabled = e.target.checked;
+                          if (enabled) {
+                            const reg = await registerBiometricCredential(authUser?.id || activeAccount.id);
+                            if (!reg) {
+                              onShowToast(isArabic ? 'تعذر إنشاء مفتاح البصمة الآمن على هذا الجهاز' : 'Could not initialize secure biometric key on this device');
+                              return;
+                            }
+                            if (authUser && apiService.getCurrentSession()?.token) {
+                              const srvReg = await apiService.registerWebAuthnKey(reg.credentialId, reg.publicKeySpki);
+                              if (!srvReg.success) {
+                                onShowToast(translateServerMessage(srvReg.error, lang) || (isArabic ? 'تعذر تسجيل مفتاح البصمة على الخادم' : 'Could not register biometric key on server'));
+                                return;
+                              }
+                            }
+                          }
                           onSaveSecurity({
                             ...security,
-                            biometricsEnabled: e.target.checked,
+                            biometricsEnabled: enabled,
                           });
                           onShowToast(
-                            e.target.checked
+                            enabled
                               ? (isArabic ? 'تم تفعيل فتح القفل بالبصمة بنجاح ✓' : 'Biometric unlock enabled ✓')
                               : (isArabic ? 'تم إيقاف فتح القفل بالبصمة' : 'Biometric unlock disabled')
                           );

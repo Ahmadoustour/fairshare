@@ -69,8 +69,10 @@ export type LockMethod = 'pin' | 'pattern' | 'none';
 export interface SecurityConfig {
   isEnabled: boolean;
   method: LockMethod;
-  pinCode?: string; // e.g. "1234"
-  patternPath?: number[]; // e.g. [0, 1, 2, 4, 7]
+  pinCode?: string; // legacy optional field (cleared once hashed)
+  pinHash?: string; // salted WebCrypto SHA-256 hash
+  patternPath?: number[]; // legacy optional field (cleared once hashed)
+  patternHash?: string; // salted WebCrypto SHA-256 hash
   biometricsEnabled: boolean;
   hideBalances: boolean; // Privacy eye toggle!
 }
@@ -91,7 +93,9 @@ const DEFAULT_SECURITY: SecurityConfig = {
   isEnabled: false,
   method: 'none',
   pinCode: '',
+  pinHash: '',
   patternPath: [],
+  patternHash: '',
   biometricsEnabled: false,
   hideBalances: false,
 };
