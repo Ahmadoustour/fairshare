@@ -12,6 +12,7 @@ import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '..
 
 import { safeString } from '../utils/safeString';
 import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
+import { signBiometricChallenge } from '../utils/biometrics';
 
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
 let handshakeFetchPromise: Promise<string | null> | null = null;
@@ -1958,13 +1959,14 @@ export const apiService = {
    */
   async updateProfile(params: {
     userId: string;
-    name: string;
+    name?: string;
     phone?: string;
     age?: number;
     avatarColor?: string;
     avatarImage?: string | null;
     email?: string;
     username?: string;
+    biometricsEnabled?: boolean;
   }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string }> {
     if (params.avatarImage !== undefined && typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
@@ -2393,16 +2395,26 @@ export const apiService = {
     transactionId: string;
     mode?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; walletCash?: number; message?: string; error?: string }> {
+  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; walletCash?: number; message?: string; error?: string; stepUpRequired?: boolean }> {
     try {
-      const res = await fetch('/api/transactions/delete-direct', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify(params),
-        keepalive: true,
-      });
-      return await res.json();
+      const sendReq = async (stepUpToken?: string) => {
+        const res = await fetch('/api/transactions/delete-direct', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
+          keepalive: true,
+        });
+        return { status: res.status, data: await res.json() };
+      };
+      const first = await sendReq(params.stepUpToken);
+      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'DELETE_TRANSACTION', params.userId);
+        if (token) {
+          return (await sendReq(token)).data;
+        }
+      }
+      return first.data;
     } catch (err: any) {
       return { success: false, error: 'تعذر حذف المعاملة من السيرفر' };
     }
@@ -2729,17 +2741,28 @@ export const apiService = {
     currency?: string;
     debtTransactionIds?: string[];
     stepUpToken?: string;
-  }): Promise<{ success: boolean; settledTxIds?: string[]; partiallySettledTxIds?: string[]; totalApplied?: number; message?: string; error?: string }> {
+  }): Promise<{ success: boolean; settledTxIds?: string[]; partiallySettledTxIds?: string[]; totalApplied?: number; message?: string; error?: string; stepUpRequired?: boolean }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/transactions/settle-multi-debt', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      return await res.json();
+      const sendReq = async (stepUpToken?: string) => {
+        const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
+        const res = await fetch('/api/transactions/settle-multi-debt', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        return { status: res.status, data: await res.json() };
+      };
+      const first = await sendReq(params.stepUpToken);
+      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+        const uid = apiService.getCurrentSession()?.user?.id;
+        const token = uid ? await apiService.resolveBiometricStepUp(first.data?.action || 'SETTLE_DEBT', uid) : undefined;
+        if (token) {
+          return (await sendReq(token)).data;
+        }
+      }
+      return first.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر معالجة السداد المتعدد' };
     }
@@ -2767,17 +2790,29 @@ export const apiService = {
     settledDebtsCount?: number;
     message?: string;
     error?: string;
+    stepUpRequired?: boolean;
   }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/debts/netting', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      return await res.json();
+      const sendReq = async (stepUpToken?: string) => {
+        const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
+        const res = await fetch('/api/debts/netting', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        return { status: res.status, data: await res.json() };
+      };
+      const first = await sendReq(params.stepUpToken);
+      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+        const uid = apiService.getCurrentSession()?.user?.id;
+        const token = uid ? await apiService.resolveBiometricStepUp(first.data?.action || 'NETTING_SETTLEMENT', uid) : undefined;
+        if (token) {
+          return (await sendReq(token)).data;
+        }
+      }
+      return first.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر إجراء المقاصة التلقائية' };
     }
@@ -2832,6 +2867,30 @@ export const apiService = {
       return await res.json();
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر التحقق الأمني' };
+    }
+  },
+
+  async resolveBiometricStepUp(action: string, userIdHint?: string): Promise<string | undefined> {
+    try {
+      const sess = apiService.getCurrentSession();
+      if (!sess?.token) return undefined;
+      const uid = userIdHint || sess.user?.id;
+      if (!uid) return undefined;
+      const chRes = await apiService.getWebAuthnChallenge();
+      if (!chRes.success || !chRes.challenge) return undefined;
+      const sigRes = await signBiometricChallenge(chRes.challenge, uid);
+      if (!sigRes) return undefined;
+      const verifyRes = await apiService.verifyStepUp({
+        userId: uid,
+        action,
+        biometricVerified: true,
+        credentialId: sigRes.credentialId,
+        signature: sigRes.signature,
+        challenge: chRes.challenge,
+      });
+      return verifyRes.success ? verifyRes.stepUpToken : undefined;
+    } catch {
+      return undefined;
     }
   },
 
@@ -3347,6 +3406,7 @@ export const apiService = {
     accountDeleted?: boolean;
     blockers?: any;
     requires2FA?: boolean;
+    stepUpRequired?: boolean;
     otpLocked?: boolean;
     otpExpired?: boolean;
     otpRequired?: boolean;
@@ -3356,13 +3416,23 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const res = await fetch('/api/auth/delete-account', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify({ ...params, secureDelete: true }),
-      });
-      return await res.json();
+      const sendReq = async (stepUpToken?: string) => {
+        const res = await fetch('/api/auth/delete-account', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: JSON.stringify({ ...params, ...(stepUpToken ? { stepUpToken } : {}), secureDelete: true }),
+        });
+        return { status: res.status, data: await res.json() };
+      };
+      const first = await sendReq(params.stepUpToken);
+      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'DELETE_ACCOUNT', params.userId);
+        if (token) {
+          return (await sendReq(token)).data;
+        }
+      }
+      return first.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر حذف الحساب من الخادم' };
     }
@@ -3371,15 +3441,25 @@ export const apiService = {
   async exportBackup(params: {
     userId: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; data?: any; error?: string }> {
+  }): Promise<{ success: boolean; data?: any; stepUpRequired?: boolean; error?: string }> {
     try {
-      const res = await fetch('/api/export-backup', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      return await res.json();
+      const sendReq = async (stepUpToken?: string) => {
+        const res = await fetch('/api/export-backup', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
+        });
+        return { status: res.status, data: await res.json() };
+      };
+      const first = await sendReq(params.stepUpToken);
+      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'EXPORT_BACKUP', params.userId);
+        if (token) {
+          return (await sendReq(token)).data;
+        }
+      }
+      return first.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر تصدير النسخة الاحتياطية' };
     }

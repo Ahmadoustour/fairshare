@@ -19,6 +19,7 @@ import {
 } from './utils/currencyRates';
 import { TRANSLATIONS, translateServerMessage } from './utils/translations';
 import { mergeServerAndLocalContacts, reconcileEmptyLedgerCash } from './utils/ledgerMerge';
+import { generateSecureIdSuffix } from './utils/debtMatching';
 
 import { Header } from './components/Header';
 import { BottomTabBar, TabletNavBar, DesktopSidebar, MainTab } from './components/BottomTabBar';
@@ -4810,7 +4811,7 @@ export default function App() {
 
           const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
           history.push({
-            repaymentId: `rep_offset_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            repaymentId: `rep_offset_${Date.now()}_${generateSecureIdSuffix(6)}`,
             payerUsername: isDebtYouOwe ? activeAccount.name : contact.name,
             amount: deductOrig,
             paidAmount: deductOrig,
@@ -5282,7 +5283,7 @@ export default function App() {
 
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
-          repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
           payerUsername: t.signedAmount > 0 ? activeAccount.name : contact.name,
           amount: curRem,
           paidAmount: actualPaidAmt,
@@ -5398,7 +5399,7 @@ export default function App() {
 
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push({
-          repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
           payerUsername: isDebtor ? activeAccount.name : contact.name,
           amount: payThisOrig,
           paidAmount: actualPaidAmt,
@@ -6795,7 +6796,7 @@ export default function App() {
       mutationCooldownUntilRef.current = Date.now() + 4000;
 
       const directNowIso = new Date().toISOString();
-      const directModId = `mod_dir_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const directModId = `mod_dir_${Date.now()}_${generateSecureIdSuffix(6)}`;
       const currentDirectTxsSnap = transactionsRef.current || transactions;
       const currentDirectContactsSnap = contactsRef.current || contacts;
       const updatedTxs = currentDirectTxsSnap.map((t) => {
@@ -7091,7 +7092,7 @@ export default function App() {
             ? updates.newReasons
             : tx.reasons;
 
-        const case2ModId = `mod_debt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const case2ModId = `mod_debt_${Date.now()}_${generateSecureIdSuffix(6)}`;
         const updatedTxs = prevTxsSnap.map((t) => {
           if (isSettlementTransaction(t) || !isSameDebt(t, tx)) return t;
           const prevNote = t.note;
@@ -7296,7 +7297,7 @@ export default function App() {
       }
 
       const actorHandle = authUser?.username || activeAccount.name;
-      const case2PendingModId = `mod_debt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const case2PendingModId = `mod_debt_${Date.now()}_${generateSecureIdSuffix(6)}`;
       const pendingModObj: NonNullable<Transaction['pendingAmountModification']> = {
         modId: case2PendingModId,
         requestedBy: actorHandle,
@@ -7460,7 +7461,7 @@ export default function App() {
     }
 
     let replacedOne = false;
-    const pendingModId = `mod_pend_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const pendingModId = `mod_pend_${Date.now()}_${generateSecureIdSuffix(6)}`;
     const updatedTxs: Transaction[] = [];
 
     for (const t of prevTxsPendingSnap) {
@@ -7746,7 +7747,7 @@ export default function App() {
           (t.originalTxId && t.originalTxId === tx.id);
         if (!isMatch) return t;
         const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-        const acceptModId = pendingMod.modId || `mod_acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const acceptModId = pendingMod.modId || `mod_acc_${Date.now()}_${generateSecureIdSuffix(6)}`;
         if (!modHist.some((h) => h.modId && h.modId === acceptModId)) {
           modHist.push({
             modId: acceptModId,
@@ -7855,7 +7856,7 @@ export default function App() {
         (t.originalTxId && t.originalTxId === tx.id);
       if (!isMatch) return t;
       const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
-      const rejModId = pendingMod.modId || `mod_rej_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const rejModId = pendingMod.modId || `mod_rej_${Date.now()}_${generateSecureIdSuffix(6)}`;
       if (!modHist.some((h) => h.modId && h.modId === rejModId)) {
         modHist.push({
           modId: rejModId,
@@ -8103,7 +8104,7 @@ export default function App() {
       ? tx.originalAmount
       : (tx.remainingAmount !== undefined ? tx.remainingAmount : Math.abs(tx.signedAmount));
 
-    const negModId = `mod_neg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const negModId = `mod_neg_${Date.now()}_${generateSecureIdSuffix(6)}`;
     const pendingMod = {
       modId: negModId,
       requestedBy: authUser?.username || activeAccount.name,
@@ -8384,7 +8385,7 @@ export default function App() {
             const curRem = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : origAmt;
             const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
             history.push({
-              repaymentId: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
               payerUsername: payerUserClean,
               amount: curRem,
               date: verifyNowIso,

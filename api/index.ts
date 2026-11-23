@@ -966,6 +966,8 @@ const QUOTAS_SPLIT_DIR = path.join(DATA_DIR, 'quotas');
 const PENDING_REG_SPLIT_DIR = path.join(DATA_DIR, 'pending_registrations');
 const PENDING_VERIF_SPLIT_DIR = path.join(DATA_DIR, 'pending_email_verifications');
 const PENDING_RESET_SPLIT_DIR = path.join(DATA_DIR, 'pending_password_resets');
+const PENDING_EMAIL_CHANGE_SPLIT_DIR = path.join(DATA_DIR, 'pending_email_changes');
+const PENDING_DELETION_SPLIT_DIR = path.join(DATA_DIR, 'pending_deletions');
 const RETIRED_EMAILS_SPLIT_DIR = path.join(DATA_DIR, 'retired_emails');
 
 function encodeSplitEntityFilename(rawKey: string): string {
@@ -4027,7 +4029,7 @@ async function requireStepUpIfConfigured(
     return false;
   }
   const consumed = await consumeStepUpTokenAtomic(providedStepUpToken, authUser.id, action);
-  if (!consumed.ok) {
+  if ('status' in consumed) {
     res.status(consumed.status).json({
       success: false,
       stepUpRequired: true,
@@ -6233,7 +6235,7 @@ app.use(async (req, _res, next) => {
 let cachedTransporter: any = null;
 
 function getMailTransporter() {
-  if (process.env.NODE_ENV === 'test') {
+  if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
     return {
       sendMail: async () => ({ messageId: 'mock-test-id' }),
     } as any;
@@ -6267,7 +6269,7 @@ function getMailTransporter() {
     ''
   ).replace(/\s+/g, '');
 
-  if (process.env.NODE_ENV === 'test') {
+  if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
     return {
       sendMail: async () => ({ messageId: 'mock-test-id' }),
     } as any;
@@ -6474,6 +6476,125 @@ async function deleteStoredPendingPasswordReset(key: string): Promise<void> {
   } catch {}
 }
 
+function getStoredPendingEmailChanges(): Record<string, PendingEmailChange> {
+  const result: Record<string, PendingEmailChange> = {};
+  for (const entry of readAllSplitJsonDir<PendingEmailChange>(PENDING_EMAIL_CHANGE_SPLIT_DIR)) {
+    if (entry.key && entry.value) result[entry.key] = entry.value;
+  }
+  return result;
+}
+
+async function getStoredPendingEmailChangeByKeys(keys: string[]): Promise<PendingEmailChange | undefined> {
+  const stored = getStoredPendingEmailChanges();
+  for (const rawKey of keys) {
+    const clean = String(rawKey || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (stored[clean]) return stored[clean];
+    const direct = readSingleSplitJsonFile<PendingEmailChange>(PENDING_EMAIL_CHANGE_SPLIT_DIR, clean);
+    if (direct) return direct;
+  }
+  for (const [k, v] of Object.entries(stored)) {
+    if (!v) continue;
+    for (const rawKey of keys) {
+      const clean = String(rawKey || '').trim().toLowerCase();
+      if (!clean) continue;
+      if (
+        k.toLowerCase() === clean ||
+        v.userId?.toLowerCase() === clean ||
+        v.oldEmail?.toLowerCase() === clean ||
+        v.newEmail?.toLowerCase() === clean
+      ) {
+        return v;
+      }
+    }
+  }
+  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    for (const rawKey of keys) {
+      const clean = String(rawKey || '').trim().toLowerCase();
+      if (!clean) continue;
+      const kvRec = await getCloudflareKV<PendingEmailChange>(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => null);
+      if (kvRec && kvRec.otp) return kvRec;
+    }
+  }
+  return undefined;
+}
+
+async function saveStoredPendingEmailChange(key: string, data: PendingEmailChange): Promise<void> {
+  if (!key) return;
+  const clean = key.toLowerCase();
+  try {
+    writeSplitJsonFile(PENDING_EMAIL_CHANGE_SPLIT_DIR, clean, data);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await putCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`, data).catch(() => {});
+    }
+  } catch (err) {
+    console.error('[Storage Error] Failed to write pending email change:', err);
+  }
+}
+
+async function deleteStoredPendingEmailChange(key: string): Promise<void> {
+  if (!key) return;
+  const clean = key.toLowerCase();
+  try {
+    deleteSplitJsonFile(PENDING_EMAIL_CHANGE_SPLIT_DIR, clean);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await deleteCloudflareKV(`fairshare_pechg:${encodeURIComponent(clean)}`).catch(() => {});
+    }
+  } catch {}
+}
+
+function getStoredPendingDeletions(): Record<string, PendingAccountDeletion> {
+  const result: Record<string, PendingAccountDeletion> = {};
+  for (const entry of readAllSplitJsonDir<PendingAccountDeletion>(PENDING_DELETION_SPLIT_DIR)) {
+    if (entry.key && entry.value) result[entry.key] = entry.value;
+  }
+  return result;
+}
+
+async function getStoredPendingDeletionByKeys(keys: string[]): Promise<PendingAccountDeletion | undefined> {
+  const stored = getStoredPendingDeletions();
+  for (const rawKey of keys) {
+    const clean = String(rawKey || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (stored[clean]) return stored[clean];
+    const direct = readSingleSplitJsonFile<PendingAccountDeletion>(PENDING_DELETION_SPLIT_DIR, clean);
+    if (direct) return direct;
+  }
+  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    for (const rawKey of keys) {
+      const clean = String(rawKey || '').trim().toLowerCase();
+      if (!clean) continue;
+      const kvRec = await getCloudflareKV<PendingAccountDeletion>(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => null);
+      if (kvRec && kvRec.otp) return kvRec;
+    }
+  }
+  return undefined;
+}
+
+async function saveStoredPendingDeletion(key: string, data: PendingAccountDeletion): Promise<void> {
+  if (!key) return;
+  const clean = key.toLowerCase();
+  try {
+    writeSplitJsonFile(PENDING_DELETION_SPLIT_DIR, clean, data);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await putCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`, data).catch(() => {});
+    }
+  } catch (err) {
+    console.error('[Storage Error] Failed to write pending account deletion:', err);
+  }
+}
+
+async function deleteStoredPendingDeletion(key: string): Promise<void> {
+  if (!key) return;
+  const clean = key.toLowerCase();
+  try {
+    deleteSplitJsonFile(PENDING_DELETION_SPLIT_DIR, clean);
+    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      await deleteCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => {});
+    }
+  } catch {}
+}
+
 // Cross-Serverless Cloudflare Cloud Synchronization for OTPs
 async function saveOtpToCloudflareCloud(key: string, data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number }): Promise<void> {
   if (!key) return;
@@ -6522,7 +6643,12 @@ interface ThreatContext {
 
 function extractThreatContext(req: express.Request): ThreatContext {
   const trustProxy = isVercel || process.env.TRUST_PROXY === 'true';
-  const rawFwd = trustProxy ? req.headers['x-forwarded-for'] : undefined;
+  const rawFwd = trustProxy
+    ? (req.headers['x-vercel-forwarded-for'] ||
+       req.headers['cf-connecting-ip'] ||
+       req.headers['x-real-ip'] ||
+       req.headers['x-forwarded-for'])
+    : undefined;
   const ip =
     (Array.isArray(rawFwd) ? rawFwd[0] : typeof rawFwd === 'string' ? rawFwd.split(',')[0] : '')?.trim() ||
     req.socket?.remoteAddress ||
@@ -7981,6 +8107,8 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
         clearSplitDir(PENDING_REG_SPLIT_DIR);
         clearSplitDir(PENDING_VERIF_SPLIT_DIR);
         clearSplitDir(PENDING_RESET_SPLIT_DIR);
+        clearSplitDir(PENDING_EMAIL_CHANGE_SPLIT_DIR);
+        clearSplitDir(PENDING_DELETION_SPLIT_DIR);
         clearSplitDir(RETIRED_EMAILS_SPLIT_DIR);
         memoryRetiredEmails = new Map();
       }
@@ -8198,6 +8326,9 @@ app.get(['/api/test/get-otp', '/test/get-otp'], async (req, res) => {
         }
       }
     }
+    if (!ch) {
+      ch = await getStoredPendingEmailChangeByKeys([email, canonEmail, userId].filter(Boolean));
+    }
     if (ch?.otp) {
       foundOtp = ch.otp;
       type = 'email_change';
@@ -8252,6 +8383,9 @@ app.get(['/api/test/get-otp', '/test/get-otp'], async (req, res) => {
           break;
         }
       }
+    }
+    if (!del) {
+      del = await getStoredPendingDeletionByKeys([email, canonEmail, userId].filter(Boolean));
     }
     if (del?.otp) {
       foundOtp = del.otp;
@@ -8421,7 +8555,7 @@ app.post(['/api/test/backdate-user', '/test/backdate-user'], async (req, res) =>
 
 // Dedicated Backdating Test Endpoint for 7-day pending transaction request expiration live simulation
 app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'], async (req, res) => {
-  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+  if (isProdRuntime() && !isAuthorizedLiveTestBot(req)) {
     return res.status(403).json({ success: false, error: 'Forbidden' });
   }
   const { transactionId, daysAgo, hoursAgo, targetKind } = req.body || {};
@@ -8546,7 +8680,7 @@ app.post(['/api/test/expire-otp', '/test/expire-otp'], (req, res) => {
 
 // Dedicated Time-Shift Endpoint for live OTP rate-limit testing (cooldown escalation 60s->180s->300s, 5/hr, 8/24h) without x-bypass-cooldown
 app.post(['/api/test/backdate-otp-rate-limit', '/test/backdate-otp-rate-limit'], (req, res) => {
-  if (process.env.NODE_ENV === 'production' && !isAuthorizedLiveTestBot(req)) {
+  if (isProdRuntime() && !isAuthorizedLiveTestBot(req)) {
     return res.status(403).json({ success: false, error: 'Forbidden' });
   }
   const { identifiers, shiftMs } = req.body || {};
@@ -8771,7 +8905,7 @@ async function dispatchRawEmail(
 
   // Simulated instant delivery strictly for unit tests or explicit non-production mock mail mode
   if (
-    process.env.NODE_ENV === 'test' ||
+    (!isProdRuntime() && process.env.NODE_ENV === 'test') ||
     (!isProdRuntime() && process.env.MAIL_MODE === 'mock')
   ) {
     console.log(`[FairShare Mailer] Simulated test delivery to <${cleanEmail}> (Test Mail Active)`);
@@ -10431,7 +10565,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
     }
 
     if (user.emailVerified && user.email?.toLowerCase() === targetEmail) {
-      if (process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req)) {
+      if ((!isProdRuntime() && process.env.NODE_ENV === 'test') || isAuthorizedLiveTestBot(req)) {
         const otp = generateCsprngDigits(6);
         const vData = { userId: effectiveUserId, otp, email: targetEmail, expiresAt: Date.now() + 15 * 60 * 1000 };
         pendingEmailVerifications.set(targetEmail, vData);
@@ -10517,7 +10651,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
 
     return res.json({
       success: true,
-      code: process.env.NODE_ENV === 'test' ? otp : undefined,
+      code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
         ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)'
         : 'Verification code (6 digits) sent to your email successfully (please check your Inbox and Spam folder)',
@@ -10595,6 +10729,15 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     }
 
     // 3. Look up from cross-serverless cloud storage (Cloudflare KV / D1 / Firestore)
+    if (!pending && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      for (const kvKey of [cleanEmail, canonEmail, userId, cleanUserId].filter(Boolean)) {
+        const kvRec = await getCloudflareKV<PendingEmailVerification>(`fairshare_pverif:${encodeURIComponent(kvKey.toLowerCase())}`).catch(() => null);
+        if (kvRec && kvRec.otp) {
+          pending = kvRec;
+          break;
+        }
+      }
+    }
     if (!pending) {
       const cloudRecord = (cleanEmail ? await getOtpFromFirestoreCloud(cleanEmail) : null) ||
                           (canonEmail && canonEmail !== cleanEmail ? await getOtpFromFirestoreCloud(canonEmail) : null) ||
@@ -10709,6 +10852,19 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
           otpExhausted: true,
           error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال الرمز لأسباب أمنية، يرجى طلب رمز جديد.',
         });
+      }
+      const verifSaveKeys = Array.from(new Set([
+        cleanEmail,
+        canonEmail,
+        userId,
+        cleanUserId,
+        pending.email?.toLowerCase(),
+        pending.email ? canonicalizeEmail(pending.email) : '',
+        pending.userId,
+      ].filter(Boolean) as string[]));
+      for (const vk of verifSaveKeys) {
+        pendingEmailVerifications.set(vk, pending);
+        await saveStoredPendingEmailVerification(vk, pending);
       }
       return res.status(400).json({
         success: false,
@@ -10829,6 +10985,12 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
           error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز التسجيل لأسباب أمنية، يرجى إعادة طلب رمز جديد.',
         });
       }
+      pendingRegistrations.set(cleanEmail, pending);
+      await saveStoredPendingRegistration(cleanEmail, pending);
+      if (canonEmail && canonEmail !== cleanEmail) {
+        pendingRegistrations.set(canonEmail, pending);
+        await saveStoredPendingRegistration(canonEmail, pending);
+      }
       return res.status(400).json({
         success: false,
         error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
@@ -10923,7 +11085,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     }
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || (!isProdRuntime() && process.env.NODE_ENV === 'test');
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([cleanEmail]);
     if (!rateLimit.allowed) {
@@ -11037,7 +11199,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       requiresCaptcha: false,
     };
 
-    const bypassThreat = (isLiveBot || process.env.NODE_ENV === 'test') && req.headers['x-bypass-cooldown'] === 'true';
+    const bypassThreat = (isLiveBot || (!isProdRuntime() && process.env.NODE_ENV === 'test')) && req.headers['x-bypass-cooldown'] === 'true';
 
     if (!bypassThreat) {
       // Check if client/attacker signature or IP is temporarily throttled due to multiple failed attempts
@@ -11666,7 +11828,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
               passwordHash: subAcc.passwordHash || subAcc.password || '',
               passwordHistory: subAcc.passwordHistory || (subAcc.passwordHash ? [subAcc.passwordHash] : []),
               createdAt: subAcc.createdAt || new Date().toISOString(),
-              emailVerified: Boolean(subAcc.emailVerified ?? true),
+              emailVerified: Boolean(subAcc.emailVerified),
             };
             await saveUserRecord(user);
             break;
@@ -11748,7 +11910,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     return res.json({
       success: true,
       emailSent: true,
-      code: process.env.NODE_ENV === 'test' ? otp : undefined,
+      code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam)',
       email: targetEmail,
     });
@@ -11860,6 +12022,16 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       }
     }
 
+    if (!pending && isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+      for (const kvKey of [cleanEmail, userId].filter(Boolean)) {
+        const kvRec = await getCloudflareKV<PendingPasswordReset>(`fairshare_preset:${encodeURIComponent(String(kvKey).toLowerCase())}`).catch(() => null);
+        if (kvRec && kvRec.otp) {
+          pending = kvRec;
+          break;
+        }
+      }
+    }
+
     if (!pending) {
       const cloudRecord = (cleanEmail ? await getOtpFromFirestoreCloud(cleanEmail) : null) ||
                           (userId ? await getOtpFromFirestoreCloud(userId) : null);
@@ -11925,6 +12097,16 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
           otpExhausted: true,
           error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز الاستعادة لأسباب أمنية، يرجى طلب رمز جديد.',
         });
+      }
+      const resetSaveKeys = Array.from(new Set([
+        pending.userId,
+        userId,
+        cleanEmail,
+        pending.email?.toLowerCase(),
+      ].filter(Boolean) as string[]));
+      for (const rk of resetSaveKeys) {
+        pendingPasswordResets.set(rk, pending);
+        await saveStoredPendingPasswordReset(rk, pending);
       }
       return res.status(400).json({
         success: false,
@@ -12220,7 +12402,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     }
 
     // Strict progressive cooldown + hourly (5) & daily (8) OTP rate limit check per user/email (supports x-bypass-cooldown ONLY for authorized test runners)
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test';
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || (!isProdRuntime() && process.env.NODE_ENV === 'test');
     const bypassCooldown = isAuthorizedTest && (req.headers['x-bypass-cooldown'] === 'true' || req.query?.bypassCooldown === 'true');
     const rateLimit = bypassCooldown
       ? { allowed: true, remainingSec: 0 }
@@ -12259,26 +12441,9 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     const otp = generateCsprngDigits(6);
     const changeKey = user.id || userId;
 
-    // Respect client verification state:
-    // If client states unverified is false (account IS verified), honor it!
-    const accountIsUnverified = isUnverified !== undefined
-      ? Boolean(isUnverified)
-      : !Boolean(user.emailVerified);
-
-    if (!accountIsUnverified) {
-      let userUpdated = false;
-      if (!user.emailVerified) {
-        user.emailVerified = true;
-        userUpdated = true;
-      }
-      if (!user.email && currentEmail) {
-        user.email = currentEmail;
-        userUpdated = true;
-      }
-      if (userUpdated) {
-        await saveUserRecord(user);
-      }
-    }
+    // Derive verification state strictly from authoritative server user record
+    // Never allow client-supplied `isUnverified: false` to mark an unverified user as verified without OTP
+    const accountIsUnverified = !Boolean(user.emailVerified);
 
     // Always prefer the authoritative server email so intermediate emails (e.g. 1 -> 2 -> 3) are never lost or overwritten
     const effectiveOldEmail = (user.email || currentEmail || '').trim().toLowerCase();
@@ -12291,6 +12456,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
          (cleanUserId && existingPending.userId && existingPending.userId.toLowerCase() === cleanUserId))
       ) {
         pendingEmailChanges.delete(k);
+        await deleteStoredPendingEmailChange(k);
       }
     }
 
@@ -12302,21 +12468,22 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       otp,
       expiresAt: Date.now() + 15 * 60 * 1000,
       isUnverifiedAccount: accountIsUnverified,
+      failedAttempts: 0,
     };
 
-    pendingEmailChanges.set(changeKey, pendingData);
-
-    // Also store under cleanUserId, effectiveOldEmail, currentEmail, and cleanNewEmail as aliases for bulletproof OTP lookup
-    if (cleanUserId && cleanUserId !== changeKey) {
-      pendingEmailChanges.set(cleanUserId, pendingData);
+    const emailChangeKeys = Array.from(new Set([
+      changeKey,
+      cleanUserId,
+      effectiveOldEmail,
+      currentEmail,
+      cleanNewEmail,
+      effectiveOldEmail ? canonicalizeEmail(effectiveOldEmail) : '',
+      cleanNewEmail ? canonicalizeEmail(cleanNewEmail) : '',
+    ].filter(Boolean) as string[]));
+    for (const eck of emailChangeKeys) {
+      pendingEmailChanges.set(eck, pendingData);
+      await saveStoredPendingEmailChange(eck, pendingData);
     }
-    if (effectiveOldEmail) {
-      pendingEmailChanges.set(effectiveOldEmail, pendingData);
-    }
-    if (currentEmail && currentEmail !== effectiveOldEmail) {
-      pendingEmailChanges.set(currentEmail, pendingData);
-    }
-    pendingEmailChanges.set(cleanNewEmail, pendingData);
 
     // Save OTP to Firestore Cloud for cross-container serverless routing
     saveOtpToFirestoreCloud(cleanNewEmail, { otp, type: 'email_change', email: cleanNewEmail, userId: changeKey });
@@ -12360,7 +12527,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     return res.json({
       success: true,
       emailSent: true,
-      code: process.env.NODE_ENV === 'test' ? otp : undefined,
+      code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
         ? (isVerifiedAccount
             ? `تم إرسال رمز الأمان إلى بريدك الحالي الموثق (${effectiveOldEmail}) للموافقة على التغيير (تفقد الوارد ومجلد Spam)`
@@ -12443,20 +12610,32 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       }
     }
 
+    const requestedNewEmail = String(req.body.newEmail || '').trim().toLowerCase();
     if (!pending) {
-      const targetNewEmail = String(req.body.newEmail || '').trim().toLowerCase();
+      pending = await getStoredPendingEmailChangeByKeys([
+        cleanUserId,
+        currentEmail,
+        requestedNewEmail,
+        currentEmail ? canonicalizeEmail(currentEmail) : '',
+        requestedNewEmail ? canonicalizeEmail(requestedNewEmail) : '',
+      ].filter(Boolean));
+    }
+
+    if (!pending) {
+      const targetNewEmail = requestedNewEmail;
       const cloudRecord = (targetNewEmail ? await getOtpFromFirestoreCloud(targetNewEmail) : null) ||
                           (currentEmail ? await getOtpFromFirestoreCloud(currentEmail) : null) ||
                           (cleanUserId ? await getOtpFromFirestoreCloud(cleanUserId) : null);
       if (cloudRecord && cloudRecord.otp) {
+        const srvOwner = (cloudRecord.userId ? await getUserRecord(cloudRecord.userId) : null) || auth.authUser;
         pending = {
           userId: cloudRecord.userId || cleanUserId,
-          username: currentUsername || '',
-          oldEmail: currentEmail,
+          username: currentUsername || srvOwner?.username || '',
+          oldEmail: srvOwner?.email || currentEmail,
           newEmail: targetNewEmail || String(cloudRecord.email || '').trim().toLowerCase(),
           otp: cloudRecord.otp,
           expiresAt: Date.now() + 15 * 60 * 1000,
-          isUnverifiedAccount: Boolean(req.body.isUnverified),
+          isUnverifiedAccount: !Boolean(srvOwner?.emailVerified),
         };
       }
     }
@@ -12468,12 +12647,42 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       });
     }
 
+    if (requestedNewEmail && pending.newEmail && !areEmailsEqual(requestedNewEmail, pending.newEmail)) {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'طلب تغيير البريد لا يطابق البريد الجديد المحدد' : 'Email change request does not match the specified new email',
+      });
+    }
+
+    const cleanupPendingEmailChangeKeys = async () => {
+      const keysToClear = Array.from(new Set([
+        pending!.userId,
+        cleanUserId,
+        currentEmail,
+        pending!.oldEmail,
+        pending!.newEmail,
+        pending!.oldEmail ? canonicalizeEmail(pending!.oldEmail) : '',
+        pending!.newEmail ? canonicalizeEmail(pending!.newEmail) : '',
+      ].filter(Boolean) as string[]));
+      for (const ck of keysToClear) {
+        pendingEmailChanges.delete(ck);
+        await deleteStoredPendingEmailChange(ck);
+        deleteOtpFromFirestoreCloud(ck).catch(() => {});
+      }
+      for (const [k, val] of pendingEmailChanges.entries()) {
+        if (
+          !val ||
+          (pending!.userId && val.userId && val.userId.toLowerCase() === pending!.userId.toLowerCase()) ||
+          (pending!.newEmail && areEmailsEqual(val.newEmail, pending!.newEmail))
+        ) {
+          pendingEmailChanges.delete(k);
+          await deleteStoredPendingEmailChange(k);
+        }
+      }
+    };
+
     if (Date.now() > pending.expiresAt) {
-      pendingEmailChanges.delete(pending.userId);
-      if (cleanUserId) pendingEmailChanges.delete(cleanUserId);
-      if (currentEmail) pendingEmailChanges.delete(currentEmail);
-      if (pending.oldEmail) pendingEmailChanges.delete(pending.oldEmail);
-      if (pending.newEmail) pendingEmailChanges.delete(pending.newEmail);
+      await cleanupPendingEmailChangeKeys();
       return res.status(400).json({
         success: false,
         error: isAr ? 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد' : 'Verification code expired (15 mins), please request a new code',
@@ -12483,9 +12692,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     if (pending.otp !== cleanOtp) {
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
-        pendingEmailChanges.delete(pending.userId);
-        if (cleanUserId) pendingEmailChanges.delete(cleanUserId);
-        if (currentEmail) pendingEmailChanges.delete(currentEmail);
+        await cleanupPendingEmailChangeKeys();
         return res.status(400).json({
           success: false,
           otpExhausted: true,
@@ -12493,6 +12700,19 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
             ? 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز التغيير لأسباب أمنية، يرجى طلب رمز جديد.'
             : 'Max failed attempts exceeded (5 attempts). Verification code revoked for security, please request a new code.',
         });
+      }
+      const saveKeys = Array.from(new Set([
+        pending.userId,
+        cleanUserId,
+        currentEmail,
+        pending.oldEmail,
+        pending.newEmail,
+        pending.oldEmail ? canonicalizeEmail(pending.oldEmail) : '',
+        pending.newEmail ? canonicalizeEmail(pending.newEmail) : '',
+      ].filter(Boolean) as string[]));
+      for (const sk of saveKeys) {
+        pendingEmailChanges.set(sk, pending);
+        await saveStoredPendingEmailChange(sk, pending);
       }
       return res.status(400).json({
         success: false,
@@ -12541,22 +12761,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       console.warn('[Cloudflare KV Save warning in verify-email-change]', cfErr);
     }
 
-    pendingEmailChanges.delete(pending.userId);
-    if (cleanUserId) pendingEmailChanges.delete(cleanUserId);
-    if (currentEmail) pendingEmailChanges.delete(currentEmail);
-    pendingEmailChanges.delete(targetNewEmail);
-    pendingEmailChanges.delete(cleanOldEmail);
-    for (const [k, val] of pendingEmailChanges.entries()) {
-      if (
-        !val ||
-        (targetUserId && val.userId && val.userId.toLowerCase() === targetUserId.toLowerCase()) ||
-        (cleanOldEmail && (areEmailsEqual(val.oldEmail, cleanOldEmail) || areEmailsEqual(val.newEmail, cleanOldEmail))) ||
-        (currentEmail && (areEmailsEqual(val.oldEmail, currentEmail) || areEmailsEqual(val.newEmail, currentEmail))) ||
-        areEmailsEqual(val.newEmail, targetNewEmail)
-      ) {
-        pendingEmailChanges.delete(k);
-      }
-    }
+    await cleanupPendingEmailChangeKeys();
 
     return res.json({
       success: true,
@@ -12945,10 +13150,14 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       expiresAt: Date.now() + 15 * 60 * 1000,
       failedAttempts: 0,
     };
-    pendingAccountDeletions.set(targetUser.id.toLowerCase(), delRecord);
-    pendingAccountDeletions.set(targetEmail, delRecord);
-    if (canonicalizeEmail(targetEmail) !== targetEmail) {
-      pendingAccountDeletions.set(canonicalizeEmail(targetEmail), delRecord);
+    const delKeysToSave = Array.from(new Set([
+      targetUser.id.toLowerCase(),
+      targetEmail,
+      canonicalizeEmail(targetEmail),
+    ].filter(Boolean)));
+    for (const dk of delKeysToSave) {
+      pendingAccountDeletions.set(dk, delRecord);
+      await saveStoredPendingDeletion(dk, delRecord);
     }
 
     const mailRes = await sendEmailOtp(
@@ -13086,10 +13295,20 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
       if (targetUser.email && targetUser.emailVerified) {
         const cleanOtp = String(otp || '').trim();
-        const delPending =
+        const delLookupKeys = [targetUid, targetUemail, canonicalizeEmail(targetUemail)].filter(Boolean);
+        let delPending =
           pendingAccountDeletions.get(targetUid) ||
           pendingAccountDeletions.get(targetUemail) ||
           pendingAccountDeletions.get(canonicalizeEmail(targetUemail));
+        if (!delPending) {
+          delPending = await getStoredPendingDeletionByKeys(delLookupKeys);
+        }
+        const clearDeletionOtpKeys = async () => {
+          for (const dk of delLookupKeys) {
+            pendingAccountDeletions.delete(dk);
+            await deleteStoredPendingDeletion(dk);
+          }
+        };
         if (!delPending || !cleanOtp) {
           return res.status(400).json({
             success: false,
@@ -13098,6 +13317,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           });
         }
         if (Date.now() > delPending.expiresAt) {
+          await clearDeletionOtpKeys();
           return res.status(400).json({
             success: false,
             otpExpired: true,
@@ -13107,11 +13327,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         if (delPending.otp !== cleanOtp) {
           delPending.failedAttempts = (delPending.failedAttempts || 0) + 1;
           if (delPending.failedAttempts >= 5) {
-            if (targetUid) pendingAccountDeletions.delete(targetUid);
-            if (targetUemail) {
-              pendingAccountDeletions.delete(targetUemail);
-              pendingAccountDeletions.delete(canonicalizeEmail(targetUemail));
-            }
+            await clearDeletionOtpKeys();
             return res.status(429).json({
               success: false,
               otpLocked: true,
@@ -13119,6 +13335,10 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
                 ? 'تم تجاوز الحد الأقصى لمحاولات التحقق. يرجى طلب رمز حذف جديد.'
                 : 'Maximum verification attempts exceeded. Please request a new deletion code.',
             });
+          }
+          for (const dk of delLookupKeys) {
+            pendingAccountDeletions.set(dk, delPending);
+            await saveStoredPendingDeletion(dk, delPending);
           }
           return res.status(401).json({
             success: false,
@@ -13163,10 +13383,15 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     saveRevokedDeletions();
 
     // Clear OTP pending records for deletion
-    if (targetUid) pendingAccountDeletions.delete(targetUid);
+    if (targetUid) {
+      pendingAccountDeletions.delete(targetUid);
+      await deleteStoredPendingDeletion(targetUid);
+    }
     if (targetUemail) {
       pendingAccountDeletions.delete(targetUemail);
       pendingAccountDeletions.delete(canonicalizeEmail(targetUemail));
+      await deleteStoredPendingDeletion(targetUemail);
+      await deleteStoredPendingDeletion(canonicalizeEmail(targetUemail));
     }
 
     // STEP 2: Freeze & anonymize counterparty transactions across ALL other users' ledgers ("حساب محذوف")
@@ -13682,6 +13907,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       clearSplitDir(PENDING_REG_SPLIT_DIR);
       clearSplitDir(PENDING_VERIF_SPLIT_DIR);
       clearSplitDir(PENDING_RESET_SPLIT_DIR);
+      clearSplitDir(PENDING_EMAIL_CHANGE_SPLIT_DIR);
+      clearSplitDir(PENDING_DELETION_SPLIT_DIR);
       clearSplitDir(RETIRED_EMAILS_SPLIT_DIR);
       if (!isTest) {
         clearNonTestAuxiliaryStoresOnDisk();
@@ -13759,6 +13986,8 @@ app.all(['/api/auth/delete-all-accounts', '/auth/delete-all-accounts', '/api/adm
     clearSplitDir(PENDING_REG_SPLIT_DIR);
     clearSplitDir(PENDING_VERIF_SPLIT_DIR);
     clearSplitDir(PENDING_RESET_SPLIT_DIR);
+    clearSplitDir(PENDING_EMAIL_CHANGE_SPLIT_DIR);
+    clearSplitDir(PENDING_DELETION_SPLIT_DIR);
     clearSplitDir(RETIRED_EMAILS_SPLIT_DIR);
     if (!isCloudflareConfigured()) {
       await saveContactQuotas();
@@ -14676,8 +14905,16 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         (t) => Boolean(t?.isDeletedPeerSnapshot || t?.isFormerFriendTx) || (!deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId)))
       );
       for (const [k, lEntry] of Object.entries(ledgers)) {
+        const cleanAccLow = String(accountId || '').trim().toLowerCase();
+        const isGenericAccId = cleanAccLow === 'acc_current' || cleanAccLow === 'acc_main' || cleanAccLow === 'default';
+        const isSpecificOwnedSubLedger = Boolean(
+          cleanAccLow &&
+          !isGenericAccId &&
+          (k.toLowerCase().startsWith(`${cleanAccLow}_`) || String(lEntry?.accountId || '').trim().toLowerCase() === cleanAccLow) &&
+          (!lEntry?.userId || String(lEntry.userId).trim().toLowerCase() === String(userId).trim().toLowerCase() || (user?.id && String(lEntry.userId).trim().toLowerCase() === String(user.id).trim().toLowerCase()))
+        );
         if (
-          (belongsToBackupUser(k) || (accountId && k.includes(`_${accountId}_`))) &&
+          (belongsToBackupUser(k) || isSpecificOwnedSubLedger) &&
           Array.isArray(lEntry?.transactions)
         ) {
           const prevLen = lEntry.transactions.length;
@@ -14983,12 +15220,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     }
 
     // Unify walletCash strictly across all ledgers of the SAME mode belonging to this user
+    const genericBackupAccIds = new Set(['acc_current', 'acc_main', 'default']);
     const backupCandidatePrefixes = Array.from(new Set([
       userId,
       user?.id,
       user?.username,
       req.body?.username,
-      accountId,
+      accountId && !genericBackupAccIds.has(String(accountId).toLowerCase()) ? accountId : undefined,
     ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
 
     const mergedContactArchById = new Map<string, any>();
@@ -15002,8 +15240,14 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     for (const [key, lEntry] of Object.entries(ledgers)) {
       if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${currentMode}`)) continue;
       const keyLower = key.toLowerCase();
+      const entryUidLower = String(lEntry.userId || '').trim().toLowerCase();
+      const entryAccLower = String(lEntry.accountId || '').trim().toLowerCase();
       const belongsToUser = backupCandidatePrefixes.some(
-        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+        (p) =>
+          keyLower.startsWith(`${p}_`) ||
+          keyLower === p ||
+          (entryUidLower && entryUidLower === p) ||
+          (!genericBackupAccIds.has(p) && entryAccLower === p)
       );
       if (belongsToUser) {
         lEntry.walletCash = finalWalletCash;
@@ -15106,19 +15350,26 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
     const dirtyWalletLedgers: Record<string, ServerLedgerEntry> = {};
     let updatedAny = false;
     const nowIso = new Date().toISOString();
+    const genericWalletAccIds = new Set(['acc_current', 'acc_main', 'default']);
     const walletSyncCandidatePrefixes = Array.from(new Set([
       userId,
       user?.id,
       user?.username,
       req.body?.username,
-      req.body?.accountId,
+      req.body?.accountId && !genericWalletAccIds.has(String(req.body.accountId).toLowerCase()) ? req.body.accountId : undefined,
     ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
 
     for (const [key, lEntry] of Object.entries(ledgers)) {
       if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${targetMode}`)) continue;
       const keyLower = key.toLowerCase();
+      const entryUidLower = String(lEntry.userId || '').trim().toLowerCase();
+      const entryAccLower = String(lEntry.accountId || '').trim().toLowerCase();
       const belongsToUser = walletSyncCandidatePrefixes.some(
-        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || keyLower.includes(`_${p}_`) || keyLower.endsWith(`_${p}`)
+        (p) =>
+          keyLower.startsWith(`${p}_`) ||
+          keyLower === p ||
+          (entryUidLower && entryUidLower === p) ||
+          (!genericWalletAccIds.has(p) && entryAccLower === p)
       );
       if (belongsToUser) {
         lEntry.walletCash = walletCash;
@@ -18050,7 +18301,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     if (transaction.dueDate) {
       const dueMs = new Date(transaction.dueDate).getTime();
       const minAllowedMs = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
-      if (!isNaN(dueMs) && dueMs < minAllowedMs && process.env.NODE_ENV !== 'test' && !isPrivilegedTestReq(req)) {
+      if (!isNaN(dueMs) && dueMs < minAllowedMs && (isProdRuntime() || process.env.NODE_ENV !== 'test') && !isPrivilegedTestReq(req)) {
         return res.status(400).json({
           success: false,
           invalidDueDate: true,
@@ -21042,7 +21293,12 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     }
 
     const callerMode = req.body?.mode || 'ONLINE';
-    const callerCandidatePrefixes = [cleanUid.toLowerCase(), cleanAccId.toLowerCase(), cleanUsername].filter(Boolean);
+    const genericDelAccIds = new Set(['acc_current', 'acc_main', 'default']);
+    const callerCandidatePrefixes = [
+      cleanUid.toLowerCase(),
+      cleanAccId && !genericDelAccIds.has(cleanAccId.toLowerCase()) ? cleanAccId.toLowerCase() : '',
+      cleanUsername,
+    ].filter(Boolean);
     let resolvedWalletCash: number | undefined = undefined;
 
     if (locatedTx) {
@@ -22772,7 +23028,7 @@ function convertCrossCurrencyToDebt(
   const refDebtToPay = refFrom / refTo;
 
   const numRate = Number(providedRate);
-  if (providedRate !== undefined && providedRate !== null && providedRate !== '') {
+  if (providedRate !== undefined && providedRate !== null && String(providedRate) !== '') {
     if (isNaN(numRate) || !isFinite(numRate) || numRate <= 0) {
       throw Object.assign(new Error('سعر الصرف المدخل غير صالح'), {
         statusCode: 400,
@@ -24689,6 +24945,7 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       'NETTING_SETTLEMENT',
       'CLEAR_LEDGER',
       'EXPORT_BACKUP',
+      'DELETE_ACCOUNT',
     ];
 
     if (!action || !allowedActions.includes(action)) {
@@ -24897,7 +25154,7 @@ app.post(['/api/security/consume-step-up', '/security/consume-step-up'], async (
 
     const cleanToken = String(stepUpToken).trim();
     const consumed = await consumeStepUpTokenAtomic(cleanToken, auth.authUser.id, action ? String(action) : '');
-    if (!consumed.ok) {
+    if ('status' in consumed) {
       return res.status(consumed.status).json({
         success: false,
         tokenAlreadyConsumed: consumed.code === 'TOKEN_CONSUMED',

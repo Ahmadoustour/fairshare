@@ -86,6 +86,43 @@ export function isLocalContact(c: any): boolean {
   return !isFriendContact(c);
 }
 
+let fallbackUuidCounter = 0;
+
+export function generateSecureIdSuffix(length = 6): string {
+  const safeLen = Math.max(1, Math.min(32, Math.floor(length)));
+  try {
+    const gCrypto = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined;
+    if (gCrypto && typeof gCrypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(Math.ceil(safeLen / 2) + 2);
+      gCrypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, safeLen);
+    }
+  } catch {}
+  fallbackUuidCounter = (fallbackUuidCounter + 1) >>> 0;
+  return `${Date.now().toString(36)}${fallbackUuidCounter.toString(36)}`.slice(-safeLen);
+}
+
+export function getSecureRandomInt(minInclusive: number, maxExclusive: number): number {
+  const min = Math.ceil(minInclusive);
+  const max = Math.floor(maxExclusive);
+  const span = Math.max(1, max - min);
+  try {
+    const gCrypto = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined;
+    if (gCrypto && typeof gCrypto.getRandomValues === 'function') {
+      const buf = new Uint32Array(1);
+      const limit = Math.floor(0x100000000 / span) * span;
+      let val = 0;
+      do {
+        gCrypto.getRandomValues(buf);
+        val = buf[0];
+      } while (val >= limit);
+      return min + (val % span);
+    }
+  } catch {}
+  fallbackUuidCounter = (fallbackUuidCounter + 1) >>> 0;
+  return min + ((Date.now() + fallbackUuidCounter) % span);
+}
+
 export function createUuidV4(): string {
   try {
     const gCrypto = typeof globalThis !== 'undefined' ? (globalThis as any).crypto : undefined;
@@ -101,14 +138,9 @@ export function createUuidV4(): string {
       return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     }
   } catch {}
-  const hexChunk = (len: number) => {
-    let s = '';
-    while (s.length < len) {
-      s += Math.floor(Math.random() * 16).toString(16);
-    }
-    return s.slice(0, len);
-  };
-  return `${hexChunk(8)}-${hexChunk(4)}-4${hexChunk(3)}-${(8 + Math.floor(Math.random() * 4)).toString(16)}${hexChunk(3)}-${hexChunk(12)}`;
+  fallbackUuidCounter = (fallbackUuidCounter + 1) >>> 0;
+  const seed = (Date.now().toString(16).padStart(12, '0') + fallbackUuidCounter.toString(16).padStart(20, '0')).slice(-32);
+  return `${seed.slice(0, 8)}-${seed.slice(8, 12)}-4${seed.slice(13, 16)}-8${seed.slice(17, 20)}-${seed.slice(20, 32)}`;
 }
 
 /**

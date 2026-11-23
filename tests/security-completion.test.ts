@@ -1,0 +1,524 @@
+import crypto from 'crypto';
+import request from 'supertest';
+import {
+  app,
+  pendingAccountDeletions,
+} from '../api/index.ts';
+import {
+  createUuidV4,
+  generateSecureIdSuffix,
+  getSecureRandomInt,
+} from '../src/utils/debtMatching';
+
+async function registerAuthenticatedUser(
+  prefix: string,
+  ts: number
+): Promise<{
+  user: any;
+  token: string;
+  email: string;
+  username: string;
+  password: string;
+}> {
+  const username = `${prefix}_${ts}`;
+  const email = `${username}@example.com`;
+  const password = 'Str0ng!Password123';
+
+  const chRes = await request(app)
+    .get('/api/auth/bot-challenge')
+    .set('User-Agent', 'Mozilla/5.0 FairShare-Test');
+  expect(chRes.status).toBe(200);
+  const [n1, n2] = String(chRes.body.prompt || '2 + 3')
+    .split('+')
+    .map((s) => Number(s.trim()));
+
+  // Respect minimum human elapsed time check (> 600ms) on /verify-bot-challenge
+  await new Promise((r) => setTimeout(r, 650));
+
+  const verifyBotRes = await request(app)
+    .post('/api/auth/verify-bot-challenge')
+    .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
+    .send({
+      challengeId: chRes.body.challengeId,
+      answer: String(n1 + n2),
+      telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+    });
+  expect(verifyBotRes.status).toBe(200);
+  expect(verifyBotRes.body.token).toBeTruthy();
+
+  const regRes = await request(app)
+    .post('/api/auth/register-init')
+    .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
+    .send({
+      name: `User ${prefix}`,
+      username,
+      email,
+      password,
+      botToken: verifyBotRes.body.token,
+    });
+  expect(regRes.status).toBe(201);
+  expect(regRes.body.success).toBe(true);
+  expect(regRes.body.token).toMatch(/^fs_tok_/);
+
+  return {
+    user: regRes.body.user,
+    token: regRes.body.token,
+    email,
+    username,
+    password,
+  };
+}
+
+describe('Security Audit Remediation & PoC Verification Suite', () => {
+  beforeAll(async () => {
+    await request(app).post('/api/test/reset').send({});
+  });
+
+  afterAll(async () => {
+    await request(app).post('/api/test/reset').send({});
+  });
+
+  it('rejects forged unsigned tokens and never leaks sensitive fields in user responses', async () => {
+    const ts = Date.now() % 1000000;
+    const u = await registerAuthenticatedUser('st', ts);
+
+    // Response scrubbing on registration & login
+    expect(u.user.passwordHash).toBeUndefined();
+    expect(u.user.passwordHistory).toBeUndefined();
+    expect(u.user.twoFactorSecret).toBeUndefined();
+    expect(u.user.pinCode).toBeUndefined();
+    expect(u.user.patternPath).toBeUndefined();
+
+    // Forged legacy unsigned token must be rejected
+    const forgedRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer tok_${u.user.id}_1700000000000`);
+    expect(forgedRes.status).toBe(401);
+
+    // Tampered HMAC signature on fs_tok_ token must be rejected
+    const tampered = `${u.token.slice(0, -4)}dead`;
+    const tamperedRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${tampered}`);
+    expect(tamperedRes.status).toBe(401);
+
+    // Valid signed session passes
+    const validRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${u.token}`);
+    expect(validRes.status).toBe(200);
+    expect(validRes.body.user.id).toBe(u.user.id);
+    expect(validRes.body.user.passwordHistory).toBeUndefined();
+    expect(validRes.body.user.twoFactorSecret).toBeUndefined();
+  });
+
+  it('blocks client-forged isUnverified=false bypass on send-email-change-otp', async () => {
+    const ts = (Date.now() % 1000000) + 1;
+    const u = await registerAuthenticatedUser('sb', ts);
+    expect(u.user.emailVerified).toBe(false);
+
+    const targetNewEmail = `new_${u.username}@example.com`;
+    const chgRes = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        currentEmail: u.email,
+        newEmail: targetNewEmail,
+        isUnverified: false,
+      });
+
+    expect(chgRes.status).toBe(200);
+    expect(chgRes.body.success).toBe(true);
+    // Server must still treat the account as unverified and send OTP to the new email
+    expect(chgRes.body.isUnverified).toBe(true);
+    expect(chgRes.body.isOldEmail).toBe(false);
+    expect(chgRes.body.recipientEmail).toBe(targetNewEmail);
+
+    // Server user record must still remain emailVerified === false
+    const meRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${u.token}`);
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.user.emailVerified).toBe(false);
+  });
+
+  it('denies password reset OTP for unverified sub-accounts missing emailVerified field', async () => {
+    const ts = (Date.now() % 1000000) + 2;
+    const u = await registerAuthenticatedUser('ss', ts);
+    const subEmail = `sub_${ts}@example.com`;
+
+    // Sync a sub-account without explicit emailVerified field
+    const syncRes = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        accounts: [
+          {
+            id: `acc_sub-${ts}`,
+            name: 'Sub Account',
+            username: `sub_${ts}`,
+            email: subEmail,
+            emailVerified: true, // client tries to pre-verify
+            mode: 'ONLINE',
+          },
+        ],
+      });
+    expect(syncRes.status).toBe(200);
+
+    const resetRes = await request(app)
+      .post('/api/auth/send-reset-otp')
+      .send({
+        email: subEmail,
+        userId: u.user.id,
+        username: u.username,
+      });
+    expect(resetRes.status).toBe(403);
+    expect(resetRes.body.success).toBe(false);
+  });
+
+  it('persists OTP failedAttempts across state reset / worker hop and locks after 5 attempts', async () => {
+    const ts = (Date.now() % 1000000) + 3;
+    const u = await registerAuthenticatedUser('so', ts);
+
+    // Verify email change flow persistence + lockout
+    const newEmail = `locked_${ts}@example.com`;
+    const sendChgRes = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        currentEmail: u.email,
+        newEmail,
+      });
+    expect(sendChgRes.status).toBe(200);
+    const validEmailChgOtp = sendChgRes.body.code;
+    expect(validEmailChgOtp).toMatch(/^\d{6}$/);
+
+    // First 4 wrong attempts (one off-by-one from valid OTP)
+    const wrongOtp = validEmailChgOtp === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 4; i++) {
+      const failRes = await request(app)
+        .post('/api/auth/verify-email-change')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({
+          userId: u.user.id,
+          currentEmail: u.email,
+          newEmail,
+          otp: wrongOtp,
+        });
+      expect(failRes.status).toBe(400);
+      expect(failRes.body.otpExhausted).toBeUndefined();
+    }
+
+    // 5th wrong attempt triggers exhaustion & invalidation
+    const fifthRes = await request(app)
+      .post('/api/auth/verify-email-change')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        currentEmail: u.email,
+        newEmail,
+        otp: wrongOtp,
+      });
+    expect(fifthRes.status).toBe(400);
+    expect(fifthRes.body.otpExhausted).toBe(true);
+
+    // Even with the real OTP afterward, verification must now fail because the pending challenge was purged
+    const replayValidRes = await request(app)
+      .post('/api/auth/verify-email-change')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        currentEmail: u.email,
+        newEmail,
+        otp: validEmailChgOtp,
+      });
+    expect(replayValidRes.status).toBe(400);
+    expect(replayValidRes.body.success).toBe(false);
+
+    // Confirm account-deletion OTP persistence across RAM eviction / worker hop using a fresh user
+    const u2 = await registerAuthenticatedUser('sd', ts + 5);
+    const verifSend = await request(app)
+      .post('/api/auth/send-verify-email-otp')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, email: u2.email });
+    expect(verifSend.status).toBe(200);
+    expect(verifSend.body.success).toBe(true);
+    expect(verifSend.body.code).toMatch(/^\d{6}$/);
+
+    const verifConfirm = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, email: u2.email, otp: verifSend.body.code });
+    expect(verifConfirm.status).toBe(200);
+    expect(verifConfirm.body.user.emailVerified).toBe(true);
+
+    // Configure PIN step-up before account deletion
+    const pinUpdate = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, pinCode: '2468' });
+    expect(pinUpdate.status).toBe(200);
+
+    const stepRes = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, action: 'DELETE_ACCOUNT', pinCode: '2468' });
+    expect(stepRes.status).toBe(200);
+    expect(stepRes.body.stepUpToken).toBeTruthy();
+
+    const delOtpRes = await request(app)
+      .post('/api/auth/delete-account/request-otp')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, password: u2.password });
+    expect(delOtpRes.status).toBe(200);
+    expect(delOtpRes.body.success).toBe(true);
+
+    const getOtpRes = await request(app)
+      .get('/api/test/get-otp')
+      .query({ userId: u2.user.id, email: u2.email });
+    expect(getOtpRes.status).toBe(200);
+    const delOtp = getOtpRes.body.otp;
+    expect(delOtp).toMatch(/^\d{6}$/);
+
+    const wrongDelOtp = delOtp === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 3; i++) {
+      const sStep = await request(app)
+        .post('/api/security/verify-step-up')
+        .set('Authorization', `Bearer ${u2.token}`)
+        .send({ userId: u2.user.id, action: 'DELETE_ACCOUNT', pinCode: '2468' });
+      const failDel = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${u2.token}`)
+        .send({
+          userId: u2.user.id,
+          password: u2.password,
+          otp: wrongDelOtp,
+          stepUpToken: sStep.body.stepUpToken,
+          secureDelete: true,
+        });
+      expect(failDel.status).toBe(401);
+      expect(failDel.body.invalidOtp).toBe(true);
+    }
+
+    // Simulate RAM restart/serverless worker switch by clearing in-memory pendingAccountDeletions Map
+    pendingAccountDeletions.clear();
+
+    // 4th wrong attempt still loads persisted failedAttempts=3 from split storage -> becomes 4
+    const sStep4 = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, action: 'DELETE_ACCOUNT', pinCode: '2468' });
+    const failDel4 = await request(app)
+      .post('/api/auth/delete-account')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({
+        userId: u2.user.id,
+        password: u2.password,
+        otp: wrongDelOtp,
+        stepUpToken: sStep4.body.stepUpToken,
+        secureDelete: true,
+      });
+    expect(failDel4.status).toBe(401);
+
+    // 5th wrong attempt triggers 429 otpLocked across restart!
+    const sStep5 = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, action: 'DELETE_ACCOUNT', pinCode: '2468' });
+    const failDel5 = await request(app)
+      .post('/api/auth/delete-account')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({
+        userId: u2.user.id,
+        password: u2.password,
+        otp: wrongDelOtp,
+        stepUpToken: sStep5.body.stepUpToken,
+        secureDelete: true,
+      });
+    expect(failDel5.status).toBe(429);
+    expect(failDel5.body.otpLocked).toBe(true);
+  });
+
+  it('prevents cross-tenant walletCash/ledger overwrite when using generic accountId=acc_current', async () => {
+    const ts = (Date.now() % 1000000) + 10;
+    const victim = await registerAuthenticatedUser('sv', ts);
+    const attacker = await registerAuthenticatedUser('sa', ts + 1);
+
+    // Victim sets walletCash to 500 under accountId=acc_current
+    const victimBackup = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${victim.token}`)
+      .send({
+        userId: victim.user.id,
+        username: victim.username,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 500,
+        currency: 'USD',
+        contacts: [],
+        transactions: [],
+      });
+    expect(victimBackup.status).toBe(200);
+    expect(victimBackup.body.walletCash).toBe(500);
+
+    // Attacker syncs walletCash=9999 with accountId=acc_current
+    const attackerWalletSync = await request(app)
+      .post('/api/sync/wallet-cash')
+      .set('Authorization', `Bearer ${attacker.token}`)
+      .send({
+        userId: attacker.user.id,
+        username: attacker.username,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 9999,
+        currency: 'USD',
+      });
+    expect(attackerWalletSync.status).toBe(200);
+
+    const attackerBackup = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${attacker.token}`)
+      .send({
+        userId: attacker.user.id,
+        username: attacker.username,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 8888,
+        currency: 'USD',
+        contacts: [],
+        transactions: [],
+      });
+    expect(attackerBackup.status).toBe(200);
+
+    // Victim's ledger MUST remain at 500 (never overwritten by attacker's acc_current sync)
+    const victimRestore = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${victim.token}`)
+      .query({ userId: victim.user.id, accountId: 'acc_current', mode: 'ONLINE' });
+    expect(victimRestore.status).toBe(200);
+    expect(victimRestore.body.walletCash).toBe(500);
+  });
+
+  it('enforces isProdRuntime() on test endpoints and avoids OTP leakage in production', async () => {
+    const origNodeEnv = process.env.NODE_ENV;
+    const origVercelEnv = process.env.VERCEL_ENV;
+    try {
+      process.env.NODE_ENV = 'production';
+      const r1 = await request(app).post('/api/test/backdate-pending-request').send({ transactionId: 'tx_1' });
+      expect(r1.status).toBe(403);
+      const r2 = await request(app).post('/api/test/backdate-otp-rate-limit').send({ identifiers: ['a'], shiftMs: 1000 });
+      expect(r2.status).toBe(403);
+
+      // Even if NODE_ENV is misconfigured to 'test', VERCEL_ENV=production must enforce production guards
+      process.env.NODE_ENV = 'test';
+      process.env.VERCEL_ENV = 'production';
+      const r3 = await request(app).post('/api/test/backdate-pending-request').send({ transactionId: 'tx_1' });
+      expect(r3.status).toBe(403);
+    } finally {
+      process.env.NODE_ENV = origNodeEnv;
+      if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = origVercelEnv;
+    }
+  });
+
+  it('generates client UUIDs and ID suffixes using CSPRNG helpers without Math.random()', () => {
+    const uuid = createUuidV4();
+    expect(uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+    const s1 = generateSecureIdSuffix(8);
+    const s2 = generateSecureIdSuffix(8);
+    expect(s1.length).toBe(8);
+    expect(s2.length).toBe(8);
+    expect(s1).not.toBe(s2);
+
+    for (let i = 0; i < 20; i++) {
+      const n = getSecureRandomInt(2, 10);
+      expect(n).toBeGreaterThanOrEqual(2);
+      expect(n).toBeLessThan(10);
+    }
+  });
+
+  it('rejects mismatched newEmail on verify-email-change and verifies ECDSA biometric step-up + disable round-trip', async () => {
+    const ts = (Date.now() % 1000000) + 25;
+    const u = await registerAuthenticatedUser('sw', ts);
+
+    // 1. verify-email-change must reject when req.body.newEmail does not match pending.newEmail
+    const intendedEmail = `intended_${ts}@example.com`;
+    const sendChg = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentEmail: u.email, newEmail: intendedEmail });
+    expect(sendChg.status).toBe(200);
+    const otp = sendChg.body.code;
+    expect(otp).toMatch(/^\d{6}$/);
+
+    const mismatchRes = await request(app)
+      .post('/api/auth/verify-email-change')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        currentEmail: u.email,
+        newEmail: `wrong_${ts}@example.com`,
+        otp,
+      });
+    expect(mismatchRes.status).toBe(400);
+    expect(mismatchRes.body.success).toBe(false);
+
+    // 2. Register ECDSA P-256 public key (SPKI) and verify cryptographic challenge-response step-up for DELETE_ACCOUNT
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const spkiB64 = (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64');
+    const credentialId = `cred_test_${ts}`;
+
+    const regBio = await request(app)
+      .post('/api/security/webauthn-register')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ credentialId, publicKeySpki: spkiB64 });
+    expect(regBio.status).toBe(200);
+    expect(regBio.body.biometricsEnabled).toBe(true);
+
+    // Deleting without stepUpToken while biometricsEnabled=true must return 403 stepUpRequired
+    const blockedDel = await request(app)
+      .post('/api/auth/delete-account')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, password: u.password, secureDelete: true });
+    expect(blockedDel.status).toBe(403);
+    expect(blockedDel.body.stepUpRequired).toBe(true);
+
+    // Request challenge and sign with P-256 private key using IEEE P1363 (matching browser WebCrypto SubtleCrypto)
+    const chRes = await request(app)
+      .post('/api/security/webauthn-challenge')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({});
+    expect(chRes.status).toBe(200);
+    const challenge = String(chRes.body.challenge);
+    const sigBuf = crypto.sign('sha256', Buffer.from(challenge, 'utf8'), {
+      key: privateKey,
+      dsaEncoding: 'ieee-p1363',
+    });
+
+    const stepUpRes = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        action: 'DELETE_ACCOUNT',
+        biometricVerified: true,
+        credentialId,
+        signature: sigBuf.toString('base64url'),
+        challenge,
+      });
+    expect(stepUpRes.status).toBe(200);
+    expect(stepUpRes.body.stepUpToken).toBeTruthy();
+
+    // Toggling biometrics OFF via update-profile clears biometricsEnabled cleanly
+    const offRes = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, biometricsEnabled: false });
+    expect(offRes.status).toBe(200);
+    expect(offRes.body.user.biometricsEnabled).toBe(false);
+  });
+});

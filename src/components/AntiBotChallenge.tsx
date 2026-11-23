@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, RefreshCw, CheckCircle2, Bot, AlertCircle } from 'lucide-react';
 import { apiService } from '../services/apiService';
 import { Language, translateServerMessage } from '../utils/translations';
+import { getSecureRandomInt } from '../utils/debtMatching';
 
 interface AntiBotChallengeProps {
   onVerified: (isVerified: boolean, token?: string) => void;
@@ -66,8 +67,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     }
 
     // Fallback: local random math challenge (only for optional client checks)
-    const a = Math.floor(2 + Math.random() * 8);
-    const b = Math.floor(1 + Math.random() * 8);
+    const a = getSecureRandomInt(2, 10);
+    const b = getSecureRandomInt(1, 9);
     const sum = a + b;
     setChallengeId(`local_${Date.now()}`);
     setQuestion(isAr ? `ما ناتج: ${a} + ${b} ؟` : `What is ${a} + ${b} ?`);

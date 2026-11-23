@@ -2841,7 +2841,18 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 onShowToast(translateServerMessage(srvReg.error, lang) || (isArabic ? 'تعذر تسجيل مفتاح البصمة على الخادم' : 'Could not register biometric key on server'));
                                 return;
                               }
+                              apiService.updateSessionUser({ biometricsEnabled: true });
                             }
+                          } else if (authUser && apiService.getCurrentSession()?.token) {
+                            const srvOff = await apiService.updateProfile({
+                              userId: authUser.id,
+                              biometricsEnabled: false,
+                            });
+                            if (!srvOff.success) {
+                              onShowToast(translateServerMessage(srvOff.error, lang) || (isArabic ? 'تعذر إيقاف البصمة على الخادم' : 'Could not disable biometric lock on server'));
+                              return;
+                            }
+                            apiService.updateSessionUser({ biometricsEnabled: false });
                           }
                           onSaveSecurity({
                             ...security,

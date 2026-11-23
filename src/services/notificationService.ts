@@ -6,6 +6,7 @@
 
 import { AppNotification, NotificationType, Transaction } from '../types';
 import { apiService } from './apiService';
+import { generateSecureIdSuffix } from '../utils/debtMatching';
 
 const NOTIFICATIONS_PREFIX = 'fairshare_notifications_v1';
 const DELETED_NOTIFICATIONS_PREFIX = 'fairshare_deleted_notifications_v1';
@@ -437,7 +438,7 @@ class NotificationService {
     },
     accountId?: string
   ): AppNotification {
-    const newId = notification.id || `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const newId = notification.id || `notif_${Date.now()}_${generateSecureIdSuffix(5)}`;
     const newNotif: AppNotification = {
       ...notification,
       id: newId,
