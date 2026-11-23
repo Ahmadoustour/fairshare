@@ -1849,7 +1849,8 @@ export const apiService = {
     currentPassword?: string;
     isUnverified?: boolean;
     lang?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean; requiresPassword?: boolean; invalidPassword?: boolean }> {
+    stepUpToken?: string;
+  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean; requiresPassword?: boolean; invalidPassword?: boolean; stepUpRequired?: boolean }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1857,16 +1858,27 @@ export const apiService = {
       };
     }
     try {
-      const res = await fetch('/api/auth/send-email-change-otp', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      const data = await res.json();
+      const executeReq = async (tok?: string) => {
+        const res = await fetch('/api/auth/send-email-change-otp', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
+          credentials: 'include',
+          body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
+        });
+        const data = await res.json();
+        return { res, data };
+      };
+      let { res, data } = await executeReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const autoTok = await this.resolveBiometricStepUp(data?.action || 'CHANGE_EMAIL', params.userId);
+        if (autoTok) {
+          ({ res, data } = await executeReq(autoTok));
+        }
+      }
       return {
         ...data,
         success: Boolean(data?.success),
+        stepUpRequired: Boolean(data?.stepUpRequired),
         error: data?.error ? safeString(data.error) : undefined,
         message: data?.message ? safeString(data.message) : undefined,
       };
@@ -1885,7 +1897,8 @@ export const apiService = {
     username?: string;
     newEmail?: string;
     lang?: string;
-  }): Promise<{ success: boolean; user?: AuthUser; retiredOldEmail?: string; message?: string; error?: string }> {
+    stepUpToken?: string;
+  }): Promise<{ success: boolean; user?: AuthUser; retiredOldEmail?: string; message?: string; error?: string; stepUpRequired?: boolean }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1893,13 +1906,23 @@ export const apiService = {
       };
     }
     try {
-      const res = await fetch('/api/auth/verify-email-change', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      const data = await res.json();
+      const executeVerify = async (tok?: string) => {
+        const res = await fetch('/api/auth/verify-email-change', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
+          credentials: 'include',
+          body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
+        });
+        const data = await res.json();
+        return { res, data };
+      };
+      let { res, data } = await executeVerify(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const autoTok = await this.resolveBiometricStepUp(data?.action || 'CHANGE_EMAIL', params.userId);
+        if (autoTok) {
+          ({ res, data } = await executeVerify(autoTok));
+        }
+      }
 
       if (res.ok && data && data.success && data.user) {
         const cleanReqUid = (params.userId || '').trim().toLowerCase();
@@ -2279,6 +2302,7 @@ export const apiService = {
     targetUsername: string;
     transaction: any;
     idempotencyKey?: string;
+    stepUpToken?: string;
   }): Promise<{
     success: boolean;
     targetUserFound?: boolean;
@@ -2287,6 +2311,7 @@ export const apiService = {
     isIdempotentReplay?: boolean;
     payloadTooLarge?: boolean;
     error?: string;
+    stepUpRequired?: boolean;
   }> {
     // 1. Pre-flight payload limit check
     const sizeCheck = this.checkPayloadSize(params);
@@ -2308,24 +2333,34 @@ export const apiService = {
       params.transaction.idempotencyKey = idempotencyKey;
     }
 
-    const payload = JSON.stringify(params);
     const headers = getAuthHeadersSnapshot({ 'x-idempotency-key': idempotencyKey });
 
     let attempt = 0;
     const maxAttempts = 3;
     let delayMs = 300;
+    let activeStepUpToken = params.stepUpToken;
 
     const canKeepAliveCreate = sizeCheck.size <= 60 * 1024;
     while (attempt < maxAttempts) {
       try {
+        const bodyStr = JSON.stringify(activeStepUpToken ? { ...params, stepUpToken: activeStepUpToken } : params);
         const res = await fetch('/api/transactions/create-online', {
           method: 'POST',
           headers,
           credentials: 'include',
-          body: payload,
+          body: bodyStr,
           ...(canKeepAliveCreate ? { keepalive: true } : {}),
         });
-        return await res.json();
+        const data = await res.json();
+        if (res.status === 403 && data?.stepUpRequired && !activeStepUpToken) {
+          const autoTok = await this.resolveBiometricStepUp(data?.action || 'CREATE_TRANSACTION', params.senderUserId);
+          if (autoTok) {
+            activeStepUpToken = autoTok;
+            attempt++;
+            continue;
+          }
+        }
+        return data;
       } catch (err: any) {
         attempt++;
         if (attempt >= maxAttempts) {
@@ -2351,17 +2386,29 @@ export const apiService = {
     currency?: string;
     reason?: string;
     skipSenderRefund?: boolean;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string }> {
+    stepUpToken?: string;
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; stepUpRequired?: boolean }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/transactions/respond-online', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      const data = await res.json();
+      const executeRespond = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const res = await fetch('/api/transactions/respond-online', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const data = await res.json();
+        return { res, data };
+      };
+      let { res, data } = await executeRespond(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'RESPOND_TRANSACTION', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await executeRespond(autoTok));
+        }
+      }
       if (res.status === 409 || data?.conflict) {
         return {
           ...data,
@@ -2390,17 +2437,30 @@ export const apiService = {
     newReasons?: string[];
     modId?: string;
     modifiedAt?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string }> {
+    stepUpToken?: string;
+  }): Promise<{ success: boolean; message?: string; error?: string; stepUpRequired?: boolean }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/transactions/edit-pending', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      return await res.json();
+      const executeEditPend = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const res = await fetch('/api/transactions/edit-pending', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const data = await res.json();
+        return { res, data };
+      };
+      let { res, data } = await executeEditPend(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await executeEditPend(autoTok));
+        }
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: 'تعذر تعديل المعاملة المعلقة' };
     }
@@ -2705,17 +2765,30 @@ export const apiService = {
     actionType: 'DIRECT_EXTEND' | 'REQUEST' | 'ACCEPT' | 'REJECT';
     reason?: string;
     counterpartyUsername?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string }> {
+    stepUpToken?: string;
+  }): Promise<{ success: boolean; message?: string; error?: string; stepUpRequired?: boolean }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/transactions/extend-debt', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      return await res.json();
+      const executeExtend = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const res = await fetch('/api/transactions/extend-debt', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const data = await res.json();
+        return { res, data };
+      };
+      let { res, data } = await executeExtend(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await executeExtend(autoTok));
+        }
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر تمديد الأجل' };
     }

@@ -1,11 +1,11 @@
 # Security Summary
 
-**Reviewed Files**: 11
-**Issues Resolved**: 18
+**Reviewed Files**: 12
+**Issues Resolved**: 31
 
-This audit evaluated the 20-point FairShare security checklist across the backend (`api/index.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`), closed all initial and deep-audit gaps (`sync-batch` 24-hour freeze ordering, `removeLocalCredential` storage cleanup, generic `accountId` direct-transaction isolation, HTTPS iframe `SameSite=None; Partitioned` cookies, `X-Forwarded-Host` CORS/CSRF proxy trust gating, `getOtpFromCloudflare` expiry/attempt checks, `usr`/`sub`/`user` reserved ledger prefix guards, and direct-to-peer transaction upgrade protection), and replaced static file checks with runtime behavioral verification.
+This audit evaluated the 20-point FairShare security checklist and subsequent 10-point deep security report—plus a follow-up deep edge-case audit—across the backend (`api/index.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`), closed all initial and deep-audit gaps (bilateral `pendingSettlement`/`pendingExtension` sync tampering and creditor approval identity binding, bare/non-direct sync metadata stripping, cross-user `batchId` scoping on `sync-batch`, client registration ID rejection, `create-online` state enforcement, dual-ledger mutual-friend netting isolation, `modify-debt` currency-switch approval enforcement, `tri-currency-settle` authoritative debt currency binding, friend mixed-identifier guards, `/api/sync/accounts` format/`scrypt$`/email-change/privilege-field controls, `edit-direct` server `signedAmount` computation and sender-only request-cashflow enforcement, and expanded 24h freeze + PIN/biometric step-up coverage), and verified every fix via Jest behavior suites.
 
-- **Dependency Audit**: No `package-lock.json` or `bun.lock` is present; no new dependencies were added during remediation.
+- **Dependency Audit**: `bun.lock` is present and no new dependencies were added during remediation.
 
 ### Issues Resolved
 
@@ -28,21 +28,34 @@ This audit evaluated the 20-point FairShare security checklist across the backen
 | `X-Forwarded-Host` CORS & CSRF Spoofing | `api/index.ts` | 754 | `isAllowedCorsOrigin()` trusted `X-Forwarded-Host` unconditionally without checking whether proxy headers are trusted, enabling forged CORS origins and CSRF bypasses on direct Express requests, and `normalizeProxyUrl()` accepted arbitrary forwarded URIs. | High | Fixed | Gated `X-Forwarded-Host` evaluation strictly on `isVercel \|\| process.env.TRUST_PROXY === 'true'`, restricted `normalizeProxyUrl()` to single-slash relative paths, and passed `Origin` + `X-Forwarded-Host` tests. |
 | Cloud OTP Helper Expiry & Lockout Bypass | `api/index.ts` | 480 | `getOtpFromCloudflare()` returned OTP entries lacking `expiresAt` or already having `failedAttempts >= 5`, while callers checked those fields only under specific branches. | High | Fixed | Enforced strict positive numeric `expiresAt`, non-expiration, and `failedAttempts < 5` inside `getOtpFromCloudflare()`, deleting expired/exhausted records on read. |
 | Ledger Key Prefix Username Collision | `api/index.ts` | 5250 | `RESERVED_SYSTEM_USERNAMES` excluded `'usr'`, `'sub'`, and `'user'`, which match ledger ID prefixes (`usr_*`, `sub_*`) in `doesLedgerKeyBelongToKeys()`. | Medium | Fixed | Added `'usr'`, `'sub'`, and `'user'` to `RESERVED_SYSTEM_USERNAMES` and confirmed registration and ledger ownership reject them. |
-| Direct-to-Peer State Tampering in Sync | `api/index.ts` | 2368, 15117, 25535, 26118 | Sync endpoints allowed updating or inserting direct transactions while altering `isDirectDebt`/`isDirectCashflow` flags or injecting `confirmedBy`, `rejectedBy`, `isDeletedPeerSnapshot`, or `isFormerFriendTx`. | High | Fixed | Added `sanitizeDirectTxClientPayload()` across `/api/sync/backup`, `/api/sync/backup-merge`, and `/api/transactions/sync-batch` to preserve direct ownership flags and strip server-managed peer metadata. |
+| Forged Sync Settlement & Extension Approvals | `api/index.ts` | 15081, 18579, 23922, 24453 | `/api/sync/backup`, `/api/sync/backup-merge`, and `/api/transactions/sync-batch` did not restore or strip `pendingSettlement` / `pendingExtension`, and settlement routes checked `pendingSettlement?.status === 'APPROVED'` without verifying creditor `approvedBy` identity. | Critical | Fixed | Restored `pendingSettlement` / `pendingExtension` strictly from server records across all sync routes and added `hasValidCreditorSettlementApproval()` rejecting self-approved or outsider-approved `approvedBy` across all 4 settlement endpoints. |
+| Custom Client User ID in Registration | `api/index.ts` | 10637 | Registration accepted client-supplied `id` / `userId`, risking collisions or overwrites against existing accounts and ledger keys. | Critical | Fixed | Ignored client-supplied IDs completely on registration and enforced server-generated `generateServerUserId()` exclusively. |
+| Pre-Confirmed Injection in Online Create | `api/index.ts` | 19290, 19416, 19554 | `POST /api/transactions/create-online` echoed and stored client-supplied `status`, `settled`, `isImmutable`, `confirmedBy`, and direct flags without server coercion. | High | Fixed | Rejected direct flags (`400`), stripped server-managed peer metadata, and forced `PENDING_APPROVAL`, `settled: false`, `isImmutable: false` on stored records and response payloads. |
+| Bilateral Netting Friendship & Dual-Ledger Verification | `api/index.ts` | 25004 | `POST /api/debts/netting` relied on fuzzy name matching without verifying mutual `ACCEPTED` friendship or confirming debts exist on both parties' ledgers. | High | Fixed | Required mutual `ACCEPTED` friendship (`403 notFriends`), excluded unfriended/direct/local-contact entries, required matching `senderUsername`/`targetUsername`, and confirmed canonical debt presence on both A's and B's ledgers. |
+| Currency-Switch Unilateral Bypass in Modify-Debt | `api/index.ts` | 22828, 22853, 23012 | Changing currency on a bilateral debt in `POST /api/transactions/modify-debt` could appear numerically smaller and bypass counterparty approval via immediate Case A application. | High | Fixed | Validated currencies against `SERVER_CURRENCY_RATES_FROM_USD`, computed USD-equivalent deltas via `serverConvertBetweenCurrencies()`, and required counterparty approval whenever `baseCurr !== refOrigCurr`. |
+| Forged Debt Currency in Tri-Currency Settlement | `api/index.ts` | 25370, 25443 | `POST /api/transactions/tri-currency-settle` accepted client `debtCurrency` without matching it to the stored debt's `originalCurrency` or validating currency codes. | Medium | Fixed | Validated all currency codes server-side and rejected client `debtCurrency` mismatches against the authoritative `debtTx.originalCurrency` (`400 currencyMismatch`). |
+| Friend Mixed-Identifier & Responder Spoofing | `api/index.ts` | 17766 | Friend listing, status, and response endpoints allowed mixed identifier pairs or mismatched `username` vs `responderUsername`. | Medium | Fixed | Applied `canActForAllIdentifiers()` and `findAuthoritativeSingleUser()` conflict guards and blocked responder identifier mismatches (`403`). |
+| Sub-Account Sync Validation & Direct Email Swap | `api/index.ts` | 16850 | `POST /api/sync/accounts` lacked username/email format validation, accepted client sub-account IDs, and allowed unverified email mutations on existing accounts. | Medium | Fixed | Enforced `validateUsername` / `validateEmail`, blocked direct email changes without OTP verification (`400 requiresEmailOtpVerification`), assigned server `usr-*` IDs, and sanitized responses. |
+| Direct Transaction Signed Amount & Currency Validation | `api/index.ts` | 21495, 22165, 22310 | `edit-direct` trusted client `updates.signedAmount` during wallet cash recalculation, and `edit-direct` / `edit-pending` lacked currency code validation. | Medium | Fixed | Recomputed `signedAmount` exclusively server-side from `originalAmount`, `originalCurrency`, and `flowType`, and validated currencies on both routes (`400 invalidCurrency`). |
+| Freeze & Step-Up Coverage Across Account/Tx Routes | `api/index.ts`, `src/services/apiService.ts` | 12615, 19581, 20875, 26868 | Sensitive routes (email change, 2FA setup/enable/disable, `sync/accounts`, `create-online`, `respond-online`, `edit-pending`, `extend-debt`) lacked full 24h freeze or PIN/biometric step-up gates. | Medium | Fixed | Enforced `enforceSensitiveActionFreeze()` and `requireStepUpIfConfigured()` across all target routes (`RESPOND_TRANSACTION`, `CHANGE_EMAIL`, `CREATE_TRANSACTION`, `EDIT_TRANSACTION`), plus automatic client step-up retry in `apiService.ts`. |
+| Bare Non-Peer Sync Approval Stripping | `api/index.ts` | 2385 | `sanitizeDirectTxClientPayload()` skipped transactions lacking direct flags or peer usernames, letting forged `pendingSettlement`/`pendingExtension`/`confirmedBy` pass on new sync records or flip `isDirectDebt`. | High | Fixed | Stripped all server-managed approval/settlement/snapshot fields whenever `!existing` and locked those fields + `isDirectDebt`/`isDirectCashflow` to `existing` when updating existing records across sync routes. |
+| Sync-Batch Per-User Batch Isolation | `api/index.ts` | 26457 | `batchSyncStore` was keyed globally by `batchId` alone without scoping to `effectiveUserId` or bounding chunk counts, enabling cross-user batch state collision. | Medium | Fixed | Scoped `batchSyncStore` keys by `${effectiveUserId}:${batchId}`, validated integer bounds (`1..500`), verified `batch.userId === effectiveUserId`, and deleted completed batches. |
+| Sync/Accounts Pre-Hashed Password & Field Hygiene | `api/index.ts` | 3797, 16995 | `/api/sync/accounts` accepted client-supplied `scrypt$` strings on passwordless existing records without strength checks, skipped `sanitizeSafeText` on name/phone, and did not strip extra privilege fields (`role`, `isAdmin`, `pinHash`). | High | Fixed | Rejected `scrypt$` payloads (`400`), enforced password strength + server `hashSecret()`, sanitized `name`/`phone`/`avatarColor`, and expanded `stripSubAccountSecrets()` to remove `pinHash`, `patternHash`, `role`, `isAdmin`, `permissions`, and lock timestamps. |
+| Recipient Request-Cashflow Edit Bypass | `api/index.ts` | 22247 | Recipients could pass owner-prefix checks in `/api/transactions/edit-direct` when a `PENDING_APPROVAL` request cashflow sat on their ledger, allowing unauthorized pre-approval edits. | High | Fixed | Restricted `isRequestCashflow` edits in `/api/transactions/edit-direct` strictly to verified senders (`senderUserId`/`senderUsername`/`initiatedBy`), returning `403` to recipients. |
 
 ### Safeguards Verified
 
 | Area | File | How It's Protected |
 | :--- | :--- | :--- |
-| Signed Session Tokens, Rotation & CSRF | `api/index.ts` | HMAC-SHA256 signed session tokens (`fs_tok_<payload>.<sig>`), `requireAuth()`, `canActForUser()`, password-change token rotation, and CSRF origin checks enforce session integrity and tenant isolation. |
+| Signed Session Tokens, Rotation & CSRF | `api/index.ts` | HMAC-SHA256 signed session tokens (`fs_tok_<payload>.<sig>`), `requireAuth()`, `canActForUser()`, `canActForAllIdentifiers()`, password-change token rotation, and CSRF origin checks enforce session integrity and tenant isolation. |
 | Secret Stripping & Credential Hashing | `api/index.ts`, `src/services/storageService.ts`, `src/services/apiService.ts` | `sanitizeSafeUser()`, `stripSubAccountSecrets()`, `storageService.saveSettings()`, and `apiService.saveSession()` strip sensitive secrets and prevent raw auth tokens or plaintext lock PINs/patterns from persisting in `localStorage`. |
-| Step-Up Authorization & 2FA | `api/index.ts` | `/api/security/verify-step-up` verifies salted PINs/patterns and ECDSA P-256 WebAuthn assertions across `DELETE_ACCOUNT` and `UPDATE_SECURITY_LOCK`; 2FA enforces TOTP replay blocking and threat-store throttling. |
-| Financial & Sync Integrity | `api/index.ts` | Exchange rates (±10% bounds, 5% triangular parity), creditor-only unilateral settlement/reduction authority, server-authoritative `walletCash`, 24-hour sensitive action freezes on sync routes, and immutable-history shields are strictly enforced. |
+| Step-Up Authorization & 2FA | `api/index.ts`, `src/services/apiService.ts` | `/api/security/verify-step-up` verifies salted PINs/patterns and ECDSA P-256 WebAuthn assertions across account locks, account deletion, email change, and online/pending transaction actions; 2FA enforces TOTP replay blocking and threat-store throttling under 24h freeze guards. |
+| Financial & Sync Integrity | `api/index.ts` | Exchange rates (±10% bounds, 5% triangular parity), authoritative debt currencies, creditor-only or verified creditor-approved settlement authority, dual-ledger mutual-friend netting, server-authoritative `walletCash` / `signedAmount`, 24-hour sensitive action freezes, and immutable-history shields are strictly enforced. |
 | Client DOM & Prototype Hygiene | `src/*`, `api/index.ts` | Deep recursive `deepSanitize` strips `__proto__` / `constructor` / script tags server-side, and zero unsafe HTML sinks (`dangerouslySetInnerHTML`, `innerHTML`, `eval`) exist in client components. |
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed covering all 20 checklist items; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed — **31/31 security tests passing across 3 suites**).
+All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed covering all 20 checklist items; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 14/14 passed covering all 10 follow-up audit findings plus 4 deep edge-case regressions — **45/45 security tests passing across 4 suites**).
 
 ### Forged Session Token, Rotation & 24-Hour Sync Freeze
 
@@ -181,3 +194,96 @@ Gated `X-Forwarded-Host` on `isVercel || process.env.TRUST_PROXY === 'true'`, en
 
 #### Conclusion
 **Fix Verified** - Untrusted proxy headers cannot defeat CORS/CSRF, stale cloud OTPs cannot be replayed, and sync payloads cannot spoof direct transactions into peer states.
+
+### Sync Settlement Approval Spoofing, Registration ID Rejection & Online State Enforcement
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Bilateral Approval Tampering & Client State Injection |
+| Impact | Critical |
+| Affected File | `api/index.ts:10637`, `api/index.ts:15081`, `api/index.ts:18579`, `api/index.ts:19290` |
+| Test Scenario | Debtor forged `pendingSettlement` / `pendingExtension` across sync endpoints and tested `hasValidCreditorSettlementApproval` with missing/self/outsider approvers; submitted victim IDs in `/api/auth/register-init` and forged `CONFIRMED` / `settled: true` / `isImmutable: true` in `POST /api/transactions/create-online`. |
+
+#### How It Was Fixed
+Restored `pendingSettlement` and `pendingExtension` from server state during sync, validated creditor identity in `hasValidCreditorSettlementApproval()`, forced `generateServerUserId()` on registration, and forced `PENDING_APPROVAL` / `settled: false` / `isImmutable: false` on `create-online` storage and response payloads.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | Forged `pendingSettlement` enters sync or debtor invokes all 4 settlement routes | Stripped on sync; settlement routes reject debtor (`403 debtorDirectSettleForbidden: true`); `hasValidCreditorSettlementApproval` rejects self/outsider approvers |
+| 2 | Registration payload passes victim or custom `id`/`userId` | Client IDs ignored; `usr-*` ID assigned by server |
+| 3 | `create-online` sends `CONFIRMED`, `settled: true`, `isImmutable: true` | Stored and returned as `PENDING_APPROVAL`, `settled: false`, `isImmutable: false` |
+
+#### Conclusion
+**Fix Verified** - Sync and creation routes strip client approval metadata and enforce server-issued identities and initial transaction states.
+
+### Bilateral Netting Isolation, Multi-Currency Parity & Server Cashflow Computation
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Cross-Currency Calculation Bypass, Netting Spoofing & Signed Amount Manipulation |
+| Impact | High |
+| Affected File | `api/index.ts:22165`, `api/index.ts:22828`, `api/index.ts:25004`, `api/index.ts:25443` |
+| Test Scenario | Invoked `/api/debts/netting` for non-friends and single-ledger direct debts; switched currency from `EUR` to `KWD` in `modify-debt`; supplied mismatched `debtCurrency` in `tri-currency-settle`; sent spoofed positive `signedAmount` (`+999999`) on an `EXPENSE` update in `edit-direct`. |
+
+#### How It Was Fixed
+Enforced mutual `ACCEPTED` friendship and dual-ledger confirmed debt matching in `debts/netting`, computed USD-equivalent deltas and blocked immediate currency changes in `modify-debt`, rejected forged `debtCurrency` against authoritative debt records in `tri-currency-settle`, and recomputed `signedAmount` server-side in `edit-direct`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | Non-friend or single-ledger direct debt sent to `/api/debts/netting` | Blocked (`403 notFriends: true` / `400`); confirmed bilateral friend debts settle (`200`) |
+| 2 | Creditor switches `100 EUR -> 99 KWD` on `modify-debt` or passes mismatched `debtCurrency` on `tri-currency-settle` | `modify-debt` forces counterparty approval (`appliedImmediately: false`); `tri-currency-settle` rejects (`400 currencyMismatch: true`) |
+| 3 | `edit-direct` receives `EXPENSE` `50 USD` with `signedAmount: +999999` | Server ignores client `signedAmount`, persists `-50`, and updates `walletCash` accurately (`470`) |
+
+#### Conclusion
+**Fix Verified** - Netting requires mutual confirmed friend ledgers, currency-change approvals and debt currencies are enforced server-side, and wallet balances use server-computed amounts.
+
+### Extended 24-Hour Freeze, Sub-Account Controls & Step-Up Enforcement
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Account Management Access Control & Step-Up Coverage |
+| Impact | Medium |
+| Affected File | `api/index.ts:12615`, `api/index.ts:16850`, `api/index.ts:17766`, `api/index.ts:26868` |
+| Test Scenario | Verified conflict guards on friend endpoints; tested invalid formats, direct email modification, and custom sub-account IDs on `/api/sync/accounts`; tested PIN step-up enforcement and post-password-change 24h freezes across `send-email-change-otp`, `verify-email-change`, `update-profile`, `sync/accounts`, `create-online`, `respond-online`, `edit-pending`, `extend-debt`, and 2FA endpoints. |
+
+#### How It Was Fixed
+Applied multi-identifier conflict detection on friend routes, format and OTP email-change restrictions on `/api/sync/accounts`, server ID generation for sub-accounts, and `enforceSensitiveActionFreeze()` / `requireStepUpIfConfigured()` guards across all sensitive account and transaction routes with client step-up retry support.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | Mixed identifiers hit `friends/requests`, `friends/status`, or `friends/respond` | Blocked (`403`) while matching user actions succeed (`200`) |
+| 2 | `/api/sync/accounts` receives email change on existing account or custom sub-account ID | Email change rejected (`400 requiresEmailOtpVerification: true`); new sub-account assigned `usr-*` ID |
+| 3 | PIN-configured or password-rotated caller invokes protected transaction, email-change, profile, and 2FA endpoints | Missing step-up rejected (`403 stepUpRequired: true`); valid `stepUpToken` succeeds (`200`); 24h freeze blocks all 11 routes (`403 sensitiveActionFrozen: true`) |
+
+#### Conclusion
+**Fix Verified** - Account, friend, email-change, 2FA, and pending/online transaction flows enforce step-up verification, conflict checks, and post-credential-reset freezes.
+
+### Deep Edge-Case Hardening: Bare Sync Stripping, Batch Scoping, Account Secret Hygiene & Request-Cashflow Sender Binding
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Edge-Case State Injection, Cross-User Batch Collision & Request Edit Bypass |
+| Impact | High |
+| Affected File | `api/index.ts:2385`, `api/index.ts:3797`, `api/index.ts:16995`, `api/index.ts:22247`, `api/index.ts:26457` |
+| Test Scenario | Uploaded bare non-direct transactions carrying forged `pendingSettlement`/`pendingExtension`/`confirmedBy`/`isDeletedPeerSnapshot` across `sync/backup` and `sync/backup-merge`; collided identical `batchId` chunks between two users on `sync-batch`; sent `scrypt$` password hashes and `role`/`isAdmin`/`pinHash` attributes to `sync/accounts`; had a recipient invoke `edit-direct` against a `PENDING_APPROVAL` request cashflow. |
+
+#### How It Was Fixed
+Hardened `sanitizeDirectTxClientPayload()` unconditionally across new and existing sync records, scoped `batchSyncStore` keys per `effectiveUserId`, blocked `scrypt$` inputs and stripped privilege/secret attributes in `sync/accounts` and `stripSubAccountSecrets()`, and restricted `edit-direct` on `isRequestCashflow` transactions exclusively to the sender.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | Forged non-direct transaction arrives via `sync/backup` or `sync/backup-merge` | All approval/settlement/snapshot fields stripped before storage & restore |
+| 2 | Two distinct users post chunks sharing the same `batchId` on `sync-batch` | Keys isolate to `${effectiveUserId}:${batchId}`; victim batch never completes prematurely |
+| 3 | `sync/accounts` receives `scrypt$` string or injected `role`/`isAdmin`/`pinHash` | `scrypt$` rejected (`400`); privilege/secret fields omitted from persisted/returned data |
+| 4 | Recipient submits `edit-direct` on a `PENDING_APPROVAL` request cashflow | Rejected (`403`); sender edit on same pending request succeeds (`200`) |
+
+#### Conclusion
+**Fix Verified** - Deep-audit edge cases across sync sanitization, chunked batch scoping, sub-account hygiene, and request-cashflow edit ownership are closed and regression-tested.

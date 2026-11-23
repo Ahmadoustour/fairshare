@@ -704,25 +704,39 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     // [Item 9] Untrusted client state in backup / backup-merge / sync-batch cannot promote PENDING_APPROVAL -> CONFIRMED or settle peer debt
     await makeFriends(uA, uB);
     const peerTxId = `tx_h9_peer_${seed}`;
-    await request(app)
+    const createPeerPayload = {
+      senderUserId: uA.user.id,
+      senderUsername: uA.username,
+      targetUsername: uB.username,
+      transaction: {
+        id: peerTxId,
+        contactName: uB.username,
+        flowType: 'YOU_GAVE_THEM',
+        signedAmount: -200,
+        originalAmount: 200,
+        originalCurrency: 'USD',
+        amountInUSD: 200,
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    };
+    const createNoStep = await request(app)
       .post('/api/transactions/create-online')
       .set('Authorization', `Bearer ${uA.token}`)
-      .send({
-        senderUserId: uA.user.id,
-        senderUsername: uA.username,
-        targetUsername: uB.username,
-        transaction: {
-          id: peerTxId,
-          contactName: uB.username,
-          flowType: 'YOU_GAVE_THEM',
-          signedAmount: -200,
-          originalAmount: 200,
-          originalCurrency: 'USD',
-          amountInUSD: 200,
-          mode: 'ONLINE',
-          status: 'PENDING_APPROVAL',
-        },
-      });
+      .send(createPeerPayload);
+    expect(createNoStep.status).toBe(403);
+    expect(createNoStep.body.stepUpRequired).toBe(true);
+
+    const createStepRes = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, action: 'CREATE_TRANSACTION', pinCode: '1357' });
+    expect(createStepRes.status).toBe(200);
+    const createOk = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ ...createPeerPayload, stepUpToken: createStepRes.body.stepUpToken });
+    expect(createOk.status).toBe(200);
 
     // Attacker (uA) tries /api/sync/backup with client-forged status='CONFIRMED' and settled=true
     await request(app)
