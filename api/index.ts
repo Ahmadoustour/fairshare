@@ -774,13 +774,6 @@ function isAllowedCorsOrigin(req: any, originHeader: string | undefined): boolea
     return true;
   }
   if (parsedOrigin.protocol === 'https:') {
-    if (
-      hostname.endsWith('.aistudio.google.com') ||
-      hostname.endsWith('.scf.usercontent.goog') ||
-      hostname.endsWith('.vercel.app')
-    ) {
-      return true;
-    }
     const vercelHosts = [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
       .filter(Boolean)
       .map((h) => String(h).trim().toLowerCase());
@@ -3875,7 +3868,7 @@ async function requireAuth(
 
 async function canActForUser(authUser: ServerUser, targetIdentifier?: string | null): Promise<boolean> {
   const cleanTarget = String(targetIdentifier || '').trim().toLowerCase().replace(/^@+/, '');
-  if (!cleanTarget) return true;
+  if (!cleanTarget) return false;
   const authId = String(authUser.id || '').trim().toLowerCase();
   const authUName = sanitizeUsername(authUser.username);
   const authEmail = String(authUser.email || '').trim().toLowerCase();
@@ -3894,8 +3887,9 @@ async function canActForUser(authUser: ServerUser, targetIdentifier?: string | n
       sanitizeUsername(u.username) === cleanTarget ||
       (u.email && areEmailsEqual(u.email, cleanTarget))
   );
-  if (targetUser && String((targetUser as any).parentUserId || '').trim().toLowerCase() === authId) {
-    return true;
+  if (targetUser) {
+    const targetParent = String((targetUser as any).parentUserId || '').trim().toLowerCase();
+    return Boolean(targetParent && targetParent === authId);
   }
 
   const scopedLedgers = await getUserLedgers([authUser.id]);
@@ -3911,6 +3905,46 @@ async function canActForUser(authUser: ServerUser, targetIdentifier?: string | n
     );
     if (ownsSub) return true;
   }
+  return false;
+}
+
+function enforceSensitiveActionFreeze(
+  req: express.Request,
+  res: express.Response,
+  user: ServerUser | null | undefined,
+  isAr = true
+): boolean {
+  if (!user?.sensitiveActionLockUntil || Date.now() >= user.sensitiveActionLockUntil) {
+    return true;
+  }
+  const bypassFreeze =
+    !isProdRuntime() &&
+    isPrivilegedTestReq(req) &&
+    req.headers['x-bypass-cooldown'] === 'true';
+  if (bypassFreeze) {
+    return true;
+  }
+  const remMs = user.sensitiveActionLockUntil - Date.now();
+  const remMin = Math.ceil(remMs / (60 * 1000));
+  const remHours = Math.floor(remMin / 60);
+  const remMinInHour = remMin % 60;
+  const timeDisplayAr = remHours > 0
+    ? `${remHours} ساعة ${remMinInHour > 0 ? `و ${remMinInHour} دقيقة` : ''}`.trim()
+    : `${remMin} دقيقة`;
+  const timeDisplayEn = remHours > 0
+    ? `${remHours}h ${remMinInHour > 0 ? `${remMinInHour}m` : ''}`.trim()
+    : `${remMin} minutes`;
+  res.status(403).json({
+    success: false,
+    inCoolDown: true,
+    sensitiveActionFrozen: true,
+    remainingMinutes: remMin,
+    remainingHours: remHours,
+    freezeDurationHours: SENSITIVE_ACTION_FREEZE_HOURS,
+    error: isAr
+      ? `العمليات المالية والأمنية الحساسة مجمدة مؤقتاً لمدة 24 ساعة (يوم كامل) لأسباب أمنية إثر تغيير كلمة المرور حديثاً. الوقت المتبقي: ${timeDisplayAr}.`
+      : `Sensitive financial and security operations are temporarily frozen for 24 hours (1 full day) for security reasons following a recent password change. Time remaining: ${timeDisplayEn}.`,
+  });
   return false;
 }
 
@@ -5117,15 +5151,40 @@ async function pruneExpiredPendingRequestsForLedgers(
   return true;
 }
 
+const RESERVED_SYSTEM_USERNAMES = new Set([
+  'acc',
+  'current',
+  'main',
+  'default',
+  'online',
+  'ledger',
+  'accounts',
+  'list',
+  'system',
+  'admin',
+  'support',
+  'api',
+  'auth',
+  'test',
+  'root',
+  'null',
+  'undefined',
+  'fairshare',
+]);
+
 function doesLedgerKeyBelongToKeys(key: string, entry: ServerLedgerEntry | undefined, userKeys: Set<string>): boolean {
   const kLow = String(key || '').trim().toLowerCase();
   const entryUid = String(entry?.userId || '').trim().toLowerCase();
   const entryUname = String(entry?.username || '').trim().toLowerCase().replace(/^@+/, '');
   if (entryUid && userKeys.has(entryUid)) return true;
   if (entryUname && userKeys.has(entryUname)) return true;
+  const segments = kLow.split('_');
   for (const p of userKeys) {
-    if (!p) continue;
-    if (kLow === p || kLow.startsWith(`${p}_`) || kLow.endsWith(`_${p}`) || kLow.includes(`_${p}_`)) {
+    if (!p || p.length < 2 || RESERVED_SYSTEM_USERNAMES.has(p)) continue;
+    if (kLow === p || kLow.startsWith(`${p}_`)) {
+      return true;
+    }
+    if (p.length >= 4 && segments.length >= 3 && segments[1] === p && kLow.endsWith(`_${p}_online`)) {
       return true;
     }
   }
@@ -5440,11 +5499,22 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
 
       if (cfg.d1DatabaseId) {
         await ensureD1Table();
+        const safePrefixKeys = cleanKeys.filter((k) => k.length >= 2 && !RESERVED_SYSTEM_USERNAMES.has(k));
+        const safeSegmentKeys = safePrefixKeys.filter((k) => k.length >= 4);
         const ph = cleanKeys.map(() => '?').join(', ');
-        const likeClauses = cleanKeys.map(() => '(LOWER(ledger_key) LIKE ? OR LOWER(ledger_key) LIKE ?)').join(' OR ');
-        const likeParams = cleanKeys.flatMap((k) => [`${k}_%`, `%_${k}_%`]);
+        const likeClauses = [
+          ...safePrefixKeys.map(() => 'LOWER(ledger_key) LIKE ?'),
+          ...safeSegmentKeys.map(() => 'LOWER(ledger_key) LIKE ?'),
+        ].join(' OR ');
+        const likeParams = [
+          ...safePrefixKeys.map((k) => `${k}_%`),
+          ...safeSegmentKeys.map((k) => `%_${k}_online`),
+        ];
+        const sql = likeClauses
+          ? `SELECT ledger_key, data FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph}) OR LOWER(ledger_key) IN (${ph}) OR ${likeClauses};`
+          : `SELECT ledger_key, data FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph}) OR LOWER(ledger_key) IN (${ph});`;
         const rows = await queryCloudflareD1(
-          `SELECT ledger_key, data FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph}) OR LOWER(ledger_key) IN (${ph}) OR ${likeClauses};`,
+          sql,
           [...cleanKeys, ...cleanKeys, ...cleanKeys, ...likeParams]
         );
         if (Array.isArray(rows)) {
@@ -6362,7 +6432,7 @@ interface PendingEmailVerification {
   failedAttempts?: number;
 }
 
-const pendingRegistrations = new Map<string, PendingRegistration>();
+export const pendingRegistrations = new Map<string, PendingRegistration>();
 const pendingPasswordResets = new Map<string, PendingPasswordReset>();
 const pendingEmailChanges = new Map<string, PendingEmailChange>();
 const pendingEmailVerifications = new Map<string, PendingEmailVerification>();
@@ -6596,12 +6666,12 @@ async function deleteStoredPendingDeletion(key: string): Promise<void> {
 }
 
 // Cross-Serverless Cloudflare Cloud Synchronization for OTPs
-async function saveOtpToCloudflareCloud(key: string, data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number }): Promise<void> {
+async function saveOtpToCloudflareCloud(key: string, data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number; failedAttempts?: number }): Promise<void> {
   if (!key) return;
   await saveOtpToCloudflare(key, data).catch(() => {});
 }
 
-async function getOtpFromCloudflareCloud(identifier: string): Promise<{ otp: string; type: string; email?: string; userId?: string } | null> {
+async function getOtpFromCloudflareCloud(identifier: string): Promise<{ otp: string; type: string; email?: string; userId?: string; expiresAt?: number; failedAttempts?: number } | null> {
   if (!identifier) return null;
   return getOtpFromCloudflare(identifier);
 }
@@ -6679,9 +6749,6 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
   ) {
     return false;
   }
-  if (req.headers['x-fairshare-live-bot'] === '' || req.headers['x-fairshare-test'] === '') {
-    return false;
-  }
 
   const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
   const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
@@ -6693,38 +6760,10 @@ function isAuthorizedLiveTestBot(req: express.Request): boolean {
     } catch {}
   }
 
-  // Strictly block test/bot header bypasses in production runtimes
-  if (isProdRuntime()) {
-    return false;
-  }
-
-  const liveBotKey = req.headers['x-fairshare-live-bot'];
-  const testHeader = req.headers['x-fairshare-test'];
-  const botTokenHeader = req.headers['x-bot-token'];
-  if (
-    liveBotKey === 'authorized_fairshare_live_runner' ||
-    botTokenHeader === 'fairshare_authorized_live_tester' ||
-    testHeader === 'true'
-  ) {
+  if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
     return true;
   }
 
-  const isBrowserUa =
-    (userAgent.includes('mozilla/') ||
-      userAgent.includes('chrome/') ||
-      userAgent.includes('safari/') ||
-      userAgent.includes('firefox/') ||
-      userAgent.includes('edge/') ||
-      userAgent.includes('edg/')) &&
-    !userAgent.includes('superagent') &&
-    !userAgent.includes('supertest') &&
-    !userAgent.includes('jest') &&
-    !userAgent.includes('fairshare-live-bot');
-  if (isBrowserUa) {
-    return false;
-  }
-  if (process.env.NODE_ENV === 'test') return true;
-  if (userAgent.includes('superagent') || userAgent.includes('supertest') || userAgent.includes('jest') || userAgent.includes('fairshare-live-bot')) return true;
   return false;
 }
 
@@ -7679,16 +7718,18 @@ const TX_WRITE_MUTATION_PATHS = new Set([
 ]);
 
 function checkTxWriteRateLimit(req: express.Request, res: express.Response): boolean {
-  const isExplicitLiveBotHeader =
-    req.headers['x-fairshare-live-bot'] === 'authorized_fairshare_live_runner' ||
-    req.headers['x-bot-token'] === 'fairshare_authorized_live_tester' ||
-    (Boolean(String(process.env.LIVE_TEST_BOT_SECRET || '').trim()) &&
-      String(req.headers['x-live-test-secret'] || '').trim() === String(process.env.LIVE_TEST_BOT_SECRET || '').trim());
+  const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
+  const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
+  let hasValidLiveSecret = false;
+  if (configuredSecret.length >= 16 && providedSecret && configuredSecret.length === providedSecret.length) {
+    try {
+      hasValidLiveSecret = crypto.timingSafeEqual(Buffer.from(configuredSecret, 'utf8'), Buffer.from(providedSecret, 'utf8'));
+    } catch {}
+  }
   const isSimulatedRateLimit = req.headers['x-simulate-rate-limit-test'] === 'true';
   if (
     !isSimulatedRateLimit &&
-    isPrivilegedTestReq(req) &&
-    (req.headers['x-bypass-cooldown'] === 'true' || isExplicitLiveBotHeader)
+    (hasValidLiveSecret || (!isProdRuntime() && process.env.NODE_ENV === 'test' && req.headers['x-bypass-cooldown'] === 'true'))
   ) {
     return true;
   }
@@ -7781,12 +7822,12 @@ export function setSecureAuthCookie(res: express.Response, name: string, value: 
 // Global Sliding-Window Rate Limiter Middleware
 app.use((req, res, next) => {
   // Only apply to /api/ and /auth/ routes
-  const path = req.path || '';
-  if (!path.startsWith('/api') && !path.startsWith('/auth')) {
+  const normPath = (req.path || '').replace(/\/+$/, '').toLowerCase() || '/';
+  if (!normPath.startsWith('/api') && !normPath.startsWith('/auth')) {
     return next();
   }
 
-  if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(path)) {
+  if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(normPath)) {
     if (!checkTxWriteRateLimit(req, res)) {
       return;
     }
@@ -7854,25 +7895,43 @@ app.use((req, res, next) => {
 // ============================================================================
 // GLOBAL DEEP INPUT SANITIZATION MIDDLEWARE (ANTI-XSS & PROTOTYPE POLLUTION)
 // ============================================================================
+const PRESERVED_AUTH_FIELDS = new Set([
+  'password',
+  'oldpassword',
+  'newpassword',
+  'confirmpassword',
+  'currentpassword',
+  'passwordhash',
+  'pincode',
+  'pin',
+  'patternpath',
+  'token',
+  'stepuptoken',
+  'bottoken',
+  'handshaketoken',
+  'refreshtoken',
+  'signature',
+  'secret',
+  'twofactorsecret',
+  'pendingtwofactorsecret',
+  'totpcode',
+  'cookie',
+  'hash',
+  'credentialid',
+  'biometriccredentialid',
+  'webauthncredentialid',
+  'publickey',
+  'publickeyspki',
+  'webauthnpublickey',
+  'challenge',
+]);
+
 export function deepSanitize(val: any, parentKey = '', depth = 0): any {
   if (val === null || val === undefined) return val;
   if (depth > 12) return val; // Recursion limit against payload bomb
   if (typeof val === 'string') {
-    // Preserve authentication credentials intact (passwords, PINs, tokens, keys, secrets, cookies)
     const lowerKey = parentKey.toLowerCase();
-    if (
-      lowerKey.includes('password') ||
-      lowerKey.includes('pass') ||
-      lowerKey.includes('pincode') ||
-      lowerKey.includes('patternpath') ||
-      lowerKey.includes('token') ||
-      lowerKey.includes('signature') ||
-      lowerKey.includes('secret') ||
-      lowerKey.includes('cookie') ||
-      lowerKey.includes('hash') ||
-      lowerKey.includes('credential') ||
-      lowerKey.includes('key')
-    ) {
+    if (PRESERVED_AUTH_FIELDS.has(lowerKey)) {
       return val;
     }
     return sanitizeSafeText(val);
@@ -8801,6 +8860,9 @@ function validateUsername(username: string): { valid: boolean; error?: string } 
   if (/\.\./.test(clean) || /__/.test(clean)) {
     return { valid: false, error: 'لا يمكن تكرار النقاط أو الشرطات المتتالية في اسم المستخدم' };
   }
+  if (RESERVED_SYSTEM_USERNAMES.has(clean.toLowerCase())) {
+    return { valid: false, error: 'اسم المستخدم هذا محجوز للنظام ولا يمكن استخدامه' };
+  }
   return { valid: true };
 }
 
@@ -8974,6 +9036,16 @@ async function dispatchRawEmail(
   }
 }
 
+function escapeHtml(val: any): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#x27;')
+    .replace(/\//g, '&#x2F;');
+}
+
 async function sendEmailOtp(
   toEmail: string,
   subject: string,
@@ -8982,6 +9054,10 @@ async function sendEmailOtp(
   purposeEn: string,
   options?: { simulateTimeout?: boolean; simulateFailure?: boolean }
 ): Promise<SendOtpResult> {
+  const safeSubjectHtml = escapeHtml(subject);
+  const safeCodeHtml = escapeHtml(code);
+  const safePurposeArHtml = escapeHtml(purposeAr);
+  const safePurposeEnHtml = escapeHtml(purposeEn);
   const textBody = `${subject}\n\nرمز التحقق: ${code}\n\n${purposeAr}\n\n${purposeEn}`;
   const htmlBody = `
         <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
@@ -8990,11 +9066,11 @@ async function sendEmailOtp(
             <p style="margin: 6px 0 0 0; color: #E6FFFA; font-size: 13px;">تطبيق إدارة المصاريف والديون الذكي</p>
           </div>
           <div style="padding: 28px 24px;">
-            <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">${subject}</h2>
-            <p style="font-size: 14px; color: #94A3B8; line-height: 1.6;">${purposeAr}</p>
+            <h2 style="font-size: 18px; font-weight: 700; color: #F1F5F9; margin-top: 0;">${safeSubjectHtml}</h2>
+            <p style="font-size: 14px; color: #94A3B8; line-height: 1.6;">${safePurposeArHtml}</p>
             
             <div style="margin: 28px 0; background: #121622; border: 1px dashed #10B981; border-radius: 16px; padding: 20px; text-align: center;">
-              <span style="font-family: monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #10B981;">${code}</span>
+              <span style="font-family: monospace; font-size: 36px; font-weight: 800; letter-spacing: 10px; color: #10B981;">${safeCodeHtml}</span>
             </div>
 
             <p style="font-size: 12px; color: #64748B; line-height: 1.5; margin-bottom: 0;">
@@ -9004,7 +9080,7 @@ async function sendEmailOtp(
             </p>
           </div>
           <div style="background: #080A0F; padding: 14px; text-align: center; border-top: 1px solid #1E293B; font-size: 11px; color: #475569;">
-            ${purposeEn}
+            ${safePurposeEnHtml}
           </div>
         </div>
       `;
@@ -9016,8 +9092,8 @@ export function buildLoginSecurityAlertEmailContent(
   ipAddress: string,
   isAr: boolean
 ): { subject: string; textBody: string; htmlBody: string } {
-  const safeUsername = String(username || '').replace(/[<>&"']/g, '');
-  const safeIp = String(ipAddress || 'unknown').replace(/[<>&"']/g, '');
+  const safeUsername = escapeHtml(username);
+  const safeIp = escapeHtml(ipAddress || 'unknown');
   const timestampUtc = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
   const subject = isAr
     ? 'تنبيه أمان: تم رصد تسجيل دخول جديد إلى حسابك في FairShare'
@@ -10970,7 +11046,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     }
 
     if (pending.otp.trim() !== cleanOtp) {
-      console.log(`[Auth Verify Failed] Email: ${cleanEmail} | Received: "${cleanOtp}" | Expected: "${pending.otp}"`);
+      console.warn(`[Auth Verify Failed] Invalid OTP attempt for ${cleanEmail}`);
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
         pendingRegistrations.delete(cleanEmail);
@@ -11820,13 +11896,17 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         if (k.endsWith('_accounts_list') && entry && Array.isArray(entry.transactions)) {
           const subAcc = entry.transactions.find((a: any) => a && a.email && areEmailsEqual(a.email, cleanEmail));
           if (subAcc) {
+            const rawSubPass = String(subAcc.passwordHash || subAcc.password || '').trim();
+            const safeSubPasswordHash = rawSubPass
+              ? (rawSubPass.startsWith('scrypt$') ? rawSubPass : hashSecret(rawSubPass))
+              : '';
             user = {
               id: subAcc.id || generateServerSubAccountId(),
               username: (subAcc.username || subAcc.email.split('@')[0]).trim().toLowerCase().replace(/^@+/, ''),
               email: subAcc.email.trim().toLowerCase(),
               name: subAcc.name || subAcc.username || 'User',
-              passwordHash: subAcc.passwordHash || subAcc.password || '',
-              passwordHistory: subAcc.passwordHistory || (subAcc.passwordHash ? [subAcc.passwordHash] : []),
+              passwordHash: safeSubPasswordHash,
+              passwordHistory: safeSubPasswordHash ? [safeSubPasswordHash] : [],
               createdAt: subAcc.createdAt || new Date().toISOString(),
               emailVerified: Boolean(subAcc.emailVerified),
             };
@@ -16476,10 +16556,31 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
       let existing = existingIdx !== -1 ? users[existingIdx] : await getUserRecord(accId);
 
       if (existing) {
+        const cleanOwnerId = String(userId || '').trim().toLowerCase();
+        const authOwnerId = String(auth.authUser.id || '').trim().toLowerCase();
+        const existingIdLow = String(existing.id || '').trim().toLowerCase();
+        const existingParentLow = String((existing as any).parentUserId || '').trim().toLowerCase();
+        const isOwnedByCaller = Boolean(
+          existingIdLow === cleanOwnerId ||
+          existingIdLow === authOwnerId ||
+          (existingParentLow && (existingParentLow === cleanOwnerId || existingParentLow === authOwnerId))
+        );
+        if (!isOwnedByCaller) {
+          return res.status(403).json({
+            success: false,
+            error: isAr
+              ? 'غير مصرح لك بربط أو تعديل حساب مستخدم آخر'
+              : 'Forbidden: cannot link or modify another user account',
+          });
+        }
         let thisUserChanged = false;
         if (acc.name && existing.name !== acc.name) { existing.name = acc.name; thisUserChanged = true; }
         const pPass = acc.password || acc.passwordHash;
-        if (pPass && !existing.passwordHash) { existing.passwordHash = hashSecret(String(pPass)); thisUserChanged = true; }
+        if (pPass && !existing.passwordHash) {
+          const pPassStr = String(pPass).trim();
+          existing.passwordHash = pPassStr.startsWith('scrypt$') ? pPassStr : hashSecret(pPassStr);
+          thisUserChanged = true;
+        }
 
         if (accUser && existing.username !== accUser) {
           const uCheck = isUsernameTakenOnServer(accUser, existing.id, existing.username);
@@ -16567,8 +16668,10 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
             }
           }
 
-          const rawSubPass = acc.password || acc.passwordHash || '';
-          const hashedSubPass = rawSubPass ? hashSecret(String(rawSubPass)) : '';
+          const rawSubPass = String(acc.password || acc.passwordHash || '').trim();
+          const hashedSubPass = rawSubPass
+            ? (rawSubPass.startsWith('scrypt$') ? rawSubPass : hashSecret(rawSubPass))
+            : '';
           const newUser: any = {
             id: acc.id,
             parentUserId: String(acc.id).trim().toLowerCase() !== String(userId).trim().toLowerCase() ? String(userId).trim() : undefined,
@@ -16590,7 +16693,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
         }
       } else {
-        sanitizedAccounts.push(stripSubAccountSecrets(acc));
+        sanitizedAccounts.push(stripSubAccountSecrets({ ...acc, emailVerified: false }));
       }
     }
 
@@ -16706,7 +16809,7 @@ app.all(['/api/auth/resolve-identifier', '/auth/resolve-identifier', '/api/auth/
                 age: authMatch?.age ?? acc.age,
                 avatarColor: authMatch?.avatarColor || acc.avatarColor,
                 createdAt: authMatch?.createdAt || acc.createdAt || new Date().toISOString(),
-                emailVerified: authMatch ? Boolean(authMatch.emailVerified) : Boolean(acc.emailVerified || acc.mode === 'ONLINE'),
+                emailVerified: authMatch ? Boolean(authMatch.emailVerified) : Boolean(acc.emailVerified),
               };
               break;
             }

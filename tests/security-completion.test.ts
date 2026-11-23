@@ -3,6 +3,7 @@ import request from 'supertest';
 import {
   app,
   pendingAccountDeletions,
+  pendingRegistrations,
 } from '../api/index.ts';
 import {
   createUuidV4,
@@ -520,5 +521,122 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
       .send({ userId: u.user.id, biometricsEnabled: false });
     expect(offRes.status).toBe(200);
     expect(offRes.body.user.biometricsEnabled).toBe(false);
+  });
+
+  it('blocks cross-account privilege escalation via /api/sync/accounts and redacts failed OTP logs on register-verify', async () => {
+    const ts = (Date.now() % 1000000) + 40;
+    const victim = await registerAuthenticatedUser('vh', ts);
+    const attacker = await registerAuthenticatedUser('ah', ts + 1);
+
+    // 1. Attacker attempts to link/overwrite victim's registered account as a sub-account
+    const hijackRes = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${attacker.token}`)
+      .send({
+        userId: attacker.user.id,
+        accounts: [
+          {
+            id: victim.user.id,
+            name: 'Hijacked Name',
+            username: `hijacked_${ts}`,
+            email: `hijacked_${ts}@example.com`,
+            mode: 'ONLINE',
+          },
+        ],
+      });
+    expect(hijackRes.status).toBe(403);
+    expect(hijackRes.body.success).toBe(false);
+
+    // Victim profile remains completely untouched
+    const victimMe = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${victim.token}`);
+    expect(victimMe.status).toBe(200);
+    expect(victimMe.body.user.name).toBe(`User vh`);
+    expect(victimMe.body.user.username).toBe(victim.username);
+    expect(victimMe.body.user.email).toBe(victim.email);
+
+    // Attacker still cannot act for victim via restore or update-profile
+    const attackerRestoreVictim = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${attacker.token}`)
+      .query({ userId: victim.user.id, mode: 'ONLINE' });
+    expect(attackerRestoreVictim.status).toBe(403);
+
+    const attackerUpdateVictim = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${attacker.token}`)
+      .send({ userId: victim.user.id, name: 'Pwned' });
+    expect(attackerUpdateVictim.status).toBe(403);
+
+    // Legitimate parent sync of own account + owned sub-account continues to work cleanly
+    const ownSubId = `acc_sub_legit_${ts}`;
+    const legitSync = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${attacker.token}`)
+      .send({
+        userId: attacker.user.id,
+        accounts: [
+          {
+            id: attacker.user.id,
+            name: 'Legit Owner Updated',
+            username: attacker.username,
+            email: attacker.email,
+            mode: 'ONLINE',
+          },
+          {
+            id: ownSubId,
+            name: 'Owned Sub',
+            username: `owned_sub_${ts}`,
+            email: `owned_sub_${ts}@example.com`,
+            mode: 'ONLINE',
+          },
+        ],
+      });
+    expect(legitSync.status).toBe(200);
+
+    // 2. Wrong OTP on register-verify must NOT log the real OTP in stdout/stderr logs
+    const regEmail = `otplog_${ts}@example.com`;
+    const regUser = `otplog_${ts}`;
+    const activeOtp = '654321';
+    pendingRegistrations.set(regEmail, {
+      otp: activeOtp,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      lastSentAt: Date.now(),
+      failedAttempts: 0,
+      userData: {
+        id: `usr_otplog_${ts}`,
+        username: regUser,
+        email: regEmail,
+        password: 'Str0ng!Password123',
+        name: 'OTP Log Check',
+      },
+    });
+
+    const loggedOutput: string[] = [];
+    const origLog = console.log;
+    const origWarn = console.warn;
+    console.log = (...args: any[]) => {
+      loggedOutput.push(args.map((a) => String(a)).join(' '));
+      origLog(...args);
+    };
+    console.warn = (...args: any[]) => {
+      loggedOutput.push(args.map((a) => String(a)).join(' '));
+      origWarn(...args);
+    };
+    try {
+      const wrongOtp = '000000';
+      const badVerify = await request(app)
+        .post('/api/auth/register-verify')
+        .send({ email: regEmail, otp: wrongOtp });
+      expect(badVerify.status).toBe(400);
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+      pendingRegistrations.delete(regEmail);
+    }
+    const combinedLogs = loggedOutput.join('\n');
+    expect(combinedLogs).not.toContain(activeOtp);
+    expect(combinedLogs).not.toContain('Expected:');
   });
 });

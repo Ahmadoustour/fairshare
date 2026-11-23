@@ -19,6 +19,8 @@ This audit evaluated all 17 security findings reported for FairShare against the
 | Email Change Target Integrity | `/api/auth/verify-email-change` looked up pending records by `userId` without rejecting explicitly mismatched `req.body.newEmail` payloads. | Added explicit equality validation ensuring supplied `newEmail` matches `pending.newEmail` (`api/index.ts`). |
 | Client Step-Up & Biometrics Sync | Protected client operations (`deleteAccountSecurely`, `deleteDirectTransaction`, `settleMultiDebtOnline`, `performBilateralNetting`, `exportBackup`) did not handle `403 stepUpRequired` via WebAuthn challenge-response, and disabling biometrics did not clear `biometricsEnabled` on the server. | Added `resolveBiometricStepUp()` automatic challenge-response retry on `403 stepUpRequired` in `src/services/apiService.ts` and synced `biometricsEnabled: false` to `/api/auth/update-profile` in `src/components/AccountSecurityView.tsx`. |
 | Client Pseudorandom Generators | `createUuidV4()` fallback, client repayment/modification ID suffixes, notification IDs, and offline fallback math operands used `Math.random()`. | Exported `generateSecureIdSuffix`, `getSecureRandomInt`, and hardened `createUuidV4()` using `globalThis.crypto.getRandomValues` (with monotonic counter fallback) in `src/utils/debtMatching.ts`, and updated `src/App.tsx`, `src/services/notificationService.ts`, and `src/components/AntiBotChallenge.tsx` to eliminate all `Math.random()` calls. |
+| Cross-Account Sub-Account Linking (`/api/sync/accounts` & `canActForUser`) | `/api/sync/accounts` looked up existing registered users by `acc.id` without verifying ownership by the caller, allowing profile overwrite and cross-account impersonation via `_accounts_list` inside `canActForUser()`. | Enforced strict ownership checks (`existing.id` or `existing.parentUserId` matching caller) in `/api/sync/accounts` (HTTP `403` on foreign accounts), hardened `canActForUser()` to deny access whenever a registered `targetUser` is not a direct child (`parentUserId`), and removed `mode === 'ONLINE'` auto-verification inference in `/api/auth/resolve-identifier` (`api/index.ts`). |
+| Plaintext OTP Log Exposure & Legacy Sub-Account Password Hydration | `/api/auth/register-verify` logged both received and expected OTP codes on failed verification attempts, and `/api/auth/send-reset-otp` copied legacy `subAcc.password` unhashed when hydrating a sub-account user record. | Redacted OTP values from `/api/auth/register-verify` failure logs and ensured legacy sub-account password hydration hashes non-`scrypt$` values with `hashSecret()` (`api/index.ts`). |
 
 ## Safeguards Verified
 
@@ -33,7 +35,7 @@ This audit evaluated all 17 security findings reported for FairShare against the
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server via `npm test -- tests/security-completion.test.ts` (8 passed, 8 total).
+All verification traces below were executed directly against the application server via `npm test -- tests/security-completion.test.ts` (9 passed, 9 total), alongside `tests/security-all-vulnerabilities.test.ts` (9 passed, 9 total).
 
 1. **Forged Session Token & Response Secret Scrubbing**
    - *Attempt*: Sent `GET /api/auth/me` with forged legacy unsigned token `Bearer tok_<userId>_1700000000000` and with an altered HMAC signature (`...dead`), and inspected `/api/auth/register-init` and `/api/auth/me` payloads.
@@ -64,3 +66,7 @@ All verification traces below were executed directly against the application ser
 7. **Email Change Target Integrity & WebAuthn ECDSA Step-Up Flow**
    - *Attempt*: Submitted valid OTP to `POST /api/auth/verify-email-change` alongside a mismatched `newEmail`; registered an ECDSA P-256 public key via `POST /api/security/webauthn-register`, called `POST /api/auth/delete-account` without a `stepUpToken`, signed a challenge from `POST /api/security/webauthn-challenge` (`ieee-p1363` SHA-256) to obtain a `DELETE_ACCOUNT` `stepUpToken`, and disabled biometrics via `POST /api/auth/update-profile`.
    - *Verified Result*: Mismatched `newEmail` was rejected with `400`; `delete-account` without `stepUpToken` returned `403 { stepUpRequired: true }`; signed WebAuthn assertion issued a valid `stepUpToken`; `biometricsEnabled: false` cleanly updated the server profile.
+
+8. **Cross-Account `/api/sync/accounts` Takeover Defense & OTP Log Redaction**
+   - *Attempt*: Submitted `POST /api/sync/accounts` from an authenticated attacker targeting a separate registered user's `id`, followed by `GET /api/sync/restore` and `POST /api/auth/update-profile` against that victim `id`; also submitted a wrong OTP to `POST /api/auth/register-verify` while capturing server `console.log`/`console.warn` output.
+   - *Verified Result*: Foreign account linking returned `403`, victim profile remained unaltered, subsequent `restore`/`update-profile` requests returned `403`, legitimate owned primary + sub-account sync returned `200`, and failed `register-verify` logs contained neither the active OTP nor `Expected:`.

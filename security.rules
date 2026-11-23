@@ -407,19 +407,11 @@ service cloud.firestore {
     // 3. Simulation & Automated Testing Environments (/simulation & /test)
     // ------------------------------------------------------------------------
     match /simulation/{document=**} {
-      allow read: if isAuthenticated() && !isExpiredUnverified();
-      allow write: if isAuthenticated() &&
-                      !isHoneypotTriggered() &&
-                      !isExpiredUnverified() &&
-                      !isDisposableEmail(request.resource.data.get('email', ''));
+      allow read, write: if false;
     }
 
     match /test/{document=**} {
-      allow read: if isAuthenticated() && !isExpiredUnverified();
-      allow write: if isAuthenticated() &&
-                      !isHoneypotTriggered() &&
-                      !isExpiredUnverified() &&
-                      !isDisposableEmail(request.resource.data.get('email', ''));
+      allow read, write: if false;
     }
 
     // ------------------------------------------------------------------------

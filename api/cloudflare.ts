@@ -486,29 +486,36 @@ export async function getCloudflareStatus() {
  */
 export async function saveOtpToCloudflare(
   key: string,
-  data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number }
+  data: { otp: string; type: string; email?: string; userId?: string; expiresAt?: number; failedAttempts?: number }
 ): Promise<boolean> {
   if (!isCloudflareConfigured() || !key) return false;
   const cleanKey = `fairshare_otp_${encodeURIComponent(key.trim().toLowerCase())}`;
   const record = {
     ...data,
     expiresAt: data.expiresAt || (Date.now() + 15 * 60 * 1000),
+    failedAttempts: Number(data.failedAttempts || 0),
   };
   return putCloudflareKV(cleanKey, record);
 }
 
 export async function getOtpFromCloudflare(
   identifier: string
-): Promise<{ otp: string; type: string; email?: string; userId?: string; expiresAt?: number } | null> {
+): Promise<{ otp: string; type: string; email?: string; userId?: string; expiresAt: number; failedAttempts: number } | null> {
   if (!isCloudflareConfigured() || !identifier) return null;
   const cleanKey = `fairshare_otp_${encodeURIComponent(identifier.trim().toLowerCase())}`;
   const data = await getCloudflareKV<any>(cleanKey);
   if (!data) return null;
-  if (data.expiresAt && Date.now() > Number(data.expiresAt)) {
+  const expiresAt = Number(data.expiresAt || 0);
+  const failedAttempts = Number(data.failedAttempts || 0);
+  if (!expiresAt || Date.now() > expiresAt || failedAttempts >= 5) {
     deleteCloudflareKV(cleanKey).catch(() => {});
     return null;
   }
-  return data;
+  return {
+    ...data,
+    expiresAt,
+    failedAttempts,
+  };
 }
 
 export async function deleteOtpFromCloudflare(identifier: string): Promise<boolean> {

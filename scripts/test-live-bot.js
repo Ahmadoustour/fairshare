@@ -92,10 +92,10 @@ export async function runLiveBotSuite(options = {}) {
   async function api(path, method = 'GET', body = null, headers = {}) {
     const cleanPath = path.startsWith('/') ? path : '/' + path;
     const url = `${targetUrl}${cleanPath}`;
+    const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
     const effectiveHeaders = {
       'Content-Type': 'application/json',
-      'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
-      'x-fairshare-test': 'true',
+      ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
       'User-Agent': 'FairShare-Live-Bot/1.0',
       ...(cleanPath === '/api/sync/accounts' && !headers['x-device-id'] && headers['x-bypass-cooldown'] === undefined
         ? { 'x-bypass-cooldown': 'true' }
