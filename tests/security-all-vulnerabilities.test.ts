@@ -247,7 +247,7 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     const updateRes = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, pinCode: '1357', patternPath: [0, 1, 2, 5], name: 'Updated Name' });
+      .send({ userId: u.user.id, pinCode: '1357', patternPath: [0, 1, 2, 5], name: 'Updated Name', currentPassword: u.password });
     expect(updateRes.status).toBe(200);
 
     const loginRes = await request(app)
@@ -266,12 +266,19 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
       expect(userObj.patternPath).toBeUndefined();
     }
 
+    const subStep1 = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, action: 'UPDATE_SECURITY_LOCK', pinCode: '1357' });
+    expect(subStep1.status).toBe(200);
+
     // Weak passwordHash on sub-account is rejected cleanly (400)
     const weakSubRes = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${u.token}`)
       .send({
         userId: u.user.id,
+        stepUpToken: subStep1.body.stepUpToken,
         accounts: [
           {
             id: `sub_weak_${baseSeed}`,
@@ -285,12 +292,19 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
       });
     expect(weakSubRes.status).toBe(400);
 
+    const subStep2 = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, action: 'UPDATE_SECURITY_LOCK', pinCode: '1357' });
+    expect(subStep2.status).toBe(200);
+
     // Sub-account sync/get-accounts strips all secret fields
     const syncSubRes = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${u.token}`)
       .send({
         userId: u.user.id,
+        stepUpToken: subStep2.body.stepUpToken,
         accounts: [
           {
             id: `sub_${baseSeed}`,
@@ -328,10 +342,11 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
   // =========================================================================
   it('[4] hashes server passwords, PINs, patterns with scrypt and hashes/scrubs client secrets', async () => {
     const u = await createUser('s4', baseSeed + 6);
-    await request(app)
+    const u4LockRes = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, pinCode: '4826', patternPath: [0, 4, 8, 7] });
+      .send({ userId: u.user.id, pinCode: '4826', patternPath: [0, 4, 8, 7], currentPassword: u.password });
+    expect(u4LockRes.status).toBe(200);
 
     // Verify stored user record on disk uses scrypt$ hashes, never plaintext
     const files = fs.readdirSync(USERS_SPLIT_DIR);
@@ -404,8 +419,9 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
       .send({ userId: u.user.id, password: u.password, secret: attackerSecret, totpCode: attackerCode });
     expect(hijackEnable.status).toBe(400);
 
-    // Enable using server-issued pending secret & current step TOTP code
-    const enableCode = generateTotp(serverSecret, currentStep);
+    // Enable using server-issued pending secret & (currentStep - 1) TOTP code so 3 monotonic steps stay in ±1 window
+    const enableStep = Math.floor(Date.now() / 1000 / 30);
+    const enableCode = generateTotp(serverSecret, enableStep - 1);
     const realEnable = await request(app)
       .post('/api/auth/2fa/enable')
       .set('Authorization', `Bearer ${u.token}`)
@@ -422,8 +438,8 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
       .send({ identifier: u.username, password: u.password, totpCode: enableCode });
     expect(replayLogin.status).toBe(401);
 
-    // Next step (currentStep + 1) succeeds cleanly
-    const nextCode = generateTotp(serverSecret, currentStep + 1);
+    // Next step (enableStep) succeeds cleanly
+    const nextCode = generateTotp(serverSecret, enableStep);
     const okLogin = await request(app)
       .post('/api/auth/login')
       .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
@@ -461,15 +477,17 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     expect(lockedRes.status).toBe(429);
     expect(lockedRes.body.locked).toBe(true);
 
-    // 2FA disable requires auth, password/TOTP, and blocks cross-user disable
+    // 2FA disable requires auth, BOTH password AND TOTP, and blocks cross-user disable
     const other2fa = await createUser('o5', baseSeed + 70);
+    const disableCode = generateTotp(serverSecret, enableStep + 1);
     expect((await request(app).post('/api/auth/2fa/disable').send({ userId: u.user.id })).status).toBe(401);
-    expect((await request(app).post('/api/auth/2fa/disable').set('Authorization', `Bearer ${other2fa.token}`).send({ userId: u.user.id, password: u.password })).status).toBe(403);
-    expect((await request(app).post('/api/auth/2fa/disable').set('Authorization', `Bearer ${u.token}`).send({ userId: u.user.id, password: 'Wrong!Password1' })).status).toBe(401);
+    expect((await request(app).post('/api/auth/2fa/disable').set('Authorization', `Bearer ${other2fa.token}`).send({ userId: u.user.id, password: u.password, totpCode: disableCode })).status).toBe(403);
+    expect((await request(app).post('/api/auth/2fa/disable').set('Authorization', `Bearer ${u.token}`).send({ userId: u.user.id, password: 'Wrong!Password1', totpCode: disableCode })).status).toBe(401);
+    expect((await request(app).post('/api/auth/2fa/disable').set('Authorization', `Bearer ${u.token}`).send({ userId: u.user.id, password: u.password })).status).toBe(401);
     const disableOk = await request(app)
       .post('/api/auth/2fa/disable')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, password: u.password });
+      .send({ userId: u.user.id, password: u.password, totpCode: disableCode });
     expect(disableOk.status).toBe(200);
     expect(disableOk.body.twoFactorEnabled).toBe(false);
   });
@@ -502,10 +520,11 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     expect(forgedBio.status).toBe(401);
 
     // Configure PIN & verify step-up enforces action binding + single-use anti-replay
-    await request(app)
+    const pinSetupRes = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, pinCode: '9753' });
+      .send({ userId: u.user.id, pinCode: '9753', currentPassword: u.password });
+    expect(pinSetupRes.status).toBe(200);
 
     // All sensitive operations require stepUpToken (403 stepUpRequired) when lock is configured
     const noTokenExp = await request(app)
@@ -573,10 +592,11 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
 
     // Cross-user stepUpToken theft check: another lock-configured user cannot consume u's stepUpToken
     const otherStepUser = await createUser('o6', baseSeed + 80);
-    await request(app)
+    const otherPinSet = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${otherStepUser.token}`)
-      .send({ userId: otherStepUser.user.id, pinCode: '1122' });
+      .send({ userId: otherStepUser.user.id, pinCode: '1122', currentPassword: otherStepUser.password });
+    expect(otherPinSet.status).toBe(200);
     const stealableStep = await request(app)
       .post('/api/security/verify-step-up')
       .set('Authorization', `Bearer ${u.token}`)
@@ -902,7 +922,6 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
         username: creditor.username,
         accountId: 'acc_current',
         mode: 'ONLINE',
-        walletCash: 750,
         currency: 'USD',
         contacts: [],
         transactions: [
@@ -917,6 +936,16 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
           },
         ],
       });
+    const seedWalletRes = await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        mode: 'ONLINE',
+        walletCash: 750,
+        currency: 'USD',
+      });
+    expect(seedWalletRes.status).toBe(200);
     await request(app)
       .post('/api/sync/wallet-cash')
       .set('Authorization', `Bearer ${debtor.token}`)

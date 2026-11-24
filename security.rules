@@ -106,7 +106,7 @@ service cloud.firestore {
              request.resource.data == null ||
              (
                (!('remainingAmount' in request.resource.data) || (request.resource.data.remainingAmount is number && request.resource.data.remainingAmount >= 0)) &&
-               (!('settledAmount' in request.resource.data) || (resource != null && resource.data != null && 'remainingAmount' in resource.data && request.resource.data.settledAmount <= resource.data.remainingAmount))
+               (!('settledAmount' in request.resource.data) || (resource != null && resource.data != null && 'remainingAmount' in resource.data && resource.data.remainingAmount is number && request.resource.data.settledAmount is number && request.resource.data.settledAmount <= resource.data.remainingAmount))
              );
     }
 
@@ -311,6 +311,7 @@ service cloud.firestore {
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
                       isLedgerStateValid() &&
+                      isSignAndCurrencyStable() &&
                       isMinimumAmountValid() &&
                       isDailyQuotaMetadataValid() &&
                       isPayloadSizeValid() &&
@@ -331,6 +332,7 @@ service cloud.firestore {
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
                       isLedgerStateValid() &&
+                      isSignAndCurrencyStable() &&
                       isMinimumAmountValid() &&
                       isDailyQuotaMetadataValid() &&
                       isPayloadSizeValid() &&
@@ -351,6 +353,7 @@ service cloud.firestore {
                        !isExpiredUnverified() &&
                        !isInFinancialCoolDown() &&
                        isRepaymentCeilingValid() &&
+                       isSignAndCurrencyStable() &&
                        isMinimumAmountValid();
       allow update, delete: if false; // Repayments are immutable audit records
     }

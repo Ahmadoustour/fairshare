@@ -550,10 +550,11 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     expect(outMulti.status).toBe(403);
 
     // Step-up check on partial-repayment & tri-currency-settle when PIN is configured
-    await request(app)
+    const credPinSet = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${creditor.token}`)
-      .send({ userId: creditor.user.id, pinCode: '4321' });
+      .send({ userId: creditor.user.id, pinCode: '4321', currentPassword: creditor.password });
+    expect(credPinSet.status).toBe(200);
     const stepPr = await request(app)
       .post('/api/transactions/partial-repayment')
       .set('Authorization', `Bearer ${creditor.token}`)
@@ -643,11 +644,19 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       .send({ userId: uA.user.id, username: uB.username, name: 'Hijack' });
     expect(conflictProf.status).toBe(403);
 
-    // Configure initial PIN (no existing lock yet -> succeeds)
-    const setPin = await request(app)
+    // Initial PIN setup without currentPassword is blocked (403 requiresPassword)
+    const setPinNoPwd = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${uA.token}`)
       .send({ userId: uA.user.id, pinCode: '2468' });
+    expect(setPinNoPwd.status).toBe(403);
+    expect(setPinNoPwd.body.requiresPassword).toBe(true);
+
+    // Configure initial PIN with currentPassword -> succeeds
+    const setPin = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, pinCode: '2468', currentPassword: uA.password });
     expect(setPin.status).toBe(200);
 
     // Trying to clear or change existing PIN without password or UPDATE_SECURITY_LOCK stepUpToken fails (403 stepUpRequired)

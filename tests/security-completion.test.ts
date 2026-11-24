@@ -177,8 +177,13 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
         userId: u.user.id,
         username: u.username,
       });
-    expect(resetRes.status).toBe(403);
-    expect(resetRes.body.success).toBe(false);
+    // Anti-enumeration returns 200 without generating or persisting any OTP for unverified sub-accounts
+    expect(resetRes.status).toBe(200);
+    expect(resetRes.body.code).toBeUndefined();
+    const leakedSubOtp = await request(app)
+      .get('/api/test/get-otp')
+      .query({ email: subEmail });
+    expect(leakedSubOtp.status).toBe(404);
   });
 
   it('persists OTP failedAttempts across state reset / worker hop and locks after 5 attempts', async () => {
@@ -263,7 +268,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     const pinUpdate = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${u2.token}`)
-      .send({ userId: u2.user.id, pinCode: '2468' });
+      .send({ userId: u2.user.id, pinCode: '2468', currentPassword: u2.password });
     expect(pinUpdate.status).toBe(200);
 
     const stepRes = await request(app)
@@ -351,7 +356,19 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     const victim = await registerAuthenticatedUser('sv', ts);
     const attacker = await registerAuthenticatedUser('sa', ts + 1);
 
-    // Victim sets walletCash to 500 under accountId=acc_current
+    // Victim walletCash is seeded server-side to 500; client sync/backup cannot overwrite it
+    const victimSeed = await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${victim.token}`)
+      .send({
+        userId: victim.user.id,
+        mode: 'ONLINE',
+        walletCash: 500,
+        currency: 'USD',
+      });
+    expect(victimSeed.status).toBe(200);
+    expect(victimSeed.body.walletCash).toBe(500);
+
     const victimBackup = await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${victim.token}`)
@@ -360,7 +377,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
         username: victim.username,
         accountId: 'acc_current',
         mode: 'ONLINE',
-        walletCash: 500,
+        walletCash: 9999,
         currency: 'USD',
         contacts: [],
         transactions: [],
@@ -368,7 +385,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     expect(victimBackup.status).toBe(200);
     expect(victimBackup.body.walletCash).toBe(500);
 
-    // Attacker syncs walletCash=9999 with accountId=acc_current
+    // Attacker tries syncing walletCash=9999 (blocked) & backup with accountId=acc_current
     const attackerWalletSync = await request(app)
       .post('/api/sync/wallet-cash')
       .set('Authorization', `Bearer ${attacker.token}`)
@@ -380,7 +397,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
         walletCash: 9999,
         currency: 'USD',
       });
-    expect(attackerWalletSync.status).toBe(200);
+    expect(attackerWalletSync.status).toBe(403);
 
     const attackerBackup = await request(app)
       .post('/api/sync/backup')
@@ -396,6 +413,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
         transactions: [],
       });
     expect(attackerBackup.status).toBe(200);
+    expect(attackerBackup.body.walletCash).toBe(0);
 
     // Victim's ledger MUST remain at 500 (never overwritten by attacker's acc_current sync)
     const victimRestore = await request(app)
@@ -476,10 +494,33 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     const spkiB64 = (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64');
     const credentialId = `cred_test_${ts}`;
 
-    const regBio = await request(app)
+    const regNoAuth = await request(app)
       .post('/api/security/webauthn-register')
       .set('Authorization', `Bearer ${u.token}`)
       .send({ credentialId, publicKeySpki: spkiB64 });
+    expect(regNoAuth.status).toBe(403);
+
+    const regChRes = await request(app)
+      .post('/api/security/webauthn-challenge')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({});
+    expect(regChRes.status).toBe(200);
+    const regChallenge = String(regChRes.body.challenge);
+    const regSig = crypto.sign('sha256', Buffer.from(regChallenge, 'utf8'), {
+      key: privateKey,
+      dsaEncoding: 'ieee-p1363',
+    });
+
+    const regBio = await request(app)
+      .post('/api/security/webauthn-register')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        credentialId,
+        publicKeySpki: spkiB64,
+        currentPassword: u.password,
+        challenge: regChallenge,
+        signature: regSig.toString('base64url'),
+      });
     expect(regBio.status).toBe(200);
     expect(regBio.body.biometricsEnabled).toBe(true);
 

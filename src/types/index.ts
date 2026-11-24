@@ -57,6 +57,7 @@ export interface Transaction {
   flowType?: FlowType;
   type?: 'GIVE' | 'TAKE' | 'CREDIT' | 'DEBIT' | 'EXPENSE' | 'INCOME' | string;
   subType?: 'SETTLEMENT' | string;
+  fullSettlement?: boolean;
   isDirectCashflow?: boolean; // true for INCOME and EXPENSE (affects wallet cash, NOT debt!)
   isDirectDebt?: boolean; // true for direct debts (immediate ledger entry & wallet impact, no friend approval needed)
   isRequestCashflow?: boolean; // true for bilateral request-based INCOME and EXPENSE (sent as request to friend, immutable after acceptance, not debt!)

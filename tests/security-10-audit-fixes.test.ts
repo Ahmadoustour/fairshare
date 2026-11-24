@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import request from 'supertest';
 import {
   app,
@@ -972,7 +973,18 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     ]);
     await makeFriends(uA, uB);
 
-    // Seed a direct cashflow transaction via sync/backup
+    // Seed initial walletCash server-side and create direct cashflow transaction via sync/backup
+    const seedWalletRes = await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        userId: uA.user.id,
+        mode: 'ONLINE',
+        walletCash: 500,
+        currency: 'USD',
+      });
+    expect(seedWalletRes.status).toBe(200);
+
     const dirTxId = `tx_v9_dir_${seed}`;
     const seedDirRes = await request(app)
       .post('/api/sync/backup')
@@ -981,7 +993,6 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
         userId: uA.user.id,
         accountId: uA.user.id,
         mode: 'ONLINE',
-        walletCash: 500,
         contacts: [],
         transactions: [
           {
@@ -1100,7 +1111,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     ]);
     await makeFriends(uA, uB);
 
-    // Configure security PIN on uA via update-profile
+    // Configure security PIN on uA via update-profile with currentPassword proof
     const pinRes = await request(app)
       .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${uA.token}`)
@@ -1108,6 +1119,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
         userId: uA.user.id,
         pinCode: '2468',
         securityLockType: 'pin',
+        currentPassword: uA.password,
       });
     expect(pinRes.status).toBe(200);
 
@@ -1711,6 +1723,545 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     const txBAfter = (restoreBAfter.body.transactions || []).find((t: any) => t.id === reqCfId || t.originalTxId === reqCfId);
     expect(txAAfter?.originalAmount).toBe(55);
     expect(txBAfter?.originalAmount).toBe(55);
+  });
+
+  // =========================================================================
+  // [Deep Audit #15] isRequestCashflow && dueDate settlement & wallet deposit direction + role authority
+  // =========================================================================
+  it('[Deep Audit #15] enforces creditor/debtor direction and wallet cash reconciliation on isRequestCashflow && dueDate flows', async () => {
+    const [uA, uB] = await Promise.all([
+      createUser('d15a', seed + 107),
+      createUser('d15b', seed + 108),
+    ]);
+    await makeFriends(uA, uB);
+
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id, walletCash: 200, currency: 'USD' });
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uB.token}`).send({ userId: uB.user.id, walletCash: 200, currency: 'USD' });
+
+    // uA sends INCOME request cashflow with dueDate (meaning uA expects to receive 50 USD from uB: uA is creditor, uB is debtor)
+    const rcfDueId = `tx_d15_rcf_due_${seed}`;
+    const futureDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const createRes = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        senderUserId: uA.user.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: rcfDueId,
+          contactName: uB.username,
+          flowType: 'INCOME',
+          isRequestCashflow: true,
+          dueDate: futureDue,
+          signedAmount: 50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(createRes.status).toBe(200);
+
+    // Recipient uB confirms the dated request cashflow (does NOT transfer walletCash prematurely -> stays 200/200 until settled)
+    const confirmRes = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({
+        responderUsername: uB.username,
+        senderUsername: uA.username,
+        actionType: 'CONFIRM',
+        transactionId: rcfDueId,
+      });
+    expect(confirmRes.status).toBe(200);
+
+    const [restA1, restB1] = await Promise.all([
+      request(app).get('/api/sync/restore').set('Authorization', `Bearer ${uA.token}`).query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' }),
+      request(app).get('/api/sync/restore').set('Authorization', `Bearer ${uB.token}`).query({ userId: uB.user.id, accountId: uB.user.id, mode: 'ONLINE' }),
+    ]);
+    expect(restA1.body.walletCash).toBe(200);
+    expect(restB1.body.walletCash).toBe(200);
+
+    // Debtor uB cannot unilaterally reduce/settle via partial-repayment or ledger/settle
+    const debtorPr = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({ debtTransactionId: rcfDueId, paymentAmount: 20 });
+    expect(debtorPr.status).toBe(403);
+
+    const debtorSettle = await request(app)
+      .post('/api/ledger/settle')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({ transactionId: rcfDueId, payerUsername: uB.username, amount: 20 });
+    expect(debtorSettle.status).toBe(403);
+
+    // Creditor uA reduces/settles 20 USD -> remaining drops to 30, uA wallet credited +20 (=> 220) while uB wallet stays 200
+    const credPr = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ debtTransactionId: rcfDueId, paymentAmount: 20 });
+    expect(credPr.status).toBe(200);
+    expect(credPr.body.remainingAmount).toBe(30);
+
+    const [restA2, restB2] = await Promise.all([
+      request(app).get('/api/sync/restore').set('Authorization', `Bearer ${uA.token}`).query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' }),
+      request(app).get('/api/sync/restore').set('Authorization', `Bearer ${uB.token}`).query({ userId: uB.user.id, accountId: uB.user.id, mode: 'ONLINE' }),
+    ]);
+    expect(restA2.body.walletCash).toBe(220);
+    expect(restB2.body.walletCash).toBe(200);
+  });
+
+  // =========================================================================
+  // [Deep Audit #16] edit-pending validation & edit-direct flowType / dueDate lock
+  // =========================================================================
+  it('[Deep Audit #16] enforces strict edit-pending amount/dueDate/currency validation and locks edit-direct flowType', async () => {
+    const [uA, uB] = await Promise.all([
+      createUser('d16a', seed + 109),
+      createUser('d16b', seed + 110),
+    ]);
+    await makeFriends(uA, uB);
+
+    const pendId = `tx_d16_pend_${seed}`;
+    const futureDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const createPend = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        senderUserId: uA.user.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: pendId,
+          contactName: uB.username,
+          flowType: 'YOU_GAVE_THEM',
+          dueDate: futureDue,
+          signedAmount: -40,
+          originalAmount: 40,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(createPend.status).toBe(200);
+
+    for (const badAmt of [-10, 0, 0.01]) {
+      const r = await request(app)
+        .post('/api/transactions/edit-pending')
+        .set('Authorization', `Bearer ${uA.token}`)
+        .send({ transactionId: pendId, senderUsername: uA.username, newAmount: badAmt });
+      expect(r.status).toBe(400);
+    }
+
+    const clearDueRes = await request(app)
+      .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ transactionId: pendId, senderUsername: uA.username, newDueDate: '' });
+    expect(clearDueRes.status).toBe(400);
+
+    const badCurrRes = await request(app)
+      .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ transactionId: pendId, senderUsername: uA.username, newCurrency: 'FAKE99' });
+    expect(badCurrRes.status).toBe(400);
+
+    // Create a pending request cashflow and verify edit-direct blocks flipping EXPENSE -> INCOME
+    const reqCfId = `tx_d16_rcf_${seed}`;
+    const crCf = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        senderUserId: uA.user.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: reqCfId,
+          contactName: uB.username,
+          flowType: 'EXPENSE',
+          isRequestCashflow: true,
+          signedAmount: -25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(crCf.status).toBe(200);
+
+    const flipFlowRes = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        userId: uA.user.id,
+        accountId: uA.user.id,
+        transactionId: reqCfId,
+        updates: { flowType: 'INCOME' },
+      });
+    expect(flipFlowRes.status).toBe(400);
+  });
+
+  // =========================================================================
+  // [Deep Audit #17] 24h freeze + Step-Up + 2FA AND-check across webauthn-register, modify-debt, friends, 2fa, sync/accounts
+  // =========================================================================
+  it('[Deep Audit #17] enforces 24h freeze, Step-Up, and 2FA dual proof across webauthn-register, modify-debt, friends, 2fa, and sync/accounts', async () => {
+    const [uA, uB] = await Promise.all([
+      createUser('d17a', seed + 111),
+      createUser('d17b', seed + 112),
+    ]);
+    await makeFriends(uA, uB);
+
+    // Enable 2FA on uA (with NO PIN/Pattern yet) -> 2FA-only user must STILL provide currentPassword on webauthn-register!
+    const setup2fa = await request(app).post('/api/auth/2fa/setup').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id });
+    expect(setup2fa.status).toBe(200);
+    const tfaSecret = setup2fa.body.secret as string;
+    const step0 = Math.floor(Date.now() / 1000 / 30);
+    const hmacTotp = (sec: string, st: number): string => {
+      const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      let bits = '';
+      for (const ch of sec.replace(/=+$/, '').toUpperCase()) {
+        const idx = alpha.indexOf(ch);
+        if (idx >= 0) bits += idx.toString(2).padStart(5, '0');
+      }
+      const bytes: number[] = [];
+      for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+      const buf = Buffer.alloc(8);
+      buf.writeBigUInt64BE(BigInt(st), 0);
+      const dig = crypto.createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+      const off = dig[dig.length - 1] & 0x0f;
+      const bin = ((dig[off] & 0x7f) << 24) | ((dig[off + 1] & 0xff) << 16) | ((dig[off + 2] & 0xff) << 8) | (dig[off + 3] & 0xff);
+      return String(bin % 1000000).padStart(6, '0');
+    };
+    const enRes = await request(app)
+      .post('/api/auth/2fa/enable')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, password: uA.password, totpCode: hmacTotp(tfaSecret, step0) });
+    expect(enRes.status).toBe(200);
+
+    // 2FA-only account calling webauthn-register without currentPassword must be rejected (403)
+    const { publicKey: pk17 } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const spki17 = (pk17.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64');
+    const bioNoPwd = await request(app)
+      .post('/api/security/webauthn-register')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ credentialId: `cred_17_${seed}`, publicKeySpki: spki17 });
+    expect(bioNoPwd.status).toBe(403);
+    expect(bioNoPwd.body.requiresPassword).toBe(true);
+
+    // Password-only disable of active 2FA must fail (401); password + valid TOTP succeeds (200)
+    const disPwdOnly = await request(app)
+      .post('/api/auth/2fa/disable')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, password: uA.password });
+    expect(disPwdOnly.status).toBe(401);
+
+    const disBoth = await request(app)
+      .post('/api/auth/2fa/disable')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, password: uA.password, totpCode: hmacTotp(tfaSecret, step0 + 1) });
+    expect(disBoth.status).toBe(200);
+
+    // Trigger 24h freeze via change-password and verify sensitive routes return 403 sensitiveActionFrozen
+    const pwd2 = 'Fr3eze!Check1799';
+    const chRes = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, oldPassword: uA.password, newPassword: pwd2, confirmPassword: pwd2 });
+    expect(chRes.status).toBe(200);
+    const fzTok = chRes.body.token as string;
+
+    const frozenRoutes: Array<{ path: string; body: any }> = [
+      { path: '/api/security/webauthn-register', body: { credentialId: 'c1', publicKeySpki: spki17, currentPassword: pwd2 } },
+      { path: '/api/transactions/modify-debt', body: { transactionId: 'tx_x', actorUsername: uA.username, actionType: 'PROPOSE_OR_APPLY', newAmount: 20 } },
+      { path: '/api/friends/remove', body: { userId: uA.user.id, username: uA.username, friendUsername: uB.username } },
+      { path: '/api/friends/send-request', body: { senderUserId: uA.user.id, senderUsername: uA.username, targetUsername: `newp_${seed}` } },
+      { path: '/api/auth/2fa/setup', body: { userId: uA.user.id } },
+      { path: '/api/auth/2fa/disable', body: { userId: uA.user.id, password: pwd2 } },
+      { path: '/api/sync/accounts', body: { userId: uA.user.id, accounts: [] } },
+    ];
+    for (const r of frozenRoutes) {
+      const fzRes = await request(app).post(r.path).set('Authorization', `Bearer ${fzTok}`).send(r.body);
+      expect(fzRes.status).toBe(403);
+      expect(fzRes.body.sensitiveActionFrozen).toBe(true);
+    }
+  });
+
+  // =========================================================================
+  // [Deep Audit #18] idempotencyCache user isolation + walletCash inflation block + sync protected-field injection
+  // =========================================================================
+  it('[Deep Audit #18] isolates idempotencyCache per user, blocks walletCash inflation, and strips forged sync fields on new friend txs', async () => {
+    const [uA, uB, uC] = await Promise.all([
+      createUser('d18a', seed + 113),
+      createUser('d18b', seed + 114),
+      createUser('d18c', seed + 115),
+    ]);
+    await makeFriends(uA, uB);
+    await makeFriends(uB, uC);
+
+    const sharedIdemKey = `shared_idem_${seed}`;
+    const txAId = `tx_idem_a_${seed}`;
+    const txBId = `tx_idem_b_${seed}`;
+
+    const crA = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        senderUserId: uA.user.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        idempotencyKey: sharedIdemKey,
+        transaction: {
+          id: txAId,
+          contactName: uB.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -30,
+          originalAmount: 30,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(crA.status).toBe(200);
+
+    // Distinct user uB sends the EXACT same idempotencyKey -> must create its own tx, NEVER return uA's cached tx!
+    const crB = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({
+        senderUserId: uB.user.id,
+        senderUsername: uB.username,
+        targetUsername: uC.username,
+        idempotencyKey: sharedIdemKey,
+        transaction: {
+          id: txBId,
+          contactName: uC.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -90,
+          originalAmount: 90,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(crB.status).toBe(200);
+    expect(crB.body.transaction?.id).toBe(txBId);
+    expect(crB.body.transaction?.originalAmount).toBe(90);
+
+    // walletCash inflation via sync/backup, sync/backup-merge, and sync/wallet-cash must fail / be ignored
+    const inflW = await request(app)
+      .post('/api/sync/wallet-cash')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, walletCash: 50000, currency: 'USD', mode: 'ONLINE' });
+    expect(inflW.status).toBe(403);
+
+    await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        userId: uA.user.id,
+        accountId: uA.user.id,
+        mode: 'ONLINE',
+        walletCash: 77777,
+        contacts: [],
+        transactions: [
+          {
+            id: `tx_d18_inj_${seed}`,
+            senderUsername: uA.username,
+            targetUsername: uB.username,
+            contactName: uB.username,
+            signedAmount: -40,
+            originalAmount: 40,
+            originalCurrency: 'USD',
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            settled: true,
+            isImmutable: true,
+            remainingAmount: 0,
+            pendingSettlement: { status: 'APPROVED', approvedBy: uB.username },
+          },
+        ],
+      });
+    const restA = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' });
+    expect(restA.body.walletCash).toBe(0);
+    const injTx = (restA.body.transactions || []).find((t: any) => t.id === `tx_d18_inj_${seed}`);
+    if (injTx) {
+      expect(injTx.status).toBe('PENDING_APPROVAL');
+      expect(injTx.settled).not.toBe(true);
+      expect(injTx.isImmutable).not.toBe(true);
+      expect(injTx.pendingSettlement).toBeUndefined();
+    }
+  });
+
+  // =========================================================================
+  // [Deep Audit #19] reset-password-with-otp 2FA ordering, respond-online server amount, uniform friend anti-enumeration & validate-delete friend protection
+  // =========================================================================
+  it('[Deep Audit #19] preserves OTP/password on wrong 2FA reset, ignores respond-online body.amount/note regex, hides phantom friend flags, and blocks validate-delete friend spoofing', async () => {
+    const [uA, uB] = await Promise.all([
+      createUser('d19a', seed + 116),
+      createUser('d19b', seed + 117),
+    ]);
+    await makeFriends(uA, uB);
+
+    // 1. reset-password-with-otp with 2FA enabled: wrong TOTP must fail (401) WITHOUT consuming OTP or changing password
+    const s2fa = await request(app).post('/api/auth/2fa/setup').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id });
+    const sec19 = s2fa.body.secret as string;
+    const step19 = Math.floor(Date.now() / 1000 / 30);
+    const genTotp = (sec: string, st: number): string => {
+      const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      let bits = '';
+      for (const ch of sec.replace(/=+$/, '').toUpperCase()) {
+        const idx = alpha.indexOf(ch);
+        if (idx >= 0) bits += idx.toString(2).padStart(5, '0');
+      }
+      const bytes: number[] = [];
+      for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+      const buf = Buffer.alloc(8);
+      buf.writeBigUInt64BE(BigInt(st), 0);
+      const dig = crypto.createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+      const off = dig[dig.length - 1] & 0x0f;
+      const bin = ((dig[off] & 0x7f) << 24) | ((dig[off + 1] & 0xff) << 16) | ((dig[off + 2] & 0xff) << 8) | (dig[off + 3] & 0xff);
+      return String(bin % 1000000).padStart(6, '0');
+    };
+    const en19 = await request(app)
+      .post('/api/auth/2fa/enable')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, password: uA.password, totpCode: genTotp(sec19, step19) });
+    expect(en19.status).toBe(200);
+
+    const rstOtpReq = await request(app)
+      .post('/api/auth/send-reset-otp')
+      .set('x-bypass-cooldown', 'true')
+      .send({ email: uA.email, userId: uA.user.id, username: uA.username });
+    expect(rstOtpReq.status).toBe(200);
+    const otp19 = rstOtpReq.body.code as string;
+
+    const wrongTotpCode = genTotp(sec19, step19 + 1) === '000000' ? '111111' : '000000';
+    const wrongResetTotp = await request(app)
+      .post('/api/auth/reset-password-with-otp')
+      .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
+      .send({
+        userId: uA.user.id,
+        email: uA.email,
+        otp: otp19,
+        newPassword: 'Reset19!NewPassA',
+        confirmPassword: 'Reset19!NewPassA',
+        totpCode: wrongTotpCode,
+      });
+    expect(wrongResetTotp.status).toBe(401);
+
+    // Original password STILL works AND the same OTP STILL works when omitting totpCode (returns requires2FA: true without token)
+    const noTotpReset = await request(app)
+      .post('/api/auth/reset-password-with-otp')
+      .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: uA.user.id,
+        email: uA.email,
+        otp: otp19,
+        newPassword: 'Reset19!NewPassA',
+        confirmPassword: 'Reset19!NewPassA',
+      });
+    expect(noTotpReset.status).toBe(200);
+    expect(noTotpReset.body.requires2FA).toBe(true);
+    expect(noTotpReset.body.token).toBeUndefined();
+
+    // 2. respond-online ignores spoofed body.amount / regex note and preserves server debt balance (use non-frozen uC)
+    const uC = await createUser('d19c', seed + 118);
+    await makeFriends(uB, uC);
+
+    const d19Id = `tx_d19_debt_${seed}`;
+    await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({
+        senderUserId: uB.user.id,
+        senderUsername: uB.username,
+        targetUsername: uC.username,
+        transaction: {
+          id: d19Id,
+          contactName: uC.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    const d19Confirm = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${uC.token}`)
+      .send({ responderUsername: uC.username, senderUsername: uB.username, actionType: 'CONFIRM', transactionId: d19Id });
+    expect(d19Confirm.status).toBe(200);
+
+    // Sending a small request with settlement keywords in note + spoofed body.amount on respond-online cannot settle the 100 USD debt
+    const spoofTxId = `tx_d19_spoof_${seed}`;
+    const spoofCreate = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uC.token}`)
+      .send({
+        senderUserId: uC.user.id,
+        senderUsername: uC.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: spoofTxId,
+          contactName: uB.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -1,
+          originalAmount: 1,
+          originalCurrency: 'USD',
+          note: 'تسوية سداد كامل',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(spoofCreate.status).toBe(200);
+
+    const spoofResp = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({
+        responderUsername: uB.username,
+        senderUsername: uC.username,
+        actionType: 'CONFIRM',
+        transactionId: spoofTxId,
+        amount: 999,
+      });
+    expect(spoofResp.status).toBe(200);
+
+    const restB19 = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .query({ userId: uB.user.id, accountId: uB.user.id, mode: 'ONLINE' });
+    const origDebtB = (restB19.body.transactions || []).find((t: any) => t.id === d19Id || t.originalTxId === d19Id);
+    expect(origDebtB?.settled).not.toBe(true);
+    expect(origDebtB?.remainingAmount ?? origDebtB?.originalAmount).toBe(100);
+
+    // 3. friends/send-request returns uniform structure without fakeSuccess or fr_phantom_
+    const ghostReq = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({ senderUserId: uB.user.id, senderUsername: uB.username, targetUsername: `nonexistent_ghost_${seed}` });
+    expect(ghostReq.status).toBe(200);
+    expect(ghostReq.body.fakeSuccess).toBeUndefined();
+    expect(ghostReq.body.request?.id).toMatch(/^freq_/);
+    expect(ghostReq.body.request?.isPhantom).toBeUndefined();
+
+    // 4. contacts/validate-delete must NOT trust isLocal: true for a verified friend with unsettled debt
+    const spoofLocalDel = await request(app)
+      .post('/api/contacts/validate-delete')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({
+        userId: uB.user.id,
+        username: uB.username,
+        peerUsername: uC.username,
+        isLocal: true,
+        isOnlineLocal: true,
+        netBalanceUSD: 0,
+      });
+    expect(spoofLocalDel.status).toBe(400);
+    expect(spoofLocalDel.body.canDelete).toBe(false);
   });
 });
 

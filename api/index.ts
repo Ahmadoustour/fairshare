@@ -910,7 +910,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; object-src 'none'; frame-ancestors 'self'"
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; base-uri 'self'; object-src 'none'; frame-ancestors 'self'"
   );
   if (isProdRuntime() || req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https')) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -7093,8 +7093,12 @@ interface BotChallengeRecord {
   answer: number;
   expiresAt: number;
   createdAt: number;
+  ip?: string;
+  userAgent?: string;
 }
 const botChallenges = new Map<string, BotChallengeRecord>();
+const botChallengeIssueRateMap = new Map<string, number[]>();
+const botChallengeVerifyFailMap = new Map<string, number[]>();
 
 const DISPOSABLE_EMAIL_DOMAINS = new Set([
   'tempmail.com', 'temp-mail.org', 'tempmail.net', 'tempmail.io', 'tempmailo.com',
@@ -8423,6 +8427,9 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   txWriteRateLimitStore.clear();
   botVerifiedTokens.clear();
   botChallenges.clear();
+  botChallengeIssueRateMap.clear();
+  botChallengeVerifyFailMap.clear();
+  securityVerifyAttemptStore.clear();
   deviceSubaccountCreations.clear();
   purgedUserIds.clear();
   activeResolvingTransactions.clear();
@@ -12669,6 +12676,28 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     const threat = extractThreatContext(req);
+    const twoFaResetUser = matchedTargetUsers.find((u) => Boolean(u.twoFactorEnabled && u.twoFactorSecret));
+    let totpResetSatisfied = true;
+    const resetTwoFaThrottleKey = `2fa_reset:${String(twoFaResetUser?.id || targetUserId || '').toLowerCase()}:${threat.ip}`;
+    if (twoFaResetUser) {
+      const providedResetTotp = req.body?.totpCode || req.headers['x-totp-code'];
+      if (!providedResetTotp) {
+        totpResetSatisfied = false;
+      } else {
+        if (!checkSecurityVerifyThrottle(resetTwoFaThrottleKey, res, isAr)) return;
+        const totpOk = await verifyTotpForUser(twoFaResetUser, String(providedResetTotp).trim(), false);
+        if (!totpOk) {
+          recordSecurityVerifyFailure(resetTwoFaThrottleKey);
+          return res.status(401).json({
+            success: false,
+            requires2FA: true,
+            error: isAr ? 'رمز التحقق الثنائي غير صحيح أو تم استخدامه مسبقاً' : 'Invalid or already used 2FA TOTP code',
+          });
+        }
+        clearSecurityVerifyFailures(resetTwoFaThrottleKey);
+      }
+    }
+
     const isAuthorizedTest = isAuthorizedLiveTestBot(req);
     const bypassPasswordLimit = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
     if (!bypassPasswordLimit) {
@@ -12755,24 +12784,6 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
 
     const resetTargetUser = matchedTargetUsers.find((u) => u.id === targetUserId) || matchedTargetUsers[0];
-    const twoFaResetUser = matchedTargetUsers.find((u) => Boolean(u.twoFactorEnabled && u.twoFactorSecret));
-    let totpResetSatisfied = true;
-    if (twoFaResetUser) {
-      const providedResetTotp = req.body?.totpCode || req.headers['x-totp-code'];
-      if (!providedResetTotp) {
-        totpResetSatisfied = false;
-      } else {
-        const totpOk = await verifyTotpForUser(twoFaResetUser, String(providedResetTotp).trim(), false);
-        if (!totpOk) {
-          return res.status(401).json({
-            success: false,
-            requires2FA: true,
-            error: isAr ? 'رمز التحقق الثنائي غير صحيح أو تم استخدامه مسبقاً' : 'Invalid or already used 2FA TOTP code',
-          });
-        }
-      }
-    }
-
     let newSessionToken = '';
     if (resetTargetUser) {
       for (const u of matchedTargetUsers) {
@@ -12798,6 +12809,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
           if (resetTargetUser.activeSessions.length > 0) saveRevokedDeletions();
           resetTargetUser.activeSessions = [];
         }
+        setSecureAuthCookie(res, 'fairshare_auth_token', '', 0, req);
       }
     }
     await Promise.all(matchedTargetUsers.map((u) => saveUserRecord(u)));
@@ -17936,48 +17948,47 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       (u) => String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanTarget
     );
 
+    const toPublicFriendRequest = (r: FriendRequestRecord) => ({
+      id: r.id,
+      senderId: r.senderId,
+      senderUsername: r.senderUsername,
+      senderName: r.senderName,
+      senderAvatar: r.senderAvatar,
+      targetUsername: r.targetUsername,
+      createdAt: r.createdAt,
+      expiresAt: r.expiresAt,
+      status: r.status,
+    });
+
     // HONEYPOT & ANTI-ENUMERATION:
-    // If target user DOES NOT EXIST in the server:
-    if (!targetUser) {
-      quota.phantomAttemptsTimestamps.push(now);
+    // If target user DOES NOT EXIST or is UNVERIFIED in the server, behave externally identically to a real pending request:
+    if (!targetUser || !targetUser.emailVerified) {
+      if (!targetUser) {
+        quota.phantomAttemptsTimestamps.push(now);
+        if (quota.phantomAttemptsTimestamps.length >= 5) {
+          quota.bannedUntil = now + 24 * 60 * 60 * 1000; // 24 hour ban
+        }
+      }
       quota.dailySentTimestamps.push(now);
 
-      // Record phantom pending request with 48h TTL so re-sending gives identical pending message
       const phantomRequest: FriendRequestRecord = {
-        id: generateCsprngToken('fr_phantom'),
-        senderId: senderUserId || '',
+        id: generateCsprngToken('freq'),
+        senderId: senderUserId || cleanSender,
         senderUsername: cleanSender,
         senderName: senderName || cleanSender,
-        senderAvatar: senderAvatar,
+        senderAvatar: senderAvatar || 'bg-emerald-500',
         targetUsername: cleanTarget,
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(now).toISOString(),
         expiresAt: new Date(now + 48 * 60 * 60 * 1000).toISOString(),
         status: 'PENDING',
         isPhantom: true,
       };
       await saveFriendRequestRecords([phantomRequest]);
-
-      // If 5 or more phantom attempts in 24 hours -> 24h ban!
-      if (quota.phantomAttemptsTimestamps.length >= 5) {
-        quota.bannedUntil = now + 24 * 60 * 60 * 1000; // 24 hour ban
-      }
-      await saveFriendQuotas([quotaKey]);
-      // Return 200 OK fake success so attackers cannot enumerate valid usernames
-      return res.json({
-        success: true,
-        fakeSuccess: true,
-        message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
-        request: phantomRequest,
-      });
-    }
-
-    // Anti-Enumeration: return uniform 200 without writing DB records or notifying unverified targets
-    if (targetUser && !targetUser.emailVerified) {
-      quota.dailySentTimestamps.push(now);
       await saveFriendQuotas([quotaKey]);
       return res.json({
         success: true,
         message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
+        request: toPublicFriendRequest(phantomRequest),
       });
     }
 
@@ -18004,6 +18015,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     const reversePending = requests.find(
       (r) =>
         r.status === 'PENDING' &&
+        !r.isPhantom &&
         r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanTarget &&
         r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanSender
     );
@@ -18190,7 +18202,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     return res.json({
       success: true,
       message: isAr ? 'تم إرسال طلب الصداقة بنجاح' : 'Friend request sent successfully',
-      request: newRequest,
+      request: toPublicFriendRequest(newRequest),
     });
     });
   } catch (err: any) {
@@ -18271,7 +18283,7 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
     const modifiedReqs: FriendRequestRecord[] = [];
     const incoming = requests
       .filter((r) => {
-        if (r.status !== 'PENDING') return false;
+        if (r.status !== 'PENDING' || r.isPhantom) return false;
         const targetClean = sanitizeUsername(r.targetUsername);
         const targetIdMatch = Boolean(rawUserId && r.targetUserId && r.targetUserId.toLowerCase() === rawUserId);
         if (targetClean !== rawUsername && !targetIdMatch) return false;
@@ -18331,6 +18343,8 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
       };
     });
 
+    const sanitizedOutgoing = outgoing.map(({ isPhantom: _p, targetUserId: _t, ...rest }) => rest);
+
     const friendsProfiles = uniqueFriends.map((fName) => {
       const u = userMap.get(fName);
       return {
@@ -18346,7 +18360,7 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
       success: true,
       incoming: enrichedIncoming,
       requests: enrichedIncoming,
-      outgoing,
+      outgoing: sanitizedOutgoing,
       friends: uniqueFriends,
       friendsProfiles,
     });
@@ -18391,7 +18405,7 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
     const initialRequests = await getUserFriendRequests([cleanUser, cleanId].filter(Boolean));
     const initialReqItem = initialRequests.find((r) => r.id === requestId);
 
-    if (!initialReqItem) {
+    if (!initialReqItem || initialReqItem.isPhantom) {
       return res.status(404).json({
         success: false,
         error: isAr ? 'طلب الصداقة غير موجود أو انتهت صلاحيته' : 'Friend request not found or expired',
@@ -19141,6 +19155,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
+    const cleanTargetUser = sanitizeUsername(targetUsername);
+    const cleanSenderUser = sanitizeUsername(senderUsername);
+
     // Protection 0.A: Idempotency Key matching scoped by authenticated user ID
     const idempotencyKey = String(
       req.headers['x-idempotency-key'] ||
@@ -19175,9 +19192,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     transaction.serverQuotaAt = serverQuotaIso;
     transaction.exchangeRateTimestamp = transaction.exchangeRateTimestamp || Date.now();
     transaction.exchangeRateUsed = transaction.exchangeRateUsed || 1.0;
-
-    const cleanTargetUser = sanitizeUsername(targetUsername);
-    const cleanSenderUser = sanitizeUsername(senderUsername);
 
     // Protection 0: Self-Lending Shield (منع إقراض النفس)
     if (cleanTargetUser === cleanSenderUser) {
@@ -22881,7 +22895,6 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       }
 
       if (
-        !locatedTx.isRequestCashflow &&
         (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE') &&
         updates.flowType !== undefined &&
         String(updates.flowType).trim() !== '' &&
@@ -22889,7 +22902,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       ) {
         return res.status(400).json({
           success: false,
-          error: isArEdit ? 'لا يمكن تغيير اتجاه المعاملة المالية المباشرة بعد إنشائها' : 'Cannot change flowType on direct cashflow transactions',
+          error: isArEdit ? 'لا يمكن تغيير اتجاه المعاملة المالية بعد إنشائها' : 'Cannot change flowType on cashflow transactions',
         });
       }
 
@@ -22909,6 +22922,20 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
               success: false,
               invalidDueDate: true,
               error: isArEdit ? 'تاريخ الاستحقاق المدخل غير صالح' : 'Invalid dueDate provided',
+            });
+          }
+          const minAllowedEditDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
+          if (
+            updates.dueDate !== locatedTx.dueDate &&
+            !(!isProdRuntime() && (process.env.NODE_ENV === 'test' || isAuthorizedLiveTestBot(req))) &&
+            parsedEditDue < minAllowedEditDue
+          ) {
+            return res.status(400).json({
+              success: false,
+              invalidDueDate: true,
+              error: isArEdit
+                ? 'يجب أن يكون موعد السداد بعد 3 ساعات على الأقل من الوقت الحالي.'
+                : 'Due date must be at least 3 hours in the future.',
             });
           }
         }
@@ -23028,8 +23055,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         const prevFlowType = tx.flowType;
 
         if (updates.contactName !== undefined && !tx.isRequestCashflow) tx.contactName = sanitizeSafeText(String(updates.contactName)).trim();
-        const isLockedDirectCashflow = !tx.isRequestCashflow && (prevFlowType === 'INCOME' || prevFlowType === 'EXPENSE');
-        if (!isLockedDirectCashflow && (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE')) {
+        const isLockedCashflowFlow = prevFlowType === 'INCOME' || prevFlowType === 'EXPENSE';
+        if (!isLockedCashflowFlow && (updates.flowType === 'INCOME' || updates.flowType === 'EXPENSE')) {
           tx.flowType = updates.flowType;
           if (!tx.isRequestCashflow) {
             tx.isDirectCashflow = true;
@@ -27165,7 +27192,6 @@ app.post(['/api/security/webauthn-register', '/security/webauthn-register'], asy
     const hasExistingLock = Boolean(
       (auth.authUser.pinCode && String(auth.authUser.pinCode).trim()) ||
       (Array.isArray(auth.authUser.patternPath) ? auth.authUser.patternPath.length >= 3 : Boolean(auth.authUser.patternPath)) ||
-      auth.authUser.twoFactorEnabled ||
       (auth.authUser.biometricsEnabled && auth.authUser.webauthnPublicKey)
     );
     if (!hasValidPwd) {
@@ -27862,14 +27888,64 @@ app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], async (
 
     const cleanContactId = String(contactId || '').trim().toLowerCase();
     const cleanPeer = sanitizeUsername(peerUsername || targetUsername || contactName || '');
-    const isLocalClass = Boolean(isOnlineLocal || isLocal || mode !== 'ONLINE');
+    const clientWantsLocal = Boolean(isOnlineLocal || isLocal || mode !== 'ONLINE');
 
     const valKeys = Array.from(new Set([userId, username, auth.authUser.id, auth.authUser.username].filter(Boolean).map((v) => String(v))));
     const valLedgers = await getUserLedgers(valKeys);
 
+    // Always inspect friendRequests & ledger contact classification authoritatively on server
+    await getUserFriendRequests(valKeys);
+    const allReqs = getFriendRequests();
+    const myUname = sanitizeUsername(username || auth.authUser.username || '');
+    let serverMatchedFriendContact = false;
+    let serverMatchedLocalContact = false;
+    let serverHasPendingFriendReq = false;
+    let serverHasAcceptedFriendReq = false;
+
+    if (cleanPeer) {
+      for (const r of allReqs) {
+        if (!r || r.isPhantom) continue;
+        const rs = sanitizeUsername(r.senderUsername);
+        const rt = sanitizeUsername(r.targetUsername);
+        const isPair = (rs === myUname && rt === cleanPeer) || (rs === cleanPeer && rt === myUname);
+        if (!isPair) continue;
+        if (r.status === 'PENDING') {
+          serverHasPendingFriendReq = true;
+        } else if (r.status === 'ACCEPTED') {
+          serverHasAcceptedFriendReq = true;
+        }
+      }
+    }
+
+    for (const [lKey, entry] of Object.entries(valLedgers)) {
+      if (!entry || lKey.endsWith('_accounts_list')) continue;
+      if (Array.isArray(entry.contacts)) {
+        for (const c of entry.contacts) {
+          if (!c) continue;
+          const cIdLow = String(c.id || '').trim().toLowerCase();
+          const cPeer = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name || '');
+          const matchesExplicit = Boolean((cleanContactId && cIdLow === cleanContactId) || (cleanPeer && cPeer === cleanPeer));
+          if (matchesExplicit) {
+            if (isServerLocalContact(c)) {
+              serverMatchedLocalContact = true;
+            } else {
+              serverMatchedFriendContact = true;
+            }
+          }
+        }
+      }
+    }
+
+    const isAuthoritativeFriend =
+      serverHasAcceptedFriendReq ||
+      serverHasPendingFriendReq ||
+      serverMatchedFriendContact ||
+      (!cleanPeer && !cleanContactId && !clientWantsLocal);
+    const isLocalClass = isAuthoritativeFriend ? false : (serverMatchedLocalContact || clientWantsLocal);
+
     let serverMaxAbsBalance = 0;
     let serverUnsettledSumUSD = 0;
-    let serverHasPending = false;
+    let serverHasPending = serverHasPendingFriendReq;
     let serverHasUnsettled = false;
 
     for (const [lKey, entry] of Object.entries(valLedgers)) {
@@ -27878,7 +27954,7 @@ app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], async (
         for (const c of entry.contacts) {
           if (!c) continue;
           const cIdLow = String(c.id || '').trim().toLowerCase();
-          const cPeer = sanitizeUsername(c.username || c.name || '');
+          const cPeer = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name || '');
           const matchesTarget = (cleanContactId || cleanPeer)
             ? Boolean((cleanContactId && cIdLow === cleanContactId) || (cleanPeer && cPeer === cleanPeer))
             : Boolean(isLocalClass ? isServerLocalContact(c) : !isServerLocalContact(c));
@@ -27915,23 +27991,6 @@ app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], async (
       }
     }
 
-    if (!isLocalClass && cleanPeer) {
-      await getUserFriendRequests(valKeys);
-      const allReqs = getFriendRequests();
-      const myUname = sanitizeUsername(username || auth.authUser.username || '');
-      if (
-        allReqs.some(
-          (r) =>
-            r &&
-            r.status === 'PENDING' &&
-            ((sanitizeUsername(r.fromUsername) === myUname && sanitizeUsername(r.toUsername) === cleanPeer) ||
-              (sanitizeUsername(r.fromUsername) === cleanPeer && sanitizeUsername(r.toUsername) === myUname))
-        )
-      ) {
-        serverHasPending = true;
-      }
-    }
-
     const clientBalance = Math.abs(Number(netBalanceUSD ?? 0));
     const effectiveBalance = Math.max(serverMaxAbsBalance, serverUnsettledSumUSD, Number.isFinite(clientBalance) ? clientBalance : 0);
     const effectiveHasPending = serverHasPending || Boolean(hasPendingRequests);
@@ -27950,7 +28009,7 @@ app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], async (
     return res.json({
       success: true,
       canDelete: true,
-      mutualUnfriend: !isLocalClass || Boolean(isFriend),
+      mutualUnfriend: !isLocalClass || Boolean(isFriend && isAuthoritativeFriend),
       message: isLocalClass
         ? 'الرصيد مسوّى بالكامل (0.00). يمكن حذف جهة الاتصال بأمان.'
         : 'الرصيد مسوّى بالكامل (0.00). يمكن إلغاء الصداقة المتبادل مع بقاء السجل التاريخي مقفلاً.',
@@ -28083,7 +28142,10 @@ app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], async (req, res) => {
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK'))) return;
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
-    const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId))) || auth.authUser;
+    const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId)));
+    if (!user) {
+      return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
+    }
 
     // Generate guaranteed unique TOTP secret & bind server-side as pending
     const secret = generateUniqueTotpSecret(user.id);
@@ -28135,7 +28197,10 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
 
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
-    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId) || auth.authUser;
+    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
+    if (!user) {
+      return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
+    }
 
     // Require password verification before enabling 2FA
     if (!password || !user.passwordHash || !verifySecret(String(password), user.passwordHash)) {
@@ -28207,20 +28272,27 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
 
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
-    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId) || auth.authUser;
-
-    // Verify identity via hashed password or replay-proof TOTP code before disabling
-    let authorized = false;
-    if (password && user.passwordHash && verifySecret(String(password), user.passwordHash)) {
-      authorized = true;
-    }
-    if (!authorized && totpCode && user.twoFactorSecret && (await verifyTotpForUser(user, String(totpCode).trim(), false))) {
-      authorized = true;
+    const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
+    if (!user) {
+      return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
     }
 
-    if (!authorized) {
+    // Require BOTH valid hashed password AND replay-proof TOTP code (when 2FA is active) before disabling
+    const pwdOk = Boolean(password && user.passwordHash && verifySecret(String(password), user.passwordHash));
+    let totpOk = false;
+    if (pwdOk) {
+      totpOk =
+        user.twoFactorEnabled && user.twoFactorSecret
+          ? Boolean(totpCode && (await verifyTotpForUser(user, String(totpCode).trim(), false)))
+          : true;
+    }
+
+    if (!pwdOk || !totpOk) {
       recordSecurityVerifyFailure(tfaDisableThrottleKey);
-      return res.status(401).json({ success: false, error: isAr ? 'كلمة المرور أو رمز التحقق غير صحيح' : 'Invalid password or TOTP code' });
+      return res.status(401).json({
+        success: false,
+        error: isAr ? 'يجب التحقق من كلمة المرور ورمز التحقق الثنائي معاً لتعطيل المصادقة الثنائية' : 'Valid password and TOTP code are both required to disable 2FA',
+      });
     }
 
     clearSecurityVerifyFailures(tfaDisableThrottleKey);
@@ -28293,11 +28365,11 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
         const cfMatch = await getUserRecord(userId || cleanUid);
         if (cfMatch) {
           if (user) {
-            if (cfMatch.passwordChangedAt) user.passwordChangedAt = cfMatch.passwordChangedAt;
-            if (cfMatch.currentDeviceId) user.currentDeviceId = cfMatch.currentDeviceId;
+            if (cfMatch.passwordChangedAt !== undefined) user.passwordChangedAt = cfMatch.passwordChangedAt;
+            if (cfMatch.currentDeviceId !== undefined) user.currentDeviceId = cfMatch.currentDeviceId;
             if (cfMatch.emailVerified !== undefined) user.emailVerified = cfMatch.emailVerified;
             if (cfMatch.twoFactorEnabled !== undefined) user.twoFactorEnabled = cfMatch.twoFactorEnabled;
-            if (cfMatch.activeSessions) user.activeSessions = cfMatch.activeSessions;
+            if (cfMatch.activeSessions !== undefined) user.activeSessions = cfMatch.activeSessions;
           } else {
             user = cfMatch;
           }
@@ -28377,8 +28449,23 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
 });
 
 // 11. IN-APP RANDOMIZED ANTI-BOT CHALLENGE ("أنا لست روبوتًا")
-app.get(['/api/auth/bot-challenge', '/auth/bot-challenge'], (_req, res) => {
+app.get(['/api/auth/bot-challenge', '/auth/bot-challenge'], (req, res) => {
   try {
+    const threat = extractThreatContext(req);
+    const now = Date.now();
+    const isLiveBot = isAuthorizedLiveTestBot(req);
+    const recentIssues = (botChallengeIssueRateMap.get(threat.ip) || []).filter((t) => now - t < 60 * 1000);
+    if (!isLiveBot && recentIssues.length >= 60) {
+      return res.status(429).json({
+        success: false,
+        rateLimitExceeded: true,
+        retryAfter: 60,
+        error: 'تم تجاوز الحد المسموح لطلبات تحدي التحقق البشري. يرجى الانتظار دقيقة.',
+      });
+    }
+    recentIssues.push(now);
+    botChallengeIssueRateMap.set(threat.ip, recentIssues);
+
     const num1 = crypto.randomInt(2, 10);
     const num2 = crypto.randomInt(1, 9);
     const answer = num1 + num2;
@@ -28387,8 +28474,10 @@ app.get(['/api/auth/bot-challenge', '/auth/bot-challenge'], (_req, res) => {
     botChallenges.set(challengeId, {
       challengeId,
       answer,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 3 * 60 * 1000, // 3 minutes expiration
+      createdAt: now,
+      expiresAt: now + 3 * 60 * 1000, // 3 minutes expiration
+      ip: threat.ip,
+      userAgent: String(req.headers['user-agent'] || '').trim().toLowerCase(),
     });
 
     return res.json({
@@ -28407,6 +28496,21 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
   try {
     const { challengeId, answer, telemetry } = req.body || {};
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const threat = extractThreatContext(req);
+    const now = Date.now();
+    const isLiveBot = isAuthorizedLiveTestBot(req);
+
+    const recentFails = (botChallengeVerifyFailMap.get(threat.ip) || []).filter((t) => now - t < 5 * 60 * 1000);
+    if (!isLiveBot && recentFails.length >= 15) {
+      return res.status(429).json({
+        success: false,
+        rateLimitExceeded: true,
+        retryAfter: 300,
+        error: isAr
+          ? 'تم حظر محاولات التحقق البشري مؤقتاً بسبب كثرة المحاولات الخاطئة.'
+          : 'Too many failed verification attempts. Please try again later.',
+      });
+    }
 
     if (!challengeId || answer === undefined || answer === null || answer === '') {
       return res.status(400).json({
@@ -28423,7 +28527,7 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
       });
     }
 
-    if (Date.now() > record.expiresAt) {
+    if (now > record.expiresAt) {
       botChallenges.delete(challengeId);
       return res.status(400).json({
         success: false,
@@ -28431,17 +28535,29 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
       });
     }
 
+    // Verify challenge IP / User-Agent binding
+    const userAgent = String(req.headers['user-agent'] || '').trim().toLowerCase();
+    if (!isLiveBot && ((record.ip && record.ip !== threat.ip) || (record.userAgent && record.userAgent !== userAgent))) {
+      botChallenges.delete(challengeId);
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr
+          ? 'عدم تطابق بيئة التحقق مع التحدي الصادر. يرجى طلب تحدٍّ جديد.'
+          : 'Challenge client context mismatch. Request rejected.',
+      });
+    }
+
     // Bot detection checks: exempt only for the authorized live test bot
-    const isLiveBot = isAuthorizedLiveTestBot(req);
-    const now = Date.now();
     const elapsed = record.createdAt ? (now - record.createdAt) : 1000;
-    const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
     const isKnownBadBot = ['puppeteer', 'selenium', 'playwright', 'headless', 'phantomjs', 'curl', 'python-requests'].some(b => userAgent.includes(b));
     const isTooFast = elapsed < 600;
     const isUntrustedTelemetry = telemetry && (telemetry.isTrusted === false || telemetry.isHeadless === true || (typeof telemetry.elapsedMs === 'number' && telemetry.elapsedMs < 600));
 
     if (!isLiveBot && (isKnownBadBot || isTooFast || isUntrustedTelemetry)) {
       botChallenges.delete(challengeId);
+      recentFails.push(now);
+      botChallengeVerifyFailMap.set(threat.ip, recentFails);
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -28454,6 +28570,8 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
     const numericAnswer = Number(String(answer).trim());
     if (isNaN(numericAnswer) || numericAnswer !== record.answer) {
       botChallenges.delete(String(challengeId).trim());
+      recentFails.push(now);
+      botChallengeVerifyFailMap.set(threat.ip, recentFails);
       return res.status(400).json({
         success: false,
         error: 'إجابة التحقق غير صحيحة، يرجى المحاولة مرة ثانية',

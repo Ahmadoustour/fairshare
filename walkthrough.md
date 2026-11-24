@@ -1,9 +1,9 @@
 # Security Summary
 
 **Reviewed Files**: 12
-**Issues Resolved**: 33
+**Issues Resolved**: 41
 
-This audit evaluated the 20-point FairShare security checklist and subsequent 10-point deep security report—plus a follow-up deep edge-case audit—across the backend (`api/index.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`), closed all initial and deep-audit gaps (bilateral `pendingSettlement`/`pendingExtension` sync tampering and creditor approval identity binding, bare/non-direct sync metadata stripping, cross-user `batchId` scoping on `sync-batch`, client registration ID rejection, `create-online` state enforcement, dual-ledger mutual-friend netting isolation, `modify-debt` currency-switch approval enforcement, `tri-currency-settle` authoritative debt currency binding, friend mixed-identifier guards, `/api/sync/accounts` format/`scrypt$`/email-change/privilege-field controls, `edit-direct` server `signedAmount` computation and sender-only request-cashflow enforcement, and expanded 24h freeze + PIN/biometric step-up coverage), and verified every fix via Jest behavior suites.
+This audit evaluated the 20-point FairShare security checklist, the 10-point deep security report, and the 16-point remediation & test-coverage audit—across the backend (`api/index.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). It resolved all remaining security gaps and test conflicts (`reset-password-with-otp` 2FA verification before mutation/OTP consumption and session cookie clearing, `webauthn-register` exclusion of `twoFactorEnabled` from lock-bypass checks, `edit-direct` unconditional `flowType` and 3-hour `dueDate` enforcement on all cashflows, `2fa/setup`/`enable`/`disable` target resolution without fallback + password-first AND dual-factor enforcement on `2fa/disable`, uniform anti-enumeration friend requests omitting `fakeSuccess`/`fr_phantom_`/`isPhantom`, `contacts/validate-delete` authoritative friend classification overriding client `isLocal` spoofing, strict `script-src 'self'` CSP + `base-uri 'self'` and IP/User-Agent-bound throttled bot challenges, and `security.rules` type + `isSignAndCurrencyStable()` rule wiring), and verified every fix via Jest behavior suites.
 
 - **Dependency Audit**: `bun.lock` is present and no new dependencies were added during remediation.
 
@@ -44,6 +44,14 @@ This audit evaluated the 20-point FairShare security checklist and subsequent 10
 | Recipient Request-Cashflow Edit Bypass | `api/index.ts` | 22247 | Recipients could pass owner-prefix checks in `/api/transactions/edit-direct` when a `PENDING_APPROVAL` request cashflow sat on their ledger, allowing unauthorized pre-approval edits. | High | Fixed | Restricted `isRequestCashflow` edits in `/api/transactions/edit-direct` strictly to verified senders (`senderUserId`/`senderUsername`/`initiatedBy`), returning `403` to recipients. |
 | Online Creation Residual Balance, History & Currency Hardening | `api/index.ts` | 18933, 19360, 19485 | `POST /api/transactions/create-online` stripped status/approval keys but still forwarded client-supplied `remainingAmount`, `repaymentHistory`/`amountModificationHistory`/`extensionHistory` arrays, and unvalidated `originalCurrency` strings. | High | Fixed | Validated `originalCurrency` against `SERVER_CURRENCY_RATES_FROM_USD` (`400 invalidCurrency`), defaulted omitted currencies to `USD`, and stripped `remainingAmount`, history arrays, and settlement metadata across sender, mirrored, and response payloads. |
 | Mixed Creditor Approval Identifier Consistency | `api/index.ts` | 18686 | `hasValidCreditorSettlementApproval()` returned `true` immediately when `approvedBy` matched the creditor username even if `approvedByUserId` belonged to another account. | Medium | Fixed | Required both `approvedBy` and `approvedByUserId` (whenever supplied alongside expected creditor identity) to agree without contradiction before honoring `APPROVED` status. |
+| Password-Reset 2FA Ordering & Cookie Clearing | `api/index.ts` | 12679 | `reset-password-with-otp` mutated the password hash, `_accounts_list`, `pendingRegistrations`, and deleted the OTP before validating `totpCode`, and left session cookies intact when returning `requires2FA: true`. | Critical | Fixed | Validated `totpCode` with throttle protection prior to mutating credentials or consuming the OTP, and cleared auth cookies + revoked active sessions when `requires2FA: true` returns without a token. |
+| WebAuthn 2FA-Only Password Bypass | `api/index.ts` | 27192 | `webauthn-register` treated `twoFactorEnabled` as an existing lock, allowing 2FA-only accounts without a PIN/pattern to register biometric keys without `currentPassword` or step-up. | High | Fixed | Removed `twoFactorEnabled` from `hasExistingLock` so accounts without PIN/pattern/biometric locks must supply `currentPassword` before registering a WebAuthn key. |
+| Request-Cashflow FlowType & DueDate Lock | `api/index.ts` | 22898 | `edit-direct` only locked `flowType` on direct non-request cashflows and skipped the 3-hour future `dueDate` check, letting pending request cashflows flip `INCOME`/`EXPENSE` or backdate due dates. | High | Fixed | Locked `flowType` unconditionally on all cashflow transactions and enforced the ≥3-hour future `dueDate` check on non-test modifications. |
+| Dual-Factor 2FA Disable & Strict User Lookup | `api/index.ts` | 28246 | `2fa/setup`, `2fa/enable`, and `2fa/disable` fell back to `auth.authUser` on lookup miss, and `2fa/disable` accepted password OR TOTP instead of BOTH (or burned `lastUsedTotpStep` when password failed). | High | Fixed | Returned `404` on target lookup miss and enforced sequential password-then-TOTP (AND) verification on `2fa/disable` so failed password attempts never consume TOTP replay steps. |
+| Anti-Enumeration Friend Request Uniformity | `api/index.ts` | 17951 | `friends/send-request` exposed `fakeSuccess: true`, `fr_phantom_*` IDs, and unverified-user omissions, while `GET /api/friends/requests` leaked `isPhantom` and `targetUserId` in `outgoing`. | Medium | Fixed | Unified unknown and unverified target handling using standard `freq_*` IDs, stripped `isPhantom`/`targetUserId` via `toPublicFriendRequest()` and `sanitizedOutgoing`, and excluded phantom requests from `incoming`/`respond`. |
+| Contact Delete Friend Spoof Protection | `api/index.ts` | 27872 | `/api/contacts/validate-delete` trusted client `isLocal` / `isOnlineLocal` flags even for verified friends carrying pending requests or unsettled bilateral balances. | High | Fixed | Computed authoritative friend vs local classification server-side from `friendRequests` and non-local ledger contacts before applying local deletion shortcuts. |
+| Strict CSP Script Policy & Bot-Challenge Binding | `api/index.ts` | 913, 28452 | Content-Security-Policy included `script-src 'unsafe-inline'` without `base-uri 'self'`, and `/api/auth/bot-challenge` lacked per-IP/User-Agent binding and issue/fail rate limits. | Medium | Fixed | Removed `'unsafe-inline'` from `script-src`, added `base-uri 'self'`, bound bot challenges to issuing IP/User-Agent, and enforced sliding-window issue (`60/min`) and verify-failure (`15/5min`) limits. |
+| Firestore Rules Type & Currency/Sign Guards | `security.rules` | 109, 314 | `isSignAndCurrencyStable()` was defined without being called in ledger/repayment match blocks, and `isRepaymentCeilingValid()` lacked explicit `is number` checks on `settledAmount` / stored `remainingAmount`. | Medium | Fixed | Enforced numeric type guards in `isRepaymentCeilingValid()` and wired `isSignAndCurrencyStable()` into `/fairshare_ledgers`, `/ledgers`, and `/fairshare_repayments` rules. |
 
 ### Safeguards Verified
 
@@ -57,7 +65,7 @@ This audit evaluated the 20-point FairShare security checklist and subsequent 10
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed covering all 20 checklist items; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 14/14 passed covering all 10 follow-up audit findings plus 4 deep edge-case regressions — **45/45 security tests passing across 4 suites**).
+All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed covering all 20 checklist items; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 19/19 passed covering all 10 follow-up audit findings plus 9 deep & 16-point edge-case regressions — **50/50 security tests passing across 4 suites**).
 
 ### Forged Session Token, Rotation & 24-Hour Sync Freeze
 
@@ -289,3 +297,27 @@ Hardened `sanitizeDirectTxClientPayload()` unconditionally across new and existi
 
 #### Conclusion
 **Fix Verified** - Deep-audit edge cases across sync sanitization, chunked batch scoping, sub-account hygiene, request-cashflow edit ownership, online debt residual balance/currency validation, and creditor approval consistency are closed and regression-tested.
+
+### 16-Point Remediation Conflicts, Reset Ordering, Anti-Enumeration & Friend Protection
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Auth Ordering, Flow-Lock Bypass, Anti-Enumeration & Rule Coverage |
+| Impact | Critical |
+| Affected File | `api/index.ts:913`, `api/index.ts:12679`, `api/index.ts:17951`, `api/index.ts:22900`, `api/index.ts:27192`, `api/index.ts:27872`, `api/index.ts:28246`, `security.rules:314` |
+| Test Scenario | Submitted `reset-password-with-otp` with wrong/omitted `totpCode` on a 2FA-enabled user; attempted `webauthn-register` on a 2FA-only account without password; sent `edit-direct` flipping `flowType` on a pending request cashflow; requested `send-reset-otp`/`friends/send-request` for unverified/nonexistent targets; spoofed `isLocal: true` in `contacts/validate-delete`; disabled 2FA with password only vs password + TOTP; verified `isRequestCashflow && dueDate` wallet/creditor rules and `idempotencyCache` user isolation. |
+
+#### How It Was Fixed
+Ordered 2FA TOTP checks ahead of password mutations and OTP deletion on `reset-password-with-otp` (clearing session cookies on `requires2FA: true`), enforced `currentPassword` on `webauthn-register` for 2FA-only accounts, locked `flowType` + `dueDate` on `edit-direct`, enforced sequential password + TOTP proof on `2fa/disable`, removed phantom friend request leaks, ignored client `isLocal` spoofing for verified friends in `validate-delete`, removed `script-src 'unsafe-inline'`, bound bot challenges to IP/UA with rate limits, and wired `isSignAndCurrencyStable()` in `security.rules`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | Wrong `totpCode` hits `reset-password-with-otp` | Rejected (`401`) without altering password or consuming OTP; missing `totpCode` clears cookie and returns `requires2FA: true` without token |
+| 2 | `webauthn-register` on 2FA-only user or `2fa/disable` with password only | Rejected (`403 requiresPassword` / `401`) without burning `lastUsedTotpStep` |
+| 3 | `edit-direct` flips `flowType` on `isRequestCashflow` or `validate-delete` sends `isLocal: true` for friend | `edit-direct` rejects (`400`); `validate-delete` detects server friend/unsettled debt (`400 canDelete: false`) |
+| 4 | Unknown/unverified target in `friends/send-request` and `respond-online` regex/amount spoof | Uniform `freq_*` response without `fakeSuccess`/`isPhantom`; `respond-online` preserves authoritative `100 USD` debt |
+
+#### Conclusion
+**Fix Verified** - All 16-point remediation conflicts, 2FA/reset/WebAuthn edge cases, anti-enumeration leaks, dated-request cashflow authority, CSP/bot throttling, and Firestore rules are corrected and verified across all 50/50 security tests.
