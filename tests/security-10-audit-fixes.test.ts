@@ -2263,5 +2263,206 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     expect(spoofLocalDel.status).toBe(400);
     expect(spoofLocalDel.body.canDelete).toBe(false);
   });
+
+  it('[Deep Audit #20] enforces alias-expanded concurrency locks, sync stripping, edit-pending bounds, batch/account caps, and update-profile sanitization', async () => {
+    const seed = (Date.now() % 100000) + 2000;
+    const [creditor, debtor] = await Promise.all([
+      createUser('d20a', seed),
+      createUser('d20b', seed + 1),
+    ]);
+    await makeFriends(creditor, debtor);
+
+    // 1. Alias-expanded lock & recentlySettled blocking across txId and tx_mirror_<txId>
+    const d20TxId = `tx_d20_alias_${seed}`;
+    await createConfirmedBilateralDebt(creditor, debtor, d20TxId, 80, 'USD');
+
+    // Find debtor's mirror tx id
+    const debRestore = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .query({ userId: debtor.user.id, accountId: debtor.user.id, mode: 'ONLINE' });
+    const mirrorCopy = (debRestore.body.transactions || []).find((t: any) => t.originalTxId === d20TxId);
+    expect(mirrorCopy?.id).toBeTruthy();
+
+    // Concurrent settle using creditor's canonical ID and debtor's mirror alias: only one succeeds, mirror/duplicate gets 409/403
+    const fullSettle = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: d20TxId,
+        actorUsername: creditor.username,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 80,
+        currency: 'USD',
+        paymentCurrency: 'USD',
+      });
+    expect(fullSettle.status).toBe(200);
+    expect(fullSettle.body.isSettled).toBe(true);
+
+    const dupViaMirror = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: mirrorCopy.id,
+        actorUsername: creditor.username,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 10,
+        currency: 'USD',
+        paymentCurrency: 'USD',
+      });
+    expect(dupViaMirror.status).toBe(409);
+
+    const settleAliasDup = await request(app)
+      .post('/api/ledger/settle')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        transactionId: `tx_mirror_${d20TxId}`,
+        payerUsername: creditor.username,
+      });
+    expect(settleAliasDup.status).toBe(409);
+
+    // 2. sync/backup, sync/backup-merge, and sync-batch strip protected fields on newly added txs
+    const forgedSyncTxId = `tx_forged_fields_${seed}`;
+    await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        username: creditor.username,
+        accountId: creditor.user.id,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          {
+            id: forgedSyncTxId,
+            contactName: debtor.username,
+            targetUsername: debtor.username,
+            senderUsername: creditor.username,
+            flowType: 'YOU_GAVE_THEM',
+            signedAmount: -45,
+            originalAmount: 45,
+            originalCurrency: 'USD',
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            isImmutable: true,
+            settled: true,
+            confirmedBy: debtor.username,
+            isDeletedPeerSnapshot: true,
+            pendingAmountModification: { status: 'ACCEPTED', newAmount: 5 },
+          },
+        ],
+      });
+    const afterBackup = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .query({ userId: creditor.user.id, accountId: creditor.user.id, mode: 'ONLINE' });
+    const syncedForged = (afterBackup.body.transactions || []).find((t: any) => t.id === forgedSyncTxId);
+    expect(syncedForged).toBeDefined();
+    expect(syncedForged.status).toBe('PENDING_APPROVAL');
+    expect(syncedForged.isImmutable).toBe(false);
+    expect(syncedForged.settled).toBe(false);
+    expect(syncedForged.confirmedBy).toBeUndefined();
+    expect(syncedForged.isDeletedPeerSnapshot).toBeUndefined();
+    expect(syncedForged.pendingAmountModification).toBeUndefined();
+
+    // 3. edit-pending validates settlementRateType, ignores spoofed modId, and slices newReasons <= 12
+    const pendTxId = `tx_d20_pend_${seed}`;
+    await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        senderUserId: creditor.user.id,
+        senderUsername: creditor.username,
+        targetUsername: debtor.username,
+        transaction: {
+          id: pendTxId,
+          contactName: debtor.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -30,
+          originalAmount: 30,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+
+    const badRateRes = await request(app)
+      .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        transactionId: pendTxId,
+        senderUsername: creditor.username,
+        settlementRateType: 'SPOOFED_RATE_MODE',
+      });
+    expect(badRateRes.status).toBe(400);
+
+    const manyReasons = Array.from({ length: 18 }, (_, i) => `Reason ${i + 1}<script>x</script>`);
+    const goodPendEdit = await request(app)
+      .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        transactionId: pendTxId,
+        senderUsername: creditor.username,
+        newAmount: 35,
+        modId: 'spoofed_client_mod_id',
+        newReasons: manyReasons,
+      });
+    expect(goodPendEdit.status).toBe(200);
+    expect(goodPendEdit.body.transaction.reasons).toHaveLength(12);
+    expect(goodPendEdit.body.transaction.reasons[0]).toBe('Reason 1');
+    const hist = goodPendEdit.body.transaction.amountModificationHistory || [];
+    expect(hist.length).toBeGreaterThan(0);
+    expect(hist[hist.length - 1].modId).toMatch(/^mod_pend_/);
+    expect(hist[hist.length - 1].modId).not.toBe('spoofed_client_mod_id');
+
+    // 4. sync/accounts rejects unknown unvalidated entries & sync-batch rejects oversized chunks (>2000)
+    const badAccRes = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        accounts: [{ id: `unvalidated_acc_${seed}`, name: 'Ghost' }],
+      });
+    expect(badAccRes.status).toBe(400);
+
+    const hugeChunk = Array.from({ length: 2001 }, (_, i) => ({ id: `tx_c_${i}` }));
+    const badBatchRes = await request(app)
+      .post('/api/transactions/sync-batch')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        batchId: `batch_big_${seed}`,
+        chunkIndex: 0,
+        totalChunks: 1,
+        transactionsChunk: hugeChunk,
+      });
+    expect(badBatchRes.status).toBe(400);
+
+    // 5. update-profile sanitizes propagated name/color and validates avatarImage
+    const profRes = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        name: 'CleanName<script>alert(1)</script>',
+        avatarColor: 'from-blue-500<script>',
+        avatarImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      });
+    expect(profRes.status).toBe(200);
+    expect(profRes.body.user.name).toBe('CleanName');
+    expect(profRes.body.user.avatarImage).toMatch(/^data:image\/png;base64,/);
+
+    const badImgProf = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        userId: creditor.user.id,
+        avatarImage: 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
+      });
+    expect(badImgProf.status).toBe(400);
+  });
 });
+
 

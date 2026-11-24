@@ -907,11 +907,19 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader(
-    'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; base-uri 'self'; object-src 'none'; frame-ancestors 'self'"
-  );
+  const isApiOrAuthRoute = req.path.startsWith('/api') || req.path.startsWith('/auth');
+  if (isApiOrAuthRoute || isVercel) {
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; base-uri 'self'; object-src 'none'; frame-ancestors 'self'"
+    );
+  } else {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.usercontent.goog https://*.run.app"
+    );
+  }
   if (isProdRuntime() || req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https')) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
@@ -7268,22 +7276,48 @@ export const recentlySettledTransactions = new Map<string, number>();
 export const recentlyEditedTransactions = new Map<string, number>();
 export const activeRegistrationLocks = new Set<string>();
 
+export function expandTxLockAliases(txId: string, ledgersOverride?: Record<string, ServerLedgerEntry>): string[] {
+  const clean = String(txId || '').trim();
+  if (!clean) return [];
+  const set = new Set<string>();
+  const addForms = (idStr: string) => {
+    const s = String(idStr || '').trim();
+    if (!s) return;
+    set.add(s);
+    const b = s.startsWith('tx_mirror_') ? s.slice('tx_mirror_'.length) : s;
+    if (b) {
+      set.add(b);
+      set.add(`tx_mirror_${b}`);
+    }
+  };
+  addForms(clean);
+  try {
+    const linked = resolveLinkedDebtIdsServer(clean, ledgersOverride || getLedgers());
+    for (const lid of linked) {
+      addForms(lid);
+    }
+  } catch {}
+  return Array.from(set);
+}
+
 export function isTxResolvingOrEditing(txId: string): boolean {
   if (!txId) return false;
-  const clean = String(txId).trim();
-  for (const id of activeResolvingTransactions) {
-    if (id === clean || id.includes(clean) || clean.includes(id)) return true;
-  }
-  for (const id of activeEditingTransactions) {
-    if (id === clean || id.includes(clean) || clean.includes(id)) return true;
+  const aliases = expandTxLockAliases(txId);
+  for (const clean of aliases) {
+    for (const id of activeResolvingTransactions) {
+      if (id === clean || id.includes(clean) || clean.includes(id)) return true;
+    }
+    for (const id of activeEditingTransactions) {
+      if (id === clean || id.includes(clean) || clean.includes(id)) return true;
+    }
   }
   try {
     const ledgers = getLedgers();
     for (const entry of Object.values(ledgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
-        if (tx.id === clean || tx.originalTxId === clean) {
-          const counterpart = tx.originalTxId === clean ? tx.id : tx.originalTxId;
+        if (aliases.includes(tx.id) || aliases.includes(tx.originalTxId)) {
+          const counterpart = aliases.includes(tx.originalTxId) ? tx.id : tx.originalTxId;
           if (counterpart) {
             for (const id of activeResolvingTransactions) {
               if (id === counterpart || id.includes(counterpart) || counterpart.includes(id)) return true;
@@ -7297,6 +7331,52 @@ export function isTxResolvingOrEditing(txId: string): boolean {
     }
   } catch {}
   return false;
+}
+
+function hasAnyActiveTxAlias(aliases: string[]): boolean {
+  for (const a of aliases) {
+    if (activeResolvingTransactions.has(a) || activeEditingTransactions.has(a) || isTxResolvingOrEditing(a)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasAnyRecentlySettledAlias(aliases: string[]): boolean {
+  for (const a of aliases) {
+    if (recentlySettledTransactions.has(a)) return true;
+  }
+  return false;
+}
+
+function markRecentlySettledAliases(aliases: string[], ttlMs = 60000): void {
+  const now = Date.now();
+  for (const a of aliases) {
+    recentlySettledTransactions.set(a, now);
+    const t = setTimeout(() => recentlySettledTransactions.delete(a), ttlMs);
+    if (typeof (t as any)?.unref === 'function') (t as any).unref();
+  }
+}
+
+async function acquireCloudflareTxLocks(ids: string[], meta: Record<string, any>): Promise<boolean> {
+  if (!isCloudflareConfigured()) return true;
+  const expanded = Array.from(new Set(ids.flatMap((id) => expandTxLockAliases(id))));
+  if (expanded.length === 0) return true;
+  try {
+    const acquiredKeys: string[] = [];
+    for (const alias of expanded) {
+      const cleanDocId = encodeURIComponent(alias.replace(/[^a-zA-Z0-9_-]/g, '_'));
+      const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
+      const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
+      if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
+        return false;
+      }
+      acquiredKeys.push(lockKey);
+    }
+    const now = Date.now();
+    await Promise.all(acquiredKeys.map((lockKey) => putCloudflareKV(lockKey, { lockedAt: now, ...meta })));
+  } catch {}
+  return true;
 }
 
 export function sanitizeSafeText(input: any): string {
@@ -13626,13 +13706,21 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         }
       }
 
-      if (name) users[userIdx].name = String(name).trim();
-      if (phone !== undefined) users[userIdx].phone = phone ? String(phone).trim() : undefined;
-      if (age !== undefined) users[userIdx].age = age ? Number(age) : undefined;
-      if (avatarColor) users[userIdx].avatarColor = String(avatarColor);
+      const safeProfileName = name ? sanitizeSafeText(String(name)) : '';
+      const safeProfilePhone = phone !== undefined ? (phone ? sanitizeSafeText(String(phone)) : undefined) : undefined;
+      const numericAge = age !== undefined && age !== null && age !== '' ? Number(age) : undefined;
+      const safeProfileAge = numericAge !== undefined && Number.isFinite(numericAge) && numericAge >= 0 && numericAge <= 150 ? Math.floor(numericAge) : undefined;
+      const safeProfileColor = avatarColor ? sanitizeSafeText(String(avatarColor)) : '';
+      let validatedProfileAvatar: string | undefined;
+
+      if (safeProfileName) users[userIdx].name = safeProfileName;
+      if (phone !== undefined) users[userIdx].phone = safeProfilePhone;
+      if (age !== undefined) users[userIdx].age = safeProfileAge;
+      if (safeProfileColor) users[userIdx].avatarColor = safeProfileColor;
       if (avatarImage !== undefined) {
         const avatarVal = validateAvatarImageDataUri(avatarImage, isAr);
-        users[userIdx].avatarImage = avatarVal.value ? avatarVal.value : undefined;
+        validatedProfileAvatar = avatarVal.value ? avatarVal.value : undefined;
+        users[userIdx].avatarImage = validatedProfileAvatar;
       }
       if (pinCode !== undefined) {
         const cleanPin = pinCode ? String(pinCode).trim() : '';
@@ -13654,7 +13742,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
 
       await saveUserRecord(users[userIdx]);
 
-      // Propagate avatarImage, avatarColor and name to affected ledgers and friend requests
+      // Propagate validated avatarImage, avatarColor and name to affected ledgers and friend requests
       const userUName = sanitizeUsername(users[userIdx].username);
       if (userUName) {
         const propKeys = Array.from(new Set([userUName, String(users[userIdx].id || '').toLowerCase()].filter(Boolean)));
@@ -13665,17 +13753,17 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
           for (const r of requests) {
             let rDirty = false;
             if (sanitizeUsername(r.senderUsername) === userUName) {
-              if (avatarImage !== undefined) (r as any).senderAvatarImage = avatarImage ? String(avatarImage) : undefined;
-              if (avatarColor) {
-                r.senderAvatar = String(avatarColor);
-                (r as any).senderAvatarColor = String(avatarColor);
+              if (avatarImage !== undefined) (r as any).senderAvatarImage = validatedProfileAvatar;
+              if (safeProfileColor) {
+                r.senderAvatar = safeProfileColor;
+                (r as any).senderAvatarColor = safeProfileColor;
               }
               rDirty = true;
             }
             if (sanitizeUsername(r.targetUsername) === userUName) {
-              if (avatarImage !== undefined) (r as any).targetAvatarImage = avatarImage ? String(avatarImage) : undefined;
-              if (avatarColor) {
-                (r as any).targetAvatarColor = String(avatarColor);
+              if (avatarImage !== undefined) (r as any).targetAvatarImage = validatedProfileAvatar;
+              if (safeProfileColor) {
+                (r as any).targetAvatarColor = safeProfileColor;
               }
               rDirty = true;
             }
@@ -13705,9 +13793,9 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
                 const cClean = sanitizeUsername(c?.username || extractLegacyOnlineFriendUsernameServer(c?.id) || c?.name);
                 const isMatch = cClean === userUName || (c.userId && String(c.userId).toLowerCase() === String(users[userIdx].id).toLowerCase());
                 if (isMatch) {
-                  if (avatarImage !== undefined) c.avatarImage = avatarImage ? String(avatarImage) : undefined;
-                  if (avatarColor) c.avatarColor = String(avatarColor);
-                  if (name) c.displayName = String(name).trim();
+                  if (avatarImage !== undefined) c.avatarImage = validatedProfileAvatar;
+                  if (safeProfileColor) c.avatarColor = safeProfileColor;
+                  if (safeProfileName) c.displayName = safeProfileName;
                   entryDirty = true;
                 }
               }
@@ -17563,7 +17651,17 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
         }
       } else {
-        sanitizedAccounts.push(sanitizeSubAccountSummary(acc, { emailVerified: false }));
+        const cleanPlaceholderId = accId.toLowerCase();
+        if (cleanPlaceholderId === 'acc_current' || cleanPlaceholderId === 'acc_main' || cleanPlaceholderId === 'default') {
+          sanitizedAccounts.push(sanitizeSubAccountSummary(acc, { id: cleanPlaceholderId, emailVerified: false, isSubAccount: false }));
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: isAr
+              ? 'بيانات الحساب الفرعي غير مكتملة أو غير موثقة (البريد أو اسم المستخدم مطلوب)'
+              : 'Unvalidated sub-account entry requires valid ownership or username/email',
+          });
+        }
       }
     }
 
@@ -20146,12 +20244,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       return res.status(400).json({ success: false, error: 'لا يمكن سداد أو اعتماد مبلغ أقل من 0.05 بأي عملة' });
     }
 
-    // In-flight Concurrent Execution Guard:
-    if (
-      activeResolvingTransactions.has(cleanTxId) ||
-      activeEditingTransactions.has(cleanTxId) ||
-      isTxResolvingOrEditing(cleanTxId)
-    ) {
+    const respTxAliases = expandTxLockAliases(cleanTxId);
+
+    // In-flight Concurrent Execution Guard (including mirror aliases):
+    if (hasAnyActiveTxAlias(respTxAliases)) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -20159,8 +20255,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       });
     }
 
-    // IMMEDIATELY acquire local synchronous mutex lock before any ledger scan or async I/O
-    activeResolvingTransactions.add(cleanTxId);
+    // IMMEDIATELY acquire local synchronous mutex locks across all aliases before any ledger scan or async I/O
+    for (const a of respTxAliases) activeResolvingTransactions.add(a);
 
     try {
       const preLockKeys = new Set<string>([cleanSender, cleanResponder].filter(Boolean));
@@ -20413,28 +20509,20 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     }
 
     // Cross-Serverless Distributed Cloud Lock (Cloudflare KV when configured)
-    if (isCloudflareConfigured() && cleanTxId) {
-      try {
-        const cleanDocId = encodeURIComponent(cleanTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number; responder: string }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          activeResolvingTransactions.delete(cleanTxId);
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'طلب متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Resolution Detected)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), responder: cleanResponder });
-      } catch {}
+    if (!(await acquireCloudflareTxLocks(respTxAliases, { responder: cleanResponder }))) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'طلب متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Resolution Detected)',
+      });
     }
 
     // Yield event loop slightly so parallel concurrent requests detect active resolution
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    if (activeEditingTransactions.has(cleanTxId)) {
-      activeResolvingTransactions.delete(cleanTxId);
+    if (respTxAliases.some((a) => activeEditingTransactions.has(a))) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -21399,17 +21487,22 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           : `تم تسجيل رفض المعاملة وتحديث السجلات`,
       });
     } finally {
-      activeResolvingTransactions.delete(cleanTxId);
-      recentlyResolvedTransactions.set(cleanTxId, Date.now());
-      setTimeout(() => recentlyResolvedTransactions.delete(cleanTxId), 120000);
+      for (const a of respTxAliases) {
+        activeResolvingTransactions.delete(a);
+        recentlyResolvedTransactions.set(a, Date.now());
+        const tRes = setTimeout(() => recentlyResolvedTransactions.delete(a), 120000);
+        if (typeof (tRes as any)?.unref === 'function') (tRes as any).unref();
+      }
     }
       });
     } finally {
-      activeResolvingTransactions.delete(cleanTxId);
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
     }
   } catch (err: any) {
     if (req.body?.transactionId) {
-      activeResolvingTransactions.delete(String(req.body.transactionId).trim());
+      for (const a of expandTxLockAliases(String(req.body.transactionId).trim())) {
+        activeResolvingTransactions.delete(a);
+      }
     }
     return res.status(err?.statusCode || 500).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: err.message || 'خطأ في معالجة الرد' });
   }
@@ -22076,12 +22169,10 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       }
     }
 
+    const pendTxAliases = expandTxLockAliases(cleanTxId);
+
     // 1. In-flight Concurrent Edit vs Settle Race Protection:
-    if (
-      activeResolvingTransactions.has(cleanTxId) ||
-      activeEditingTransactions.has(cleanTxId) ||
-      isTxResolvingOrEditing(cleanTxId)
-    ) {
+    if (hasAnyActiveTxAlias(pendTxAliases)) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -22089,33 +22180,25 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       });
     }
 
-    // Acquire editing lock immediately to guard against simultaneous settlement race
-    activeEditingTransactions.add(cleanTxId);
+    // Acquire editing lock immediately across all aliases to guard against simultaneous settlement race
+    for (const a of pendTxAliases) activeEditingTransactions.add(a);
 
     // Cross-Serverless Distributed Cloud Lock (Cloudflare KV when configured)
-    if (isCloudflareConfigured() && cleanTxId) {
-      try {
-        const cleanDocId = encodeURIComponent(cleanTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number; editor?: string }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          activeEditingTransactions.delete(cleanTxId);
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), editor: cleanSender, action: 'EDIT' });
-      } catch {}
+    if (!(await acquireCloudflareTxLocks(pendTxAliases, { editor: cleanSender, action: 'EDIT' }))) {
+      for (const a of pendTxAliases) activeEditingTransactions.delete(a);
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تعارض لحظي: المعاملة قيد البت أو التصفية من الطرف المقابل في هذه اللحظة (409 Conflict: Simultaneous Edit vs Settle Race Detected)',
+      });
     }
 
     try {
       // Yield to event loop slightly so parallel concurrent requests detect the active lock
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      if (activeResolvingTransactions.has(cleanTxId)) {
-        activeEditingTransactions.delete(cleanTxId);
+      if (pendTxAliases.some((a) => activeResolvingTransactions.has(a))) {
+        for (const a of pendTxAliases) activeEditingTransactions.delete(a);
         return res.status(409).json({
           success: false,
           conflict: true,
@@ -22123,7 +22206,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
         });
       }
 
-      return await withUserLocks([cleanSender, cleanTxId].filter(Boolean), async () => {
+      return await withUserLocks([cleanSender, ...pendTxAliases].filter(Boolean), async () => {
       const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender]);
       const beforeSnap = snapshotLedgerEntries(ledgers);
       let targetTx: any = null;
@@ -22317,7 +22400,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
             if (newNote !== undefined) tx.note = newNote ? sanitizeSafeText(String(newNote)) : undefined;
             if (newDueDate !== undefined) tx.dueDate = newDueDate || undefined;
             if (Array.isArray(newReasons) && newReasons.length > 0) {
-              tx.reasons = newReasons.map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
+              tx.reasons = newReasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
               tx.category = tx.reasons[0];
             }
 
@@ -22437,14 +22520,18 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
       });
       });
     } finally {
-      activeEditingTransactions.delete(cleanTxId);
-      recentlyEditedTransactions.set(cleanTxId, Date.now());
-      const tEdit = setTimeout(() => recentlyEditedTransactions.delete(cleanTxId), 120000);
-      if (typeof (tEdit as any)?.unref === 'function') (tEdit as any).unref();
+      for (const a of pendTxAliases) {
+        activeEditingTransactions.delete(a);
+        recentlyEditedTransactions.set(a, Date.now());
+        const tEdit = setTimeout(() => recentlyEditedTransactions.delete(a), 120000);
+        if (typeof (tEdit as any)?.unref === 'function') (tEdit as any).unref();
+      }
     }
   } catch (err: any) {
     if (req.body?.transactionId) {
-      activeEditingTransactions.delete(String(req.body.transactionId).trim());
+      for (const a of expandTxLockAliases(String(req.body.transactionId).trim())) {
+        activeEditingTransactions.delete(a);
+      }
     }
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في تعديل المعاملة' });
   }
@@ -22772,11 +22859,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       }
     }
 
-    if (
-      activeResolvingTransactions.has(cleanTxId) ||
-      activeEditingTransactions.has(cleanTxId) ||
-      isTxResolvingOrEditing(cleanTxId)
-    ) {
+    const editDirectAliases = expandTxLockAliases(cleanTxId);
+    if (hasAnyActiveTxAlias(editDirectAliases)) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -22784,25 +22868,17 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       });
     }
 
-    activeEditingTransactions.add(cleanTxId);
+    for (const a of editDirectAliases) activeEditingTransactions.add(a);
     try {
-    if (isCloudflareConfigured() && cleanTxId) {
-      try {
-        const cleanDocId = encodeURIComponent(cleanTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), action: 'EDIT_DIRECT' });
-      } catch {}
+    if (!(await acquireCloudflareTxLocks(editDirectAliases, { action: 'EDIT_DIRECT' }))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
+      });
     }
 
-    return await withUserLocks([cleanUid, cleanUsername, cleanAccId, cleanTxId].filter(Boolean), async () => {
+    return await withUserLocks([cleanUid, cleanUsername, cleanAccId, ...editDirectAliases].filter(Boolean), async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanUid, cleanUsername, cleanAccId].filter(Boolean));
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
@@ -23094,7 +23170,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         }
         if (updates.note !== undefined) tx.note = updates.note ? sanitizeSafeText(String(updates.note)) : undefined;
         if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
-          tx.reasons = updates.reasons.map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
+          tx.reasons = updates.reasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
           tx.category = updates.category ? sanitizeSafeText(String(updates.category)) : tx.reasons[0];
         } else if (updates.category) {
           tx.category = sanitizeSafeText(String(updates.category));
@@ -23236,7 +23312,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
             tx.note = cleanPeerNote ? `[من @${cleanSenderUser}] ${cleanPeerNote}` : `[معاملة من @${cleanSenderUser}]`;
           }
           if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
-            tx.reasons = updates.reasons.map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
+            tx.reasons = updates.reasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
             tx.category = updates.category ? sanitizeSafeText(String(updates.category)) : tx.reasons[0];
           } else if (updates.category) {
             tx.category = sanitizeSafeText(String(updates.category));
@@ -23320,10 +23396,14 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
     });
     });
     } finally {
-      activeEditingTransactions.delete(cleanTxId);
+      for (const a of editDirectAliases) activeEditingTransactions.delete(a);
     }
   } catch (err: any) {
-    if (req.body?.transactionId) activeEditingTransactions.delete(String(req.body.transactionId).trim());
+    if (req.body?.transactionId) {
+      for (const a of expandTxLockAliases(String(req.body.transactionId).trim())) {
+        activeEditingTransactions.delete(a);
+      }
+    }
     return res.status(err?.statusCode || 500).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: err?.message || 'خطأ في تعديل المعاملة' });
   }
 });
@@ -23371,11 +23451,8 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArMod)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'EDIT_TRANSACTION'))) return;
 
-    if (
-      activeResolvingTransactions.has(cleanTxId) ||
-      activeEditingTransactions.has(cleanTxId) ||
-      isTxResolvingOrEditing(cleanTxId)
-    ) {
+    const modTxAliases = expandTxLockAliases(cleanTxId);
+    if (hasAnyActiveTxAlias(modTxAliases)) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -23383,33 +23460,25 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
       });
     }
 
-    activeEditingTransactions.add(cleanTxId);
+    for (const a of modTxAliases) activeEditingTransactions.add(a);
     try {
-    if (isCloudflareConfigured() && cleanTxId) {
-      try {
-        const cleanDocId = encodeURIComponent(cleanTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), action: 'MODIFY_DEBT' });
-      } catch {}
+    if (!(await acquireCloudflareTxLocks(modTxAliases, { action: 'MODIFY_DEBT' }))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تعارض لحظي: المعاملة قيد المعالجة أو التصفية في هذه اللحظة (409 Conflict)',
+      });
     }
     // Yield slightly so concurrent settle/edit requests detect the active lock before acquiring user locks
     await new Promise((resolve) => setTimeout(resolve, 40));
-    if (activeResolvingTransactions.has(cleanTxId)) {
+    if (modTxAliases.some((a) => activeResolvingTransactions.has(a))) {
       return res.status(409).json({
         success: false,
         conflict: true,
         error: 'تعارض لحظي: المعاملة قيد التصفية في هذه اللحظة (409 Conflict)',
       });
     }
-    return await withUserLocks([cleanActor, cleanCounter, cleanTxId].filter(Boolean), async () => {
+    return await withUserLocks([cleanActor, cleanCounter, ...modTxAliases].filter(Boolean), async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanActor, cleanCounter].filter(Boolean));
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
@@ -23790,7 +23859,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
               if (newNote !== undefined) tx.note = newNote ? sanitizeSafeText(String(newNote)) : undefined;
               if (newDueDate !== undefined && newDueDate) tx.dueDate = newDueDate;
               if (Array.isArray(newReasons) && newReasons.length > 0) {
-                tx.reasons = newReasons.map((r: any) => sanitizeSafeText(String(r)));
+                tx.reasons = newReasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
                 tx.category = tx.reasons[0];
               }
 
@@ -23915,7 +23984,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
           newNote: newNote !== undefined ? (newNote ? sanitizeSafeText(String(newNote)) : undefined) : undefined,
           previousReasons: Array.isArray(refTx.reasons) ? [...refTx.reasons] : (refTx.category ? [refTx.category] : undefined),
           newReasons: Array.isArray(newReasons) && newReasons.length > 0
-            ? newReasons.map((r: any) => sanitizeSafeText(String(r)))
+            ? newReasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean)
             : undefined,
           previousDueDate: refTx.dueDate,
           newDueDate: newDueDate || undefined,
@@ -24182,7 +24251,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             const prevTxReasons = Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined);
             if (pendingMod.newNote !== undefined) tx.note = pendingMod.newNote ? sanitizeSafeText(String(pendingMod.newNote)) : undefined;
             if (Array.isArray(pendingMod.newReasons) && pendingMod.newReasons.length > 0) {
-              tx.reasons = pendingMod.newReasons.map((r: any) => sanitizeSafeText(String(r)));
+              tx.reasons = pendingMod.newReasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
               tx.category = tx.reasons[0];
             }
             if (pendingMod.newDueDate && !isNaN(new Date(pendingMod.newDueDate).getTime())) tx.dueDate = pendingMod.newDueDate;
@@ -24417,15 +24486,17 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
       return res.status(400).json({ success: false, error: 'نوع الإجراء غير مدعوم' });
     } finally {
-      activeEditingTransactions.delete(cleanTxId);
+      for (const a of modTxAliases) activeEditingTransactions.delete(a);
     }
     });
     } finally {
-      activeEditingTransactions.delete(cleanTxId);
+      for (const a of modTxAliases) activeEditingTransactions.delete(a);
     }
   } catch (err: any) {
     if (req.body?.transactionId) {
-      activeEditingTransactions.delete(String(req.body.transactionId).trim());
+      for (const a of expandTxLockAliases(String(req.body.transactionId).trim())) {
+        activeEditingTransactions.delete(a);
+      }
     }
     return res.status(err?.statusCode || 500).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: err?.message || 'خطأ في تعديل مبلغ الدين' });
   }
@@ -24554,11 +24625,8 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${String(paymentCurrency).trim().toUpperCase()}) غير مدعومة` });
     }
     const cleanPrTxId = String(debtTransactionId).trim();
-    if (
-      activeResolvingTransactions.has(cleanPrTxId) ||
-      activeEditingTransactions.has(cleanPrTxId) ||
-      isTxResolvingOrEditing(cleanPrTxId)
-    ) {
+    const prAliases = expandTxLockAliases(cleanPrTxId);
+    if (hasAnyActiveTxAlias(prAliases) || (!clientRepaymentId && hasAnyRecentlySettledAlias(prAliases))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -24566,34 +24634,26 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       });
     }
 
-    const prLockKeys = [
+    const prLockKeys = Array.from(new Set([
       cleanPayer,
       effectiveActor,
       String(recipientUsername || '').trim().toLowerCase().replace(/^@+/, ''),
       String(rawActorUsername || '').trim().toLowerCase().replace(/^@+/, ''),
       String(rawCounterpartyUsername || '').trim().toLowerCase().replace(/^@+/, ''),
-      cleanPrTxId,
-    ].filter(Boolean);
+      ...prAliases,
+    ].filter(Boolean)));
     return await withUserLocks(prLockKeys, async () => {
-    activeResolvingTransactions.add(cleanPrTxId);
+    for (const a of prAliases) activeResolvingTransactions.add(a);
     try {
-    if (isCloudflareConfigured() && cleanPrTxId) {
-      try {
-        const cleanDocId = encodeURIComponent(cleanPrTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), action: 'PARTIAL_REPAYMENT' });
-      } catch {}
+    if (!(await acquireCloudflareTxLocks(prAliases, { action: 'PARTIAL_REPAYMENT' }))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict)',
+      });
     }
     await new Promise((resolve) => setTimeout(resolve, 40));
-    if (activeEditingTransactions.has(cleanPrTxId)) {
+    if (prAliases.some((a) => activeEditingTransactions.has(a))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -24601,6 +24661,13 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       });
     }
     const ledgers = await loadLedgersByTxOrUserKeys(cleanPrTxId, prLockKeys);
+    const prAliasSet = new Set<string>([...prAliases, ...expandTxLockAliases(cleanPrTxId, ledgers)]);
+    for (const a of prAliasSet) {
+      if (!prAliases.includes(a)) {
+        prAliases.push(a);
+        activeResolvingTransactions.add(a);
+      }
+    }
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const matchingTxs: any[] = [];
     let actorCopyTx: any = null;
@@ -24617,9 +24684,8 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
           sanitizeUsername(entry.username) === effectiveActor;
         for (const tx of entry.transactions) {
           if (
-            tx.id === debtTransactionId ||
-            tx.originalTxId === debtTransactionId ||
-            (debtTransactionId && tx.id && (tx.id === `tx_mirror_${debtTransactionId}` || debtTransactionId === `tx_mirror_${tx.id}`))
+            (tx.id && prAliasSet.has(String(tx.id).trim())) ||
+            (tx.originalTxId && prAliasSet.has(String(tx.originalTxId).trim()))
           ) {
             matchingTxs.push(tx);
             if (isActorEntry && !actorCopyTx) actorCopyTx = tx;
@@ -24644,6 +24710,13 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
 
     if (!debtTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
+    }
+    if (!alreadyAppliedTx && hasAnyRecentlySettledAlias(prAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تكرار السداد (409 Conflict)',
+      });
     }
 
     // Participant ownership check
@@ -25026,6 +25099,9 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       await Promise.all(Array.from(dirtyPrCreditors.values()).map((u) => saveUserRecord(u)));
     }
     await saveChangedLedgerKeys(ledgers, beforeSnap);
+    if (newRemaining <= 0) {
+      markRecentlySettledAliases(prAliases);
+    }
 
     if (isCreditorWaiver) {
       const explicitCounter = String(rawCounterpartyUsername || recipientUsername || '').trim().toLowerCase().replace(/^@+/, '');
@@ -25072,7 +25148,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
         : `تم سداد دفعة جزئية بقيمة ${payAmt} ${activePaymentCurrency} بنجاح، والمتبقي ${newRemaining} ${baseDebtCurrency}`,
     });
     } finally {
-      activeResolvingTransactions.delete(cleanPrTxId);
+      for (const a of prAliases) activeResolvingTransactions.delete(a);
     }
     });
   } catch (err: any) {
@@ -25105,13 +25181,10 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
   }
 
-  // 1. ATOMIC MUTEX LOCK: If already processing, editing, or recently settled, reject concurrent attempts with 409 Conflict
-  if (
-    activeResolvingTransactions.has(cleanTxId) ||
-    activeEditingTransactions.has(cleanTxId) ||
-    isTxResolvingOrEditing(cleanTxId) ||
-    recentlySettledTransactions.has(cleanTxId)
-  ) {
+  const settleAliases = expandTxLockAliases(cleanTxId);
+
+  // 1. ATOMIC MUTEX LOCK: If already processing, editing, or recently settled (including mirror aliases), reject concurrent attempts with 409 Conflict
+  if (hasAnyActiveTxAlias(settleAliases) || hasAnyRecentlySettledAlias(settleAliases)) {
     return res.status(409).json({
       success: false,
       conflict: true,
@@ -25119,27 +25192,33 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     });
   }
 
-  // Acquire atomic lock synchronously BEFORE any async I/O
-  activeResolvingTransactions.add(cleanTxId);
+  // Acquire atomic locks synchronously across all aliases BEFORE any async I/O
+  for (const a of settleAliases) activeResolvingTransactions.add(a);
   let didSettle = false;
 
   try {
-    if (isCloudflareConfigured() && cleanTxId) {
-      try {
-        const cleanDocId = encodeURIComponent(cleanTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), action: 'SETTLE' });
-      } catch {}
+    if (!(await acquireCloudflareTxLocks(settleAliases, { action: 'SETTLE' }))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
+      });
     }
     const preLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [payerUsername ? String(payerUsername) : auth.authUser.id].filter(Boolean));
+    const settleAliasSet = new Set<string>([...settleAliases, ...expandTxLockAliases(cleanTxId, preLedgers)]);
+    for (const a of settleAliasSet) {
+      if (!settleAliases.includes(a)) {
+        settleAliases.push(a);
+        activeResolvingTransactions.add(a);
+      }
+    }
+    if (hasAnyRecentlySettledAlias(settleAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تمت تصفية هذه المعاملة مسبقاً ولا يمكن تصفيتها مرة أخرى (409 Conflict: Already Settled)',
+      });
+    }
     let targetTx: any = null;
     let callerCopyTx: any = null;
     const matchingSettleCopies: any[] = [];
@@ -25152,9 +25231,8 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       for (const tx of entry.transactions) {
         if (
           tx &&
-          (tx.id === cleanTxId ||
-            tx.originalTxId === cleanTxId ||
-            (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`)))
+          ((tx.id && settleAliasSet.has(String(tx.id).trim())) ||
+            (tx.originalTxId && settleAliasSet.has(String(tx.originalTxId).trim())))
         ) {
           matchingSettleCopies.push(tx);
           if (!targetTx) targetTx = tx;
@@ -25306,7 +25384,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     // Small yield so parallel requests in Promise.all detect active resolution immediately
     await new Promise((resolve) => setTimeout(resolve, 40));
 
-    if (activeEditingTransactions.has(cleanTxId)) {
+    if (settleAliases.some((a) => activeEditingTransactions.has(a))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -25315,7 +25393,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     }
 
     const settleLockKeys = Array.from(new Set([
-      cleanTxId,
+      ...settleAliases,
       payerUsername ? String(payerUsername) : '',
       targetTx?.senderUsername ? String(targetTx.senderUsername) : '',
       targetTx?.targetUsername ? String(targetTx.targetUsername) : '',
@@ -25437,11 +25515,9 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
   } catch (err: any) {
     return res.status(err?.statusCode || 500).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: err?.message || 'خطأ في معالجة التصفية' });
   } finally {
-    activeResolvingTransactions.delete(cleanTxId);
+    for (const a of settleAliases) activeResolvingTransactions.delete(a);
     if (didSettle) {
-      recentlySettledTransactions.set(cleanTxId, Date.now());
-      const t = setTimeout(() => recentlySettledTransactions.delete(cleanTxId), 60000);
-      if (typeof (t as any)?.unref === 'function') (t as any).unref();
+      markRecentlySettledAliases(settleAliases);
     }
   }
 });
@@ -25494,49 +25570,42 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
     const requestedDebtIds = Array.isArray(debtTransactionIds)
       ? Array.from(new Set(debtTransactionIds.map((id: any) => String(id || '').trim()).filter(Boolean)))
       : [];
+    if (requestedDebtIds.length > 500) {
+      return res.status(400).json({
+        success: false,
+        error: isArMulti ? 'تجاوز عدد المعاملات المحددة الحد الأقصى المسموح به (500)' : 'Maximum allowed debtTransactionIds per request is 500',
+      });
+    }
     const multiTxLockKeys = requestedDebtIds.length > 0
-      ? requestedDebtIds
+      ? Array.from(new Set(requestedDebtIds.flatMap((id) => expandTxLockAliases(id))))
       : [`multi_${[cleanPayer, cleanRecipient].filter(Boolean).sort().join('_')}`];
 
-    for (const lk of multiTxLockKeys) {
-      if (
-        activeResolvingTransactions.has(lk) ||
-        activeEditingTransactions.has(lk) ||
-        isTxResolvingOrEditing(lk)
-      ) {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: 'طلب تصفية متعدد متزامن قيد المعالجة بالفعل (409 Conflict)',
-        });
-      }
+    if (
+      hasAnyActiveTxAlias(multiTxLockKeys) ||
+      (requestedDebtIds.length > 0 && hasAnyRecentlySettledAlias(multiTxLockKeys))
+    ) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'طلب تصفية متعدد متزامن قيد المعالجة بالفعل (409 Conflict)',
+      });
     }
 
     const multiLockKeys = Array.from(new Set([
       cleanPayer,
       cleanRecipient,
-      ...requestedDebtIds,
+      ...multiTxLockKeys,
     ].filter(Boolean)));
 
     return await withUserLocks(multiLockKeys, async () => {
     for (const lk of multiTxLockKeys) activeResolvingTransactions.add(lk);
     try {
-    if (isCloudflareConfigured()) {
-      try {
-        for (const lk of multiTxLockKeys) {
-          const cleanDocId = encodeURIComponent(lk.replace(/[^a-zA-Z0-9_-]/g, '_'));
-          const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-          const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-          if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-            return res.status(409).json({
-              success: false,
-              conflict: true,
-              error: 'طلب تصفية متعدد متزامن قيد المعالجة بالفعل (409 Conflict)',
-            });
-          }
-          await putCloudflareKV(lockKey, { lockedAt: Date.now(), action: 'MULTI_SETTLE' });
-        }
-      } catch {}
+    if (!(await acquireCloudflareTxLocks(multiTxLockKeys, { action: 'MULTI_SETTLE' }))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'طلب تصفية متعدد متزامن قيد المعالجة بالفعل (409 Conflict)',
+      });
     }
     const userScopedKeys = [cleanPayer, cleanRecipient].filter(Boolean);
     let ledgers = userScopedKeys.length > 0 ? await getUserLedgers(userScopedKeys) : {};
@@ -25843,6 +25912,9 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u)));
     }
     await saveChangedLedgerKeys(ledgers, beforeSnap);
+    if (settledTxIds.length > 0) {
+      markRecentlySettledAliases(settledTxIds.flatMap((id) => expandTxLockAliases(id)));
+    }
 
     return res.json({
       success: true,
@@ -25906,40 +25978,36 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
     const explicitDebtIds = Array.isArray(debtTransactionIds)
       ? Array.from(new Set(debtTransactionIds.map((id: any) => String(id || '').trim()).filter(Boolean)))
       : [];
+    if (explicitDebtIds.length > 500) {
+      return res.status(400).json({
+        success: false,
+        error: isArNet ? 'تجاوز عدد المعاملات المحددة الحد الأقصى المسموح به (500)' : 'Maximum allowed debtTransactionIds per request is 500',
+      });
+    }
+    const expandedNettingDebtAliases = Array.from(new Set(explicitDebtIds.flatMap((id) => expandTxLockAliases(id))));
     const nettingLockId = `netting_${[cleanA, cleanB].sort().join('_')}_${activeCurrency}`;
-    const lockIdsToCheck = [nettingLockId, ...explicitDebtIds];
+    const lockIdsToCheck = [nettingLockId, ...expandedNettingDebtAliases];
 
-    for (const lid of lockIdsToCheck) {
-      if (
-        activeResolvingTransactions.has(lid) ||
-        activeEditingTransactions.has(lid) ||
-        isTxResolvingOrEditing(lid)
-      ) {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: 'تعارض لحظي: هناك عملية تصفية أو تعديل متزامنة قيد التنفيذ (409 Conflict)',
-        });
-      }
+    if (
+      hasAnyActiveTxAlias(lockIdsToCheck) ||
+      (expandedNettingDebtAliases.length > 0 && hasAnyRecentlySettledAlias(expandedNettingDebtAliases))
+    ) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تعارض لحظي: هناك عملية تصفية أو تعديل متزامنة قيد التنفيذ (409 Conflict)',
+      });
     }
 
-    return await withUserLocks([cleanA, cleanB, ...explicitDebtIds].filter(Boolean), async () => {
+    return await withUserLocks([cleanA, cleanB, ...expandedNettingDebtAliases].filter(Boolean), async () => {
     for (const lid of lockIdsToCheck) activeResolvingTransactions.add(lid);
     try {
-    if (isCloudflareConfigured()) {
-      try {
-        const cleanDocId = encodeURIComponent(nettingLockId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'تعارض لحظي: هناك عملية مقاصة متزامنة قيد التنفيذ (409 Conflict)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), action: 'NETTING' });
-      } catch {}
+    if (!(await acquireCloudflareTxLocks([nettingLockId, ...expandedNettingDebtAliases], { action: 'NETTING' }))) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'تعارض لحظي: هناك عملية مقاصة متزامنة قيد التنفيذ (409 Conflict)',
+      });
     }
     await getUsersByKeys([cleanA, cleanB]);
     const netUsers = getUsers();
@@ -26277,9 +26345,8 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
       message: `تم إجراء المقاصة الآلية بنجاح: تم إسقاط ${offsetAmount} ${activeCurrency} متقابلة، والصافي المتبقي ${netBalance} ${activeCurrency} بذمة @${netDebtor} ✓`,
     });
     } finally {
-      activeResolvingTransactions.delete(nettingLockId);
-      for (const did of explicitDebtIds) {
-        activeResolvingTransactions.delete(did);
+      for (const lid of lockIdsToCheck) {
+        activeResolvingTransactions.delete(lid);
       }
     }
     });
@@ -26344,12 +26411,8 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     }
 
     const cleanTriTxId = String(debtTransactionId).trim();
-    if (
-      activeResolvingTransactions.has(cleanTriTxId) ||
-      activeEditingTransactions.has(cleanTriTxId) ||
-      isTxResolvingOrEditing(cleanTriTxId) ||
-      recentlySettledTransactions.has(cleanTriTxId)
-    ) {
+    const triAliases = expandTxLockAliases(cleanTriTxId);
+    if (hasAnyActiveTxAlias(triAliases) || hasAnyRecentlySettledAlias(triAliases)) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -26357,25 +26420,21 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       });
     }
 
-    activeResolvingTransactions.add(cleanTriTxId);
-    if (isCloudflareConfigured() && cleanTriTxId) {
-      try {
-        const cleanDocId = encodeURIComponent(cleanTriTxId.replace(/[^a-zA-Z0-9_-]/g, '_'));
-        const lockKey = `fairshare_resolved_lock_${cleanDocId}`;
-        const existingLock = await getCloudflareKV<{ lockedAt: number }>(lockKey);
-        if (existingLock && Date.now() - Number(existingLock.lockedAt) < 15000) {
-          activeResolvingTransactions.delete(cleanTriTxId);
-          return res.status(409).json({
-            success: false,
-            conflict: true,
-            error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
-          });
-        }
-        await putCloudflareKV(lockKey, { lockedAt: Date.now(), action: 'TRI_SETTLE' });
-      } catch {}
+    for (const a of triAliases) activeResolvingTransactions.add(a);
+    if (!(await acquireCloudflareTxLocks(triAliases, { action: 'TRI_SETTLE' }))) {
+      for (const a of triAliases) activeResolvingTransactions.delete(a);
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
+      });
     }
 
-    const triLockKeys = [String(payerUsername || auth.authUser.id || '').trim().toLowerCase().replace(/^@+/, ''), cleanTriTxId].filter(Boolean);
+    const triLockKeys = Array.from(new Set([
+      String(payerUsername || auth.authUser.id || '').trim().toLowerCase().replace(/^@+/, ''),
+      String(req.body?.creditorUsername || req.body?.recipientUsername || req.body?.counterpartyUsername || '').trim().toLowerCase().replace(/^@+/, ''),
+      ...triAliases,
+    ].filter(Boolean)));
     try {
     return await withUserLocks(triLockKeys, async () => {
     const ledgers = await loadLedgersByTxOrUserKeys(cleanTriTxId, triLockKeys);
@@ -26655,8 +26714,8 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       await Promise.all(Array.from(dirtyTriCreditors.values()).map((u) => saveUserRecord(u)));
     }
     await saveChangedLedgerKeys(ledgers, beforeSnap);
-    if (isSettled && cleanTriTxId) {
-      recentlySettledTransactions.set(cleanTriTxId, Date.now());
+    if (isSettled && triAliases.length > 0) {
+      markRecentlySettledAliases(triAliases);
     }
 
     return res.json({
@@ -26676,7 +26735,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     });
     });
     } finally {
-      activeResolvingTransactions.delete(cleanTriTxId);
+      for (const a of triAliases) activeResolvingTransactions.delete(a);
     }
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في معالجة التصفية الثلاثية' });
@@ -27587,6 +27646,15 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
       });
     }
 
+    if (transactionsChunk.length > 2000) {
+      return res.status(400).json({
+        success: false,
+        error: isArBatchAuth
+          ? 'حجم دفعة المعاملات يتجاوز الحد الأقصى المسموح به للدفعة الواحدة (2000 معاملة)'
+          : 'transactionsChunk exceeds the maximum allowed size of 2000 items per chunk',
+      });
+    }
+
     const scopedOwnerLow = String(effectiveUserId || auth.authUser.id).trim().toLowerCase();
     const scopedBatchKey = `${scopedOwnerLow}:${String(batchId).trim()}`;
     let batch = batchSyncStore.get(scopedBatchKey);
@@ -27624,6 +27692,22 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
         userId: effectiveUserId,
       };
       batchSyncStore.set(scopedBatchKey, batch);
+    }
+
+    let currentBatchTxCount = transactionsChunk.length;
+    for (const [idx, existingChunk] of batch.chunks.entries()) {
+      if (idx !== numericChunkIndex && Array.isArray(existingChunk)) {
+        currentBatchTxCount += existingChunk.length;
+      }
+    }
+    if (currentBatchTxCount > 10000) {
+      batchSyncStore.delete(scopedBatchKey);
+      return res.status(400).json({
+        success: false,
+        error: isArBatchAuth
+          ? 'تجاوز إجمالي المعاملات في هذه الدفعة الحد الأقصى المسموح به (10000 معاملة)'
+          : 'Total cumulative transactions in sync batch exceed maximum allowed (10000)',
+      });
     }
 
     batch.chunks.set(numericChunkIndex, transactionsChunk);

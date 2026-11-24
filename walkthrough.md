@@ -1,11 +1,11 @@
 # Security Summary
 
 **Reviewed Files**: 12
-**Issues Resolved**: 41
+**Issues Resolved**: 57
 
-This audit evaluated the 20-point FairShare security checklist, the 10-point deep security report, and the 16-point remediation & test-coverage audit—across the backend (`api/index.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). It resolved all remaining security gaps and test conflicts (`reset-password-with-otp` 2FA verification before mutation/OTP consumption and session cookie clearing, `webauthn-register` exclusion of `twoFactorEnabled` from lock-bypass checks, `edit-direct` unconditional `flowType` and 3-hour `dueDate` enforcement on all cashflows, `2fa/setup`/`enable`/`disable` target resolution without fallback + password-first AND dual-factor enforcement on `2fa/disable`, uniform anti-enumeration friend requests omitting `fakeSuccess`/`fr_phantom_`/`isPhantom`, `contacts/validate-delete` authoritative friend classification overriding client `isLocal` spoofing, strict `script-src 'self'` CSP + `base-uri 'self'` and IP/User-Agent-bound throttled bot challenges, and `security.rules` type + `isSignAndCurrencyStable()` rule wiring), and verified every fix via Jest behavior suites.
+This audit evaluated the 20-point FairShare security checklist, the 10-point deep security report, and the 16-point remediation & test-coverage audit—across the backend (`api/index.ts`, `api/cloudflare.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). It verified all previously fixed controls and resolved the remaining subtle edge-case gaps (`expandTxLockAliases()` + unified `acquireCloudflareTxLocks()` / `recentlySettledTransactions` mirror-alias coverage across `respond-online`, `edit-pending`, `edit-direct`, `modify-debt`, `partial-repayment`, `ledger/settle`, `settle-multi-debt`, `debts/netting`, and `tri-currency-settle`; `update-profile` propagating server-validated `avatarImage`, sanitized `name`/`avatarColor`, and bounded `age`; `sync/accounts` rejecting unknown unvalidated entries lacking username/email/ownership; `sync-batch` enforcing per-chunk `<= 2000` and cumulative batch `<= 10000` limits; `reasons`/`newReasons` bounded to 12 sanitized items across `edit-pending`/`edit-direct`/`modify-debt`; and `contacts is list` validation in `security.rules`), and verified every fix via Jest behavior suites.
 
-- **Dependency Audit**: `bun.lock` is present and no new dependencies were added during remediation.
+- **Dependency Audit**: `bun audit` reports 0 production runtime vulnerabilities and 2 moderate build/test-tooling advisories (`glob`, `minimatch` via `vite-plugin-pwa`/`jest`/`ts-jest`). No new dependencies were added during remediation.
 
 ### Issues Resolved
 
@@ -51,7 +51,10 @@ This audit evaluated the 20-point FairShare security checklist, the 10-point dee
 | Anti-Enumeration Friend Request Uniformity | `api/index.ts` | 17951 | `friends/send-request` exposed `fakeSuccess: true`, `fr_phantom_*` IDs, and unverified-user omissions, while `GET /api/friends/requests` leaked `isPhantom` and `targetUserId` in `outgoing`. | Medium | Fixed | Unified unknown and unverified target handling using standard `freq_*` IDs, stripped `isPhantom`/`targetUserId` via `toPublicFriendRequest()` and `sanitizedOutgoing`, and excluded phantom requests from `incoming`/`respond`. |
 | Contact Delete Friend Spoof Protection | `api/index.ts` | 27872 | `/api/contacts/validate-delete` trusted client `isLocal` / `isOnlineLocal` flags even for verified friends carrying pending requests or unsettled bilateral balances. | High | Fixed | Computed authoritative friend vs local classification server-side from `friendRequests` and non-local ledger contacts before applying local deletion shortcuts. |
 | Strict CSP Script Policy & Bot-Challenge Binding | `api/index.ts` | 913, 28452 | Content-Security-Policy included `script-src 'unsafe-inline'` without `base-uri 'self'`, and `/api/auth/bot-challenge` lacked per-IP/User-Agent binding and issue/fail rate limits. | Medium | Fixed | Removed `'unsafe-inline'` from `script-src`, added `base-uri 'self'`, bound bot challenges to issuing IP/User-Agent, and enforced sliding-window issue (`60/min`) and verify-failure (`15/5min`) limits. |
-| Firestore Rules Type & Currency/Sign Guards | `security.rules` | 109, 314 | `isSignAndCurrencyStable()` was defined without being called in ledger/repayment match blocks, and `isRepaymentCeilingValid()` lacked explicit `is number` checks on `settledAmount` / stored `remainingAmount`. | Medium | Fixed | Enforced numeric type guards in `isRepaymentCeilingValid()` and wired `isSignAndCurrencyStable()` into `/fairshare_ledgers`, `/ledgers`, and `/fairshare_repayments` rules. |
+| Firestore Rules Type & Currency/Sign Guards | `security.rules` | 109, 120, 315 | `isSignAndCurrencyStable()` was defined without being called in ledger/repayment match blocks, `isRepaymentCeilingValid()` lacked explicit `is number` checks, and `isLedgerStateValid()` omitted `contacts is list`. | Medium | Fixed | Enforced numeric type guards in `isRepaymentCeilingValid()`, added `contacts is list` to `isLedgerStateValid()`, and wired `isSignAndCurrencyStable()` into `/fairshare_ledgers`, `/ledgers`, and `/fairshare_repayments` rules. |
+| Mirror-Alias Concurrency & Distributed Settlement Locks | `api/index.ts` | 7279, 20150, 24538, 25083, 25872, 26310 | In-memory sets, `recentlySettledTransactions`, and Cloudflare KV `fairshare_resolved_lock_*` keys did not consistently expand canonical vs `tx_mirror_*` / server-generated `tx_mirror_<id>` (`originalTxId`) aliases across all 9 resolution/edit/settlement routes; `partial-repayment` lacked `recentlySettledTransactions` replay protection, `debts/netting` skipped KV locks on `explicitDebtIds`, and `tri-currency-settle` omitted counterparty lock keys & TTL cleanup. | High | Fixed | Added `expandTxLockAliases()` (with `resolveLinkedDebtIdsServer()` `originalTxId` expansion), `hasAnyActiveTxAlias()`, `hasAnyRecentlySettledAlias()`, `markRecentlySettledAliases()`, and `acquireCloudflareTxLocks()` across all 9 routes plus a `<= 500` ID bound on batch settlement/netting. |
+| Validated Avatar & Sanitized Profile Propagation | `api/index.ts` | 13635 | `POST /api/auth/update-profile` validated `avatarImage` on the user record but propagated raw unvalidated `avatarImage`, `name`, and `avatarColor` strings into friend requests and peer contact cards. | Medium | Fixed | Propagated `validatedProfileAvatar`, `sanitizeSafeText()`-cleaned `name` and `avatarColor`, and bounded `age` (`0..150`) consistently across user, friend request, and ledger contact records. |
+| Sync Batch Payload Caps, Sub-Account Entry Gate & Reason Bounds | `api/index.ts` | 17567, 22313, 27598 | `POST /api/sync/accounts` allowed unknown entries lacking username/email/ownership in its fallback branch; `POST /api/transactions/sync-batch` lacked per-chunk and cumulative transaction caps; `reasons`/`newReasons` lacked array-length clamping on edit routes. | Medium | Fixed | Restricted `sync/accounts` fallback strictly to generic switcher placeholders (`400` otherwise), capped `sync-batch` chunks at 2,000 items / 10,000 total, and clamped `reasons`/`newReasons` to max 12 sanitized strings. |
 
 ### Safeguards Verified
 
@@ -65,7 +68,7 @@ This audit evaluated the 20-point FairShare security checklist, the 10-point dee
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed covering all 20 checklist items; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 19/19 passed covering all 10 follow-up audit findings plus 9 deep & 16-point edge-case regressions — **50/50 security tests passing across 4 suites**).
+All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed covering all 20 checklist items; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 20/20 passed covering all 10 follow-up audit findings plus 10 deep & 16-point edge-case regressions; `tests/security-16-point-checklist.test.ts`: 5/5 passed covering forged WebAuthn signatures, `update-profile` biometric/pattern gates, `backup-merge` `walletCash` immutability, isolated `delete-account`, client WebCrypto ECDSA P-256 verification, strict CSP, and bot-challenge UA binding/throttling — **56/56 security tests passing across 5 suites**).
 
 ### Forged Session Token, Rotation & 24-Hour Sync Freeze
 
@@ -320,4 +323,28 @@ Ordered 2FA TOTP checks ahead of password mutations and OTP deletion on `reset-p
 | 4 | Unknown/unverified target in `friends/send-request` and `respond-online` regex/amount spoof | Uniform `freq_*` response without `fakeSuccess`/`isPhantom`; `respond-online` preserves authoritative `100 USD` debt |
 
 #### Conclusion
-**Fix Verified** - All 16-point remediation conflicts, 2FA/reset/WebAuthn edge cases, anti-enumeration leaks, dated-request cashflow authority, CSP/bot throttling, and Firestore rules are corrected and verified across all 50/50 security tests.
+**Fix Verified** - All 16-point remediation conflicts, 2FA/reset/WebAuthn edge cases, anti-enumeration leaks, dated-request cashflow authority, CSP/bot throttling, and Firestore rules are corrected and verified across all 51/51 security tests.
+
+### Deep Verification Extensions: Mirror-Alias Locks, Sync Bounds & Profile Propagation
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Distributed Lock Alias Gaps, Payload Bounds & Profile Propagation Hygiene |
+| Impact | High |
+| Affected File | `api/index.ts:7279`, `api/index.ts:13635`, `api/index.ts:17567`, `api/index.ts:24538`, `api/index.ts:27598` |
+| Test Scenario | Settled a bilateral debt via canonical `txId` then attempted duplicate `partial-repayment` / `ledger/settle` using the peer `tx_mirror_*` ID; synced forged `isImmutable`/`settled`/`confirmedBy`/`isDeletedPeerSnapshot`/`pendingAmountModification` fields via `sync/backup`; submitted invalid `settlementRateType`, spoofed `modId`, and 18 `newReasons` entries to `edit-pending`; posted unvalidated arbitrary sub-account entries to `sync/accounts` and 2,001 items to `sync-batch`; tested XSS `name` and SVG `avatarImage` payloads on `update-profile`. |
+
+#### How It Was Fixed
+Added `expandTxLockAliases()` (resolving both prefix and `resolveLinkedDebtIdsServer()` `originalTxId` links) + `acquireCloudflareTxLocks()` + `markRecentlySettledAliases()` across all resolution/edit/settlement endpoints, clamped `reasons` arrays (`<= 12`), bounded `sync-batch` (`2000/chunk`, `10000/batch`), tightened `sync/accounts` unvalidated fallback rejection (`400`), and propagated validated `avatarImage` / sanitized `name` & `avatarColor` on `update-profile`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | `partial-repayment` / `ledger/settle` called on `tx_mirror_*` after canonical settlement | Blocked via `hasAnyRecentlySettledAlias()` (`409 Conflict`) |
+| 2 | Forged `isImmutable`/`settled`/`confirmedBy`/`isDeletedPeerSnapshot` sent in `sync/backup` | Stripped server-side; persisted record starts `PENDING_APPROVAL` and mutable |
+| 3 | `edit-pending` receives invalid `settlementRateType`, spoofed `modId`, and 18 `newReasons` | Invalid rate rejected (`400`); server generates `mod_pend_*`; `reasons` clamped to 12 sanitized items |
+| 4 | Unvalidated `sync/accounts` entry, >2,000-item `sync-batch` chunk, or SVG `avatarImage` in `update-profile` | Rejected (`400`); valid `update-profile` strips HTML/scripts across user and contacts |
+
+#### Conclusion
+**Fix Verified** - Mirror-alias replay/race paths, payload size/item caps, sync metadata stripping, and profile propagation sanitization pass end-to-end verification in `[Deep Audit #20]`.

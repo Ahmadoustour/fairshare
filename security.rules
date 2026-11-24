@@ -117,6 +117,7 @@ service cloud.firestore {
              (
                (!('walletCash' in request.resource.data) || (request.resource.data.walletCash is number && request.resource.data.walletCash >= 0)) &&
                (!('transactions' in request.resource.data) || request.resource.data.transactions is list) &&
+               (!('contacts' in request.resource.data) || request.resource.data.contacts is list) &&
                (!('pendingSettlement' in request.resource.data) || request.resource.data.pendingSettlement == null || (
                  request.resource.data.pendingSettlement is map &&
                  request.resource.data.pendingSettlement.get('status', 'NONE') in ['NONE', 'PENDING', 'APPROVED', 'REJECTED'] &&

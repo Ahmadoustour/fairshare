@@ -1,0 +1,11 @@
+{
+  "userId": "usr-b12c7302-e9e9-4f8f-9a81-0fc18fb33abe",
+  "username": "so_642000",
+  "oldEmail": "so_642000@example.com",
+  "newEmail": "locked_642000@example.com",
+  "otp": "732626",
+  "expiresAt": 1795544542791,
+  "isUnverifiedAccount": true,
+  "failedAttempts": 0,
+  "__splitEntityKey": "locked_642000@example.com"
+}
