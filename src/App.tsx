@@ -5118,7 +5118,8 @@ export default function App() {
         date: settleNowIso,
         settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
-        subType: 'SETTLEMENT',
+        subType: isPartial ? 'SETTLEMENT' : 'FULL_SETTLEMENT',
+        fullSettlement: !isPartial,
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
         initiatedBy: activeAccount.name,
@@ -5691,7 +5692,8 @@ export default function App() {
         date: settleNowIso,
         settled: false, // NOT settled until creditor approves!
         flowType: 'YOU_PAID_THEM',
-        subType: 'SETTLEMENT',
+        subType: isPartial ? 'SETTLEMENT' : 'FULL_SETTLEMENT',
+        fullSettlement: !isPartial,
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
         initiatedBy: activeAccount.name,

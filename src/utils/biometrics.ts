@@ -27,16 +27,16 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function base64ToBytes(b64: string): Uint8Array {
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
+  const bytes = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) {
     bytes[i] = bin.charCodeAt(i);
   }
   return bytes;
 }
 
-function base64UrlToBytes(b64url: string): Uint8Array {
+function base64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
   const padded = b64url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64url.length % 4)) % 4);
   return base64ToBytes(padded);
 }
@@ -139,7 +139,7 @@ async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boo
   try {
     const credential = await navigator.credentials.get({
       publicKey: {
-        challenge: challengeBytes,
+        challenge: new Uint8Array(challengeBytes),
         timeout: 30000,
         userVerification: 'preferred',
         rpId: window.location.hostname,

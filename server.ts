@@ -88,11 +88,13 @@ async function startServer() {
     });
   } catch (err) {
     console.error('[FairShare Server] Fatal startup error:', err);
+    gracefulFatalExit(1);
   }
 }
 
 startServer().catch((err) => {
   console.error('[FairShare Server] Unhandled startup rejection:', err);
+  gracefulFatalExit(1);
 });
 
 export default app;
