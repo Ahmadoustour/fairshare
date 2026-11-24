@@ -246,6 +246,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
 
+  // Biometric inline password verification state
+  const [bioPasswordPrompt, setBioPasswordPrompt] = useState(false);
+  const [bioPendingAction, setBioPendingAction] = useState<{ enable: boolean; credentialId?: string; publicKeySpki?: string } | null>(null);
+  const [bioPasswordInput, setBioPasswordInput] = useState('');
+  const [bioPasswordError, setBioPasswordError] = useState('');
+  const [bioPasswordLoading, setBioPasswordLoading] = useState(false);
+
 
 
   // Persistent Cooldown Helpers
@@ -2841,67 +2848,156 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   </div>
 
                   {/* Biometric Unlock Toggle (Fingerprint / Face ID) */}
-                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <Fingerprint className="w-5 h-5 text-emerald-500 flex-shrink-0" />
-                      <div>
-                        <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                          {isArabic ? 'فتح القفل بالبصمة' : 'Biometric Unlock'}
-                        </h4>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {security.biometricsEnabled
-                            ? (isArabic ? 'مفعل (بصمة الإصبع / الوجه)' : 'Enabled (Fingerprint / Face ID)')
-                            : (isArabic ? 'معطل حالياً' : 'Disabled')}
-                        </p>
+                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border border-slate-200/80 dark:border-slate-800/80 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2.5">
+                        <Fingerprint className="w-5 h-5 text-emerald-500 flex-shrink-0" />
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                            {isArabic ? 'فتح القفل بالبصمة' : 'Biometric Unlock'}
+                          </h4>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {security.biometricsEnabled
+                              ? (isArabic ? 'مفعل (بصمة الإصبع / الوجه)' : 'Enabled (Fingerprint / Face ID)')
+                              : (isArabic ? 'معطل حالياً' : 'Disabled')}
+                          </p>
+                        </div>
                       </div>
-                    </div>
 
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        aria-label={isArabic ? 'تفعيل فتح القفل بالبصمة' : 'Enable biometric unlock'}
-                        checked={Boolean(security.biometricsEnabled)}
-                        onChange={async (e) => {
-                          const enabled = e.target.checked;
-                          if (enabled) {
-                            const reg = await registerBiometricCredential(authUser?.id || activeAccount.id);
-                            if (!reg) {
-                              onShowToast(isArabic ? 'تعذر إنشاء مفتاح البصمة الآمن على هذا الجهاز' : 'Could not initialize secure biometric key on this device');
-                              return;
-                            }
-                            if (authUser && apiService.getCurrentSession()?.user) {
-                              const srvReg = await apiService.registerWebAuthnKey(reg.credentialId, reg.publicKeySpki);
-                              if (!srvReg.success) {
-                                onShowToast(translateServerMessage(srvReg.error, lang) || (isArabic ? 'تعذر تسجيل مفتاح البصمة على الخادم' : 'Could not register biometric key on server'));
+                      <label className="relative inline-flex items-center cursor-pointer">
+                        <input
+                          type="checkbox"
+                          aria-label={isArabic ? 'تفعيل فتح القفل بالبصمة' : 'Enable biometric unlock'}
+                          checked={Boolean(security.biometricsEnabled)}
+                          onChange={async (e) => {
+                            const enabled = e.target.checked;
+                            if (enabled) {
+                              const reg = await registerBiometricCredential(authUser?.id || activeAccount.id);
+                              if (!reg) {
+                                onShowToast(isArabic ? 'تعذر إنشاء مفتاح البصمة الآمن على هذا الجهاز' : 'Could not initialize secure biometric key on this device');
                                 return;
                               }
-                              apiService.updateSessionUser({ biometricsEnabled: true });
+                              if (authUser && apiService.getCurrentSession()?.user) {
+                                const srvReg = await apiService.registerWebAuthnKey(reg.credentialId, reg.publicKeySpki, { userId: authUser.id });
+                                if (!srvReg.success) {
+                                  if (srvReg.requiresPassword || srvReg.stepUpRequired) {
+                                    setBioPendingAction({ enable: true, credentialId: reg.credentialId, publicKeySpki: reg.publicKeySpki });
+                                    setBioPasswordPrompt(true);
+                                    setBioPasswordInput('');
+                                    setBioPasswordError('');
+                                    return;
+                                  }
+                                  onShowToast(translateServerMessage(srvReg.error, lang) || (isArabic ? 'تعذر تسجيل مفتاح البصمة على الخادم' : 'Could not register biometric key on server'));
+                                  return;
+                                }
+                                apiService.updateSessionUser({ biometricsEnabled: true });
+                              }
+                            } else if (authUser && apiService.getCurrentSession()?.user) {
+                              const srvOff = await apiService.updateProfile({
+                                userId: authUser.id,
+                                biometricsEnabled: false,
+                              });
+                              if (!srvOff.success) {
+                                setBioPendingAction({ enable: false });
+                                setBioPasswordPrompt(true);
+                                setBioPasswordInput('');
+                                setBioPasswordError('');
+                                return;
+                              }
+                              apiService.updateSessionUser({ biometricsEnabled: false });
                             }
-                          } else if (authUser && apiService.getCurrentSession()?.user) {
-                            const srvOff = await apiService.updateProfile({
-                              userId: authUser.id,
-                              biometricsEnabled: false,
+                            setBioPasswordPrompt(false);
+                            setBioPendingAction(null);
+                            onSaveSecurity({
+                              ...security,
+                              biometricsEnabled: enabled,
                             });
-                            if (!srvOff.success) {
-                              onShowToast(translateServerMessage(srvOff.error, lang) || (isArabic ? 'تعذر إيقاف البصمة على الخادم' : 'Could not disable biometric lock on server'));
-                              return;
-                            }
-                            apiService.updateSessionUser({ biometricsEnabled: false });
-                          }
-                          onSaveSecurity({
-                            ...security,
-                            biometricsEnabled: enabled,
-                          });
-                          onShowToast(
-                            enabled
-                              ? (isArabic ? 'تم تفعيل فتح القفل بالبصمة بنجاح ✓' : 'Biometric unlock enabled ✓')
-                              : (isArabic ? 'تم إيقاف فتح القفل بالبصمة' : 'Biometric unlock disabled')
-                          );
-                        }}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
-                    </label>
+                            onShowToast(
+                              enabled
+                                ? (isArabic ? 'تم تفعيل فتح القفل بالبصمة بنجاح ✓' : 'Biometric unlock enabled ✓')
+                                : (isArabic ? 'تم إيقاف فتح القفل بالبصمة' : 'Biometric unlock disabled')
+                            );
+                          }}
+                          className="sr-only peer"
+                        />
+                        <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
+                      </label>
+                    </div>
+
+                    {bioPasswordPrompt && bioPendingAction && authUser && (
+                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70 space-y-2">
+                        <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                          {isArabic ? 'أدخل كلمة المرور الحالية لتأكيد تغيير قفل البصمة:' : 'Enter current password to confirm biometric lock change:'}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="password"
+                            value={bioPasswordInput}
+                            onChange={(ev) => {
+                              setBioPasswordInput(ev.target.value);
+                              setBioPasswordError('');
+                            }}
+                            placeholder={isArabic ? 'كلمة المرور الحالية' : 'Current password'}
+                            className="flex-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D111D] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={bioPasswordLoading || !bioPasswordInput}
+                            onClick={async () => {
+                              if (!bioPendingAction || !bioPasswordInput) return;
+                              setBioPasswordLoading(true);
+                              setBioPasswordError('');
+                              try {
+                                const res = bioPendingAction.enable
+                                  ? await apiService.registerWebAuthnKey(bioPendingAction.credentialId || '', bioPendingAction.publicKeySpki || '', {
+                                      userId: authUser.id,
+                                      currentPassword: bioPasswordInput,
+                                    })
+                                  : await apiService.updateProfile({
+                                      userId: authUser.id,
+                                      biometricsEnabled: false,
+                                      currentPassword: bioPasswordInput,
+                                    });
+                                if (!res.success) {
+                                  setBioPasswordError(translateServerMessage(res.error, lang) || (isArabic ? 'كلمة المرور غير صحيحة' : 'Incorrect password'));
+                                  return;
+                                }
+                                apiService.updateSessionUser({ biometricsEnabled: bioPendingAction.enable });
+                                onSaveSecurity({ ...security, biometricsEnabled: bioPendingAction.enable });
+                                setBioPasswordPrompt(false);
+                                setBioPendingAction(null);
+                                setBioPasswordInput('');
+                                onShowToast(
+                                  bioPendingAction.enable
+                                    ? (isArabic ? 'تم تفعيل فتح القفل بالبصمة بنجاح ✓' : 'Biometric unlock enabled ✓')
+                                    : (isArabic ? 'تم إيقاف فتح القفل بالبصمة' : 'Biometric unlock disabled')
+                                );
+                              } finally {
+                                setBioPasswordLoading(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {bioPasswordLoading ? (isArabic ? 'جاري...' : '...') : (isArabic ? 'تأكيد' : 'Confirm')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBioPasswordPrompt(false);
+                              setBioPendingAction(null);
+                              setBioPasswordInput('');
+                              setBioPasswordError('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                          >
+                            {isArabic ? 'إلغاء' : 'Cancel'}
+                          </button>
+                        </div>
+                        {bioPasswordError && (
+                          <p className="text-[11px] font-semibold text-rose-500">{bioPasswordError}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </>
               )}

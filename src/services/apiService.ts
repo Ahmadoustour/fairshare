@@ -2921,15 +2921,54 @@ export const apiService = {
     }
   },
 
-  async registerWebAuthnKey(credentialId: string, publicKeySpki: string): Promise<{ success: boolean; error?: string }> {
+  async registerWebAuthnKey(
+    credentialId: string,
+    publicKeySpki: string,
+    options?: { userId?: string; currentPassword?: string; stepUpToken?: string; challenge?: string; signature?: string }
+  ): Promise<{ success: boolean; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean }> {
     try {
-      const res = await fetch('/api/security/webauthn-register', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify({ credentialId, publicKeySpki }),
-      });
-      return await res.json();
+      let challenge = options?.challenge;
+      let signature = options?.signature;
+      const uid = options?.userId || apiService.getCurrentSession()?.user?.id;
+      if (!challenge || !signature) {
+        const chRes = await this.getWebAuthnChallenge();
+        if (!chRes.success || !chRes.challenge) {
+          return { success: false, error: chRes.error || 'Error requesting challenge' };
+        }
+        challenge = chRes.challenge;
+        const sigRes = await signBiometricChallenge(challenge, uid, { skipPlatformPrompt: true });
+        if (!sigRes) {
+          return { success: false, error: 'Could not sign WebAuthn registration challenge' };
+        }
+        signature = sigRes.signature;
+      }
+
+      const sendReg = async (tok?: string) => {
+        const res = await fetch('/api/security/webauthn-register', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: JSON.stringify({
+            credentialId,
+            publicKeySpki,
+            challenge,
+            signature,
+            ...(options?.currentPassword ? { currentPassword: options.currentPassword } : {}),
+            ...(tok ? { stepUpToken: tok } : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+
+      let { res, data } = await sendReg(options?.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !options?.stepUpToken && uid) {
+        const autoTok = await this.resolveBiometricStepUp('UPDATE_SECURITY_LOCK', uid);
+        if (autoTok) {
+          ({ res, data } = await sendReg(autoTok));
+        }
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'Error registering biometric key' };
     }
@@ -2983,15 +3022,22 @@ export const apiService = {
     }
   },
 
-  async setup2FA(userId: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; error?: string }> {
+  async setup2FA(userId: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; error?: string }> {
     try {
       const res = await fetch('/api/auth/2fa/setup', {
         method: 'POST',
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({ userId, ...(stepUpToken ? { stepUpToken } : {}) }),
       });
-      return await res.json();
+      const data = await res.json();
+      if (res.status === 403 && data?.stepUpRequired && !stepUpToken) {
+        const tok = await apiService.resolveBiometricStepUp('UPDATE_SECURITY_LOCK', userId);
+        if (tok) {
+          return await apiService.setup2FA(userId, tok);
+        }
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'Error setting up 2FA' };
     }
@@ -3011,7 +3057,7 @@ export const apiService = {
     }
   },
 
-  async disable2FA(params: { userId: string; password?: string; totpCode?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; error?: string }> {
+  async disable2FA(params: { userId: string; password?: string; totpCode?: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; error?: string }> {
     try {
       const res = await fetch('/api/auth/2fa/disable', {
         method: 'POST',
@@ -3019,7 +3065,14 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json();
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const tok = await apiService.resolveBiometricStepUp('UPDATE_SECURITY_LOCK', params.userId);
+        if (tok) {
+          return await apiService.disable2FA({ ...params, stepUpToken: tok });
+        }
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'Error disabling 2FA' };
     }

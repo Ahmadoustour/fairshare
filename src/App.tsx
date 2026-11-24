@@ -11121,6 +11121,7 @@ export default function App() {
         <SecurityLockScreen
           security={settings.security}
           lang={lang}
+          userId={activeAccount.id}
           onUnlock={() => setIsLocked(false)}
           onResetSecurity={handleResetSecurity}
         />

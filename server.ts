@@ -32,12 +32,30 @@ server.on('error', (err: any) => {
   console.error('[FairShare Server] Server error event:', err);
 });
 
+let isShuttingDown = false;
+function gracefulFatalExit(code = 1) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  try {
+    server.close(() => {
+      process.exit(code);
+    });
+  } catch {
+    process.exit(code);
+  }
+  setTimeout(() => {
+    process.exit(code);
+  }, 5000).unref();
+}
+
 process.on('uncaughtException', (err) => {
   console.error('[FairShare Server] Uncaught exception:', err);
+  gracefulFatalExit(1);
 });
 
 process.on('unhandledRejection', (reason) => {
   console.error('[FairShare Server] Unhandled rejection:', reason);
+  gracefulFatalExit(1);
 });
 
 async function startServer() {

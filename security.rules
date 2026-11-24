@@ -76,9 +76,11 @@ service cloud.firestore {
              request.time.toMillis() < resource.data.sensitiveActionLockUntil;
     }
 
-    // Helper 7: Verify User Ownership & Integrity (Account Isolation)
+    // Helper 7: Verify User Ownership & Integrity (Account Isolation + Verified Email)
     function isAccountOwner(userId) {
-      return isAuthenticated() && (request.auth.uid == userId || ('email' in resource.data && request.auth.token.email == resource.data.email));
+      return isAuthenticated() &&
+             request.auth.token.get('email_verified', false) == true &&
+             (request.auth.uid == userId || ('email' in resource.data && request.auth.token.email == resource.data.email));
     }
 
     // Helper 8: Mandatory Online Network & Active Cloud Sync Guard
@@ -104,7 +106,22 @@ service cloud.firestore {
              request.resource.data == null ||
              (
                (!('remainingAmount' in request.resource.data) || (request.resource.data.remainingAmount is number && request.resource.data.remainingAmount >= 0)) &&
-               (!('settledAmount' in request.resource.data) || !('remainingBefore' in request.resource.data) || request.resource.data.settledAmount <= request.resource.data.remainingBefore)
+               (!('settledAmount' in request.resource.data) || (resource != null && resource.data != null && 'remainingAmount' in resource.data && request.resource.data.settledAmount <= resource.data.remainingAmount))
+             );
+    }
+
+    // Helper 10b: Wallet Cash & Transactions Ledger Structural Integrity
+    function isLedgerStateValid() {
+      return request.resource == null ||
+             request.resource.data == null ||
+             (
+               (!('walletCash' in request.resource.data) || (request.resource.data.walletCash is number && request.resource.data.walletCash >= 0)) &&
+               (!('transactions' in request.resource.data) || request.resource.data.transactions is list) &&
+               (!('pendingSettlement' in request.resource.data) || request.resource.data.pendingSettlement == null || (
+                 request.resource.data.pendingSettlement is map &&
+                 request.resource.data.pendingSettlement.get('status', 'NONE') in ['NONE', 'PENDING', 'APPROVED', 'REJECTED'] &&
+                 (!('status' in request.resource.data.pendingSettlement) || request.resource.data.pendingSettlement.status != 'APPROVED' || request.resource.data.pendingSettlement.get('approvedBy', '') != '')
+               ))
              );
     }
 
@@ -293,6 +310,7 @@ service cloud.firestore {
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
+                      isLedgerStateValid() &&
                       isMinimumAmountValid() &&
                       isDailyQuotaMetadataValid() &&
                       isPayloadSizeValid() &&
@@ -312,6 +330,7 @@ service cloud.firestore {
                       !isExpiredUnverified() &&
                       !isInFinancialCoolDown() &&
                       isRepaymentCeilingValid() &&
+                      isLedgerStateValid() &&
                       isMinimumAmountValid() &&
                       isDailyQuotaMetadataValid() &&
                       isPayloadSizeValid() &&

@@ -36,6 +36,11 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
+function base64UrlToBytes(b64url: string): Uint8Array {
+  const padded = b64url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64url.length % 4)) % 4);
+  return base64ToBytes(padded);
+}
+
 function openBiometricDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -88,6 +93,28 @@ async function getStoredKey(keyId: string): Promise<StoredBiometricKey | null> {
   }
 }
 
+async function getFirstStoredKey(): Promise<StoredBiometricKey | null> {
+  try {
+    const db = await openBiometricDb();
+    try {
+      return await new Promise<StoredBiometricKey | null>((resolve, reject) => {
+        const tx = db.transaction(BIOMETRIC_STORE_NAME, 'readonly');
+        const store = tx.objectStore(BIOMETRIC_STORE_NAME);
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const all = (req.result as StoredBiometricKey[]) || [];
+          resolve(all.find((r) => Boolean(r?.privateKey && r?.publicKeySpki && r?.credentialId)) || null);
+        };
+        req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 export async function isBiometricsAvailable(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
 
@@ -105,30 +132,71 @@ export async function isBiometricsAvailable(): Promise<boolean> {
   return false;
 }
 
-export async function promptBiometricAuth(_reason = 'Verify your identity to unlock FairShare'): Promise<boolean> {
+async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.PublicKeyCredential || !navigator?.credentials?.get) {
+    return false;
+  }
+  try {
+    const credential = await navigator.credentials.get({
+      publicKey: {
+        challenge: challengeBytes,
+        timeout: 30000,
+        userVerification: 'preferred',
+        rpId: window.location.hostname,
+      },
+    });
+    return Boolean(credential);
+  } catch {
+    return false;
+  }
+}
+
+export async function promptBiometricAuth(
+  _reason = 'Verify your identity to unlock FairShare',
+  userId?: string
+): Promise<boolean> {
   if (typeof window === 'undefined') return false;
+  const subtle = window.crypto?.subtle || globalThis.crypto?.subtle;
+  const getRand = window.crypto?.getRandomValues?.bind(window.crypto) || globalThis.crypto?.getRandomValues?.bind(globalThis.crypto);
+  if (!subtle || !getRand) return false;
 
-  if (window.PublicKeyCredential && navigator?.credentials?.get) {
-    try {
-      const challenge = new Uint8Array(32);
-      crypto.getRandomValues(challenge);
+  const cleanId = userId ? String(userId).trim().toLowerCase() : '';
+  const stored =
+    (cleanId ? await getStoredKey(cleanId) : null) ||
+    (await getStoredKey('default')) ||
+    (await getFirstStoredKey());
 
-      const credential = await navigator.credentials.get({
-        publicKey: {
-          challenge,
-          timeout: 30000,
-          userVerification: 'preferred',
-          rpId: window.location.hostname,
-        },
-      });
-
-      return Boolean(credential);
-    } catch {
-      return false;
-    }
+  if (!stored?.privateKey || !stored?.publicKeySpki || !stored?.credentialId) {
+    return false;
   }
 
-  return false;
+  try {
+    const challengeBytes = new Uint8Array(32);
+    getRand(challengeBytes);
+    const challengeStr = bytesToBase64Url(challengeBytes);
+
+    const signed = await signBiometricChallenge(challengeStr, stored.id);
+    if (!signed?.signature || signed.credentialId !== stored.credentialId) {
+      return false;
+    }
+
+    const publicKey = await subtle.importKey(
+      'spki',
+      base64ToBytes(stored.publicKeySpki),
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+
+    return await subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      publicKey,
+      base64UrlToBytes(signed.signature),
+      new TextEncoder().encode(challengeStr)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -139,19 +207,23 @@ export async function registerBiometricCredential(userId: string): Promise<{
   credentialId: string;
   publicKeySpki: string;
 } | null> {
-  if (typeof window === 'undefined' || !window.crypto?.subtle) return null;
+  const subtle = (typeof window !== 'undefined' && window.crypto?.subtle) || globalThis.crypto?.subtle;
+  const getRand =
+    (typeof window !== 'undefined' && window.crypto?.getRandomValues?.bind(window.crypto)) ||
+    globalThis.crypto?.getRandomValues?.bind(globalThis.crypto);
+  if (!subtle || !getRand) return null;
   const cleanId = String(userId || 'default').trim().toLowerCase() || 'default';
 
   try {
-    const keyPair = await window.crypto.subtle.generateKey(
+    const keyPair = await subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
       ['sign', 'verify']
     );
-    const spkiBuf = await window.crypto.subtle.exportKey('spki', keyPair.publicKey);
+    const spkiBuf = await subtle.exportKey('spki', keyPair.publicKey);
     const publicKeySpki = bytesToBase64(new Uint8Array(spkiBuf));
     const randId = new Uint8Array(16);
-    window.crypto.getRandomValues(randId);
+    getRand(randId);
     const credentialId = `cred_${bytesToBase64Url(randId)}`;
 
     await putStoredKey({
@@ -173,22 +245,24 @@ export async function registerBiometricCredential(userId: string): Promise<{
  */
 export async function signBiometricChallenge(
   challenge: string,
-  userId?: string
+  userId?: string,
+  options?: { skipPlatformPrompt?: boolean }
 ): Promise<{ credentialId: string; signature: string } | null> {
-  if (typeof window === 'undefined' || !window.crypto?.subtle || !challenge) return null;
+  const subtle = (typeof window !== 'undefined' && window.crypto?.subtle) || globalThis.crypto?.subtle;
+  if (!subtle || !challenge) return null;
   const cleanId = String(userId || 'default').trim().toLowerCase() || 'default';
 
-  const stored = (await getStoredKey(cleanId)) || (await getStoredKey('default'));
+  const stored = (await getStoredKey(cleanId)) || (await getStoredKey('default')) || (await getFirstStoredKey());
   if (!stored?.privateKey || !stored?.credentialId) return null;
 
   try {
-    if (window.PublicKeyCredential && navigator?.credentials?.get) {
-      const ok = await promptBiometricAuth();
+    if (!options?.skipPlatformPrompt && typeof window !== 'undefined' && window.PublicKeyCredential && navigator?.credentials?.get) {
+      const ok = await performWebAuthnAssertion(new TextEncoder().encode(challenge));
       if (!ok) return null;
     }
 
     const encoded = new TextEncoder().encode(challenge);
-    const sigBuf = await window.crypto.subtle.sign(
+    const sigBuf = await subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
       stored.privateKey,
       encoded
@@ -221,12 +295,11 @@ export async function hashLockSecret(raw: string): Promise<string> {
 }
 
 /**
- * Constant-time-style verification against a salted wsh$ hash (with safe fallback if legacy raw value exists).
+ * Constant-time-style verification against a salted wsh$ hash.
  */
 export async function verifyLockSecret(
   raw: string,
-  storedHash?: string,
-  legacyPlaintext?: string
+  storedHash?: string
 ): Promise<boolean> {
   const clean = String(raw || '');
   if (!clean) return false;
@@ -242,13 +315,6 @@ export async function verifyLockSecret(
     let diff = 0;
     for (let i = 0; i < actualHashB64.length; i++) {
       diff |= actualHashB64.charCodeAt(i) ^ expectedHashB64.charCodeAt(i);
-    }
-    return diff === 0;
-  }
-  if (legacyPlaintext && clean.length === legacyPlaintext.length) {
-    let diff = 0;
-    for (let i = 0; i < clean.length; i++) {
-      diff |= clean.charCodeAt(i) ^ legacyPlaintext.charCodeAt(i);
     }
     return diff === 0;
   }

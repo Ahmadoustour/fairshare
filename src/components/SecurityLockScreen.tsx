@@ -9,6 +9,7 @@ import { Language } from '../utils/translations';
 interface SecurityLockScreenProps {
   security: SecurityConfig;
   lang: Language;
+  userId?: string;
   onUnlock: () => void;
   onResetSecurity: () => void;
 }
@@ -16,6 +17,7 @@ interface SecurityLockScreenProps {
 export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
   security,
   lang,
+  userId,
   onUnlock,
   onResetSecurity,
 }) => {
@@ -36,7 +38,8 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
   const handleBiometricUnlock = async () => {
     try {
       const success = await promptBiometricAuth(
-        isArabic ? 'تحقق من هويتك بالبصمة لفتح FairShare' : 'Authenticate with biometrics to unlock FairShare'
+        isArabic ? 'تحقق من هويتك بالبصمة لفتح FairShare' : 'Authenticate with biometrics to unlock FairShare',
+        userId
       );
       if (success) {
         onUnlock();
