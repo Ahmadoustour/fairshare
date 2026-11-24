@@ -340,6 +340,16 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
         false
       )
     ).toBe(false);
+    // Reject mixed spoofed pair where approvedBy matches creditor username but approvedByUserId belongs to outsider
+    expect(
+      await hasValidCreditorSettlementApproval(
+        { ...baseDebtorTx, pendingSettlement: { status: 'APPROVED', approvedBy: creditor.username, approvedByUserId: outsider.user.id } },
+        baseDebtorTx,
+        debtor.user,
+        false,
+        false
+      )
+    ).toBe(false);
     expect(
       await hasValidCreditorSettlementApproval(
         { ...baseDebtorTx, pendingSettlement: { status: 'APPROVED', approvedBy: creditor.username, approvedByUserId: creditor.user.id } },
@@ -495,7 +505,28 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       });
     expect(directCashflowRes.status).toBe(400);
 
-    // Forged CONFIRMED, settled, isImmutable, confirmedBy stripped and forced PENDING_APPROVAL
+    // Unsupported currency on create-online rejected with 400 invalidCurrency
+    const badCurrCreate = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        senderUserId: uA.user.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: `tx_v3_badcurr_${seed}`,
+          contactName: uB.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'FAKECOIN',
+          mode: 'ONLINE',
+        },
+      });
+    expect(badCurrCreate.status).toBe(400);
+    expect(badCurrCreate.body.invalidCurrency).toBe(true);
+
+    // Forged CONFIRMED, settled, isImmutable, confirmedBy, remainingAmount: 0, repaymentHistory stripped and forced PENDING_APPROVAL
     const txId = `tx_v3_forged_${seed}`;
     const createRes = await request(app)
       .post('/api/transactions/create-online')
@@ -515,6 +546,8 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
           status: 'CONFIRMED',
           settled: true,
           isImmutable: true,
+          remainingAmount: 0,
+          repaymentHistory: [{ repaymentId: 'forged_rep', amount: 120 }],
           confirmedBy: uB.username,
           pendingSettlement: { status: 'APPROVED', approvedBy: uB.username },
         },
@@ -525,6 +558,8 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     expect(createRes.body.transaction.isImmutable).toBe(false);
     expect(createRes.body.transaction.confirmedBy).toBeUndefined();
     expect(createRes.body.transaction.pendingSettlement).toBeUndefined();
+    expect(createRes.body.transaction.remainingAmount).toBeUndefined();
+    expect(createRes.body.transaction.repaymentHistory).toBeUndefined();
 
     const [senderRestore, targetRestore] = await Promise.all([
       request(app)
@@ -545,7 +580,33 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       expect(copy.isImmutable).toBe(false);
       expect(copy.confirmedBy).toBeUndefined();
       expect(copy.pendingSettlement).toBeUndefined();
+      expect(copy.remainingAmount).toBeUndefined();
+      expect(copy.repaymentHistory).toBeUndefined();
     }
+
+    // Confirming via respond-online + partial repayment retains full 120 original balance (spoofed remainingAmount: 0 was neutralized)
+    const acceptForged = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${uB.token}`)
+      .send({
+        transactionId: txId,
+        senderUsername: uA.username,
+        responderUsername: uB.username,
+        actionType: 'ACCEPT',
+      });
+    expect(acceptForged.status).toBe(200);
+    const partialAfterAccept = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        debtTransactionId: txId,
+        actorUsername: uA.username,
+        counterpartyUsername: uB.username,
+        paymentAmount: 20,
+        currency: 'USD',
+      });
+    expect(partialAfterAccept.status).toBe(200);
+    expect(partialAfterAccept.body.remainingAmount).toBe(100);
   });
 
   // =========================================================================

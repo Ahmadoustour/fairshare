@@ -18683,15 +18683,13 @@ async function hasValidCreditorSettlementApproval(
     expectedCreditorUid = callerIsSender ? txTargetUid : txSenderUid;
   }
 
-  if (expectedCreditorUser) {
-    if (approvedBy && approvedBy === expectedCreditorUser) return true;
-    if (approvedByUserId && expectedCreditorUid && approvedByUserId === expectedCreditorUid) return true;
-    return false;
-  }
-  if (expectedCreditorUid && approvedByUserId && approvedByUserId === expectedCreditorUid) {
-    return true;
-  }
-  return false;
+  const hasMatchingUsername = Boolean(expectedCreditorUser && approvedBy && approvedBy === expectedCreditorUser);
+  const hasMatchingUserId = Boolean(expectedCreditorUid && approvedByUserId && approvedByUserId === expectedCreditorUid);
+  const usernameMismatch = Boolean(expectedCreditorUser && approvedBy && approvedBy !== expectedCreditorUser);
+  const userIdMismatch = Boolean(expectedCreditorUid && approvedByUserId && approvedByUserId !== expectedCreditorUid);
+
+  if (usernameMismatch || userIdMismatch) return false;
+  return hasMatchingUsername || hasMatchingUserId;
 }
 
 // 6. ONLINE TRANSACTION CREATION & REAL RECIPIENT NOTIFICATION
@@ -18931,8 +18929,23 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
-    // Protection 2: Scale and Sub-Cent Precision Rounding
-    const isZeroDecimal = ['LBP', 'IRR', 'JPY', 'IQD'].includes(transaction.originalCurrency);
+    // Protection 2: Currency Validation & Scale/Sub-Cent Precision Rounding
+    const rawCreateCurr =
+      transaction.originalCurrency !== undefined && transaction.originalCurrency !== null
+        ? String(transaction.originalCurrency).trim().toUpperCase()
+        : '';
+    if (rawCreateCurr && !Object.prototype.hasOwnProperty.call(SERVER_CURRENCY_RATES_FROM_USD, rawCreateCurr)) {
+      return res.status(400).json({
+        success: false,
+        invalidCurrency: true,
+        error: isArCreatePre
+          ? 'رمز العملة غير مدعوم أو غير صالح.'
+          : 'Invalid or unsupported currency code.',
+      });
+    }
+    const normalizedCreateCurr = rawCreateCurr || 'USD';
+    transaction.originalCurrency = normalizedCreateCurr;
+    const isZeroDecimal = ['LBP', 'IRR', 'JPY', 'IQD'].includes(normalizedCreateCurr);
     const normalizedOrig = isZeroDecimal ? Math.round(origAmt) : Math.round(origAmt * 100) / 100;
     const normalizedSigned = Math.round(signedAmt * 100) / 100;
     transaction.originalAmount = normalizedOrig;
@@ -19359,6 +19372,16 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         pendingExtension: _strippedPendExt,
         pendingAmountModification: _strippedPendMod,
         settledAt: _strippedSettledAt,
+        settledBy: _strippedSettledBy,
+        remainingAmount: _strippedRemAmt,
+        repaymentHistory: _strippedRepHist,
+        amountModificationHistory: _strippedModHist,
+        extensionHistory: _strippedExtHist,
+        rejectionReason: _strippedRejReason,
+        settlementLimitResetAt: _strippedSettleLimitReset,
+        pendingEditTimestamps: _strippedPendEditTs,
+        settlementRequestTimestamps: _strippedSettleReqTs,
+        settlementRequestTxIds: _strippedSettleReqIds,
         isDeletedPeerSnapshot: _strippedDelSnap,
         isFormerFriendTx: _strippedFormer,
         ...safeTxForMirror
@@ -19485,6 +19508,16 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       pendingExtension: _sPendExtResp,
       pendingAmountModification: _sPendModResp,
       settledAt: _sSettledAtResp,
+      settledBy: _sSettledByResp,
+      remainingAmount: _sRemAmtResp,
+      repaymentHistory: _sRepHistResp,
+      amountModificationHistory: _sModHistResp,
+      extensionHistory: _sExtHistResp,
+      rejectionReason: _sRejReasonResp,
+      settlementLimitResetAt: _sSettleLimitResetResp,
+      pendingEditTimestamps: _sPendEditTsResp,
+      settlementRequestTimestamps: _sSettleReqTsResp,
+      settlementRequestTxIds: _sSettleReqIdsResp,
       isDeletedPeerSnapshot: _sDelSnapResp,
       isFormerFriendTx: _sFormerResp,
       ...safeSenderTxBase

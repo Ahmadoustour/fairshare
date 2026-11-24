@@ -1,7 +1,7 @@
 # Security Summary
 
 **Reviewed Files**: 12
-**Issues Resolved**: 31
+**Issues Resolved**: 33
 
 This audit evaluated the 20-point FairShare security checklist and subsequent 10-point deep security report—plus a follow-up deep edge-case audit—across the backend (`api/index.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`), closed all initial and deep-audit gaps (bilateral `pendingSettlement`/`pendingExtension` sync tampering and creditor approval identity binding, bare/non-direct sync metadata stripping, cross-user `batchId` scoping on `sync-batch`, client registration ID rejection, `create-online` state enforcement, dual-ledger mutual-friend netting isolation, `modify-debt` currency-switch approval enforcement, `tri-currency-settle` authoritative debt currency binding, friend mixed-identifier guards, `/api/sync/accounts` format/`scrypt$`/email-change/privilege-field controls, `edit-direct` server `signedAmount` computation and sender-only request-cashflow enforcement, and expanded 24h freeze + PIN/biometric step-up coverage), and verified every fix via Jest behavior suites.
 
@@ -42,6 +42,8 @@ This audit evaluated the 20-point FairShare security checklist and subsequent 10
 | Sync-Batch Per-User Batch Isolation | `api/index.ts` | 26457 | `batchSyncStore` was keyed globally by `batchId` alone without scoping to `effectiveUserId` or bounding chunk counts, enabling cross-user batch state collision. | Medium | Fixed | Scoped `batchSyncStore` keys by `${effectiveUserId}:${batchId}`, validated integer bounds (`1..500`), verified `batch.userId === effectiveUserId`, and deleted completed batches. |
 | Sync/Accounts Pre-Hashed Password & Field Hygiene | `api/index.ts` | 3797, 16995 | `/api/sync/accounts` accepted client-supplied `scrypt$` strings on passwordless existing records without strength checks, skipped `sanitizeSafeText` on name/phone, and did not strip extra privilege fields (`role`, `isAdmin`, `pinHash`). | High | Fixed | Rejected `scrypt$` payloads (`400`), enforced password strength + server `hashSecret()`, sanitized `name`/`phone`/`avatarColor`, and expanded `stripSubAccountSecrets()` to remove `pinHash`, `patternHash`, `role`, `isAdmin`, `permissions`, and lock timestamps. |
 | Recipient Request-Cashflow Edit Bypass | `api/index.ts` | 22247 | Recipients could pass owner-prefix checks in `/api/transactions/edit-direct` when a `PENDING_APPROVAL` request cashflow sat on their ledger, allowing unauthorized pre-approval edits. | High | Fixed | Restricted `isRequestCashflow` edits in `/api/transactions/edit-direct` strictly to verified senders (`senderUserId`/`senderUsername`/`initiatedBy`), returning `403` to recipients. |
+| Online Creation Residual Balance, History & Currency Hardening | `api/index.ts` | 18933, 19360, 19485 | `POST /api/transactions/create-online` stripped status/approval keys but still forwarded client-supplied `remainingAmount`, `repaymentHistory`/`amountModificationHistory`/`extensionHistory` arrays, and unvalidated `originalCurrency` strings. | High | Fixed | Validated `originalCurrency` against `SERVER_CURRENCY_RATES_FROM_USD` (`400 invalidCurrency`), defaulted omitted currencies to `USD`, and stripped `remainingAmount`, history arrays, and settlement metadata across sender, mirrored, and response payloads. |
+| Mixed Creditor Approval Identifier Consistency | `api/index.ts` | 18686 | `hasValidCreditorSettlementApproval()` returned `true` immediately when `approvedBy` matched the creditor username even if `approvedByUserId` belonged to another account. | Medium | Fixed | Required both `approvedBy` and `approvedByUserId` (whenever supplied alongside expected creditor identity) to agree without contradiction before honoring `APPROVED` status. |
 
 ### Safeguards Verified
 
@@ -286,4 +288,4 @@ Hardened `sanitizeDirectTxClientPayload()` unconditionally across new and existi
 | 4 | Recipient submits `edit-direct` on a `PENDING_APPROVAL` request cashflow | Rejected (`403`); sender edit on same pending request succeeds (`200`) |
 
 #### Conclusion
-**Fix Verified** - Deep-audit edge cases across sync sanitization, chunked batch scoping, sub-account hygiene, and request-cashflow edit ownership are closed and regression-tested.
+**Fix Verified** - Deep-audit edge cases across sync sanitization, chunked batch scoping, sub-account hygiene, request-cashflow edit ownership, online debt residual balance/currency validation, and creditor approval consistency are closed and regression-tested.
