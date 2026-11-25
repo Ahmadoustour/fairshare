@@ -58,8 +58,14 @@ process.on('unhandledRejection', (reason) => {
   gracefulFatalExit(1);
 });
 
+const injectScriptNonce = (html: string, nonce: string): string => {
+  if (!nonce) return html;
+  return html.replace(/<script\b(?![^>]*\bnonce=)/gi, `<script nonce="${nonce}"`);
+};
+
 async function startServer() {
   try {
+    const fs = await import('fs');
     if (isDev) {
       const vitePkg = 'vite';
       const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
@@ -71,15 +77,40 @@ async function startServer() {
         },
         appType: 'spa',
       });
+      app.use(async (req, res, next) => {
+        if (
+          req.method !== 'GET' ||
+          req.path.startsWith('/api/') ||
+          req.path.startsWith('/@') ||
+          req.path.startsWith('/src/') ||
+          req.path.startsWith('/node_modules/')
+        ) {
+          return next();
+        }
+        const isHtmlRoute = req.path === '/' || req.path === '/index.html' || !/\.[a-z0-9]+$/i.test(req.path);
+        if (!isHtmlRoute) {
+          return next();
+        }
+        try {
+          const template = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf-8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+          const nonce = String((res.locals as any)?.cspNonce || '');
+          return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(injectScriptNonce(transformed, nonce));
+        } catch (err) {
+          return next(err);
+        }
+      });
       app.use(vite.middlewares);
     } else {
       const distPath = path.join(__dirname, 'dist');
-      app.use(express.static(distPath));
+      app.use(express.static(distPath, { index: false }));
       app.get('*', (req, res) => {
         if (req.path.startsWith('/api/')) {
           return res.status(404).json({ success: false, error: 'Not found' });
         }
-        res.sendFile(path.join(distPath, 'index.html'));
+        const indexHtml = fs.readFileSync(path.join(distPath, 'index.html'), 'utf-8');
+        const nonce = String((res.locals as any)?.cspNonce || '');
+        return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(injectScriptNonce(indexHtml, nonce));
       });
     }
 

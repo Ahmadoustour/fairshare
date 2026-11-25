@@ -24,10 +24,15 @@
     DummyWebSocket.CLOSED = 3;
     window.WebSocket = DummyWebSocket;
 
-    // Suppress cross-origin/HMR "Script error." in iframe without breaking standard event dispatch
+    // Suppress only HMR/WebSocket noise when HMR is disabled without swallowing real runtime/security errors
+    const isHmrWebSocketNoise = function(text) {
+      const s = String(text || '');
+      return s.includes('WebSocket') || s.includes('DummyWebSocket');
+    };
+
     window.addEventListener('error', function(e) {
       const msg = String((e && e.message) || '');
-      if (!msg || msg === 'Script error.' || msg.includes('Script error') || msg.includes('WebSocket') || (!(e && e.filename) && !(e && e.lineno))) {
+      if (isHmrWebSocketNoise(msg)) {
         if (e && e.stopImmediatePropagation) e.stopImmediatePropagation();
         if (e && e.preventDefault) e.preventDefault();
         return true;
@@ -36,7 +41,7 @@
 
     window.addEventListener('unhandledrejection', function(e) {
       const reason = String((e && e.reason && e.reason.message) || (e && e.reason) || '');
-      if (reason === 'Script error.' || reason.includes('Script error') || reason.includes('WebSocket')) {
+      if (isHmrWebSocketNoise(reason)) {
         if (e && e.stopImmediatePropagation) e.stopImmediatePropagation();
         if (e && e.preventDefault) e.preventDefault();
         return true;
@@ -45,8 +50,7 @@
 
     const _origOnError = window.onerror;
     window.onerror = function(msg, url, lineNo, colNo, error) {
-      const s = String(msg || '');
-      if (s === 'Script error.' || s.includes('Script error') || (!url && !lineNo)) {
+      if (isHmrWebSocketNoise(msg)) {
         return true;
       }
       if (typeof _origOnError === 'function') {

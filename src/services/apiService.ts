@@ -1448,7 +1448,7 @@ export const apiService = {
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUsername = String(username || '').trim().toLowerCase().replace(/^@+/, '');
 
-    const endpoints = ['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp'];
+    const endpoints = ['/api/auth/send-verify-email-otp'];
     for (const endpoint of endpoints) {
       try {
         const result = await this._fetchWithRetry(
@@ -1491,7 +1491,7 @@ export const apiService = {
    * Confirm Email Verification OTP (6-digit code) and mark verified in session & cloud storage
    */
   async confirmVerifyEmailOtp(userId: string, otp: string, email?: string, username?: string): Promise<AuthResponse> {
-    const endpoints = ['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'];
+    const endpoints = ['/api/auth/confirm-verify-email-otp'];
     const cleanUsername = String(username || '').trim().toLowerCase().replace(/^@+/, '');
     for (const endpoint of endpoints) {
       try {
@@ -1545,7 +1545,7 @@ export const apiService = {
     const cleanEmail = params.email.trim().toLowerCase();
     const cleanOtp = params.otp.trim();
 
-    const endpoints = ['/api/auth/register-verify', '/api/auth/verify-otp', '/auth/register-verify'];
+    const endpoints = ['/api/auth/register-verify', '/api/auth/verify-otp'];
 
     for (const endpoint of endpoints) {
       try {
@@ -1589,7 +1589,7 @@ export const apiService = {
    */
   async registerResendOtp(email: string): Promise<AuthResponse> {
     const cleanEmail = email.trim().toLowerCase();
-    const endpoints = ['/api/auth/register-resend-otp', '/api/auth/resend-otp', '/auth/register-resend-otp'];
+    const endpoints = ['/api/auth/register-resend-otp', '/api/auth/resend-otp'];
 
     for (const endpoint of endpoints) {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -2720,6 +2720,7 @@ export const apiService = {
     question: string;
     questionEn: string;
     prompt: string;
+    challengeSvg?: string;
   } | null> {
     try {
       const res = await fetch('/api/auth/bot-challenge');
@@ -2936,7 +2937,7 @@ export const apiService = {
           return { success: false, error: chRes.error || 'Error requesting challenge' };
         }
         challenge = chRes.challenge;
-        const sigRes = await signBiometricChallenge(challenge, uid, { skipPlatformPrompt: true });
+        const sigRes = await signBiometricChallenge(challenge, uid);
         if (!sigRes) {
           return { success: false, error: 'Could not sign WebAuthn registration challenge' };
         }

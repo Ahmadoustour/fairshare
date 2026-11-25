@@ -21966,12 +21966,12 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
 });
 
 // 9. PROFESSIONAL DEBT PAYMENT REMINDER NOTICE DISPATCH
-app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-reminder'], async (req, res) => {
+app.post('/api/transactions/send-debt-reminder', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
 
-    const { transactionId, senderUsername, targetUsername, amount, currency, customMessage, lang } = req.body || {};
+    const { transactionId, senderUsername, targetUsername, customMessage, lang } = req.body || {};
     const isAr = !String(lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
     if (!targetUsername || !senderUsername) {
@@ -21995,66 +21995,148 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
 
     const cleanTxId = transactionId ? String(transactionId).trim() : '';
     return await withUserLocks([cleanSender, cleanTarget, cleanTxId].filter(Boolean), async () => {
+    await getUsersByKeys([cleanSender, cleanTarget].filter(Boolean));
+    const users = getUsers();
+    const senderUserObj = users.find((u) => sanitizeUsername(u.username) === cleanSender || u.id.toLowerCase() === cleanSender);
+    const targetUser = users.find((u) => sanitizeUsername(u.username) === cleanTarget);
+
+    await getUserFriendRequests([cleanSender, cleanTarget, senderUserObj?.id, targetUser?.id].filter(Boolean) as string[]);
+    const acceptedSenderFriends = getAcceptedFriendUsernamesSet(cleanSender);
+    const isMutualFriendRem = Boolean(targetUser && acceptedSenderFriends.has(cleanTarget));
+
+    const scopedLedgers = await loadLedgersByTxOrUserKeys(cleanTxId || cleanSender, [cleanSender, cleanTarget, senderUserObj?.id, targetUser?.id].filter(Boolean) as string[]);
+    const beforeSnap = snapshotLedgerEntries(scopedLedgers);
+
+    const senderRemKeySet = new Set([cleanSender, senderUserObj?.id?.toLowerCase()].filter(Boolean) as string[]);
+    let isExplicitlyUnfriendedRem = false;
+    for (const [lk, le] of Object.entries(scopedLedgers)) {
+      if (!le || lk.endsWith('_accounts_list')) continue;
+      const unf = Array.isArray(le.unfriendedPeers) ? le.unfriendedPeers.map((p: any) => sanitizeUsername(p)) : [];
+      if (doesLedgerKeyBelongToKeys(lk, le, senderRemKeySet) && unf.includes(cleanTarget)) {
+        isExplicitlyUnfriendedRem = true;
+        break;
+      }
+      const targetRemSet = new Set([cleanTarget, targetUser?.id?.toLowerCase()].filter(Boolean) as string[]);
+      if (doesLedgerKeyBelongToKeys(lk, le, targetRemSet) && unf.includes(cleanSender)) {
+        isExplicitlyUnfriendedRem = true;
+        break;
+      }
+    }
+
+    if (!isMutualFriendRem || isExplicitlyUnfriendedRem) {
+      return res.status(403).json({
+        success: false,
+        notFriends: true,
+        error: isAr
+          ? 'لا يمكن إرسال تذكير سداد إلا لصديق حالي موثق ومرتبط بمعاملة دين قائمة'
+          : 'Debt reminders can only be sent to verified current friends with an open debt',
+      });
+    }
+
     let matchedTargetTx: any = null;
+    let senderPerspectiveCopy: any = null;
     let maxReminderCount = 0;
     let maxLastReminderSentAt = 0;
-    let scopedLedgers: Record<string, ServerLedgerEntry> = {};
-    let beforeSnap: Map<string, string> | null = null;
 
-    // Transaction state guards if transactionId is provided
-    if (cleanTxId) {
-      scopedLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanSender, cleanTarget].filter(Boolean));
-      beforeSnap = snapshotLedgerEntries(scopedLedgers);
-      for (const entry of Object.values(scopedLedgers)) {
-        if (Array.isArray(entry.transactions)) {
-          for (const tx of entry.transactions) {
-            if (!tx || isServerSettlementTx(tx)) continue;
-            const isMatch =
-              tx.id === cleanTxId ||
-              tx.originalTxId === cleanTxId;
-            if (!isMatch) continue;
-            if (!matchedTargetTx || tx.settled || tx.status === 'REJECTED') {
-              matchedTargetTx = tx;
-            }
-            if ((tx.reminderCount || 0) > maxReminderCount) {
-              maxReminderCount = tx.reminderCount || 0;
-            }
-            const txLastRemMs = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
-            if (!isNaN(txLastRemMs) && txLastRemMs > maxLastReminderSentAt) {
-              maxLastReminderSentAt = txLastRemMs;
-            }
-          }
+    for (const [lk, entry] of Object.entries(scopedLedgers)) {
+      if (!Array.isArray(entry.transactions)) continue;
+      const isSenderLedger = doesLedgerKeyBelongToKeys(lk, entry, senderRemKeySet);
+      for (const tx of entry.transactions) {
+        if (!tx || isServerSettlementTx(tx) || isDirectTxServer(tx)) continue;
+        const txS = sanitizeUsername(tx.senderUsername);
+        const txT = sanitizeUsername(tx.targetUsername || tx.contactName);
+        const isPair = (txS === cleanSender && txT === cleanTarget) || (txS === cleanTarget && txT === cleanSender);
+        if (!isPair) continue;
+
+        if (cleanTxId) {
+          if (tx.id !== cleanTxId && tx.originalTxId !== cleanTxId) continue;
+        } else {
+          if (tx.settled || tx.status !== 'CONFIRMED' || isServerImmutableHistoryTx(tx)) continue;
+          const remVal = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : Math.abs(Number(tx.originalAmount ?? tx.signedAmount ?? 0));
+          if (remVal <= 0) continue;
+        }
+
+        if (isSenderLedger && !senderPerspectiveCopy) {
+          senderPerspectiveCopy = tx;
+        }
+        if (!matchedTargetTx || tx.settled || tx.status === 'REJECTED') {
+          matchedTargetTx = tx;
+        }
+        if ((tx.reminderCount || 0) > maxReminderCount) {
+          maxReminderCount = tx.reminderCount || 0;
+        }
+        const txLastRemMs = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+        if (!isNaN(txLastRemMs) && txLastRemMs > maxLastReminderSentAt) {
+          maxLastReminderSentAt = txLastRemMs;
         }
       }
+    }
 
-      if (matchedTargetTx) {
-        if (isServerImmutableHistoryTx(matchedTargetTx)) {
-          return res.status(403).json({
-            success: false,
-            immutableError: true,
-            error: 'لا يمكن إرسال تذكير سداد لمعاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
-          });
-        }
-        if (matchedTargetTx.settled) {
-          return res.status(400).json({
-            success: false,
-            error: 'لا يمكن إرسال تذكير سداد لمعاملة دين تمت تصفيتها وسدادها بالفعل',
-          });
-        }
-        if (matchedTargetTx.status === 'REJECTED') {
-          return res.status(400).json({
-            success: false,
-            error: 'لا يمكن إرسال تذكير سداد لمعاملة مالية مرفوضة بالسجل المالي',
-          });
-        }
+    const authRemTx = senderPerspectiveCopy || matchedTargetTx;
+    if (!authRemTx) {
+      return res.status(400).json({
+        success: false,
+        error: isAr
+          ? 'لا يوجد دين قائم مفتوح بين الحسابين لإرسال تذكير سداد'
+          : 'No open confirmed debt exists between these accounts to remind',
+      });
+    }
+    if (isServerImmutableHistoryTx(authRemTx)) {
+      return res.status(403).json({
+        success: false,
+        immutableError: true,
+        error: 'لا يمكن إرسال تذكير سداد لمعاملة تعود لصديق سابق أو حساب محذوف (سجل تاريخي مغلق).',
+      });
+    }
+    if (authRemTx.settled || (typeof authRemTx.remainingAmount === 'number' && authRemTx.remainingAmount <= 0)) {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن إرسال تذكير سداد لمعاملة دين تمت تصفيتها وسدادها بالفعل',
+      });
+    }
+    if (authRemTx.status !== 'CONFIRMED') {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن إرسال تذكير سداد لمعاملة غير مؤكدة أو مرفوضة بالسجل المالي',
+      });
+    }
+
+    // Verify caller (cleanSender) is actually the CREDITOR on this open debt
+    const isDatedReqRem = Boolean(authRemTx.isRequestCashflow && authRemTx.dueDate);
+    let senderIsCreditor = false;
+    if (senderPerspectiveCopy) {
+      senderIsCreditor = isDatedReqRem
+        ? (senderPerspectiveCopy.flowType === 'INCOME' || senderPerspectiveCopy.requestCashflowKind === 'INCOME' || (senderPerspectiveCopy.signedAmount || 0) > 0)
+        : ((senderPerspectiveCopy.signedAmount || 0) < 0);
+    } else {
+      const txS = sanitizeUsername(authRemTx.senderUsername);
+      const txOrigIsSender = txS === cleanSender;
+      const flowR = String(authRemTx.flowType || '').toUpperCase();
+      if (isDatedReqRem) {
+        const origIncome = flowR === 'INCOME' || (!flowR && (authRemTx.signedAmount || 0) > 0);
+        senderIsCreditor = txOrigIsSender ? origIncome : !origIncome;
+      } else if (flowR === 'YOU_GAVE_THEM' || flowR === 'YOU_PAID_THEM' || flowR.includes('GAVE_THEM') || flowR.includes('LENT')) {
+        senderIsCreditor = txOrigIsSender;
+      } else if (flowR === 'THEY_GAVE_YOU' || flowR.includes('THEY_GAVE')) {
+        senderIsCreditor = !txOrigIsSender;
+      } else {
+        senderIsCreditor = txOrigIsSender ? ((authRemTx.signedAmount || 0) < 0) : ((authRemTx.signedAmount || 0) > 0);
       }
+    }
+    if (!senderIsCreditor) {
+      return res.status(403).json({
+        success: false,
+        error: isAr
+          ? 'يحق للدائن فقط إرسال تذكير سداد لهذه المعاملة'
+          : 'Only the creditor of the open debt can send a payment reminder',
+      });
     }
 
     // Rate-limiting cooldown (anti-spam protection: 24h between reminders, 30s during tests)
     const isAuthorizedTest = !isProdRuntime() && (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test');
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
-    const canonicalCooldownId = matchedTargetTx?.originalTxId || matchedTargetTx?.id || cleanTxId;
-    const cooldownKey = canonicalCooldownId ? String(canonicalCooldownId) : `${cleanSender}_to_${cleanTarget}`;
+    const canonicalCooldownId = authRemTx.originalTxId || authRemTx.id || cleanTxId;
+    const cooldownKey = String(canonicalCooldownId);
     const nowMs = Date.now();
     const cooldownMs = isAuthorizedTest ? 30000 : 24 * 60 * 60 * 1000; // Strictly once every 24 hours
     const lastSentMem = reminderCooldownMap.get(cooldownKey);
@@ -22070,7 +22152,8 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
     reminderCooldownMap.set(cooldownKey, Date.now());
 
     // Update reminder count accurately (exactly +1) across all matching ledgers
-    if (cleanTxId) {
+    const effectiveRemTxId = String(authRemTx.id || cleanTxId);
+    {
       const nowIso = new Date().toISOString();
       const nextCount = maxReminderCount + 1;
       let mod = false;
@@ -22079,10 +22162,9 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
         for (const tx of entry.transactions) {
           if (!tx || isServerSettlementTx(tx)) continue;
           if (
-            tx.id === cleanTxId ||
-            tx.originalTxId === cleanTxId ||
-            (matchedTargetTx?.originalTxId && (tx.id === matchedTargetTx.originalTxId || tx.originalTxId === matchedTargetTx.originalTxId)) ||
-            (matchedTargetTx?.id && (tx.id === matchedTargetTx.id || tx.originalTxId === matchedTargetTx.id))
+            tx.id === effectiveRemTxId ||
+            tx.originalTxId === effectiveRemTxId ||
+            (authRemTx.originalTxId && (tx.id === authRemTx.originalTxId || tx.originalTxId === authRemTx.originalTxId))
           ) {
             tx.reminderCount = nextCount;
             tx.lastReminderSentAt = nowIso;
@@ -22095,40 +22177,29 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
       }
     }
 
-    await getUsersByKeys([cleanSender, cleanTarget].filter(Boolean));
-    const users = getUsers();
-    const targetUser = users.find((u) => u.username.toLowerCase() === cleanTarget);
-
     const emailSent = false;
-    if (targetUser && cleanTarget !== cleanSender) {
-      const remAmt = matchedTargetTx
-        ? Math.abs(Number(matchedTargetTx.remainingAmount ?? matchedTargetTx.originalAmount ?? 0))
-        : Math.abs(Number(amount || 0));
-      const remCurr = matchedTargetTx?.originalCurrency || currency || 'USD';
-      const safeCustomMsg = customMessage ? sanitizeSafeText(String(customMessage)) : undefined;
-      await pushServerNotification(cleanTarget, {
-        id: generateCsprngToken(`rem_${transactionId ? String(transactionId) : 'direct'}`),
-        type: 'DEBT_REMINDER_RECEIVED',
-        title: '🔔 تذكير بموعد سداد الدين',
-        message: `أذكركم لسداد المبلغ بقيمة ${remAmt} ${remCurr} ل@${cleanSender} في أسرع وقت ،وشكرا`,
-        transactionId: transactionId ? String(transactionId) : undefined,
-        meta: {
-          amount: remAmt,
-          currency: remCurr,
-          contactName: `@${cleanSender}`,
-          counterUsername: cleanSender,
-          reason: safeCustomMsg,
-        },
-      });
-    }
+    const remAmt = Math.abs(Number(authRemTx.remainingAmount ?? authRemTx.originalAmount ?? 0));
+    const remCurr = String(authRemTx.originalCurrency || 'USD').toUpperCase();
+    const safeCustomMsg = customMessage ? sanitizeSafeText(String(customMessage)) : undefined;
+    await pushServerNotification(cleanTarget, {
+      id: generateCsprngToken(`rem_${effectiveRemTxId}`),
+      type: 'DEBT_REMINDER_RECEIVED',
+      title: '🔔 تذكير بموعد سداد الدين',
+      message: `أذكركم لسداد المبلغ بقيمة ${remAmt} ${remCurr} ل@${cleanSender} في أسرع وقت ،وشكرا`,
+      transactionId: effectiveRemTxId,
+      meta: {
+        amount: remAmt,
+        currency: remCurr,
+        contactName: `@${cleanSender}`,
+        counterUsername: cleanSender,
+        reason: safeCustomMsg,
+      },
+    });
 
     return res.json({
       success: true,
-      targetFound: !!targetUser,
       emailSent,
-      message: targetUser
-        ? `تم إرسال التنبيه المهني بنجاح إلى @${cleanTarget}`
-        : `المعرف @${cleanTarget} غير مسجل بالسيرفر لإرسال إشعار مباشر، يمكنك نسخ التنبيه وإرساله عبر واتساب`,
+      message: `تم إرسال التنبيه المهني بنجاح إلى @${cleanTarget}`,
     });
     });
   } catch (err: any) {
@@ -22137,7 +22208,7 @@ app.post(['/api/transactions/send-debt-reminder', '/transactions/send-debt-remin
 });
 
 // 10. EDIT PENDING TRANSACTION (Creator edits details while status is PENDING_APPROVAL)
-app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async (req, res) => {
+app.post('/api/transactions/edit-pending', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -22538,7 +22609,7 @@ app.post(['/api/transactions/edit-pending', '/transactions/edit-pending'], async
 });
 
 // 10b. DELETE DIRECT CASHFLOW (INCOME / EXPENSE) & STRICT BILATERAL DEBT DELETION IMMUNITY (403 FORBIDDEN ON DEBTS)
-app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/api/transactions/delete', '/transactions/delete'], async (req, res) => {
+app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -22581,6 +22652,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     let locatedTx: any = null;
     let locatedOwnerKey = '';
 
+    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
       const found = entry.transactions.find(
@@ -22589,7 +22661,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       if (found) {
         locatedTx = found;
         locatedOwnerKey = key;
-        if (effectiveUserId && key.startsWith(`${effectiveUserId}_`)) {
+        if (doesLedgerKeyBelongToKeys(key, entry, delOwnKeys)) {
           break;
         }
       }
@@ -22640,8 +22712,8 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
       }
 
       // Ownership verification for direct cashflow
-      const matchesExplicitSubAcc = Boolean(!isGenericDelAcc && cleanAccId && (locatedOwnerKey === cleanAccId || locatedOwnerKey.startsWith(`${cleanAccId}_`)));
-      if (effectiveUserId && locatedOwnerKey && !locatedOwnerKey.startsWith(`${effectiveUserId}_`) && !matchesExplicitSubAcc) {
+      const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
+      if (locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet)) {
         const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
         if (!cleanUsername || txSender !== cleanUsername) {
           return res.status(403).json({
@@ -22667,9 +22739,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
         Object.entries(ledgers).find(([k, e]) => {
           if (!e || k.endsWith('_accounts_list')) return false;
           const kl = k.toLowerCase();
-          return kl.endsWith(`_${callerMode.toLowerCase()}`) && callerCandidatePrefixes.some(
-            (p) => kl.startsWith(`${p}_`) || kl === p
-          );
+          return kl.endsWith(`_${callerMode.toLowerCase()}`) && doesLedgerKeyBelongToKeys(k, e, new Set(callerCandidatePrefixes));
         })?.[1];
       const baseCash = typeof ownerEntry?.walletCash === 'number'
         ? ownerEntry.walletCash
@@ -22738,13 +22808,10 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     let deletedCount = 0;
     const nowIso = new Date().toISOString();
 
+    const delCallerSet = new Set(callerCandidatePrefixes);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
-      const keyLower = key.toLowerCase();
-      const entryUidLower = String(entry.userId || '').trim().toLowerCase();
-      const belongsToCaller = callerCandidatePrefixes.some(
-        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || (entryUidLower && entryUidLower === p)
-      );
+      const belongsToCaller = doesLedgerKeyBelongToKeys(key, entry, delCallerSet);
       if (!belongsToCaller) continue;
 
       const beforeLen = entry.transactions.length;
@@ -22785,13 +22852,11 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
     }
 
     if (typeof resolvedWalletCash === 'number' && !isNaN(resolvedWalletCash)) {
+      const delWalletSet = new Set(callerCandidatePrefixes);
       for (const [key, lEntry] of Object.entries(ledgers)) {
         if (!lEntry || key.endsWith('_accounts_list')) continue;
         const keyLower = key.toLowerCase();
-        const lEntryUidLower = String(lEntry.userId || '').trim().toLowerCase();
-        const belongs = callerCandidatePrefixes.some(
-          (p) => keyLower.startsWith(`${p}_`) || keyLower === p || (lEntryUidLower && lEntryUidLower === p)
-        );
+        const belongs = doesLedgerKeyBelongToKeys(key, lEntry, delWalletSet);
         if (belongs && (key.endsWith(`_${callerMode}`) || keyLower.endsWith(`_${callerMode.toLowerCase()}`))) {
           lEntry.walletCash = resolvedWalletCash;
           lEntry.updatedAt = nowIso;
@@ -22814,7 +22879,7 @@ app.post(['/api/transactions/delete-direct', '/transactions/delete-direct', '/ap
 });
 
 // 10c. EDIT DIRECT CASHFLOW (INCOME / EXPENSE) IN ONLINE LEDGERS (STRICTLY BLOCKS DEBTS WITH 403)
-app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (req, res) => {
+app.post('/api/transactions/edit-direct', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -22892,6 +22957,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
     let locatedTx: any = null;
     let locatedOwnerKey = '';
 
+    const editOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
       const found = entry.transactions.find(
@@ -22900,7 +22966,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       if (found) {
         locatedTx = found;
         locatedOwnerKey = key;
-        if (effectiveUserId && key.startsWith(`${effectiveUserId}_`)) {
+        if (doesLedgerKeyBelongToKeys(key, entry, editOwnKeys)) {
           break;
         }
       }
@@ -22983,15 +23049,16 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
       }
 
       if (updates.dueDate !== undefined) {
-        if (updates.dueDate === '' || updates.dueDate === null) {
-          if (locatedTx.isRequestCashflow && locatedTx.dueDate) {
-            return res.status(400).json({
-              success: false,
-              invalidDueDate: true,
-              error: isArEdit ? 'لا يمكن إزالة موعد استحقاق طلب مالي بأجل' : 'Cannot clear dueDate on a dated request cashflow',
-            });
-          }
-        } else {
+        if (Boolean(locatedTx.dueDate) !== Boolean(updates.dueDate)) {
+          return res.status(400).json({
+            success: false,
+            invalidDueDate: true,
+            error: isArEdit
+              ? 'لا يمكن تبديل المعاملة بين معاملة فورية ومعاملة بأجل بعد إنشائها'
+              : 'Cannot toggle dueDate presence on an existing transaction',
+          });
+        }
+        if (updates.dueDate) {
           const parsedEditDue = new Date(updates.dueDate).getTime();
           if (isNaN(parsedEditDue)) {
             return res.status(400).json({
@@ -23017,8 +23084,8 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         }
       }
 
-      const matchesExplicitEditSubAcc = Boolean(!isGenericEditAcc && cleanAccId && (locatedOwnerKey === cleanAccId || locatedOwnerKey.startsWith(`${cleanAccId}_`)));
-      if (effectiveUserId && locatedOwnerKey && !locatedOwnerKey.startsWith(`${effectiveUserId}_`) && !matchesExplicitEditSubAcc) {
+      const editCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericEditAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
+      if (locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], editCheckSet)) {
         const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
         if (!cleanUsername || txSender !== cleanUsername) {
           return res.status(403).json({
@@ -23072,9 +23139,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         Object.entries(ledgers).find(([k, e]) => {
           if (!e || k.endsWith('_accounts_list')) return false;
           const kl = k.toLowerCase();
-          return kl.endsWith('_online') && callerCandidatePrefixes.some(
-            (p) => kl.startsWith(`${p}_`) || kl === p
-          );
+          return kl.endsWith('_online') && doesLedgerKeyBelongToKeys(k, e, new Set(callerCandidatePrefixes));
         })?.[1];
       if (ownerEntry && typeof ownerEntry.walletCash === 'number') {
         const walletCurr = String(ownerEntry.walletCurrency || callerUser?.walletCurrency || 'USD').toUpperCase();
@@ -23106,13 +23171,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
     const effModId = generateCsprngToken(`mod_dir_${cleanTxId}`);
     const effActor = cleanUsername || callerUser?.username || String(locatedTx?.senderUsername || locatedTx?.contactName || 'owner').replace(/^@+/, '');
 
+    const editCallerSet = new Set(callerCandidatePrefixes);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
-      const keyLower = key.toLowerCase();
-      const entryUidLower = String(entry.userId || '').trim().toLowerCase();
-      const belongsToCaller = callerCandidatePrefixes.some(
-        (p) => keyLower.startsWith(`${p}_`) || keyLower === p || (entryUidLower && entryUidLower === p)
-      );
+      const belongsToCaller = doesLedgerKeyBelongToKeys(key, entry, editCallerSet);
       if (!belongsToCaller) continue;
 
       let modified = false;
@@ -23260,13 +23322,10 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
         targetUserObj?.username?.toLowerCase(),
         locatedTx.targetUserId ? String(locatedTx.targetUserId).toLowerCase() : '',
       ].filter(Boolean)));
+      const counterpartySet = new Set(counterpartyPrefixes);
       for (const [key, entry] of Object.entries(ledgers)) {
         if (!entry || !Array.isArray(entry.transactions)) continue;
-        const keyLower = key.toLowerCase();
-        const entryUid = String(entry.userId || '').toLowerCase();
-        const isCounterparty = counterpartyPrefixes.some(
-          (p) => keyLower.startsWith(`${p}_`) || keyLower === p || entryUid === p
-        );
+        const isCounterparty = doesLedgerKeyBelongToKeys(key, entry, counterpartySet);
         if (!isCounterparty) continue;
 
         let peerModified = false;
@@ -23411,7 +23470,7 @@ app.post(['/api/transactions/edit-direct', '/transactions/edit-direct'], async (
 // 10d. MODIFY CONFIRMED DEBT AMOUNT (Asymmetric Bilateral Rules:
 //   - Creditor Decrease (newAmount < currentRemaining): Applied IMMEDIATELY & unilaterally without debtor approval!
 //   - Debt Increase (newAmount > currentRemaining) OR Debtor Decrease: Creates pendingAmountModification requiring counterparty ACCEPT/REJECT!)
-app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (req, res) => {
+app.post('/api/transactions/modify-debt', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -23489,15 +23548,10 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
     let actorLedgerEntry: any = null;
     let fallbackTx: any = null;
 
+    const modActorKeys = new Set([cleanActor, actorUser?.id?.toLowerCase()].filter(Boolean) as string[]);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
-      const keyLower = key.toLowerCase();
-      const entryUidLower = String(entry.userId || '').trim().toLowerCase();
-      const isActorLedger =
-        (actorUser && (keyLower.startsWith(`${actorUser.id.toLowerCase()}_`) || entryUidLower === actorUser.id.toLowerCase())) ||
-        keyLower === cleanActor ||
-        keyLower.startsWith(`${cleanActor}_`) ||
-        sanitizeUsername(entry.username) === cleanActor;
+      const isActorLedger = doesLedgerKeyBelongToKeys(key, entry, modActorKeys);
 
       for (const tx of entry.transactions) {
         if (!tx || isServerSettlementTx(tx)) continue;
@@ -24128,36 +24182,46 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
         }
         const modRate = SERVER_CURRENCY_RATES_FROM_USD[modCurr];
 
-        const isAuthTestAccept = !isProdRuntime() && (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test');
-        const shouldEnforceAcceptWallet = !isDatedRequestCashflow && (!isAuthTestAccept || req.body?.enforceWalletSufficiency === true);
-        const acceptorOutflowNeeded =
-          (actorRole === 'CREDITOR' && modDelta > 0.001) ||
-          (actorRole === 'DEBTOR' && modDelta < -0.001);
-        if (shouldEnforceAcceptWallet && acceptorOutflowNeeded) {
-          const actorWalletCurr = String(
-            actorLedgerEntry?.walletCurrency || actorLedgerEntry?.currency || actorUser?.walletCurrency || actorUser?.preferredCurrency || 'USD'
-          ).toUpperCase();
-          const actorCash =
-            typeof actorLedgerEntry?.walletCash === 'number'
-              ? actorLedgerEntry.walletCash
-              : (typeof actorUser?.walletCash === 'number' ? actorUser.walletCash : null);
-          if (actorCash !== null) {
-            const reqInActorCurr = serverConvertBetweenCurrencies(Math.abs(modDelta), modCurr, actorWalletCurr);
-            if (actorCash < reqInActorCurr - 0.001) {
-              return res.status(400).json({
-                success: false,
-                insufficientWalletCash: true,
-                error: `⛔ لا يوجد رصيد كافي في المحفظة لقبول هذا التعديل (${actorCash} ${actorWalletCurr}). المطلوب: ${reqInActorCurr} ${actorWalletCurr}`,
-              });
-            }
-          }
-        }
-
         const requesterUser = requesterClean
           ? users.find((u) => u.username?.toLowerCase() === requesterClean)
           : undefined;
+        const creditorUser = actorRole === 'CREDITOR' ? actorUser : requesterUser;
+        const debtorUser = actorRole === 'DEBTOR' ? actorUser : requesterUser;
+        const creditorModKeySet = new Set([creditorUser?.id?.toLowerCase(), sanitizeUsername(creditorUser?.username)].filter(Boolean) as string[]);
+        const debtorModKeySet = new Set([debtorUser?.id?.toLowerCase(), sanitizeUsername(debtorUser?.username)].filter(Boolean) as string[]);
+
+        const modOutflowParty = modDelta > 0.001 ? creditorUser : (modDelta < -0.001 ? debtorUser : undefined);
+        const modOutflowKeys = modDelta > 0.001 ? creditorModKeySet : debtorModKeySet;
+        if (!isDatedRequestCashflow && Math.abs(modDelta) > 0.001 && modOutflowParty) {
+          let payLedgerEntry: any = null;
+          for (const [lk, le] of Object.entries(ledgers)) {
+            if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+            if (doesLedgerKeyBelongToKeys(lk, le, modOutflowKeys) && typeof le.walletCash === 'number') {
+              payLedgerEntry = le;
+              break;
+            }
+          }
+          const payWalletCurr = String(
+            payLedgerEntry?.walletCurrency || payLedgerEntry?.currency || modOutflowParty.walletCurrency || modOutflowParty.preferredCurrency || 'USD'
+          ).toUpperCase();
+          const payCash =
+            typeof payLedgerEntry?.walletCash === 'number'
+              ? payLedgerEntry.walletCash
+              : (typeof modOutflowParty.walletCash === 'number' ? modOutflowParty.walletCash : 0);
+          const reqInPayCurr = serverConvertBetweenCurrencies(Math.abs(modDelta), modCurr, payWalletCurr);
+          if (payCash < reqInPayCurr - 0.001) {
+            return res.status(400).json({
+              success: false,
+              insufficientWalletCash: true,
+              error: `⛔ لا يوجد رصيد كافي في المحفظة لإتمام هذا التعديل (${payCash} ${payWalletCurr}). المطلوب: ${reqInPayCurr} ${payWalletCurr}`,
+            });
+          }
+        }
+
         let updatedCount = 0;
         let usersWalletSynced = false;
+        const actorModKeys = new Set([cleanActor, actorUser?.id?.toLowerCase()].filter(Boolean) as string[]);
+        const requesterModKeys = new Set([requesterClean, requesterUser?.id?.toLowerCase()].filter(Boolean) as string[]);
         for (const [lKey, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry?.transactions)) continue;
           let modified = false;
@@ -24197,7 +24261,7 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
             const totalBaseUsd = Math.round((approvedNewAmt / modRate) * 100) / 100;
             tx.signedAmount = isNegativeSigned ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
 
-            // Reconcile wallet cash on entry for creditor and debtor (skip for unsettled dated request cashflows or already client-synced entry)
+            // Reconcile wallet cash on entry for creditor and debtor (strict double-entry without deficit masking)
             if (!isTxDatedRequest && !alreadyAppliedAcceptedByClientSync) {
               const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').trim().toUpperCase();
               const entryRate = SERVER_CURRENCY_RATES_FROM_USD[entryWalletCurr];
@@ -24208,29 +24272,20 @@ app.post(['/api/transactions/modify-debt', '/transactions/modify-debt'], async (
 
               if (modDelta > 0.001) {
                 if (isEntryCreditor) {
-                  entry.walletCash = Math.max(0, roundServerCurrency((entry.walletCash || 0) - deltaInEntryCash, entryWalletCurr));
+                  entry.walletCash = roundServerCurrency((entry.walletCash || 0) - deltaInEntryCash, entryWalletCurr);
                 } else {
                   entry.walletCash = roundServerCurrency((entry.walletCash || 0) + deltaInEntryCash, entryWalletCurr);
                 }
               } else if (modDelta < -0.001) {
                 if (!isEntryCreditor) {
-                  entry.walletCash = Math.max(0, roundServerCurrency((entry.walletCash || 0) - deltaInEntryCash, entryWalletCurr));
+                  entry.walletCash = roundServerCurrency((entry.walletCash || 0) - deltaInEntryCash, entryWalletCurr);
                 } else {
                   entry.walletCash = roundServerCurrency((entry.walletCash || 0) + deltaInEntryCash, entryWalletCurr);
                 }
               }
 
-              const lKeyLow = lKey.toLowerCase();
-              const isActorEntry = Boolean(
-                (actorUser && lKeyLow.startsWith(`${actorUser.id.toLowerCase()}_`)) ||
-                lKeyLow.startsWith(`${cleanActor}_`) ||
-                (entry.userId && (String(entry.userId).toLowerCase() === cleanActor || (actorUser && String(entry.userId).toLowerCase() === actorUser.id.toLowerCase())))
-              );
-              const isRequesterEntry = Boolean(
-                (requesterUser && lKeyLow.startsWith(`${requesterUser.id.toLowerCase()}_`)) ||
-                (requesterClean && lKeyLow.startsWith(`${requesterClean}_`)) ||
-                (entry.userId && requesterClean && (String(entry.userId).toLowerCase() === requesterClean || (requesterUser && String(entry.userId).toLowerCase() === requesterUser.id.toLowerCase())))
-              );
+              const isActorEntry = doesLedgerKeyBelongToKeys(lKey, entry, actorModKeys);
+              const isRequesterEntry = requesterModKeys.size > 0 && doesLedgerKeyBelongToKeys(lKey, entry, requesterModKeys);
               if (isActorEntry && actorUser && typeof entry.walletCash === 'number') {
                 actorUser.walletCash = entry.walletCash;
                 usersWalletSynced = true;
@@ -24574,7 +24629,7 @@ function convertCrossCurrencyToDebt(
 }
 
 // 11. PARTIAL REPAYMENT & STRICT OVERPAYMENT PROHIBITION (Retains Due Date on remaining, strictly blocks overpayment with HTTP 400)
-app.post(['/api/transactions/partial-repayment', '/transactions/partial-repayment'], async (req, res) => {
+app.post('/api/transactions/partial-repayment', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -24673,15 +24728,10 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
     let actorCopyTx: any = null;
     const prUsers = getUsers();
     const prActorUser = prUsers.find((u) => sanitizeUsername(u.username) === effectiveActor);
+    const prActorKeys = new Set([effectiveActor, prActorUser?.id?.toLowerCase()].filter(Boolean) as string[]);
     for (const [lKey, entry] of Object.entries(ledgers)) {
       if (Array.isArray(entry.transactions)) {
-        const lKeyLow = lKey.toLowerCase();
-        const eUidLow = String(entry.userId || '').trim().toLowerCase();
-        const isActorEntry =
-          (prActorUser?.id && (lKeyLow.startsWith(`${prActorUser.id.toLowerCase()}_`) || eUidLow === prActorUser.id.toLowerCase())) ||
-          lKeyLow === effectiveActor ||
-          lKeyLow.startsWith(`${effectiveActor}_`) ||
-          sanitizeUsername(entry.username) === effectiveActor;
+        const isActorEntry = doesLedgerKeyBelongToKeys(lKey, entry, prActorKeys);
         for (const tx of entry.transactions) {
           if (
             (tx.id && prAliasSet.has(String(tx.id).trim())) ||
@@ -24828,19 +24878,10 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
         ...(clientRepaymentId ? { repaymentId: clientRepaymentId } : {}),
       };
     };
+    const waiverActorKeys = new Set([cleanWaiverActor, prActorUser?.id?.toLowerCase()].filter(Boolean) as string[]);
     const isWaiverActorLedgerEntry = (ledgerKey: string, entry: any): boolean => {
       if (!cleanWaiverActor) return false;
-      const allUsers = getUsers();
-      const ownerClean = String(
-        entry?.username ||
-          allUsers.find((u) => u.id && entry?.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
-          ''
-      )
-        .trim()
-        .toLowerCase()
-        .replace(/^@+/, '');
-      if (ownerClean) return ownerClean === cleanWaiverActor;
-      return ledgerKey.toLowerCase().startsWith(`${cleanWaiverActor}_`);
+      return doesLedgerKeyBelongToKeys(ledgerKey, entry, waiverActorKeys);
     };
 
     if (alreadyAppliedTx) {
@@ -25003,6 +25044,57 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       });
     }
 
+    const isDirectPrEntry = Boolean(
+      debtTx.isDirectDebt ||
+      (debtTx.isDirectCashflow && !debtTx.isRequestCashflow) ||
+      (!debtTx.targetUsername && !debtTx.senderUsername)
+    );
+    let prDebtorUser: ServerUser | undefined;
+    let prDebtorKeySet = new Set<string>();
+    let nextPrDebtorWalletCash: number | undefined;
+    if (!isCreditorWaiver && !isDirectPrEntry) {
+      let dUname = cleanPayer;
+      if (!dUname) {
+        for (const [lk, entry] of Object.entries(ledgers)) {
+          if (!Array.isArray(entry?.transactions)) continue;
+          const mCopy = entry.transactions.find((t: any) =>
+            t && (t.id === debtTransactionId || t.originalTxId === debtTransactionId || (debtTx?.id && (t.id === debtTx.id || t.originalTxId === debtTx.id)))
+          );
+          if (mCopy && !isCreditorLedgerCopyServer(mCopy)) {
+            const oUser = prUsers.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+            dUname = sanitizeUsername(entry.username || oUser?.username || lk.split('_')[0]);
+            if (oUser) prDebtorUser = oUser;
+            break;
+          }
+        }
+      }
+      if (!prDebtorUser && dUname) {
+        prDebtorUser = prUsers.find((u) => sanitizeUsername(u.username) === dUname || u.id.toLowerCase() === dUname);
+      }
+      if (prDebtorUser || dUname) {
+        prDebtorKeySet = new Set([prDebtorUser?.id?.toLowerCase(), sanitizeUsername(prDebtorUser?.username), dUname].filter(Boolean) as string[]);
+        let curDebtCash = typeof prDebtorUser?.walletCash === 'number' ? prDebtorUser.walletCash : undefined;
+        let debtWalletCurr = String(prDebtorUser?.walletCurrency || prDebtorUser?.preferredCurrency || '').toUpperCase();
+        for (const [lk, le] of Object.entries(ledgers)) {
+          if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+          if (!doesLedgerKeyBelongToKeys(lk, le, prDebtorKeySet)) continue;
+          if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
+          if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
+        }
+        const effDebtWalletCurr = debtWalletCurr || 'USD';
+        const effectiveCurCash = curDebtCash ?? 0;
+        const debitInDebtorCurr = serverConvertBetweenCurrencies(settledInDebt, baseDebtCurrency, effDebtWalletCurr);
+        if (effectiveCurCash - debitInDebtorCurr < -0.001) {
+          return res.status(400).json({
+            success: false,
+            insufficientWalletCash: true,
+            error: `⚠️ رصيد محفظة المدين غير كافٍ لإتمام السداد (${effectiveCurCash} ${effDebtWalletCurr}). المطلوب: ${debitInDebtorCurr} ${effDebtWalletCurr}`,
+          });
+        }
+        nextPrDebtorWalletCash = roundServerCurrency(effectiveCurCash - debitInDebtorCurr, effDebtWalletCurr);
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const repaymentRecord = {
       repaymentId: clientRepaymentId || generateCsprngToken('rep'),
@@ -25095,6 +25187,20 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
       }
     }
 
+    if (nextPrDebtorWalletCash !== undefined && prDebtorKeySet.size > 0) {
+      if (prDebtorUser) {
+        prDebtorUser.walletCash = nextPrDebtorWalletCash;
+        dirtyPrCreditors.set(String(prDebtorUser.id).toLowerCase(), prDebtorUser);
+      }
+      for (const [lk, le] of Object.entries(ledgers)) {
+        if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+        if (doesLedgerKeyBelongToKeys(lk, le, prDebtorKeySet)) {
+          le.walletCash = nextPrDebtorWalletCash;
+          le.updatedAt = nowIso;
+        }
+      }
+    }
+
     if (dirtyPrCreditors.size > 0) {
       await Promise.all(Array.from(dirtyPrCreditors.values()).map((u) => saveUserRecord(u)));
     }
@@ -25157,7 +25263,7 @@ app.post(['/api/transactions/partial-repayment', '/transactions/partial-repaymen
 });
 
 // 11b. ATOMIC CONCURRENT SETTLE SHIELD (Single Settlement & Idempotent Cash across 4 Ways)
-app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/transactions/settle'], async (req, res) => {
+app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) => {
   const auth = await requireAuth(req, res);
   if (!auth) return;
   const isArSettle = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
@@ -25226,6 +25332,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
     const settleAuthId = String(auth.authUser.id || '').trim().toLowerCase();
     const settleAuthUser = sanitizeUsername(auth.authUser.username);
 
+    const settleAuthKeys = new Set([settleAuthId, settleAuthUser].filter(Boolean));
     for (const [lKey, entry] of Object.entries(preLedgers)) {
       if (!Array.isArray(entry.transactions)) continue;
       for (const tx of entry.transactions) {
@@ -25236,13 +25343,7 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
         ) {
           matchingSettleCopies.push(tx);
           if (!targetTx) targetTx = tx;
-          const lKeyLow = lKey.toLowerCase();
-          const eUidLow = String(entry.userId || '').trim().toLowerCase();
-          if (
-            lKeyLow.startsWith(`${settleAuthId}_`) ||
-            eUidLow === settleAuthId ||
-            (settleAuthUser && (lKeyLow.startsWith(`${settleAuthUser}_`) || sanitizeUsername(entry.username) === settleAuthUser))
-          ) {
+          if (doesLedgerKeyBelongToKeys(lKey, entry, settleAuthKeys)) {
             foundInCallerLedger = true;
             callerCopyTx = tx;
             targetTx = tx;
@@ -25435,6 +25536,65 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       : Math.max(0, roundServerCurrency(currentRemCheck - settleAmt, targetCurrCheck));
     const isFullySettled = newRemaining <= 0;
 
+    const users = getUsers();
+    const isDirectSettleEntry = Boolean(
+      targetTx.isDirectDebt ||
+      (targetTx.isDirectCashflow && !targetTx.isRequestCashflow) ||
+      (!targetTx.targetUsername && !targetTx.senderUsername)
+    );
+    let settleDebtorUser: ServerUser | undefined;
+    let settleDebtorKeySet = new Set<string>();
+    let nextSettleDebtorWalletCash: number | undefined;
+    if (!isDirectSettleEntry) {
+      let dUname = '';
+      for (const [lKey, entry] of Object.entries(ledgers)) {
+        if (!Array.isArray(entry?.transactions)) continue;
+        const mCopy = entry.transactions.find((tx: any) =>
+          tx.id === cleanTxId || tx.originalTxId === cleanTxId || (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id))
+        );
+        if (mCopy && !isCreditorLedgerCopyServer(mCopy)) {
+          const oUser = users.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+          dUname = sanitizeUsername(entry.username || oUser?.username || lKey.split('_')[0]);
+          if (oUser) settleDebtorUser = oUser;
+          break;
+        }
+      }
+      if (!dUname) {
+        const txS = sanitizeUsername(targetTx.senderUsername);
+        const txT = sanitizeUsername(targetTx.targetUsername);
+        const flowT = String(targetTx.flowType || '').toUpperCase();
+        const isSenderCred = (targetTx.isRequestCashflow && targetTx.dueDate)
+          ? (flowT === 'INCOME' || Number(targetTx.signedAmount || 0) > 0)
+          : (flowT === 'YOU_GAVE_THEM' || flowT === 'YOU_PAID_THEM' || Number(targetTx.signedAmount || 0) < 0);
+        dUname = isSenderCred ? txT : txS;
+      }
+      if (!settleDebtorUser && dUname) {
+        settleDebtorUser = users.find((u) => sanitizeUsername(u.username) === dUname || u.id.toLowerCase() === dUname);
+      }
+      if (settleDebtorUser || dUname) {
+        settleDebtorKeySet = new Set([settleDebtorUser?.id?.toLowerCase(), sanitizeUsername(settleDebtorUser?.username), dUname].filter(Boolean) as string[]);
+        let curDebtCash = typeof settleDebtorUser?.walletCash === 'number' ? settleDebtorUser.walletCash : undefined;
+        let debtWalletCurr = String(settleDebtorUser?.walletCurrency || settleDebtorUser?.preferredCurrency || '').toUpperCase();
+        for (const [lk, le] of Object.entries(ledgers)) {
+          if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+          if (!doesLedgerKeyBelongToKeys(lk, le, settleDebtorKeySet)) continue;
+          if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
+          if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
+        }
+        const effDebtWalletCurr = debtWalletCurr || 'USD';
+        const effectiveCurCash = curDebtCash ?? 0;
+        const debitInDebtorCurr = serverConvertBetweenCurrencies(settleAmt, targetCurrCheck, effDebtWalletCurr);
+        if (effectiveCurCash - debitInDebtorCurr < -0.001) {
+          return res.status(400).json({
+            success: false,
+            insufficientWalletCash: true,
+            error: `⚠️ رصيد محفظة المدين غير كافٍ لإتمام التصفية (${effectiveCurCash} ${effDebtWalletCurr}). المطلوب: ${debitInDebtorCurr} ${effDebtWalletCurr}`,
+          });
+        }
+        nextSettleDebtorWalletCash = roundServerCurrency(effectiveCurCash - debitInDebtorCurr, effDebtWalletCurr);
+      }
+    }
+
     const settleRepaymentRecord = {
       repaymentId: isFullySettled ? `settle_${cleanTxId}` : generateCsprngToken(`settle_part_${cleanTxId}`),
       settlementTxId: isFullySettled ? cleanTxId : undefined,
@@ -25444,7 +25604,6 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       note: isFullySettled ? 'تصفية ذرية نهائية مكتملة' : `تسوية جزئية بقيمة ${settleAmt} ${targetCurrCheck}`,
     };
     const creditedEntries = new Set<any>();
-    const users = getUsers();
     const dirtyCreditors = new Map<string, ServerUser>();
 
     // Apply settlement across all ledgers where this transaction exists
@@ -25495,6 +25654,21 @@ app.post(['/api/ledger/settle', '/ledger/settle', '/api/transactions/settle', '/
       }
     }
 
+    if (nextSettleDebtorWalletCash !== undefined && settleDebtorKeySet.size > 0) {
+      if (settleDebtorUser) {
+        settleDebtorUser.walletCash = nextSettleDebtorWalletCash;
+        dirtyCreditors.set(String(settleDebtorUser.id).toLowerCase(), settleDebtorUser);
+      }
+      const nowSettleDebIso = new Date().toISOString();
+      for (const [lk, le] of Object.entries(ledgers)) {
+        if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+        if (doesLedgerKeyBelongToKeys(lk, le, settleDebtorKeySet)) {
+          le.walletCash = nextSettleDebtorWalletCash;
+          le.updatedAt = nowSettleDebIso;
+        }
+      }
+    }
+
     if (dirtyCreditors.size > 0) {
       await Promise.all(Array.from(dirtyCreditors.values()).map((u) => saveUserRecord(u)));
     }
@@ -25532,7 +25706,7 @@ const isSameDebt = (a: any, b: any): boolean => {
   return false;
 };
 
-app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-debt'], async (req, res) => {
+app.post('/api/transactions/settle-multi-debt', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -25713,14 +25887,10 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
         if (isDirectCand) continue;
         let callerCandCopy: any = null;
         const matchingCandCopies: any[] = [];
+        const multiAuthKeys = new Set([multiAuthId, multiAuthUser].filter(Boolean));
         for (const [lKey, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry?.transactions)) continue;
-          const lKeyLow = lKey.toLowerCase();
-          const eUidLow = String(entry.userId || '').trim().toLowerCase();
-          const isCallerL =
-            lKeyLow.startsWith(`${multiAuthId}_`) ||
-            eUidLow === multiAuthId ||
-            (multiAuthUser && (lKeyLow.startsWith(`${multiAuthUser}_`) || sanitizeUsername(entry.username) === multiAuthUser));
+          const isCallerL = doesLedgerKeyBelongToKeys(lKey, entry, multiAuthKeys);
           for (const t of entry.transactions) {
             if (isSameDebt(t, cand)) {
               matchingCandCopies.push(t);
@@ -25792,6 +25962,63 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       }
     }
     let remainingPool = roundServerCurrency(payAmt, poolCurrency);
+    const totalToApply = Math.min(
+      remainingPool,
+      candidates.reduce((sum, d) => {
+        const cCurr = String(d.originalCurrency || 'USD').trim().toUpperCase();
+        const cRem = d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount));
+        if (cRem <= 0) return sum;
+        return sum + serverConvertBetweenCurrencies(cRem, cCurr, poolCurrency);
+      }, 0)
+    );
+    const hasBilateralMultiCand = candidates.some((c) => !Boolean(c.isDirectDebt || (c.isDirectCashflow && !c.isRequestCashflow) || (!c.targetUsername && !c.senderUsername)));
+    let multiDebtorUser: ServerUser | undefined;
+    let multiDebtorKeySet = new Set<string>();
+    let nextMultiDebtorWalletCash: number | undefined;
+    if (hasBilateralMultiCand && totalToApply > 0.001) {
+      let dUname = cleanPayer;
+      if (!dUname) {
+        const firstBi = candidates.find((c) => !Boolean(c.isDirectDebt || (c.isDirectCashflow && !c.isRequestCashflow) || (!c.targetUsername && !c.senderUsername)));
+        if (firstBi) {
+          for (const [lk, entry] of Object.entries(ledgers)) {
+            if (!Array.isArray(entry?.transactions)) continue;
+            const mc = entry.transactions.find((t: any) => isSameDebt(t, firstBi));
+            if (mc && !isCreditorLedgerCopyServer(mc)) {
+              const oUser = users.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+              dUname = sanitizeUsername(entry.username || oUser?.username || lk.split('_')[0]);
+              if (oUser) multiDebtorUser = oUser;
+              break;
+            }
+          }
+        }
+      }
+      if (!multiDebtorUser && dUname) {
+        multiDebtorUser = users.find((u) => sanitizeUsername(u.username) === dUname || u.id.toLowerCase() === dUname);
+      }
+      if (multiDebtorUser || dUname) {
+        multiDebtorKeySet = new Set([multiDebtorUser?.id?.toLowerCase(), sanitizeUsername(multiDebtorUser?.username), dUname].filter(Boolean) as string[]);
+        let curDebtCash = typeof multiDebtorUser?.walletCash === 'number' ? multiDebtorUser.walletCash : undefined;
+        let debtWalletCurr = String(multiDebtorUser?.walletCurrency || multiDebtorUser?.preferredCurrency || '').toUpperCase();
+        for (const [lk, le] of Object.entries(ledgers)) {
+          if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+          if (!doesLedgerKeyBelongToKeys(lk, le, multiDebtorKeySet)) continue;
+          if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
+          if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
+        }
+        const effDebtWalletCurr = debtWalletCurr || 'USD';
+        const effectiveCurCash = curDebtCash ?? 0;
+        const debitInDebtorCurr = serverConvertBetweenCurrencies(totalToApply, poolCurrency, effDebtWalletCurr);
+        if (effectiveCurCash - debitInDebtorCurr < -0.001) {
+          return res.status(400).json({
+            success: false,
+            insufficientWalletCash: true,
+            error: `⚠️ رصيد محفظة المدين غير كافٍ لإتمام السداد المتعدد (${effectiveCurCash} ${effDebtWalletCurr}). المطلوب: ${debitInDebtorCurr} ${effDebtWalletCurr}`,
+          });
+        }
+        nextMultiDebtorWalletCash = roundServerCurrency(effectiveCurCash - debitInDebtorCurr, effDebtWalletCurr);
+      }
+    }
+
     const dirtyCreditors = new Map<string, ServerUser>();
     const modifiedLedgers = new Set<any>();
 
@@ -25904,6 +26131,21 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
       }
     }
 
+    if (nextMultiDebtorWalletCash !== undefined && multiDebtorKeySet.size > 0) {
+      if (multiDebtorUser) {
+        multiDebtorUser.walletCash = nextMultiDebtorWalletCash;
+        dirtyCreditors.set(String(multiDebtorUser.id).toLowerCase(), multiDebtorUser);
+      }
+      const nowMultiDebIso = new Date().toISOString();
+      for (const [lk, le] of Object.entries(ledgers)) {
+        if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+        if (doesLedgerKeyBelongToKeys(lk, le, multiDebtorKeySet)) {
+          le.walletCash = nextMultiDebtorWalletCash;
+          le.updatedAt = nowMultiDebIso;
+        }
+      }
+    }
+
     for (const entry of modifiedLedgers) {
       recalculateLedgerEntryContactsServer(entry, users);
     }
@@ -25939,7 +26181,7 @@ app.post(['/api/transactions/settle-multi-debt', '/transactions/settle-multi-deb
 // -----------------------------------------------------------------------------
 // 11.B: BILATERAL NETTING ENGINE (Automated Mutual Debt Offset & Reconciliation)
 // -----------------------------------------------------------------------------
-app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '/transactions/netting'], async (req, res) => {
+app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -26028,21 +26270,10 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
     const beforeSnap = snapshotLedgerEntries(ledgers);
 
     const isNetLedgerFor = (key: string, entry: any, uname: string, uObj?: ServerUser): boolean => {
-      const kl = key.toLowerCase();
-      const eUid = String(entry?.userId || '').trim().toLowerCase();
-      const eUser = sanitizeUsername(entry?.username);
+      const netKeys = new Set([uname, uObj?.id?.toLowerCase(), sanitizeUsername(uObj?.username)].filter(Boolean) as string[]);
+      if (doesLedgerKeyBelongToKeys(key, entry, netKeys)) return true;
       const eAcc = String(entry?.accountId || '').trim().toLowerCase();
-      if (uObj?.id) {
-        const uid = uObj.id.toLowerCase();
-        if (kl.startsWith(`${uid}_`) || kl === uid || eUid === uid || eAcc === uid) return true;
-      }
-      return Boolean(
-        kl === uname ||
-        kl.startsWith(`${uname}_`) ||
-        eUser === uname ||
-        eAcc === uname ||
-        eUid === uname
-      );
+      return Boolean(eAcc && netKeys.has(eAcc));
     };
 
     let hasUnfriendedPeerNet = false;
@@ -26359,7 +26590,7 @@ app.post(['/api/debts/netting', '/debts/netting', '/api/transactions/netting', '
 // -----------------------------------------------------------------------------
 // 11.C: TRI-CURRENCY CROSS-SETTLEMENT ENGINE (Triangular Arbitrage & Rate Parity)
 // -----------------------------------------------------------------------------
-app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-settle'], async (req, res) => {
+app.post('/api/transactions/tri-currency-settle', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -26446,6 +26677,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
     const triAuthId = String(auth.authUser.id || '').trim().toLowerCase();
     const triAuthUser = sanitizeUsername(auth.authUser.username);
 
+    const triAuthKeys = new Set([triAuthId, triAuthUser].filter(Boolean));
     for (const [lKey, entry] of Object.entries(ledgers)) {
       if (Array.isArray(entry.transactions)) {
         for (const tx of entry.transactions) {
@@ -26457,13 +26689,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
           ) {
             triMatchingCopies.push(tx);
             if (!debtTx) debtTx = tx;
-            const lKeyLow = lKey.toLowerCase();
-            const eUidLow = String(entry.userId || '').trim().toLowerCase();
-            if (
-              lKeyLow.startsWith(`${triAuthId}_`) ||
-              eUidLow === triAuthId ||
-              (triAuthUser && (lKeyLow.startsWith(`${triAuthUser}_`) || sanitizeUsername(entry.username) === triAuthUser))
-            ) {
+            if (doesLedgerKeyBelongToKeys(lKey, entry, triAuthKeys)) {
               foundInCallerTriLedger = true;
               callerCopyTriTx = tx;
               debtTx = tx;
@@ -26546,18 +26772,18 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       });
     }
 
-    // Convert payment currency B to authoritative base debt currency A
-    const settledAmountInA = roundServerCurrency(payAmtB / rateAtoB, currA);
+    // Enforce server authoritative reference rates on tri-currency conversion
+    const settledAmountInA = roundServerCurrency(payAmtB / refAtoB, currA);
     // Credit value in account ledger currency C
-    const creditedAmountInC = roundServerCurrency(payAmtB * rateBtoC, currC);
+    const creditedAmountInC = roundServerCurrency(payAmtB * refBtoC, currC);
 
     // Strictly enforce Creditor-only (or Creditor-approved settlement) authority on bilateral peer debts
+    const isDirectEntryTri = Boolean(
+      debtTx.isDirectDebt ||
+      (debtTx.isDirectCashflow && !debtTx.isRequestCashflow) ||
+      (!debtTx.targetUsername && !debtTx.senderUsername)
+    );
     {
-      const isDirectEntryTri = Boolean(
-        debtTx.isDirectDebt ||
-        (debtTx.isDirectCashflow && !debtTx.isRequestCashflow) ||
-        (!debtTx.targetUsername && !debtTx.senderUsername)
-      );
       if (!isDirectEntryTri) {
         const refTri = callerCopyTriTx || debtTx;
         const isDatedReqTri = Boolean(refTri.isRequestCashflow && refTri.dueDate);
@@ -26649,6 +26875,60 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       : Math.max(0, roundServerCurrency(currentRemaining - settledAmountInA, currA));
     const isSettled = newRemaining <= 0;
 
+    const triUsers = getUsers();
+    let triDebtorUser: ServerUser | undefined;
+    let triDebtorKeySet = new Set<string>();
+    let nextTriDebtorWalletCash: number | undefined;
+    if (!isDirectEntryTri) {
+      let dUname = '';
+      for (const [lKey, entry] of Object.entries(ledgers)) {
+        if (!Array.isArray(entry?.transactions)) continue;
+        const mCopy = entry.transactions.find((t: any) =>
+          t && (t.id === debtTransactionId || t.originalTxId === debtTransactionId || (debtTx?.id && (t.id === debtTx.id || t.originalTxId === debtTx.id)))
+        );
+        if (mCopy && !isCreditorLedgerCopyServer(mCopy)) {
+          const ownerU = triUsers.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+          dUname = sanitizeUsername(entry.username || ownerU?.username || lKey.split('_')[0]);
+          if (ownerU) triDebtorUser = ownerU;
+          break;
+        }
+      }
+      if (!dUname) {
+        const txS = sanitizeUsername(debtTx.senderUsername);
+        const txT = sanitizeUsername(debtTx.targetUsername);
+        const flowT = String(debtTx.flowType || '').toUpperCase();
+        const isSenderCred = (debtTx.isRequestCashflow && debtTx.dueDate)
+          ? (flowT === 'INCOME' || Number(debtTx.signedAmount || 0) > 0)
+          : (flowT === 'YOU_GAVE_THEM' || flowT === 'YOU_PAID_THEM' || Number(debtTx.signedAmount || 0) < 0);
+        dUname = isSenderCred ? txT : txS;
+      }
+      if (!triDebtorUser && dUname) {
+        triDebtorUser = triUsers.find((u) => sanitizeUsername(u.username) === dUname || u.id.toLowerCase() === dUname);
+      }
+      if (triDebtorUser || dUname) {
+        triDebtorKeySet = new Set([triDebtorUser?.id?.toLowerCase(), sanitizeUsername(triDebtorUser?.username), dUname].filter(Boolean) as string[]);
+        let curDebtCash = typeof triDebtorUser?.walletCash === 'number' ? triDebtorUser.walletCash : undefined;
+        let debtWalletCurr = String(triDebtorUser?.walletCurrency || triDebtorUser?.preferredCurrency || '').toUpperCase();
+        for (const [lk, le] of Object.entries(ledgers)) {
+          if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+          if (!doesLedgerKeyBelongToKeys(lk, le, triDebtorKeySet)) continue;
+          if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
+          if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
+        }
+        const effDebtWalletCurr = debtWalletCurr || 'USD';
+        const effectiveCurCash = curDebtCash ?? 0;
+        const debitInDebtorCurr = serverConvertBetweenCurrencies(payAmtB, currB, effDebtWalletCurr);
+        if (effectiveCurCash - debitInDebtorCurr < -0.001) {
+          return res.status(400).json({
+            success: false,
+            insufficientWalletCash: true,
+            error: `⚠️ رصيد محفظة المدين غير كافٍ لإتمام التصفية (${effectiveCurCash} ${effDebtWalletCurr}). المطلوب: ${debitInDebtorCurr} ${effDebtWalletCurr}`,
+          });
+        }
+        nextTriDebtorWalletCash = roundServerCurrency(effectiveCurCash - debitInDebtorCurr, effDebtWalletCurr);
+      }
+    }
+
     const repaymentRecord = {
       repaymentId: generateCsprngToken('tri'),
       payerUsername: payerUsername || auth.authUser.username || '',
@@ -26658,14 +26938,13 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       amountPaidInB: payAmtB,
       settledAmountInA,
       creditedAmountInC,
-      rates: { rateAtoB, rateBtoC, rateAtoC },
+      rates: { rateAtoB: refAtoB, rateBtoC: refBtoC, rateAtoC: refAtoC },
       date: new Date().toISOString(),
       note: note || `تصفية ثلاثية العملات: سُدد ${payAmtB} ${currB} وأسقط ${settledAmountInA} ${currA} وقُيد ${creditedAmountInC} ${currC}`,
     };
 
     let latestTriHistory: any[] = [];
     const creditedTriEntries = new Set<any>();
-    const triUsers = getUsers();
     const dirtyTriCreditors = new Map<string, ServerUser>();
 
     for (const entry of Object.values(ledgers)) {
@@ -26710,6 +26989,21 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
       }
     }
 
+    if (nextTriDebtorWalletCash !== undefined && triDebtorKeySet.size > 0) {
+      if (triDebtorUser) {
+        triDebtorUser.walletCash = nextTriDebtorWalletCash;
+        dirtyTriCreditors.set(String(triDebtorUser.id).toLowerCase(), triDebtorUser);
+      }
+      const nowTriDebIso = new Date().toISOString();
+      for (const [lk, le] of Object.entries(ledgers)) {
+        if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
+        if (doesLedgerKeyBelongToKeys(lk, le, triDebtorKeySet)) {
+          le.walletCash = nextTriDebtorWalletCash;
+          le.updatedAt = nowTriDebIso;
+        }
+      }
+    }
+
     if (dirtyTriCreditors.size > 0) {
       await Promise.all(Array.from(dirtyTriCreditors.values()).map((u) => saveUserRecord(u)));
     }
@@ -26746,7 +27040,7 @@ app.post(['/api/transactions/tri-currency-settle', '/transactions/tri-currency-s
 // -----------------------------------------------------------------------------
 // 11.D: CONFLICTING BACKUP SMART MERGE (Non-Destructive Delta Sync & Merge)
 // -----------------------------------------------------------------------------
-app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
+app.post('/api/sync/backup-merge', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -26763,6 +27057,7 @@ app.post(['/api/sync/backup-merge', '/sync/backup-merge'], async (req, res) => {
       return res.status(403).json({ success: false, error: 'لا تملك صلاحية دمج نسخة احتياطية لحساب آخر' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArMergeAuth)) return;
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'EXPORT_BACKUP'))) return;
 
     if (walletCash !== undefined && (typeof walletCash !== 'number' || !isFinite(walletCash) || walletCash < 0)) {
       return res.status(400).json({ success: false, error: 'قيمة رصيد المحفظة غير صالحة ولا يمكن أن تكون سالبة' });
@@ -27208,7 +27503,7 @@ function clearSecurityVerifyFailures(key: string): void {
 // -----------------------------------------------------------------------------
 // 11.E: WEBAUTHN REGISTRATION & STEP-UP RE-AUTHENTICATION SHIELD
 // -----------------------------------------------------------------------------
-app.post(['/api/security/webauthn-challenge', '/security/webauthn-challenge'], async (req, res) => {
+app.post('/api/security/webauthn-challenge', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -27228,7 +27523,7 @@ app.post(['/api/security/webauthn-challenge', '/security/webauthn-challenge'], a
   }
 });
 
-app.post(['/api/security/webauthn-register', '/security/webauthn-register'], async (req, res) => {
+app.post('/api/security/webauthn-register', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -27341,7 +27636,7 @@ app.post(['/api/security/webauthn-register', '/security/webauthn-register'], asy
   }
 });
 
-app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (req, res) => {
+app.post('/api/security/verify-step-up', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -27394,7 +27689,7 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
 
     await getUsersByKeys([cleanUser]);
     const users = getUsers();
-    let matchedUser = users.find(
+    const matchedUser = users.find(
       (u) =>
         String(u.id || '').trim().toLowerCase() === cleanUser ||
         String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanUser ||
@@ -27402,17 +27697,8 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
     ) || (!explicitIdentifierProvided ? auth.authUser : undefined);
 
     let matchedSubAccount: any = null;
-    let parentUser: any = null;
     const directParentId = String((matchedUser as any)?.parentUserId || '').trim().toLowerCase();
-    if (directParentId && directParentId !== cleanUser) {
-      await getUsersByKeys([directParentId]);
-      parentUser = getUsers().find(
-        (u) =>
-          String(u.id || '').trim().toLowerCase() === directParentId ||
-          String(u.username || '').trim().toLowerCase() === directParentId
-      ) || null;
-    }
-    if (!matchedUser || (!matchedUser.pinCode && !matchedUser.patternPath && !parentUser)) {
+    if (!matchedUser || (!matchedUser.pinCode && !matchedUser.patternPath)) {
       const scopedLedgers = await getUserLedgers([auth.authUser.id, cleanUser]);
       const allLedgers = { ...getLedgers(), ...scopedLedgers };
       for (const [k, lEntry] of Object.entries(allLedgers)) {
@@ -27425,19 +27711,6 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
         );
         if (foundSub) {
           matchedSubAccount = foundSub;
-          const parentUid = k.replace(/_accounts_list$/, '').toLowerCase();
-          if (parentUid && parentUid !== cleanUser) {
-            await getUsersByKeys([parentUid]);
-            const refreshedUsers = getUsers();
-            parentUser = refreshedUsers.find(
-              (u) =>
-                String(u.id || '').trim().toLowerCase() === parentUid ||
-                String(u.username || '').trim().toLowerCase() === parentUid
-            ) || null;
-            if (!matchedUser && parentUser) {
-              matchedUser = parentUser;
-            }
-          }
           break;
         }
       }
@@ -27451,36 +27724,44 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       });
     }
 
+    const authIdLow = String(auth.authUser.id || '').trim().toLowerCase();
+    const authUnameLow = String(auth.authUser.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const matchedUserIdLow = String(matchedUser?.id || '').trim().toLowerCase();
+    const matchedSubIdLow = String(matchedSubAccount?.id || '').trim().toLowerCase();
+    const isSubAccountContext = Boolean(
+      matchedSubAccount ||
+      directParentId ||
+      (matchedUser as any)?.parentUserId ||
+      (auth.authUser as any)?.parentUserId ||
+      (explicitIdentifierProvided && matchedUserIdLow && authIdLow && matchedUserIdLow !== authIdLow && cleanUser !== authUnameLow) ||
+      (explicitIdentifierProvided && matchedSubIdLow && authIdLow && matchedSubIdLow !== authIdLow)
+    );
+
+    const PRIMARY_ONLY_STEP_UP_ACTIONS = new Set(['DELETE_ACCOUNT', 'CHANGE_EMAIL', 'UPDATE_SECURITY_LOCK']);
+    if (isSubAccountContext && PRIMARY_ONLY_STEP_UP_ACTIONS.has(action)) {
+      return res.status(403).json({
+        success: false,
+        verified: false,
+        subAccountPrivilegeEscalationBlocked: true,
+        error: isArStep
+          ? 'لا يُسمح للحساب الفرعي بتنفيذ أو تفويض عمليات الحساب الرئيسي الحساسة'
+          : 'Sub-accounts cannot authorize primary-account sensitive actions',
+      });
+    }
+
+    const targetLockOwner: any = matchedSubAccount || matchedUser;
     const expectedPin =
-      matchedSubAccount?.pinCode && String(matchedSubAccount.pinCode).trim()
-        ? String(matchedSubAccount.pinCode).trim()
-        : matchedUser?.pinCode && String(matchedUser.pinCode).trim()
-        ? String(matchedUser.pinCode).trim()
-        : parentUser?.pinCode && String(parentUser.pinCode).trim()
-        ? String(parentUser.pinCode).trim()
+      targetLockOwner?.pinCode && String(targetLockOwner.pinCode).trim()
+        ? String(targetLockOwner.pinCode).trim()
         : undefined;
     const expectedPattern =
-      (Array.isArray(matchedSubAccount?.patternPath) ? matchedSubAccount.patternPath.length >= 3 : Boolean(matchedSubAccount?.patternPath))
-        ? matchedSubAccount.patternPath
-        : (Array.isArray(matchedUser?.patternPath) ? matchedUser!.patternPath.length >= 3 : Boolean(matchedUser?.patternPath))
-        ? matchedUser!.patternPath
-        : (Array.isArray(parentUser?.patternPath) ? parentUser.patternPath.length >= 3 : Boolean(parentUser?.patternPath))
-        ? parentUser.patternPath
+      (Array.isArray(targetLockOwner?.patternPath) ? targetLockOwner.patternPath.length >= 3 : Boolean(targetLockOwner?.patternPath))
+        ? targetLockOwner.patternPath
         : undefined;
 
-    const expectedBiometricsEnabled = Boolean(
-      matchedSubAccount?.biometricsEnabled ?? matchedUser?.biometricsEnabled ?? parentUser?.biometricsEnabled
-    );
-    const expectedCredentialId =
-      matchedSubAccount?.webauthnCredentialId ||
-      matchedUser?.webauthnCredentialId ||
-      parentUser?.webauthnCredentialId ||
-      undefined;
-    const expectedPublicKey =
-      matchedSubAccount?.webauthnPublicKey ||
-      matchedUser?.webauthnPublicKey ||
-      parentUser?.webauthnPublicKey ||
-      undefined;
+    const expectedBiometricsEnabled = Boolean(targetLockOwner?.biometricsEnabled);
+    const expectedCredentialId = targetLockOwner?.webauthnCredentialId || undefined;
+    const expectedPublicKey = targetLockOwner?.webauthnPublicKey || undefined;
     const challengeOwnerUser = matchedUser || auth.authUser;
     const presentedCredentialId = String(credentialId || biometricCredentialId || '').trim();
 
@@ -27490,6 +27771,7 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
       const providedSig = String(signature || '').trim();
       const providedChallenge = String(challenge || '').trim();
       if (
+        !matchedSubAccount &&
         expectedBiometricsEnabled &&
         expectedCredentialId &&
         expectedPublicKey &&
@@ -27543,8 +27825,9 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
 
     clearSecurityVerifyFailures(stepThrottleKey);
     const stepUpToken = generateCsprngToken('step_up');
+    const verifiedIdentityId = String(matchedSubAccount?.id || matchedUser?.id || auth.authUser.id);
     await saveStepUpToken(stepUpToken, {
-      userId: auth.authUser.id,
+      userId: verifiedIdentityId,
       action,
       expiresAt: Date.now() + (5 * 60 * 1000),
     });
@@ -27565,7 +27848,7 @@ app.post(['/api/security/verify-step-up', '/security/verify-step-up'], async (re
 // -----------------------------------------------------------------------------
 // 11.E.2: STEP-UP SINGLE-USE TOKEN CONSUMPTION & ANTI-REPLAY SHIELD
 // -----------------------------------------------------------------------------
-app.post(['/api/security/consume-step-up', '/security/consume-step-up'], async (req, res) => {
+app.post('/api/security/consume-step-up', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -27602,7 +27885,7 @@ app.post(['/api/security/consume-step-up', '/security/consume-step-up'], async (
 // -----------------------------------------------------------------------------
 // 11.E.3: CHUNKED SYNC BATCH ENDPOINT (Resilience against storage exhaustion)
 // -----------------------------------------------------------------------------
-app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (req, res) => {
+app.post('/api/transactions/sync-batch', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -27847,7 +28130,7 @@ app.post(['/api/transactions/sync-batch', '/transactions/sync-batch'], async (re
 // -----------------------------------------------------------------------------
 // 11.E.4: STALE EXCHANGE RATES STATUS ENDPOINT
 // -----------------------------------------------------------------------------
-app.get(['/api/rates/status', '/rates/status'], (req, res) => {
+app.get('/api/rates/status', (req, res) => {
   const isAr = !String(req.headers['x-lang'] || req.headers['accept-language'] || req.query.lang || '').toLowerCase().startsWith('en');
   const simulatedStale = !isProdRuntime() && (req.query.simulateStale === 'true' || req.headers['x-simulate-stale-rates'] === 'true');
   const ageMs = Date.now() - lastServerRatesUpdated;
@@ -27866,7 +28149,7 @@ app.get(['/api/rates/status', '/rates/status'], (req, res) => {
 // -----------------------------------------------------------------------------
 // 11.E.5: MULTI-DEVICE ACTIVE SESSIONS ENDPOINT
 // -----------------------------------------------------------------------------
-app.get(['/api/auth/sessions', '/auth/sessions'], async (req, res) => {
+app.get('/api/auth/sessions', async (req, res) => {
   const auth = await requireAuth(req, res);
   if (!auth) return;
 
@@ -27936,11 +28219,17 @@ const handleExportBackup = async (req: express.Request, res: express.Response) =
       ledgers[`${userId}_${userId}_ONLINE`] ||
       { contacts: [], transactions: [], walletCash: 0 };
 
+    const exportChecksum = crypto
+      .createHash('sha256')
+      .update(JSON.stringify(ledger))
+      .digest('hex');
+
     return res.json({
       success: true,
       timestamp: new Date().toISOString(),
       format: 'FAIRSHARE_EXPORT_VAULT_V1',
       userId,
+      checksum: exportChecksum,
       data: ledger,
       message: 'تم تصدير البيانات بنجاح ✓',
     });
@@ -27948,12 +28237,12 @@ const handleExportBackup = async (req: express.Request, res: express.Response) =
     return res.status(500).json({ success: false, error: err?.message || 'خطأ في تصدير البيانات' });
   }
 };
-app.get(['/api/export-backup', '/export-backup', '/api/export-data', '/export-data'], handleExportBackup);
-app.post(['/api/export-backup', '/export-backup', '/api/export-data', '/export-data'], handleExportBackup);
+app.get(['/api/export-backup', '/api/export-data'], handleExportBackup);
+app.post(['/api/export-backup', '/api/export-data'], handleExportBackup);
 
 
 // 12. CONTACT DELETION VALIDATION GUARD (Enforces 0.00 balance & bilateral clearance on friends vs local contacts)
-app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], async (req, res) => {
+app.post('/api/contacts/validate-delete', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -28104,7 +28393,7 @@ app.post(['/api/contacts/validate-delete', '/contacts/validate-delete'], async (
 });
 
 // 13. BACKUP INTEGRITY & CORRUPTED FILE PROTECTION
-app.post(['/api/sync/validate-backup', '/sync/validate-backup'], async (req, res) => {
+app.post('/api/sync/validate-backup', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -28162,28 +28451,33 @@ app.post(['/api/sync/validate-backup', '/sync/validate-backup'], async (req, res
       });
     }
 
-    // Cryptographic SHA-256 Checksum tamper validation if checksum is provided
-    if (parsed.checksum !== undefined && parsed.data) {
-      const expectedDigest = crypto
-        .createHash('sha256')
-        .update(JSON.stringify(parsed.data))
-        .digest('hex');
-      const providedChecksum = typeof parsed.checksum === 'string'
-        ? parsed.checksum.trim().toLowerCase()
-        : '';
-      const isHexSha256 = /^[0-9a-f]{64}$/.test(providedChecksum);
-      const matches =
-        isHexSha256 &&
-        crypto.timingSafeEqual(Buffer.from(providedChecksum, 'hex'), Buffer.from(expectedDigest, 'hex'));
-      if (!matches) {
-        return res.status(400).json({
-          success: false,
-          valid: false,
-          tampered: true,
-          errorCode: 'CORRUPTED_OR_INCOMPATIBLE',
-          error: 'الملف تالف أو غير متوافق (تم اكتشاف تلاعب أو تلف في البيانات)',
-        });
-      }
+    // Mandatory Cryptographic SHA-256 Checksum tamper validation
+    let payloadToVerify: any;
+    if (parsed.data !== undefined) {
+      payloadToVerify = parsed.data;
+    } else {
+      const { checksum: _ignoredChecksum, ...restPayload } = parsed;
+      payloadToVerify = restPayload;
+    }
+    const expectedDigest = crypto
+      .createHash('sha256')
+      .update(JSON.stringify(payloadToVerify))
+      .digest('hex');
+    const providedChecksum = typeof parsed.checksum === 'string'
+      ? parsed.checksum.trim().toLowerCase()
+      : '';
+    const isHexSha256 = /^[0-9a-f]{64}$/.test(providedChecksum);
+    const matches =
+      isHexSha256 &&
+      crypto.timingSafeEqual(Buffer.from(providedChecksum, 'hex'), Buffer.from(expectedDigest, 'hex'));
+    if (!matches) {
+      return res.status(400).json({
+        success: false,
+        valid: false,
+        tampered: true,
+        errorCode: 'CORRUPTED_OR_INCOMPATIBLE',
+        error: 'الملف تالف أو غير متوافق (تم اكتشاف تلاعب أو فقدان التوقيع التشفيري SHA-256 للبيانات)',
+      });
     }
 
     return res.json({
@@ -28202,7 +28496,7 @@ app.post(['/api/sync/validate-backup', '/sync/validate-backup'], async (req, res
 });
 
 // 9b. TWO-FACTOR AUTHENTICATION (TOTP / Authenticator App - Authenticated, Password-Verified & Replay-Protected)
-app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], async (req, res) => {
+app.post('/api/auth/2fa/setup', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -28251,7 +28545,7 @@ app.post(['/api/auth/2fa/setup', '/auth/2fa/setup'], async (req, res) => {
   }
 });
 
-app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/auth/2fa/verify'], async (req, res) => {
+app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -28327,7 +28621,7 @@ app.post(['/api/auth/2fa/enable', '/auth/2fa/enable', '/api/auth/2fa/verify', '/
   }
 });
 
-app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
+app.post('/api/auth/2fa/disable', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
     if (!auth) return;
@@ -28396,7 +28690,7 @@ app.post(['/api/auth/2fa/disable', '/auth/2fa/disable'], async (req, res) => {
 });
 
 // 10. SESSION VALIDATION (HMAC Signature Verification, Active Session Check & Token Invalidation)
-app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, res) => {
+app.post('/api/auth/validate-session', async (req, res) => {
   try {
     purgeExpiredUnverifiedAccounts();
     const rawAuth = req.headers.authorization || req.body?.token;
@@ -28533,7 +28827,7 @@ app.post(['/api/auth/validate-session', '/auth/validate-session'], async (req, r
 });
 
 // 11. IN-APP RANDOMIZED ANTI-BOT CHALLENGE ("أنا لست روبوتًا")
-app.get(['/api/auth/bot-challenge', '/auth/bot-challenge'], (req, res) => {
+app.get('/api/auth/bot-challenge', (req, res) => {
   try {
     const threat = extractThreatContext(req);
     const now = Date.now();
@@ -28564,9 +28858,17 @@ app.get(['/api/auth/bot-challenge', '/auth/bot-challenge'], (req, res) => {
       userAgent: String(req.headers['user-agent'] || '').trim().toLowerCase(),
     });
 
+    const rot1 = crypto.randomInt(-8, 9);
+    const rot2 = crypto.randomInt(-8, 9);
+    const rot3 = crypto.randomInt(-8, 9);
+    const noiseLine1 = `<line x1="6" y1="${crypto.randomInt(8, 36)}" x2="174" y2="${crypto.randomInt(8, 36)}" stroke="#94a3b8" stroke-width="1.2" opacity="0.45"/>`;
+    const noiseLine2 = `<line x1="12" y1="${crypto.randomInt(10, 38)}" x2="168" y2="${crypto.randomInt(10, 38)}" stroke="#cbd5e1" stroke-width="1.2" opacity="0.5"/>`;
+    const challengeSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="46" viewBox="0 0 180 46"><rect width="180" height="46" rx="8" fill="#f8fafc"/>${noiseLine1}${noiseLine2}<text x="36" y="30" font-family="monospace" font-size="22" font-weight="700" fill="#0f172a" transform="rotate(${rot1} 36 24)">${num1}</text><text x="82" y="30" font-family="monospace" font-size="22" font-weight="700" fill="#0d9488" transform="rotate(${rot2} 82 24)">+</text><text x="122" y="30" font-family="monospace" font-size="22" font-weight="700" fill="#0f172a" transform="rotate(${rot3} 122 24)">${num2}</text></svg>`;
+
     return res.json({
       success: true,
       challengeId,
+      challengeSvg,
       prompt: `${num1} + ${num2}`,
       question: `ما ناتج جمع: ${num1} + ${num2} ؟`,
       questionEn: `What is ${num1} + ${num2} ?`,
@@ -28576,7 +28878,7 @@ app.get(['/api/auth/bot-challenge', '/auth/bot-challenge'], (req, res) => {
   }
 });
 
-app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req, res) => {
+app.post('/api/auth/verify-bot-challenge', (req, res) => {
   try {
     const { challengeId, answer, telemetry } = req.body || {};
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
@@ -28633,9 +28935,8 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
     }
 
     // Bot detection checks: exempt only for the authorized live test bot
-    const elapsed = record.createdAt ? (now - record.createdAt) : 1000;
     const isKnownBadBot = ['puppeteer', 'selenium', 'playwright', 'headless', 'phantomjs', 'curl', 'python-requests'].some(b => userAgent.includes(b));
-    const isTooFast = elapsed < 600;
+    const isTooFast = !record.createdAt || now - record.createdAt < 600;
     const isUntrustedTelemetry = telemetry && (telemetry.isTrusted === false || telemetry.isHeadless === true || (typeof telemetry.elapsedMs === 'number' && telemetry.elapsedMs < 600));
 
     if (!isLiveBot && (isKnownBadBot || isTooFast || isUntrustedTelemetry)) {
@@ -28679,7 +28980,7 @@ app.post(['/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge'], (req,
 });
 
 // Catch-all for unmatched API routes to ensure JSON is returned and never Vite HTML
-app.all(['/api', '/api/*', '/auth', '/auth/*'], (req, res) => {
+app.all(['/api', '/api/*'], (req, res) => {
   res.status(404).json({
     success: false,
     error: `المسار المطلوب ${req.method} ${req.originalUrl || req.url} غير موجود في السيرفر`,

@@ -80,7 +80,7 @@ service cloud.firestore {
     function isAccountOwner(userId) {
       return isAuthenticated() &&
              request.auth.token.get('email_verified', false) == true &&
-             (request.auth.uid == userId || ('email' in resource.data && request.auth.token.email == resource.data.email));
+             request.auth.uid == userId;
     }
 
     // Helper 8: Mandatory Online Network & Active Cloud Sync Guard
@@ -191,7 +191,7 @@ service cloud.firestore {
     function isDeepSanitizationCompliant(text) {
       return text == null || (
         text is string &&
-        !text.matches('(?i).*(<script|onerror=|javascript:|<iframe|\\u202E).*')
+        !text.matches('(?i).*(<script|on\\\\w+=|javascript:|vbscript:|data:|<iframe|<svg|&#x|\\\\u202E).*')
       );
     }
 
@@ -303,43 +303,15 @@ service cloud.firestore {
     match /fairshare_ledgers/{ledgerId} {
       allow read: if isAuthenticated() &&
                      !isExpiredUnverified() &&
-                     (resource.data.get('userId', '') == request.auth.uid ||
-                      resource.data.get('username', '') == request.auth.token.get('username', ''));
-      allow write: if isAuthenticated() &&
-                      (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
-                      !isHoneypotTriggered() &&
-                      !isExpiredUnverified() &&
-                      !isInFinancialCoolDown() &&
-                      isRepaymentCeilingValid() &&
-                      isLedgerStateValid() &&
-                      isSignAndCurrencyStable() &&
-                      isMinimumAmountValid() &&
-                      isDailyQuotaMetadataValid() &&
-                      isPayloadSizeValid() &&
-                      isAuditTrailPreserved() &&
-                      isPhantomUnarchiveBlocked() &&
-                      isDeepSanitizationCompliant(request.resource.data.get('note', ''));
+                     resource.data.get('userId', '') == request.auth.uid;
+      allow write: if false;
     }
 
     match /ledgers/{ledgerId} {
       allow read: if isAuthenticated() &&
                      !isExpiredUnverified() &&
-                     (resource.data.get('userId', '') == request.auth.uid ||
-                      resource.data.get('username', '') == request.auth.token.get('username', ''));
-      allow write: if isAuthenticated() &&
-                      (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
-                      !isHoneypotTriggered() &&
-                      !isExpiredUnverified() &&
-                      !isInFinancialCoolDown() &&
-                      isRepaymentCeilingValid() &&
-                      isLedgerStateValid() &&
-                      isSignAndCurrencyStable() &&
-                      isMinimumAmountValid() &&
-                      isDailyQuotaMetadataValid() &&
-                      isPayloadSizeValid() &&
-                      isAuditTrailPreserved() &&
-                      isPhantomUnarchiveBlocked() &&
-                      isDeepSanitizationCompliant(request.resource.data.get('note', ''));
+                     resource.data.get('userId', '') == request.auth.uid;
+      allow write: if false;
     }
 
     match /fairshare_repayments/{repaymentId} {
@@ -347,23 +319,13 @@ service cloud.firestore {
                      !isExpiredUnverified() &&
                      (resource.data.get('payerUserId', '') == request.auth.uid ||
                       resource.data.get('recipientUserId', '') == request.auth.uid);
-      allow create: if isAuthenticated() &&
-                       (request.resource.data.get('payerUserId', '') == request.auth.uid ||
-                        request.resource.data.get('recipientUserId', '') == request.auth.uid) &&
-                       !isHoneypotTriggered() &&
-                       !isExpiredUnverified() &&
-                       !isInFinancialCoolDown() &&
-                       isRepaymentCeilingValid() &&
-                       isSignAndCurrencyStable() &&
-                       isMinimumAmountValid();
-      allow update, delete: if false; // Repayments are immutable audit records
+      allow create, update, delete: if false;
     }
 
     match /fairshare_user_accounts/{userId} {
-      allow read, write: if isAccountOwner(userId) &&
-                            !isHoneypotTriggered() &&
-                            !isExpiredUnverified() &&
-                            isOnlineCredentialSyncValid();
+      allow read: if isAccountOwner(userId) &&
+                    !isExpiredUnverified();
+      allow write: if false;
     }
 
     match /fairshare_retired_emails/{emailId} {
@@ -371,10 +333,10 @@ service cloud.firestore {
     }
 
     match /fairshare_notifications/{notificationId} {
-      allow read, write: if isAuthenticated() &&
-                            (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
-                            !isHoneypotTriggered() &&
-                            !isExpiredUnverified();
+      allow read: if isAuthenticated() &&
+                    resource.data.get('userId', '') == request.auth.uid &&
+                    !isExpiredUnverified();
+      allow write: if false;
     }
 
     // Invariant: Debt Due Date Extension & 3-Stage Filter Lifecycle Security Guard
@@ -384,13 +346,7 @@ service cloud.firestore {
                      (resource.data.get('requestedByUserId', '') == request.auth.uid ||
                       resource.data.get('counterpartyUserId', '') == request.auth.uid ||
                       resource.data.get('userId', '') == request.auth.uid);
-      allow write: if isAuthenticated() &&
-                      (resource == null
-                        ? (request.resource.data.get('requestedByUserId', '') == request.auth.uid || request.resource.data.get('userId', '') == request.auth.uid)
-                        : (resource.data.get('requestedByUserId', '') == request.auth.uid || resource.data.get('counterpartyUserId', '') == request.auth.uid || resource.data.get('userId', '') == request.auth.uid)) &&
-                      !isHoneypotTriggered() &&
-                      !isExpiredUnverified() &&
-                      !isInFinancialCoolDown();
+      allow write: if false;
     }
 
     match /fairshare_nettings/{nettingId} {
@@ -398,20 +354,14 @@ service cloud.firestore {
                      !isExpiredUnverified() &&
                      (resource.data.get('userId', '') == request.auth.uid ||
                       resource.data.get('counterpartyUserId', '') == request.auth.uid);
-      allow write: if isAuthenticated() &&
-                      (resource == null
-                        ? request.resource.data.get('userId', '') == request.auth.uid
-                        : (resource.data.get('userId', '') == request.auth.uid || resource.data.get('counterpartyUserId', '') == request.auth.uid)) &&
-                      !isHoneypotTriggered() &&
-                      !isExpiredUnverified() &&
-                      !isInFinancialCoolDown();
+      allow write: if false;
     }
 
     match /fairshare_backups/{backupId} {
-      allow read, write: if isAuthenticated() &&
-                            (resource == null ? request.resource.data.get('userId', '') == request.auth.uid : resource.data.get('userId', '') == request.auth.uid) &&
-                            !isHoneypotTriggered() &&
-                            !isExpiredUnverified();
+      allow read: if isAuthenticated() &&
+                    resource.data.get('userId', '') == request.auth.uid &&
+                    !isExpiredUnverified();
+      allow write: if false;
     }
 
     match /fairshare_step_up_tokens/{tokenId} {

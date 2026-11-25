@@ -4591,7 +4591,6 @@ export default function App() {
               amount: Math.abs(tx.originalAmount || tx.signedAmount || 0),
               currency: tx.originalCurrency || updatedSettings.currency || 'USD',
               reason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender',
-              skipSenderRefund: true,
             });
             if (!resp || resp.conflict || !resp.success) {
               await rollbackCancelledPending(Boolean(resp?.conflict));

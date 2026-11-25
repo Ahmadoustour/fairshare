@@ -93,28 +93,6 @@ async function getStoredKey(keyId: string): Promise<StoredBiometricKey | null> {
   }
 }
 
-async function getFirstStoredKey(): Promise<StoredBiometricKey | null> {
-  try {
-    const db = await openBiometricDb();
-    try {
-      return await new Promise<StoredBiometricKey | null>((resolve, reject) => {
-        const tx = db.transaction(BIOMETRIC_STORE_NAME, 'readonly');
-        const store = tx.objectStore(BIOMETRIC_STORE_NAME);
-        const req = store.getAll();
-        req.onsuccess = () => {
-          const all = (req.result as StoredBiometricKey[]) || [];
-          resolve(all.find((r) => Boolean(r?.privateKey && r?.publicKeySpki && r?.credentialId)) || null);
-        };
-        req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
-      });
-    } finally {
-      db.close();
-    }
-  } catch {
-    return null;
-  }
-}
-
 export async function isBiometricsAvailable(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
 
@@ -141,7 +119,7 @@ async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boo
       publicKey: {
         challenge: new Uint8Array(challengeBytes),
         timeout: 30000,
-        userVerification: 'preferred',
+        userVerification: 'required',
         rpId: window.location.hostname,
       },
     });
@@ -161,10 +139,10 @@ export async function promptBiometricAuth(
   if (!subtle || !getRand) return false;
 
   const cleanId = userId ? String(userId).trim().toLowerCase() : '';
-  const stored =
-    (cleanId ? await getStoredKey(cleanId) : null) ||
-    (await getStoredKey('default')) ||
-    (await getFirstStoredKey());
+  if (!cleanId || cleanId === 'default') {
+    return false;
+  }
+  const stored = await getStoredKey(cleanId);
 
   if (!stored?.privateKey || !stored?.publicKeySpki || !stored?.credentialId) {
     return false;
@@ -212,7 +190,8 @@ export async function registerBiometricCredential(userId: string): Promise<{
     (typeof window !== 'undefined' && window.crypto?.getRandomValues?.bind(window.crypto)) ||
     globalThis.crypto?.getRandomValues?.bind(globalThis.crypto);
   if (!subtle || !getRand) return null;
-  const cleanId = String(userId || 'default').trim().toLowerCase() || 'default';
+  const cleanId = String(userId || '').trim().toLowerCase();
+  if (!cleanId || cleanId === 'default') return null;
 
   try {
     const keyPair = await subtle.generateKey(
@@ -245,21 +224,19 @@ export async function registerBiometricCredential(userId: string): Promise<{
  */
 export async function signBiometricChallenge(
   challenge: string,
-  userId?: string,
-  options?: { skipPlatformPrompt?: boolean }
+  userId?: string
 ): Promise<{ credentialId: string; signature: string } | null> {
   const subtle = (typeof window !== 'undefined' && window.crypto?.subtle) || globalThis.crypto?.subtle;
   if (!subtle || !challenge) return null;
-  const cleanId = String(userId || 'default').trim().toLowerCase() || 'default';
+  const cleanId = String(userId || '').trim().toLowerCase();
+  if (!cleanId || cleanId === 'default') return null;
 
-  const stored = (await getStoredKey(cleanId)) || (await getStoredKey('default')) || (await getFirstStoredKey());
+  const stored = await getStoredKey(cleanId);
   if (!stored?.privateKey || !stored?.credentialId) return null;
 
   try {
-    if (!options?.skipPlatformPrompt && typeof window !== 'undefined' && window.PublicKeyCredential && navigator?.credentials?.get) {
-      const ok = await performWebAuthnAssertion(new TextEncoder().encode(challenge));
-      if (!ok) return null;
-    }
+    const ok = await performWebAuthnAssertion(new TextEncoder().encode(challenge));
+    if (!ok) return null;
 
     const encoded = new TextEncoder().encode(challenge);
     const sigBuf = await subtle.sign(

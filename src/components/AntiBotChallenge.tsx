@@ -20,6 +20,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
   const isAr = lang === 'ar';
   const [challengeId, setChallengeId] = useState<string>('');
   const [question, setQuestion] = useState<string>('');
+  const [challengeSvg, setChallengeSvg] = useState<string>('');
   const [userAnswer, setUserAnswer] = useState<string>('');
   const [isVerified, setIsVerified] = useState<boolean>(false);
   const [isBotDetected, setIsBotDetected] = useState<boolean>(false);
@@ -38,6 +39,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     setLoading(true);
     setErrorMsg(null);
     setUserAnswer('');
+    setQuestion('');
+    setChallengeSvg('');
     setIsBotDetected(false);
     openedAtRef.current = Date.now();
     interactionCountRef.current = 0;
@@ -47,6 +50,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       if (serverChallenge) {
         setChallengeId(serverChallenge.challengeId);
         setQuestion(isAr ? serverChallenge.question : serverChallenge.questionEn);
+        setChallengeSvg(typeof serverChallenge.challengeSvg === 'string' ? serverChallenge.challengeSvg : '');
         setLocalAnswer(null);
         setLoading(false);
         return;
@@ -56,6 +60,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     if (requireServerToken) {
       setChallengeId('');
       setQuestion('');
+      setChallengeSvg('');
       setLocalAnswer(null);
       setErrorMsg(
         isAr
@@ -257,6 +262,15 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
+          {!loading && challengeSvg && (
+            <div className="mb-2 flex justify-center">
+              <img
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(challengeSvg)}`}
+                alt={isAr ? 'تحدي التحقق البشري' : 'Human verification challenge'}
+                className="h-11 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+            </div>
+          )}
 
           <div className="flex gap-2">
             <input
