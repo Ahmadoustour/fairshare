@@ -277,22 +277,42 @@ service cloud.firestore {
       allow get: if isAccountOwner(userId) && !isExpiredUnverified();
       allow list: if false;
 
-      // Require authenticated caller matching userId; block honeypot, disposable/locked email, weak password
+      // Require authenticated caller matching userId; block honeypot, disposable/locked email, weak password, and server-managed fields
       allow create: if isAuthenticated() &&
                        request.auth.uid == userId &&
                        !isHoneypotTriggered() &&
                        isGmailCanonicalSecure(request.resource.data.get('email', '')) &&
                        isOnlineCredentialSyncValid() &&
-                       isMultiDeviceSessionValid();
+                       isMultiDeviceSessionValid() &&
+                       (!('walletCash' in request.resource.data) || request.resource.data.walletCash == 0) &&
+                       (!('emailVerified' in request.resource.data) || request.resource.data.emailVerified == false) &&
+                       request.resource.data.get('twoFactorEnabled', false) == false &&
+                       !('twoFactorSecret' in request.resource.data);
 
-      // Require owner authentication; block honeypot, expired unverified, disposable/locked email, password reuse
+      // Require owner authentication; block honeypot, expired unverified, disposable/locked email, password reuse, and server-managed fields
       allow update: if isAccountOwner(userId) &&
                        !isHoneypotTriggered() &&
                        !isExpiredUnverified() &&
                        isGmailCanonicalSecure(request.resource.data.get('email', '')) &&
                        !isReusingRecentPassword() &&
                        isOnlineCredentialSyncValid() &&
-                       isMultiDeviceSessionValid();
+                       isMultiDeviceSessionValid() &&
+                       !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                         'walletCash',
+                         'emailVerified',
+                         'twoFactorEnabled',
+                         'twoFactorSecret',
+                         'pinCode',
+                         'patternPath',
+                         'biometricsEnabled',
+                         'webauthnCredentialId',
+                         'webauthnPublicKey',
+                         'sensitiveActionLockUntil',
+                         'passwordHistory',
+                         'passwordChangedAt',
+                         'retiredEmails',
+                         'lockedPendingEmails'
+                       ]);
 
       allow delete: if isAccountOwner(userId);
     }

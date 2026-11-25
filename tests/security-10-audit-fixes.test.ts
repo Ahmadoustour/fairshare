@@ -1669,6 +1669,11 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     ]);
     await makeFriends(uA, uB);
 
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, walletCash: 200, currency: 'USD' });
+
     const reqCfId = `tx_d14_rcf_${seed}`;
     const createRes = await request(app)
       .post('/api/transactions/create-online')

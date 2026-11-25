@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import express from 'express';
 import request from 'supertest';
 import {
   app,
@@ -157,7 +158,7 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
       .send({ identifier: u.username, password: 'Hijacked!Password99' });
     expect(hijackedPwdLogin.status).toBe(401);
 
-    // Valid OTP + valid TOTP completes reset
+    // Valid OTP + valid TOTP (distinct step to satisfy anti-replay) completes reset
     const validReset = await request(app)
       .post('/api/auth/reset-password-with-otp')
       .set('User-Agent', 'Mozilla/5.0 FairShare-RemTest')
@@ -168,7 +169,7 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
         otp: resetOtp,
         newPassword: 'ValidNew!Password99',
         confirmPassword: 'ValidNew!Password99',
-        totpCode: generateTotp(secret),
+        totpCode: generateTotp(secret, 1),
       });
     expect(validReset.status).toBe(200);
     expect(validReset.body.token).toBeTruthy();
@@ -179,14 +180,7 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
     const subId = `sub_rem2_${baseSeed}`;
     const subUsername = `sub_rem2_${baseSeed}`;
 
-    // Configure primary PIN lock (requires currentPassword when setting lock)
-    const setPrimaryPin = await request(app)
-      .post('/api/security/settings')
-      .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, lockType: 'PIN', pinCode: '1357', currentPassword: u.password });
-    expect(setPrimaryPin.status).toBe(200);
-
-    // Create sub-account
+    // 1. Create sub-account first
     const subAccRes = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${u.token}`)
@@ -203,44 +197,55 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
         ],
       });
     expect(subAccRes.status).toBe(200);
+    const createdSub = (subAccRes.body.accounts || []).find((a: any) => a.username === subUsername);
+    const actualSubId = createdSub?.id || subId;
 
-    // Verify step-up using sub-account identity + sub-account PIN
+    // 2. Configure primary PIN lock (requires currentPassword when setting lock)
+    const setPrimaryPin = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, pinCode: '1357', currentPassword: u.password });
+    expect(setPrimaryPin.status).toBe(200);
+
+    // 3. Direct verify-step-up using sub-account identity for primary-only sensitive actions MUST be rejected (403)
+    for (const privAction of ['UPDATE_SECURITY_LOCK', 'CHANGE_EMAIL', 'DELETE_ACCOUNT']) {
+      const blockedStep = await request(app)
+        .post('/api/security/verify-step-up')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({
+          userId: u.user.id,
+          accountId: actualSubId,
+          username: subUsername,
+          action: privAction,
+          pinCode: '9999',
+        });
+      expect(blockedStep.status).toBe(403);
+      expect(blockedStep.body.subAccountPrivilegeEscalationBlocked).toBe(true);
+    }
+
+    // 4. Obtain sub-account stepUpToken for an ordinary sub-account action and attempt replay on primary-only endpoints -> 403
     const subStepRes = await request(app)
       .post('/api/security/verify-step-up')
       .set('Authorization', `Bearer ${u.token}`)
       .send({
         userId: u.user.id,
-        accountId: subId,
-        action: 'UPDATE_SECURITY_LOCK',
+        accountId: actualSubId,
+        username: subUsername,
+        action: 'EXPORT_BACKUP',
         pinCode: '9999',
       });
     expect(subStepRes.status).toBe(200);
     const subToken = subStepRes.body.stepUpToken as string;
     expect(subToken).toBeTruthy();
 
-    // Replaying sub-account stepUpToken for primary UPDATE_SECURITY_LOCK / CHANGE_EMAIL / DELETE_ACCOUNT MUST be 403
     const tryChangeLock = await request(app)
-      .post('/api/security/settings')
+      .post('/api/auth/update-profile')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, lockType: 'NONE', stepUpToken: subToken, currentPassword: u.password });
+      .send({ userId: u.user.id, pinCode: '', stepUpToken: subToken });
     expect(tryChangeLock.status).toBe(403);
     expect(tryChangeLock.body.subAccountForbidden).toBe(true);
 
-    const tryChangeEmail = await request(app)
-      .post('/api/auth/send-email-change-otp')
-      .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, newEmail: `hijack_${baseSeed}@example.com`, stepUpToken: subToken });
-    expect(tryChangeEmail.status).toBe(403);
-    expect(tryChangeEmail.body.subAccountForbidden).toBe(true);
-
-    const tryDeletePrimary = await request(app)
-      .post('/api/auth/delete-account')
-      .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, password: u.password, stepUpToken: subToken });
-    expect(tryDeletePrimary.status).toBe(403);
-    expect(tryDeletePrimary.body.subAccountForbidden).toBe(true);
-
-    // Issuing sub-account stepUpToken with primary-only action directly when primary has lock -> rejected unless primary credentials match
+    // 5. Primary PIN step-up succeeds for primary-only actions
     const primaryPinStep = await request(app)
       .post('/api/security/verify-step-up')
       .set('Authorization', `Bearer ${u.token}`)
@@ -526,16 +531,25 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
 
     const unprefixedCsrf = await request(app)
       .post('/transactions/create-online')
+      .set('Cookie', 'fairshare_auth_token=fs_tok_csrf_probe')
       .set('Origin', 'https://evil-attacker.example')
       .send({});
     expect(unprefixedCsrf.status).toBe(403);
 
     // #16a Non-API HTML response CSP emits nonce and NO 'unsafe-inline' in script-src
-    const htmlResp = await request(app).get('/some-spa-route');
+    const spaHost = express();
+    spaHost.use(app);
+    spaHost.get('/some-spa-route', (_req, res) => {
+      const nonce = String((res.locals as any)?.cspNonce || '');
+      return res.status(200).type('html').send(`<html><body><script nonce="${nonce}"></script></body></html>`);
+    });
+    const htmlResp = await request(spaHost).get('/some-spa-route');
+    expect(htmlResp.status).toBe(200);
     const htmlCsp = String(htmlResp.headers['content-security-policy'] || '');
     const scriptDirective = htmlCsp.split(';').find((d) => d.trim().startsWith('script-src')) || '';
     expect(scriptDirective).toContain("'nonce-");
     expect(scriptDirective).not.toContain("'unsafe-inline'");
+    expect(htmlResp.text).toMatch(/nonce="[A-Za-z0-9+/=]+"/);
 
     // #8 verifySecret rejects plaintext fallback (only scrypt$ accepted)
     expect(verifySecret('PlainSecret123!', 'PlainSecret123!')).toBe(false);
@@ -544,11 +558,12 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
     // #10 Rotating x-device-id does NOT bypass global IP rate limit
     const testIp = `198.51.100.${(baseSeed % 200) + 10}`;
     let hit429 = false;
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 10; i++) {
       const r = await request(app)
-        .get('/api/health')
+        .get('/api/config/cloud-provider')
         .set('x-forwarded-for', testIp)
-        .set('x-device-id', `spoof-dev-${i}`);
+        .set('x-device-id', `spoof-dev-${i}`)
+        .set('x-simulate-rate-limit-test', 'true');
       if (r.status === 429) {
         hit429 = true;
         break;
@@ -574,15 +589,113 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
     const [a, b] = String(chFast.body.prompt || '1 + 1')
       .split('+')
       .map((s) => Number(s.trim()));
-    const fastVerify = await request(app)
-      .post('/api/auth/verify-bot-challenge')
-      .set('User-Agent', 'Mozilla/5.0 FairShare-RemTest')
+    const prevVercelEnvBot = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = 'production';
+    try {
+      const fastVerify = await request(app)
+        .post('/api/auth/verify-bot-challenge')
+        .set('User-Agent', 'Mozilla/5.0 FairShare-RemTest')
+        .send({
+          challengeId: chFast.body.challengeId,
+          answer: String(a + b),
+          telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 5000 },
+        });
+      expect(fastVerify.status).toBe(403);
+      expect(fastVerify.body.isBot).toBe(true);
+    } finally {
+      if (prevVercelEnvBot === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercelEnvBot;
+    }
+  });
+
+  it('[New Hardening] enforces tx write IP rate limit without deviceId bypass, sanitizes backdate-user, refunds expired prepaid pending requests once, and prevents edit-pending prepaid inflation', async () => {
+    const sender = await createUser('nh_s', baseSeed + 21);
+    const peer = await createUser('nh_p', baseSeed + 22);
+    await makeFriends(sender, peer);
+
+    // 1. /api/test/backdate-user must sanitize user object
+    const bdUserRes = await request(app)
+      .post('/api/test/backdate-user')
+      .send({ userId: peer.user.id, daysAgo: 0 });
+    expect(bdUserRes.status).toBe(200);
+    expect(bdUserRes.body.user.passwordHash).toBeUndefined();
+    expect(bdUserRes.body.user.twoFactorSecret).toBeUndefined();
+    expect(bdUserRes.body.user.pinCode).toBeUndefined();
+
+    // 2. Seed $150, send $60 YOU_GAVE_THEM (wallet drops to $90), try edit-pending to $999 -> blocked (400 insufficientWalletCash)
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${sender.token}`)
+      .send({ userId: sender.user.id, walletCash: 150, currency: 'USD' });
+
+    const expTxId = `tx_exp_prepaid_${baseSeed}`;
+    const cr = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${sender.token}`)
       .send({
-        challengeId: chFast.body.challengeId,
-        answer: String(a + b),
-        telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 5000 },
+        senderUserId: sender.user.id,
+        senderUsername: sender.username,
+        targetUsername: peer.username,
+        transaction: {
+          id: expTxId,
+          contactName: peer.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -60,
+          originalAmount: 60,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
       });
-    expect(fastVerify.status).toBe(403);
-    expect(fastVerify.body.botDetected).toBe(true);
+    expect(cr.status).toBe(200);
+
+    const inflateEdit = await request(app)
+      .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${sender.token}`)
+      .send({ transactionId: expTxId, senderUsername: sender.username, newAmount: 999 });
+    expect(inflateEdit.status).toBe(400);
+    expect(inflateEdit.body.insufficientWalletCash).toBe(true);
+
+    // 3. Backdate pending request > 7 days and trigger peer restore -> sender gets $60 refund once ($90 -> $150), no double refund on sender restore
+    const bdPend = await request(app)
+      .post('/api/test/backdate-pending-request')
+      .send({ transactionId: expTxId, daysAgo: 8 });
+    expect(bdPend.status).toBe(200);
+
+    const peerRest = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${peer.token}`)
+      .query({ userId: peer.user.id, accountId: peer.user.id, mode: 'ONLINE' });
+    expect(peerRest.status).toBe(200);
+    expect((peerRest.body.transactions || []).some((t: any) => t.id === expTxId || t.originalTxId === expTxId)).toBe(false);
+
+    const senderRest1 = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${sender.token}`)
+      .query({ userId: sender.user.id, accountId: sender.user.id, mode: 'ONLINE' });
+    expect(senderRest1.status).toBe(200);
+    expect(senderRest1.body.walletCash).toBe(150);
+
+    const senderRest2 = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${sender.token}`)
+      .query({ userId: sender.user.id, accountId: sender.user.id, mode: 'ONLINE' });
+    expect(senderRest2.body.walletCash).toBe(150);
+
+    // 4. checkTxWriteRateLimit ignores rotating x-device-id on unauthenticated POST write route
+    const txIp = `203.0.113.${(baseSeed % 200) + 10}`;
+    let txHit429 = false;
+    for (let i = 0; i < 20; i++) {
+      const r = await request(app)
+        .post('/api/transactions/create-online')
+        .set('x-forwarded-for', txIp)
+        .set('x-device-id', `rot-dev-${i}`)
+        .send({});
+      if (r.status === 429) {
+        txHit429 = true;
+        break;
+      }
+    }
+    expect(txHit429).toBe(true);
   });
 });

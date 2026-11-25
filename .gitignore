@@ -20,6 +20,7 @@ server-data/friend_requests/
 server-data/quotas/
 server-data/pending_registrations/
 server-data/pending_email_verifications/
+server-data/pending_email_changes/
 server-data/pending_password_resets/
 server-data/retired_emails/
 server-data/.session_secret

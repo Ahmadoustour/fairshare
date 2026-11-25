@@ -666,6 +666,10 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     expect(getSecureRandomInt(1, 5)).toBeGreaterThanOrEqual(1);
 
     // Persistent OTP lockout on delete-account across Map eviction
+    const origSessionSecret = process.env.SESSION_SECRET;
+    process.env.SESSION_SECRET = origSessionSecret && origSessionSecret.length >= 32
+      ? origSessionSecret
+      : 'jest-security-test-session-secret-min-32-chars';
     const u = await createUser('s8', baseSeed + 9);
     const reqOtp = await request(app)
       .post('/api/auth/delete-account/request-otp')
@@ -708,6 +712,8 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     } finally {
       if (origVercel === undefined) delete process.env.VERCEL_ENV;
       else process.env.VERCEL_ENV = origVercel;
+      if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = origSessionSecret;
     }
 
     // Verify 5-attempt OTP lockout on confirm-verify-email-otp and reset-password-with-otp
