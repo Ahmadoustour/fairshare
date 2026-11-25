@@ -3,6 +3,7 @@ import { Lock, Fingerprint, AlertCircle } from 'lucide-react';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
 import { SecurityConfig } from '../services/storageService';
+import { apiService } from '../services/apiService';
 import { promptBiometricAuth, verifyLockSecret } from '../utils/biometrics';
 import { Language } from '../utils/translations';
 
@@ -13,6 +14,42 @@ interface SecurityLockScreenProps {
   onUnlock: () => void;
   onResetSecurity: () => void;
 }
+
+interface LockThrottleState {
+  failCount: number;
+  lockedUntil: number;
+}
+
+const getLockStorageKey = (userId?: string) => `fairshare_lock_attempts_${userId || 'local'}`;
+
+const loadLockState = (userId?: string): LockThrottleState => {
+  try {
+    if (typeof localStorage === 'undefined') return { failCount: 0, lockedUntil: 0 };
+    const raw = localStorage.getItem(getLockStorageKey(userId));
+    if (!raw) return { failCount: 0, lockedUntil: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      failCount: typeof parsed?.failCount === 'number' && parsed.failCount >= 0 ? parsed.failCount : 0,
+      lockedUntil: typeof parsed?.lockedUntil === 'number' && parsed.lockedUntil > 0 ? parsed.lockedUntil : 0,
+    };
+  } catch {
+    return { failCount: 0, lockedUntil: 0 };
+  }
+};
+
+const saveLockState = (userId: string | undefined, state: LockThrottleState) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(getLockStorageKey(userId), JSON.stringify(state));
+  } catch {}
+};
+
+const clearLockState = (userId?: string) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(getLockStorageKey(userId));
+  } catch {}
+};
 
 export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
   security,
@@ -27,42 +64,174 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [patternAttemptKey, setPatternAttemptKey] = useState(0);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [lockedUntilMs, setLockedUntilMs] = useState<number>(() => {
+    const st = loadLockState(userId);
+    return st.lockedUntil > Date.now() ? st.lockedUntil : 0;
+  });
+  const [lockRemainingSec, setLockRemainingSec] = useState<number>(() => {
+    const st = loadLockState(userId);
+    return st.lockedUntil > Date.now() ? Math.ceil((st.lockedUntil - Date.now()) / 1000) : 0;
+  });
+
+  useEffect(() => {
+    if (!lockedUntilMs || lockedUntilMs <= Date.now()) {
+      setLockRemainingSec(0);
+      return;
+    }
+    const updateRem = () => {
+      const rem = Math.ceil((lockedUntilMs - Date.now()) / 1000);
+      if (rem <= 0) {
+        setLockedUntilMs(0);
+        setLockRemainingSec(0);
+      } else {
+        setLockRemainingSec(rem);
+      }
+    };
+    updateRem();
+    const timer = setInterval(updateRem, 1000);
+    return () => clearInterval(timer);
+  }, [lockedUntilMs]);
+
+  const recordFailedAttempt = (serverRetryAfterSec?: number) => {
+    const cur = loadLockState(userId);
+    const nextFails = cur.failCount + 1;
+    let nextLockedUntil = cur.lockedUntil > Date.now() ? cur.lockedUntil : 0;
+    if (serverRetryAfterSec && serverRetryAfterSec > 0) {
+      nextLockedUntil = Math.max(nextLockedUntil, Date.now() + serverRetryAfterSec * 1000);
+    } else if (nextFails >= 5) {
+      const penaltySec = Math.min(900, 30 * Math.pow(2, nextFails - 5));
+      nextLockedUntil = Math.max(nextLockedUntil, Date.now() + penaltySec * 1000);
+    }
+    saveLockState(userId, { failCount: nextFails, lockedUntil: nextLockedUntil });
+    if (nextLockedUntil > Date.now()) {
+      setLockedUntilMs(nextLockedUntil);
+      setLockRemainingSec(Math.ceil((nextLockedUntil - Date.now()) / 1000));
+    }
+    return { nextFails, lockedUntil: nextLockedUntil };
+  };
 
   // Trigger Biometrics automatically on open if enabled
   useEffect(() => {
-    if (security.biometricsEnabled) {
+    if (security.biometricsEnabled && lockRemainingSec <= 0) {
       handleBiometricUnlock();
     }
   }, []);
 
   const handleBiometricUnlock = async () => {
+    if (isVerifying || lockRemainingSec > 0) return;
     try {
+      const sess = apiService.getCurrentSession();
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+      const hasOnlineSession = Boolean(sess?.token || sess?.user || userId);
+      const serverBioEnabled = Boolean(sess?.user?.biometricsEnabled ?? security.biometricsEnabled);
+      if (isOnline && hasOnlineSession && serverBioEnabled) {
+        setIsVerifying(true);
+        const srvRes = await apiService.verifyAppUnlock({ userId, useBiometric: true });
+        setIsVerifying(false);
+        if (srvRes.canVerifyOnline && !srvRes.sessionExpired) {
+          if (srvRes.verified) {
+            clearLockState(userId);
+            onUnlock();
+            return;
+          }
+          if (srvRes.rateLimitExceeded) {
+            recordFailedAttempt(srvRes.retryAfter || 60);
+            setIsError(true);
+            setErrorMessage(
+              isArabic
+                ? 'تم تجاوز محاولات فتح القفل. يرجى الانتظار مؤقتاً'
+                : 'Too many unlock attempts. Please wait temporarily'
+            );
+            return;
+          }
+          if (srvRes.status === 401 || srvRes.status === 403 || sess?.user?.biometricsEnabled) {
+            recordFailedAttempt();
+            setIsError(true);
+            setErrorMessage(isArabic ? 'فشل التحقق بالبصمة عبر الخادم' : 'Server biometric verification failed');
+            return;
+          }
+          return;
+        }
+      }
+
       const success = await promptBiometricAuth(
         isArabic ? 'تحقق من هويتك بالبصمة لفتح FairShare' : 'Authenticate with biometrics to unlock FairShare',
         userId
       );
       if (success) {
+        clearLockState(userId);
         onUnlock();
       }
     } catch {
-      // Ignored
+      setIsVerifying(false);
     }
   };
 
+  const verifyCredentialOnlineOrLocal = async (
+    payload: { pinCode?: string; patternPath?: number[] },
+    localSecret?: string
+  ): Promise<{ ok: boolean; rateLimited?: boolean; retryAfter?: number }> => {
+    const sess = apiService.getCurrentSession();
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const hasOnlineSession = Boolean(sess?.token || sess?.user || userId);
+    const serverHasThisLock = Boolean(
+      (payload.pinCode !== undefined && sess?.user?.hasPinCode) ||
+      (payload.patternPath !== undefined && sess?.user?.hasPatternPath)
+    );
+
+    if (isOnline && hasOnlineSession && (serverHasThisLock || sess?.user?.hasPinCode === undefined || !localSecret)) {
+      const srvRes = await apiService.verifyAppUnlock({
+        userId,
+        ...(payload.pinCode !== undefined ? { pinCode: payload.pinCode } : {}),
+        ...(payload.patternPath !== undefined ? { patternPath: payload.patternPath } : {}),
+      });
+      if (srvRes.canVerifyOnline && !srvRes.sessionExpired) {
+        if (srvRes.verified) {
+          return { ok: true };
+        }
+        if (srvRes.rateLimitExceeded) {
+          return { ok: false, rateLimited: true, retryAfter: srvRes.retryAfter };
+        }
+        if (srvRes.status === 401 || srvRes.status === 403 || serverHasThisLock) {
+          // Strict rejection: server lock is configured and credential failed — never fall back to local hash
+          return { ok: false };
+        }
+      }
+    }
+
+    const rawToVerify = payload.pinCode !== undefined ? payload.pinCode : JSON.stringify(payload.patternPath);
+    const ok = await verifyLockSecret(rawToVerify, localSecret);
+    return { ok };
+  };
+
   const handlePinDigit = async (digit: string) => {
-    if (pin.length >= 4) return;
+    if (pin.length >= 4 || isVerifying || lockRemainingSec > 0) return;
     setIsError(false);
     setErrorMessage('');
     const nextPin = pin + digit;
     setPin(nextPin);
 
     if (nextPin.length === 4) {
-      const ok = await verifyLockSecret(nextPin, security.pinHash);
-      if (ok) {
+      setIsVerifying(true);
+      const res = await verifyCredentialOnlineOrLocal({ pinCode: nextPin }, security.pinHash || security.pinCode);
+      setIsVerifying(false);
+      if (res.ok) {
+        clearLockState(userId);
         onUnlock();
       } else {
+        const failInfo = recordFailedAttempt(res.retryAfter);
         setIsError(true);
-        setErrorMessage(isArabic ? 'رمز PIN غير صحيح!' : 'Incorrect PIN!');
+        const lockedNowSec = failInfo.lockedUntil > Date.now() ? Math.ceil((failInfo.lockedUntil - Date.now()) / 1000) : 0;
+        setErrorMessage(
+          lockedNowSec > 0
+            ? isArabic
+              ? `تم قفل المحاولات مؤقتاً (${lockedNowSec} ثانية)`
+              : `Locked temporarily (${lockedNowSec}s remaining)`
+            : isArabic
+            ? 'رمز PIN غير صحيح!'
+            : 'Incorrect PIN!'
+        );
         if (typeof navigator !== 'undefined' && navigator.vibrate) {
           navigator.vibrate([40, 60, 40]);
         }
@@ -75,12 +244,14 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
   };
 
   const handlePinDelete = () => {
+    if (isVerifying || lockRemainingSec > 0) return;
     setIsError(false);
     setErrorMessage('');
     setPin((prev) => prev.slice(0, -1));
   };
 
   const handlePatternComplete = async (pattern: number[]) => {
+    if (isVerifying || lockRemainingSec > 0) return;
     setIsError(false);
     setErrorMessage('');
 
@@ -98,23 +269,45 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       return;
     }
 
-    const isMatch = await verifyLockSecret(JSON.stringify(pattern), security.patternHash);
+    setIsVerifying(true);
+    const res = await verifyCredentialOnlineOrLocal(
+      { patternPath: pattern },
+      security.patternHash || (Array.isArray(security.patternPath) && security.patternPath.length > 0 ? JSON.stringify(security.patternPath) : undefined)
+    );
+    setIsVerifying(false);
 
-    if (isMatch) {
+    if (res.ok) {
+      clearLockState(userId);
       onUnlock();
     } else {
+      const failInfo = recordFailedAttempt(res.retryAfter);
       setIsError(true);
-      setErrorMessage(isArabic ? 'النمط غير صحيح!' : 'Incorrect pattern!');
+      const lockedNowSec = failInfo.lockedUntil > Date.now() ? Math.ceil((failInfo.lockedUntil - Date.now()) / 1000) : 0;
+      setErrorMessage(
+        lockedNowSec > 0
+          ? isArabic
+            ? `تم قفل المحاولات مؤقتاً (${lockedNowSec} ثانية)`
+            : `Locked temporarily (${lockedNowSec}s remaining)`
+          : isArabic
+          ? 'النمط غير صحيح!'
+          : 'Incorrect pattern!'
+      );
       if (typeof navigator !== 'undefined' && navigator.vibrate) {
         navigator.vibrate([40, 60, 40]);
       }
       setTimeout(() => {
         setIsError(false);
-        setErrorMessage('');
         setPatternAttemptKey((k) => k + 1);
       }, 750);
     }
   };
+
+  const activeLockMessage =
+    lockRemainingSec > 0
+      ? isArabic
+        ? `تم تجاوز المحاولات الخاطئة. أعد المحاولة بعد ${lockRemainingSec} ثانية`
+        : `Too many failed attempts. Retry in ${lockRemainingSec}s`
+      : errorMessage;
 
   return (
     <div className={`fixed inset-0 z-50 flex flex-col items-center justify-between p-6 sm:p-8 bg-[#090C15] text-white select-none ${
@@ -160,10 +353,10 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
         </p>
 
         {/* Error Feedback */}
-        {errorMessage ? (
+        {activeLockMessage ? (
           <div className="mt-3.5 px-3.5 py-1.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center gap-2 animate-in fade-in zoom-in-95 duration-150 shadow-lg shadow-rose-500/10">
             <AlertCircle className="w-4 h-4 text-rose-400" />
-            <span>{errorMessage}</span>
+            <span>{activeLockMessage}</span>
           </div>
         ) : (
           <div className="h-9" />
@@ -178,14 +371,16 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
               key={`lock-pattern-${patternAttemptKey}`}
               onComplete={handlePatternComplete}
               isError={isError}
+              disabled={isVerifying || lockRemainingSec > 0}
               size={280}
             />
             {security.biometricsEnabled && (
               <div className="text-center pt-2">
                 <button
                   type="button"
+                  disabled={isVerifying || lockRemainingSec > 0}
                   onClick={handleBiometricUnlock}
-                  className="px-4 py-2.5 rounded-2xl bg-slate-800/80 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 text-xs font-semibold inline-flex items-center gap-2 transition-all cursor-pointer shadow-sm active:scale-95"
+                  className="px-4 py-2.5 rounded-2xl bg-slate-800/80 hover:bg-slate-700 disabled:opacity-50 text-emerald-400 border border-emerald-500/30 text-xs font-semibold inline-flex items-center gap-2 transition-all cursor-pointer shadow-sm active:scale-95"
                 >
                   <Fingerprint className="w-4.5 h-4.5" />
                   <span>{isArabic ? 'فتح بالبصمة' : 'Unlock with Fingerprint'}</span>

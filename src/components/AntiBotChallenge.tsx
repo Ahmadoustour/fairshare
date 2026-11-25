@@ -15,7 +15,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
   onVerified,
   lang = 'ar',
   className = '',
-  requireServerToken = false,
+  requireServerToken = true,
 }) => {
   const isAr = lang === 'ar';
   const [challengeId, setChallengeId] = useState<string>('');

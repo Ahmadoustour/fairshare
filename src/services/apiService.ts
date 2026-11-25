@@ -1725,8 +1725,9 @@ export const apiService = {
     confirmPassword: string;
     email?: string;
     username?: string;
+    totpCode?: string;
     botToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; requires2FA?: boolean }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1752,6 +1753,7 @@ export const apiService = {
 
       return {
         success: false,
+        requires2FA: Boolean(serverRes?.requires2FA),
         error: serverRes?.error ? safeString(serverRes.error) : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
       };
     } catch (err: any) {
@@ -2013,10 +2015,12 @@ export const apiService = {
     avatarImage?: string | null;
     email?: string;
     username?: string;
+    pinCode?: string | null;
+    patternPath?: number[] | null;
     biometricsEnabled?: boolean;
     currentPassword?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string; stepUpRequired?: boolean }> {
+  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean }> {
     if (params.avatarImage !== undefined && typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -2058,6 +2062,7 @@ export const apiService = {
         return {
           success: false,
           stepUpRequired: Boolean(data?.stepUpRequired),
+          requiresPassword: Boolean(data?.requiresPassword),
           error: data?.error || (params.avatarImage !== undefined ? 'تعذر حفظ صورة البروفايل في السيرفر' : 'تعذر حفظ وتحديث بيانات الملف الشخصي في السيرفر'),
         };
       }
@@ -2993,7 +2998,15 @@ export const apiService = {
     credentialId?: string;
     signature?: string;
     challenge?: string;
-  }): Promise<{ success: boolean; verified?: boolean; stepUpToken?: string; error?: string }> {
+  }): Promise<{
+    success: boolean;
+    verified?: boolean;
+    stepUpToken?: string;
+    status?: number;
+    rateLimitExceeded?: boolean;
+    retryAfter?: number;
+    error?: string;
+  }> {
     try {
       const res = await fetch('/api/security/verify-step-up', {
         method: 'POST',
@@ -3001,7 +3014,11 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      return await res.json();
+      const data = await res.json().catch(() => ({}));
+      return {
+        ...data,
+        status: res.status,
+      };
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر التحقق الأمني' };
     }
@@ -3029,6 +3046,74 @@ export const apiService = {
     } catch {
       return undefined;
     }
+  },
+
+  async verifyAppUnlock(params: {
+    userId?: string;
+    pinCode?: string;
+    patternPath?: number[];
+    useBiometric?: boolean;
+  }): Promise<{
+    canVerifyOnline: boolean;
+    verified: boolean;
+    sessionExpired?: boolean;
+    status?: number;
+    rateLimitExceeded?: boolean;
+    retryAfter?: number;
+    error?: string;
+  }> {
+    const sess = apiService.getCurrentSession();
+    const uid = params.userId || sess?.user?.id;
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!isOnline || !uid) {
+      return { canVerifyOnline: false, verified: false };
+    }
+
+    if (params.useBiometric) {
+      const chRes = await this.getWebAuthnChallenge();
+      if (!chRes.success || !chRes.challenge) {
+        return { canVerifyOnline: true, verified: false, error: chRes.error };
+      }
+      const sigRes = await signBiometricChallenge(chRes.challenge, uid);
+      if (!sigRes) {
+        return { canVerifyOnline: true, verified: false };
+      }
+      const r = await this.verifyStepUp({
+        userId: uid,
+        action: 'APP_UNLOCK',
+        biometricVerified: true,
+        credentialId: sigRes.credentialId,
+        signature: sigRes.signature,
+        challenge: chRes.challenge,
+      });
+      const bioSessExpired = r.status === 401 && r.verified === undefined;
+      return {
+        canVerifyOnline: !bioSessExpired,
+        verified: Boolean(r.success && r.verified),
+        sessionExpired: bioSessExpired,
+        status: r.status,
+        rateLimitExceeded: Boolean(r.rateLimitExceeded || r.status === 429),
+        retryAfter: r.retryAfter,
+        error: r.error,
+      };
+    }
+
+    const r = await this.verifyStepUp({
+      userId: uid,
+      action: 'APP_UNLOCK',
+      ...(params.pinCode !== undefined ? { pinCode: params.pinCode } : {}),
+      ...(params.patternPath !== undefined ? { patternPath: params.patternPath } : {}),
+    });
+    const isSessionExpired = r.status === 401 && r.verified === undefined;
+    return {
+      canVerifyOnline: !isSessionExpired,
+      verified: Boolean(r.success && r.verified),
+      sessionExpired: isSessionExpired,
+      status: r.status,
+      rateLimitExceeded: Boolean(r.rateLimitExceeded || r.status === 429),
+      retryAfter: r.retryAfter,
+      error: r.error,
+    };
   },
 
   async setup2FA(userId: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; error?: string }> {

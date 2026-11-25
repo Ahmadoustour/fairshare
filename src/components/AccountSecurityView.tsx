@@ -253,6 +253,17 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [bioPasswordError, setBioPasswordError] = useState('');
   const [bioPasswordLoading, setBioPasswordLoading] = useState(false);
 
+  // Server Lock (PIN / Pattern) sync password prompt state
+  const [lockSyncPasswordPrompt, setLockSyncPasswordPrompt] = useState(false);
+  const [lockSyncPendingPayload, setLockSyncPendingPayload] = useState<{
+    serverPayload: { pinCode?: string; patternPath?: number[] };
+    localConfig: SecurityConfig;
+    toastMessage: string;
+  } | null>(null);
+  const [lockSyncPasswordInput, setLockSyncPasswordInput] = useState('');
+  const [lockSyncPasswordError, setLockSyncPasswordError] = useState('');
+  const [lockSyncLoading, setLockSyncLoading] = useState(false);
+
 
 
   // Persistent Cooldown Helpers
@@ -354,9 +365,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [showOldPassword, setShowOldPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  // Forgot method
   const [forgotOtpSent, setForgotOtpSent] = useState(false);
   const [forgotOtpInput, setForgotOtpInput] = useState('');
+  const [passwordTotpCode, setPasswordTotpCode] = useState('');
+  const [requiresPassword2FA, setRequiresPassword2FA] = useState(false);
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
@@ -1098,6 +1110,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       oldPassword: oldPasswordInput,
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
+      ...(passwordTotpCode.trim() ? { totpCode: passwordTotpCode.trim() } : {}),
       botToken: passwordChangeBotToken,
     });
     setPasswordLoading(false);
@@ -1106,6 +1119,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setIsPasswordChangeBotVerified(false);
       setPasswordChangeBotToken(undefined);
       setPasswordChangeBotChallengeKey((k) => k + 1);
+      setPasswordTotpCode('');
+      setRequiresPassword2FA(false);
       try {
         localStorage.removeItem('fairshare_user_credentials_v1');
       } catch {}
@@ -1131,6 +1146,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setConfirmPasswordInput('');
       onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully ✓ (24-hour sensitive actions freeze to protect your account)');
     } else {
+      if (res.requires2FA) {
+        setRequiresPassword2FA(true);
+      }
       setIsPasswordChangeBotVerified(false);
       setPasswordChangeBotToken(undefined);
       setPasswordChangeBotChallengeKey((k) => k + 1);
@@ -1264,10 +1282,54 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
   };
 
+  // Sync Security Lock (PIN / Pattern) to server when online & authenticated
+  const syncSecurityLockWithServer = async (
+    serverPayload: { pinCode?: string; patternPath?: number[] },
+    localConfig: SecurityConfig,
+    toastMessage: string
+  ) => {
+    const sess = apiService.getCurrentSession();
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (authUser && sess?.token && isOnline) {
+      const srvRes = await apiService.updateProfile({
+        userId: authUser.id,
+        ...serverPayload,
+      });
+      if (!srvRes.success) {
+        if (srvRes.requiresPassword || srvRes.stepUpRequired) {
+          setLockSyncPendingPayload({ serverPayload, localConfig, toastMessage });
+          setLockSyncPasswordPrompt(true);
+          setLockSyncPasswordInput('');
+          setLockSyncPasswordError('');
+          setSecurityStep('main');
+          setIsConfirmingPattern(false);
+          setPatternInput([]);
+          setPatternAttemptKey(0);
+          return;
+        }
+        setErrorMsg(translateServerMessage(srvRes.error, lang) || (isArabic ? 'تعذر حفظ القفل على الخادم' : 'Could not sync security lock to server'));
+        return;
+      }
+      if (srvRes.user) {
+        apiService.updateSessionUser(srvRes.user);
+        onUpdateAuthUser(srvRes.user);
+      }
+    }
+
+    onSaveSecurity(localConfig);
+    setSecurityStep('main');
+    setIsConfirmingPattern(false);
+    setPatternInput([]);
+    setPatternAttemptKey(0);
+    setLockSyncPasswordPrompt(false);
+    setLockSyncPendingPayload(null);
+    if (toastMessage) onShowToast(toastMessage);
+  };
+
   // Toggle Security Lock
   const handleToggleLock = (enabled: boolean) => {
     if (!enabled) {
-      onSaveSecurity({
+      const disabledConfig: SecurityConfig = {
         ...security,
         isEnabled: false,
         method: 'none',
@@ -1275,10 +1337,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         pinHash: '',
         patternPath: [],
         patternHash: '',
-      });
-      setSecurityStep('main');
+      };
+      void syncSecurityLockWithServer(
+        { pinCode: '', patternPath: [] },
+        disabledConfig,
+        isArabic ? 'تم إيقاف قفل التطبيق' : 'App lock disabled'
+      );
       return;
     }
+    setLockSyncPasswordPrompt(false);
+    setLockSyncPendingPayload(null);
     setSecurityStep('setup-pin');
     setPinInput('');
     setPinConfirm('');
@@ -1307,17 +1375,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           if (next === pinInput) {
             hashLockSecret(pinInput)
               .then((pinHash) => {
-                onSaveSecurity({
-                  ...security,
-                  isEnabled: true,
-                  method: 'pin',
-                  pinCode: '',
-                  pinHash,
-                  patternPath: [],
-                  patternHash: '',
-                });
-                setSecurityStep('main');
-                onShowToast(isArabic ? 'تم تفعيل رمز PIN بنجاح' : 'PIN lock activated successfully');
+                void syncSecurityLockWithServer(
+                  { pinCode: pinInput, patternPath: [] },
+                  {
+                    ...security,
+                    isEnabled: true,
+                    method: 'pin',
+                    pinCode: '',
+                    pinHash,
+                    patternPath: [],
+                    patternHash: '',
+                  },
+                  isArabic ? 'تم تفعيل رمز PIN بنجاح' : 'PIN lock activated successfully'
+                );
               })
               .catch(() => {
                 setErrorMsg(isArabic ? 'تعذر تشفير رمز الحماية على هذا المتصفح' : 'Could not hash PIN in this browser');
@@ -1350,20 +1420,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (match) {
         hashLockSecret(JSON.stringify(patternInput))
           .then((patternHash) => {
-            onSaveSecurity({
-              ...security,
-              isEnabled: true,
-              method: 'pattern',
-              pinCode: '',
-              pinHash: '',
-              patternPath: [],
-              patternHash,
-            });
-            setSecurityStep('main');
-            setIsConfirmingPattern(false);
-            setPatternInput([]);
-            setPatternAttemptKey(0);
-            onShowToast(isArabic ? 'تم تفعيل قفل النمط بنجاح' : 'Pattern lock activated successfully');
+            void syncSecurityLockWithServer(
+              { patternPath: patternInput, pinCode: '' },
+              {
+                ...security,
+                isEnabled: true,
+                method: 'pattern',
+                pinCode: '',
+                pinHash: '',
+                patternPath: [],
+                patternHash,
+              },
+              isArabic ? 'تم تفعيل قفل النمط بنجاح' : 'Pattern lock activated successfully'
+            );
           })
           .catch(() => {
             setErrorMsg(isArabic ? 'تعذر تشفير النمط على هذا المتصفح' : 'Could not hash pattern in this browser');
@@ -2257,6 +2326,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </div>
                         </div>
 
+                        {(requiresPassword2FA || Boolean(authUser?.twoFactorEnabled)) && (
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {isArabic ? 'رمز التحقق الثنائي (6 أرقام من تطبيق المصادقة)' : '2FA Authenticator Code (6 digits)'}
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              required={requiresPassword2FA}
+                              value={passwordTotpCode}
+                              onChange={(e) => setPasswordTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                              placeholder="123456"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-center tracking-widest"
+                            />
+                          </div>
+                        )}
+
                         <AntiBotChallenge
                           key={passwordChangeBotChallengeKey}
                           lang={lang}
@@ -2834,6 +2921,81 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
                 </label>
               </div>
+
+              {lockSyncPasswordPrompt && lockSyncPendingPayload && authUser && (
+                <div className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                    {isArabic
+                      ? 'أدخل كلمة المرور الحالية لتأكيد مزامنة قفل التطبيق بأمان مع حسابك:'
+                      : 'Enter current password to securely sync your app lock with your account:'}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      value={lockSyncPasswordInput}
+                      onChange={(ev) => {
+                        setLockSyncPasswordInput(ev.target.value);
+                        setLockSyncPasswordError('');
+                      }}
+                      placeholder={isArabic ? 'كلمة المرور الحالية' : 'Current password'}
+                      className="flex-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D111D] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={lockSyncLoading || !lockSyncPasswordInput}
+                      onClick={async () => {
+                        if (!lockSyncPendingPayload || !lockSyncPasswordInput) return;
+                        setLockSyncLoading(true);
+                        setLockSyncPasswordError('');
+                        try {
+                          const res = await apiService.updateProfile({
+                            userId: authUser.id,
+                            ...lockSyncPendingPayload.serverPayload,
+                            currentPassword: lockSyncPasswordInput,
+                          });
+                          if (!res.success) {
+                            setLockSyncPasswordError(
+                              translateServerMessage(res.error, lang) ||
+                              (isArabic ? 'كلمة المرور غير صحيحة' : 'Incorrect password')
+                            );
+                            return;
+                          }
+                          if (res.user) {
+                            apiService.updateSessionUser(res.user);
+                            onUpdateAuthUser(res.user);
+                          }
+                          onSaveSecurity(lockSyncPendingPayload.localConfig);
+                          setLockSyncPasswordPrompt(false);
+                          setLockSyncPasswordInput('');
+                          const msg = lockSyncPendingPayload.toastMessage;
+                          setLockSyncPendingPayload(null);
+                          if (msg) onShowToast(msg);
+                        } finally {
+                          setLockSyncLoading(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {lockSyncLoading ? (isArabic ? 'جاري...' : '...') : (isArabic ? 'تأكيد' : 'Confirm')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLockSyncPasswordPrompt(false);
+                        setLockSyncPendingPayload(null);
+                        setLockSyncPasswordInput('');
+                        setLockSyncPasswordError('');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                    >
+                      {isArabic ? 'إلغاء' : 'Cancel'}
+                    </button>
+                  </div>
+                  {lockSyncPasswordError && (
+                    <p className="text-[11px] font-semibold text-rose-500">{lockSyncPasswordError}</p>
+                  )}
+                </div>
+              )}
 
               {security.isEnabled && (
                 <>

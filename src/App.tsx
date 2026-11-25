@@ -230,6 +230,7 @@ export default function App() {
   const [autoOpenVerifyEmail, setAutoOpenVerifyEmail] = useState(false);
   const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
+  const interactiveAuthSessionRef = useRef<boolean>(false);
 
   const [quickInputPrefill, setQuickInputPrefill] = useState<{
     contactName: string;
@@ -1752,6 +1753,37 @@ export default function App() {
         saveRegisteredUser(fresh);
         reconcileLocalUserRegistries([fresh]);
         setAuthUser(fresh);
+        const serverHasAppLock = Boolean(fresh.hasPinCode || fresh.hasPatternPath || fresh.biometricsEnabled);
+        if (serverHasAppLock) {
+          const curSec = settingsRef.current.security;
+          const resolvedMethod: SecurityConfig['method'] = fresh.hasPatternPath && !fresh.hasPinCode
+            ? 'pattern'
+            : (fresh.hasPinCode ? 'pin' : (curSec?.method && curSec.method !== 'none' ? curSec.method : 'pattern'));
+          const hydratedSec: SecurityConfig = {
+            isEnabled: true,
+            method: resolvedMethod,
+            pinHash: curSec?.pinHash || '',
+            patternHash: curSec?.patternHash || '',
+            biometricsEnabled: Boolean(fresh.biometricsEnabled),
+            hideBalances: Boolean(curSec?.hideBalances),
+          };
+          const secSettingsChanged =
+            !curSec?.isEnabled ||
+            curSec.method !== hydratedSec.method ||
+            curSec.biometricsEnabled !== hydratedSec.biometricsEnabled;
+          if (secSettingsChanged) {
+            const hydratedSettings: AppSettings = {
+              ...settingsRef.current,
+              security: hydratedSec,
+            };
+            settingsRef.current = hydratedSettings;
+            setSettings(hydratedSettings);
+            storageService.saveSettings(hydratedSettings, fresh.id || currentAcc.id, 'ONLINE');
+          }
+          if (!interactiveAuthSessionRef.current) {
+            setIsLocked(true);
+          }
+        }
         setActiveAccount((prev) => {
           if (prev.id === fresh.id) {
             const updated = {
@@ -9985,6 +10017,7 @@ export default function App() {
   };
 
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
+    interactiveAuthSessionRef.current = true;
     deletedAccountIdsRef.current.delete(user.id);
     clearBackupCancellationForAccount(user.id, user.id);
     initialRestoreCompletedRef.current = false;
@@ -10440,6 +10473,7 @@ export default function App() {
     }
 
     // 2. Revoke session on server and clear local auth session token
+    interactiveAuthSessionRef.current = false;
     void apiService.logout();
     authUserRef.current = null;
     setAuthUser(null);
@@ -11122,7 +11156,7 @@ export default function App() {
         <SecurityLockScreen
           security={settings.security}
           lang={lang}
-          userId={activeAccount.id}
+          userId={authUser?.id || activeAccount.id}
           onUnlock={() => setIsLocked(false)}
           onResetSecurity={handleResetSecurity}
         />
