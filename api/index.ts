@@ -5814,14 +5814,24 @@ export function doesLedgerKeyBelongToKeys(key: string, entry: ServerLedgerEntry 
         suffix === 'acc_main_local' ||
         suffix === 'acc_default_online' ||
         suffix === 'acc_default_local' ||
-        suffix.startsWith('acc_sub_') ||
         suffix.startsWith('usr-') ||
-        suffix.startsWith('sub-')
+        suffix.startsWith('sub-') ||
+        (suffix.startsWith('acc_sub_') &&
+          !getUsers().some((u) => {
+            const otherU = String(u?.username || '').trim().toLowerCase().replace(/^@+/, '');
+            return Boolean(otherU && otherU !== p && kLow.startsWith(`${otherU}_`));
+          }))
       ) {
         return true;
       }
     }
-    if (p.length >= 4 && segments.length >= 3 && segments[1] === p && kLow.endsWith(`_${p}_online`)) {
+    if (
+      p.length >= 4 &&
+      segments.length === 3 &&
+      isOpaqueLedgerIdPrefix(segments[0]) &&
+      segments[1] === p &&
+      segments[2] === 'online'
+    ) {
       return true;
     }
   }
@@ -7408,6 +7418,7 @@ interface MultiDimensionalThreat {
   lockedUntil: number;
   backoffDelayMs: number;
   requiresCaptcha: boolean;
+  failedTargets?: string[];
 }
 const threatStore = new Map<string, MultiDimensionalThreat>();
 const botVerifiedTokens = new Map<string, number>();
@@ -7917,29 +7928,64 @@ function syncSubaccountQuotasToCloudflare(specificKey?: string): void {
   } catch {}
 }
 
-function canCreateSubAccount(req: express.Request, requestedCount: number = 1): boolean {
+function canCreateSubAccount(req: express.Request, requestedCount: number = 1, ownerUserId?: string): boolean {
   ensureSubaccountQuotasLoaded();
   const threat = extractThreatContext(req);
-  const key = `${threat.ip}::${threat.deviceId}`;
   const now = Date.now();
   const windowMs = 24 * 60 * 60 * 1000; // 24 hours
-  const history = (deviceSubaccountCreations.get(key) || []).filter((t) => now - t < windowMs);
-  if (history.length + Math.max(1, requestedCount) > 5) {
+  const need = Math.max(1, requestedCount);
+
+  const devKey = `${threat.ip}::${threat.deviceId}`;
+  const devHistory = (deviceSubaccountCreations.get(devKey) || []).filter((t) => now - t < windowMs);
+  if (devHistory.length + need > 5) {
     return false;
   }
+
+  // Enforce per-IP quota in trusted/production mode (prevents bypassing limit by rotating x-device-id header)
+  const enforceStrictIp = isProdRuntime() || process.env.TRUST_PROXY === 'true' || !isTest;
+  if (enforceStrictIp) {
+    const ipKey = `ip::${threat.ip}`;
+    const ipHistory = (deviceSubaccountCreations.get(ipKey) || []).filter((t) => now - t < windowMs);
+    if (ipHistory.length + need > 5) {
+      return false;
+    }
+  }
+
+  // Enforce per-authenticated-owner quota regardless of x-device-id or IP rotation
+  const cleanOwner = String(ownerUserId || '').trim().toLowerCase();
+  if (cleanOwner) {
+    const ownerKey = `owner::${cleanOwner}`;
+    const ownerHistory = (deviceSubaccountCreations.get(ownerKey) || []).filter((t) => now - t < windowMs);
+    if (ownerHistory.length + need > 5) {
+      return false;
+    }
+  }
+
   return true;
 }
 
-function recordSubAccountCreation(req: express.Request): void {
+function recordSubAccountCreation(req: express.Request, ownerUserId?: string): void {
   ensureSubaccountQuotasLoaded();
   const threat = extractThreatContext(req);
-  const key = `${threat.ip}::${threat.deviceId}`;
   const now = Date.now();
   const windowMs = 24 * 60 * 60 * 1000;
-  const history = (deviceSubaccountCreations.get(key) || []).filter((t) => now - t < windowMs);
-  history.push(now);
-  deviceSubaccountCreations.set(key, history);
-  syncSubaccountQuotasToCloudflare(key);
+
+  const keysToRecord = [`${threat.ip}::${threat.deviceId}`];
+  const enforceStrictIp = isProdRuntime() || process.env.TRUST_PROXY === 'true' || !isTest;
+  if (enforceStrictIp) {
+    keysToRecord.push(`ip::${threat.ip}`);
+  }
+  const cleanOwner = String(ownerUserId || '').trim().toLowerCase();
+  if (cleanOwner) {
+    keysToRecord.push(`owner::${cleanOwner}`);
+  }
+
+  for (const key of keysToRecord) {
+    const history = (deviceSubaccountCreations.get(key) || []).filter((t) => now - t < windowMs);
+    history.push(now);
+    deviceSubaccountCreations.set(key, history);
+    syncSubaccountQuotasToCloudflare(key);
+  }
 }
 
 // ============================================================================
@@ -9574,6 +9620,9 @@ app.post(['/api/test/backdate-otp-rate-limit', '/test/backdate-otp-rate-limit'],
 
 // Dedicated Exchange Rate Mutation Test Endpoint for floating market rate tests
 app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
+  if (!isTestUtilityAllowed(req)) {
+    return res.status(403).json({ success: false, error: 'Forbidden' });
+  }
   const { currency, rate, resetAll } = req.body || {};
   if (resetAll) {
     Object.assign(SERVER_CURRENCY_RATES_FROM_USD, DEFAULT_SERVER_CURRENCY_RATES);
@@ -9581,8 +9630,14 @@ app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
   }
   const cleanCurr = String(currency || '').trim().toUpperCase();
   const numRate = Number(rate);
-  if (!cleanCurr || isNaN(numRate) || numRate <= 0) {
-    return res.status(400).json({ success: false, error: 'Valid currency and positive rate required' });
+  if (
+    !cleanCurr ||
+    cleanCurr === 'USD' ||
+    !Object.prototype.hasOwnProperty.call(DEFAULT_SERVER_CURRENCY_RATES, cleanCurr) ||
+    !Number.isFinite(numRate) ||
+    numRate <= 0
+  ) {
+    return res.status(400).json({ success: false, error: 'Valid non-USD supported currency and finite positive rate required' });
   }
   SERVER_CURRENCY_RATES_FROM_USD[cleanCurr] = numRate;
   return res.json({
@@ -12137,13 +12192,20 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     const threatSig = threat.signature;
     const ipLockKey = `ip_${threat.ip}`;
 
-    const threatRec = threatStore.get(threatSig) || threatStore.get(ipLockKey) || {
-      failedAttempts: 0,
-      lastAttemptAt: 0,
-      lockedUntil: 0,
-      backoffDelayMs: 0,
-      requiresCaptcha: false,
-    };
+    const ipRec = threatStore.get(ipLockKey);
+    const sigRec = threatStore.get(threatSig);
+    const threatRec: MultiDimensionalThreat =
+      sigRec ||
+      (ipRec
+        ? { ...ipRec, failedTargets: [...(ipRec.failedTargets || [])] }
+        : {
+            failedAttempts: 0,
+            lastAttemptAt: 0,
+            lockedUntil: 0,
+            backoffDelayMs: 0,
+            requiresCaptcha: false,
+            failedTargets: [],
+          });
 
     const bypassThreat = (isLiveBot || (!isProdRuntime() && process.env.NODE_ENV === 'test')) && req.headers['x-bypass-cooldown'] === 'true';
 
@@ -12238,24 +12300,44 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         (String(password) !== cleanPass && verifySecret(String(password), matchedUser.passwordHash));
 
       if (!passwordMatches) {
-        threatRec.failedAttempts += 1;
-        threatRec.lastAttemptAt = now;
+        if (!bypassThreat) {
+          threatRec.failedAttempts += 1;
+          threatRec.lastAttemptAt = now;
 
-        // Exponential backoff: 1s, 2s, 4s, 8s... kicks in progressively on repeated failures
-        if (threatRec.failedAttempts >= 2) {
-          threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
-          threatRec.requiresCaptcha = true;
-        } else {
-          threatRec.backoffDelayMs = 0;
-        }
-        if (threatRec.failedAttempts >= 5) {
-          const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
-          threatRec.lockedUntil = now + lockDurationMs;
-        }
+          // Exponential backoff: 1s, 2s, 4s, 8s... kicks in progressively on repeated failures
+          if (threatRec.failedAttempts >= 2) {
+            threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
+            threatRec.requiresCaptcha = true;
+          } else {
+            threatRec.backoffDelayMs = 0;
+          }
+          if (threatRec.failedAttempts >= 5) {
+            const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
+            threatRec.lockedUntil = now + lockDurationMs;
+          }
 
-        threatStore.set(threatSig, threatRec);
-        threatStore.set(ipLockKey, threatRec);
-        loginFailedAttempts.set(ipLockKey, { count: threatRec.failedAttempts, lockedUntil: threatRec.lockedUntil });
+          if (!Array.isArray(threatRec.failedTargets)) threatRec.failedTargets = [];
+          const failedTargetId = String(matchedUser.id || cleanIdNoAt).toLowerCase();
+          if (!threatRec.failedTargets.includes(failedTargetId)) {
+            threatRec.failedTargets.push(failedTargetId);
+          }
+
+          const nextIpRec: MultiDimensionalThreat = ipRec
+            ? {
+                ...ipRec,
+                failedAttempts: Math.max(ipRec.failedAttempts + 1, threatRec.failedAttempts),
+                lastAttemptAt: now,
+                backoffDelayMs: Math.max(ipRec.backoffDelayMs, threatRec.backoffDelayMs),
+                requiresCaptcha: ipRec.requiresCaptcha || threatRec.requiresCaptcha,
+                lockedUntil: Math.max(ipRec.lockedUntil, threatRec.lockedUntil),
+                failedTargets: Array.from(new Set([...(ipRec.failedTargets || []), ...threatRec.failedTargets])),
+              }
+            : { ...threatRec, failedTargets: [...threatRec.failedTargets] };
+
+          threatStore.set(threatSig, threatRec);
+          threatStore.set(ipLockKey, nextIpRec);
+          loginFailedAttempts.set(ipLockKey, { count: nextIpRec.failedAttempts, lockedUntil: nextIpRec.lockedUntil });
+        }
 
         return res.status(401).json({
           success: false,
@@ -12288,21 +12370,41 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         }
         const valid = await verifyTotpForUser(matchedUser, String(totpCode).trim(), false);
         if (!valid) {
-          threatRec.failedAttempts += 1;
-          threatRec.lastAttemptAt = now;
-          if (threatRec.failedAttempts >= 2) {
-            threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
-            threatRec.requiresCaptcha = true;
-          } else {
-            threatRec.backoffDelayMs = 0;
+          if (!bypassThreat) {
+            threatRec.failedAttempts += 1;
+            threatRec.lastAttemptAt = now;
+            if (threatRec.failedAttempts >= 2) {
+              threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
+              threatRec.requiresCaptcha = true;
+            } else {
+              threatRec.backoffDelayMs = 0;
+            }
+            if (threatRec.failedAttempts >= 5) {
+              const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
+              threatRec.lockedUntil = now + lockDurationMs;
+            }
+            if (!Array.isArray(threatRec.failedTargets)) threatRec.failedTargets = [];
+            const failedTargetId = String(matchedUser.id || cleanIdNoAt).toLowerCase();
+            if (!threatRec.failedTargets.includes(failedTargetId)) {
+              threatRec.failedTargets.push(failedTargetId);
+            }
+
+            const nextIpRec: MultiDimensionalThreat = ipRec
+              ? {
+                  ...ipRec,
+                  failedAttempts: Math.max(ipRec.failedAttempts + 1, threatRec.failedAttempts),
+                  lastAttemptAt: now,
+                  backoffDelayMs: Math.max(ipRec.backoffDelayMs, threatRec.backoffDelayMs),
+                  requiresCaptcha: ipRec.requiresCaptcha || threatRec.requiresCaptcha,
+                  lockedUntil: Math.max(ipRec.lockedUntil, threatRec.lockedUntil),
+                  failedTargets: Array.from(new Set([...(ipRec.failedTargets || []), ...threatRec.failedTargets])),
+                }
+              : { ...threatRec, failedTargets: [...threatRec.failedTargets] };
+
+            threatStore.set(threatSig, threatRec);
+            threatStore.set(ipLockKey, nextIpRec);
+            loginFailedAttempts.set(ipLockKey, { count: nextIpRec.failedAttempts, lockedUntil: nextIpRec.lockedUntil });
           }
-          if (threatRec.failedAttempts >= 5) {
-            const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
-            threatRec.lockedUntil = now + lockDurationMs;
-          }
-          threatStore.set(threatSig, threatRec);
-          threatStore.set(ipLockKey, threatRec);
-          loginFailedAttempts.set(ipLockKey, { count: threatRec.failedAttempts, lockedUntil: threatRec.lockedUntil });
 
           return res.status(401).json({
             success: false,
@@ -12342,10 +12444,23 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           sendLoginSecurityAlertEmail(matchedUser.email, matchedUser.username, threat.ip, isAr).catch(() => {});
         }
       }
-      // Successful login: clear any failed attempts for this multi-dimensional signature
-      threatStore.delete(threatSig);
-      threatStore.delete(ipLockKey);
-      loginFailedAttempts.delete(ipLockKey);
+      // Successful login: clear only failed attempts belonging solely to this user (never let Account A login wipe brute-force lockouts on Account B from same IP)
+      const matchedIdLow = String(matchedUser.id || '').toLowerCase();
+      const remainingSigTargets = (sigRec?.failedTargets || []).filter((t) => t !== matchedIdLow);
+      if (remainingSigTargets.length === 0) {
+        threatStore.delete(threatSig);
+      } else if (sigRec) {
+        sigRec.failedTargets = remainingSigTargets;
+        threatStore.set(threatSig, sigRec);
+      }
+      const remainingIpTargets = (ipRec?.failedTargets || []).filter((t) => t !== matchedIdLow);
+      if (remainingIpTargets.length === 0) {
+        threatStore.delete(ipLockKey);
+        loginFailedAttempts.delete(ipLockKey);
+      } else if (ipRec) {
+        ipRec.failedTargets = remainingIpTargets;
+        threatStore.set(ipLockKey, ipRec);
+      }
 
       const safeUser = sanitizeSafeUser(matchedUser);
 
@@ -12407,18 +12522,37 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       }
     }
 
-    threatRec.failedAttempts += 1;
-    threatRec.lastAttemptAt = now;
-    if (threatRec.failedAttempts >= 2) {
-      threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
-      threatRec.requiresCaptcha = true;
+    if (!bypassThreat) {
+      threatRec.failedAttempts += 1;
+      threatRec.lastAttemptAt = now;
+      if (threatRec.failedAttempts >= 2) {
+        threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
+        threatRec.requiresCaptcha = true;
+      }
+      if (threatRec.failedAttempts >= 5) {
+        const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
+        threatRec.lockedUntil = now + lockDurationMs;
+      }
+      if (!Array.isArray(threatRec.failedTargets)) threatRec.failedTargets = [];
+      const unknownTarget = `__unknown__:${cleanIdNoAt || 'empty'}`;
+      if (!threatRec.failedTargets.includes(unknownTarget)) {
+        threatRec.failedTargets.push(unknownTarget);
+      }
+      const nextUnknownIpRec: MultiDimensionalThreat = ipRec
+        ? {
+            ...ipRec,
+            failedAttempts: Math.max(ipRec.failedAttempts + 1, threatRec.failedAttempts),
+            lastAttemptAt: now,
+            backoffDelayMs: Math.max(ipRec.backoffDelayMs, threatRec.backoffDelayMs),
+            requiresCaptcha: ipRec.requiresCaptcha || threatRec.requiresCaptcha,
+            lockedUntil: Math.max(ipRec.lockedUntil, threatRec.lockedUntil),
+            failedTargets: Array.from(new Set([...(ipRec.failedTargets || []), ...threatRec.failedTargets])),
+          }
+        : { ...threatRec, failedTargets: [...threatRec.failedTargets] };
+      threatStore.set(threatSig, threatRec);
+      threatStore.set(ipLockKey, nextUnknownIpRec);
+      loginFailedAttempts.set(ipLockKey, { count: nextUnknownIpRec.failedAttempts, lockedUntil: nextUnknownIpRec.lockedUntil });
     }
-    if (threatRec.failedAttempts >= 5) {
-      const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
-      threatRec.lockedUntil = now + lockDurationMs;
-    }
-    threatStore.set(threatSig, threatRec);
-    threatStore.set(ipLockKey, threatRec);
 
     return res.status(401).json({
       success: false,
@@ -17812,15 +17946,16 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
     }
 
     const bypassSubaccountQuota = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
+    const quotaOwnerId = String(auth.authUser.id || userId || '').trim();
     if (newSubCount > 0 && !bypassSubaccountQuota) {
-      if (!canCreateSubAccount(req, newSubCount)) {
+      if (!canCreateSubAccount(req, newSubCount, quotaOwnerId)) {
         return res.status(429).json({
           success: false,
           error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
         });
       }
       for (let i = 0; i < newSubCount; i++) {
-        recordSubAccountCreation(req);
+        recordSubAccountCreation(req, quotaOwnerId);
       }
     }
 

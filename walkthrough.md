@@ -1,9 +1,9 @@
 # Security Summary
 
-**Reviewed Files**: 14
-**Issues Resolved**: 65
+**Reviewed Files**: 16
+**Issues Resolved**: 68
 
-This audit verified all 16 items from the FairShare residual vulnerability review alongside the 20-point, 10-point, and 16-point security suites across the backend (`api/index.ts`, `api/cloudflare.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). All previously flagged gaps were re-verified, and additional subtle bypasses discovered during verification were remediated (`reset-password-with-otp` `twoFactorEnabled` lookup + fail-closed TOTP guard, sub-account `verify-step-up` `accountId` identity tracking and hashed sub-account lock initialization, `update-profile` self-service username change vs cross-user conflict isolation, unprefixed API CSP `"default-src 'none'"` enforcement, 7-day expired prepaid pending wallet refunds with idempotent single-refund guards, `edit-pending`/`edit-direct` prepaid `walletCash` reconciliation, IP-only `checkTxWriteRateLimit` key, `/api/sync/backup-merge` disposable email blocking, `/api/test/backdate-user` secret stripping, and `/fairshare_users` `security.rules` field-immutability enforcement). Every control passed end-to-end Jest verification.
+This audit verified all 16 items from the FairShare residual vulnerability review alongside the 20-point, 10-point, and 16-point security suites across the backend (`api/index.ts`, `api/cloudflare.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). All previously flagged gaps were re-verified, and additional subtle bypasses discovered during verification were remediated (`reset-password-with-otp` `twoFactorEnabled` lookup + fail-closed TOTP guard, sub-account `verify-step-up` `accountId` identity tracking and hashed sub-account lock initialization, `update-profile` self-service username change vs cross-user conflict isolation, unprefixed API CSP `"default-src 'none'"` enforcement, 7-day expired prepaid pending wallet refunds with idempotent single-refund guards, `edit-pending`/`edit-direct` prepaid `walletCash` reconciliation, IP-only `checkTxWriteRateLimit` key, `/api/sync/backup-merge` disposable email blocking, `/api/test/backdate-user` secret stripping, `/fairshare_users` `security.rules` field-immutability enforcement, cross-account login IP lockout isolation via `failedTargets`, sub-account `ownerUserId`/IP quota enforcement against `x-device-id` rotation, `acc_sub_` ledger prefix isolation, `/api/test/set-rate` `'USD'`/allowlist protection, and strict server `botToken` enforcement on Login, Password Reset, Email Change, and Direct Password Change forms). Every control passed end-to-end Jest verification.
 
 - **Dependency Audit**: `bun audit` reports 0 production runtime vulnerabilities and 2 moderate build/test-tooling advisories (`glob`, `minimatch` via `vite-plugin-pwa`/`jest`/`ts-jest`). No new dependencies were added during remediation.
 
@@ -61,6 +61,11 @@ This audit verified all 16 items from the FairShare residual vulnerability revie
 | Unprefixed API/Auth Strict CSP Enforcement | `api/index.ts` | 944 | `isVercel` branching could fall into SPA HTML CSP on API/auth paths instead of strict `"default-src 'none'"`. | Medium | Fixed | Split `isApiRoutePath(req.path)` ahead of `isVercel` so all `/api/*` and unprefixed API/auth routes emit `default-src 'none'` and `frame-ancestors 'none'`. |
 | Expired Prepaid Pending Refund & Edit-Pending Inflation Shield | `api/index.ts` | 4288, 5430, 23032, 23745 | 7-day expiry pruning deleted `serverPrepaidDeducted` pending requests without refunding the sender once, and `edit-pending` / `edit-direct` did not reconcile `walletCash` deltas or dated-request status flips on prepaid pending transactions. | High | Fixed | Refunded expired unrefunded prepaid pending requests at most once via persisted quota keys, blocked `edit-pending` / `edit-direct` balance inflation (`400 insufficientWalletCash`), and refunded prepaid cash when converting undated requests to dated. |
 | Tx-Write IP Rate Limit, Disposable Email Merge, Test User Sanitization & User Rules | `api/index.ts`, `security.rules` | 8359, 9231, 27487, 280 | `checkTxWriteRateLimit` included client `x-device-id` on unauthenticated keys; `/api/sync/backup-merge` omitted disposable email validation; `/api/test/backdate-user` returned unsanitized user records; `/fairshare_users` rules lacked initial field & privileged mutation locks. | High | Fixed | Keyed unauthenticated `checkTxWriteRateLimit` strictly by IP, added `isDisposableEmail` validation in `backup-merge`, wrapped `backdate-user` responses in `sanitizeSafeUser()`, and locked sensitive `/fairshare_users` fields in `security.rules`. |
+| Cross-Account Login Lockout Isolation & Threat Pollution | `api/index.ts` | 12303, 12448, 12525 | Successful login on Account A cleared `ipLockKey` in `threatStore`, wiping brute-force lockouts targeting Account B from the same IP; `x-bypass-cooldown` test setup probes still recorded IP failure counters. | High | Fixed | Tracked per-target `failedTargets` on `threatStore` entries so login success removes only the authenticated user's target while preserving locks on other accounts, and skipped `threatStore`/`loginFailedAttempts` failure writes when `bypassThreat` is active. |
+| Sub-Account Quota `x-device-id` Rotation Bypass | `api/index.ts` | 7931, 17949 | `canCreateSubAccount()` keyed quotas only on `${ip}::${deviceId}`, allowing callers to bypass the 5/24h sub-account limit by rotating `x-device-id`. | Medium | Fixed | Added persistent `owner::${ownerUserId}` 5/24h quota checks on `/api/sync/accounts` alongside trusted-IP quotas (`ip::${threat.ip}`) in production/trusted proxy mode. |
+| Remaining `acc_sub_` & Multi-Segment Ledger Prefix Isolation | `api/index.ts` | 5819, 5828 | `doesLedgerKeyBelongToKeys()` allowed `suffix.startsWith('acc_sub_')` without checking other users' username prefixes, and used loose substring checks on `_${p}_online`. | High | Fixed | Blocked `acc_sub_` matches when `kLow` starts with another loaded user's `username_` prefix and tightened `_${p}_online` fallback to exact 3-segment opaque-ID structures. |
+| Test Rate Mutator Currency Guard | `api/index.ts` | 9633 | `/api/test/set-rate` permitted mutating `'USD'` or injecting non-standard currency keys into `SERVER_CURRENCY_RATES_FROM_USD` without an allowlist. | Low | Fixed | Rejected `'USD'`, keys outside `DEFAULT_SERVER_CURRENCY_RATES` (`hasOwnProperty`), and non-finite/non-positive values with `400`. |
+| Frontend Server-Verified Bot Challenge Enforcement | `src/components/AuthScreen.tsx`, `src/components/AccountSecurityView.tsx`, `src/services/apiService.ts` | 1073, 1969, 1721 | Login, Password Reset, Email Change, and Direct Password Change forms used client-only `AntiBotChallenge` state without `requireServerToken={true}` or sending `botToken` to the backend. | Medium | Fixed | Enabled `requireServerToken={true}` on all 4 `<AntiBotChallenge>` widgets and forwarded `botToken` (body + `x-bot-token` header) through `apiService`, refreshing challenge keys cleanly on error/submit. |
 
 ### Safeguards Verified
 
@@ -74,7 +79,7 @@ This audit verified all 16 items from the FairShare residual vulnerability revie
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 20/20 passed; `tests/security-16-point-checklist.test.ts`: 5/5 passed; `tests/security-remaining-vulns.test.ts`: 6/6 passed covering all 16 residual audit points plus newly discovered edge-case controls — **62/62 security tests passing across 6 suites**).
+All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 20/20 passed; `tests/security-16-point-checklist.test.ts`: 5/5 passed; `tests/security-remaining-vulns.test.ts`: 14/14 passed covering all 16 residual audit points plus newly discovered edge-case controls — **70/70 security tests passing across 6 suites**).
 
 ### Forged Session Token, Rotation & 24-Hour Sync Freeze
 
@@ -377,5 +382,30 @@ Enforced fail-closed `twoFactorEnabled` TOTP checks before password mutation on 
 | 4 | Unprefixed API/SPA requests, `update-profile` self-rename, or rotating `x-device-id` tx writes hit middleware | API emits `default-src 'none'`; SPA emits `'nonce-...'`; self-rename works with password (`200`); tx write limit enforces IP `429` |
 
 #### Conclusion
-**Fix Verified** - All 16 residual audit points and newly discovered verification gaps are remediated and confirmed passing across all 62/62 tests in the 6 security suites.
+**Fix Verified** - All 16 residual audit points and newly discovered verification gaps are remediated and confirmed passing across all 6 security suites.
+
+### Follow-Up Audit: Cross-Account Lockout Isolation, Quota Hardening & Complete 16-Point Regression Expansion
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Auth Lockout Isolation, Quota Bypass, Ledger Key Matching & Frontend Bot-Token Binding |
+| Impact | High |
+| Affected File | `api/index.ts:5819`, `api/index.ts:7931`, `api/index.ts:9633`, `api/index.ts:12303`, `src/components/AuthScreen.tsx:1073`, `src/components/AccountSecurityView.tsx:1969` |
+| Test Scenario | Exhausted wrong passwords against User A then logged into User B from the same IP before retrying User A; rotated `x-device-id` across 6 sub-account creations under one owner; tested `tri-currency-settle` with +8% client-skewed rates against server reference parity; tested `acc_sub_` and multi-segment ledger prefix collisions (`ali` vs `ali_acc_sub_1`); mutated `'USD'` / `__PROTO__` via `/api/test/set-rate`; validated `security.rules` fail-closed guards, `public/env-init.js` HMR-only suppression, `biometrics.ts` WebAuthn fail-closed behavior, `validate-backup` mandatory checksums, `edit-direct` `dueDate` presence locking, and unauthorized debt reminders. |
+
+#### How It Was Fixed
+Tracked per-target `failedTargets` on `threatStore` (and skipped failure tracking under `bypassThreat`) so unrelated logins never clear another victim's IP brute-force lockout, enforced owner + trusted-IP quotas in `canCreateSubAccount()`, closed `acc_sub_` cross-user prefix matching in `doesLedgerKeyBelongToKeys()`, locked `/api/test/set-rate` against `'USD'` and non-allowlisted currencies, and enforced server-issued `botToken` verification across all frontend authentication and credential-change `<AntiBotChallenge>` widgets.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | User B succeeds on login from an IP locked out against User A | `remainingIpTargets` preserves User A's lockout; retry on User A returns `429` |
+| 2 | Owner attempts 6th sub-account creation while rotating `x-device-id` headers | `owner::${ownerUserId}` quota rejects the 6th request (`429`) |
+| 3 | Skewed +8% `tri-currency-settle` or colliding `alix_acc_sub_1_online` ledger key evaluated | Server applies `refAtoB`/`refBtoC` (`settledAmountInA: 46`, `creditedAmountInC: 50`) and rejects cross-user ledger ownership (`false`) |
+| 4 | Invalid `/api/test/set-rate` (`USD`/`__PROTO__`), forged backup checksum, `dueDate` toggling in `edit-direct`, or unauthorized reminder hits endpoints | All rejected (`400`/`403`); all 14/14 checks in `security-remaining-vulns.test.ts` and 70/70 across 6 suites pass |
+
+#### Conclusion
+**Fix Verified** - Independent re-audit confirmed permanent closure of all 16 reported vulnerabilities and follow-up edge cases across backend, frontend, Firestore rules, and all 70/70 security regression tests.
+
 

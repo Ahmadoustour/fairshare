@@ -198,7 +198,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [regBotToken, setRegBotToken] = useState<string | undefined>(undefined);
   const [regBotChallengeKey, setRegBotChallengeKey] = useState(0);
   const [isLoginBotVerified, setIsLoginBotVerified] = useState(false);
+  const [loginBotToken, setLoginBotToken] = useState<string | undefined>(undefined);
+  const [loginBotChallengeKey, setLoginBotChallengeKey] = useState(0);
   const [isForgotBotVerified, setIsForgotBotVerified] = useState(false);
+  const [forgotBotToken, setForgotBotToken] = useState<string | undefined>(undefined);
+  const [forgotBotChallengeKey, setForgotBotChallengeKey] = useState(0);
 
   // Validation Helpers (delegated to shared authValidation utility)
   const validateUsernameFormat = (val: string): { valid: boolean; message: string | null } =>
@@ -372,9 +376,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         otp: cleanOtp,
         newPassword: cleanNew,
         confirmPassword: cleanConfirm,
+        botToken: forgotBotToken,
       });
 
       if (res.success) {
+        setIsForgotBotVerified(false);
+        setForgotBotToken(undefined);
         // Direct login with new password
         const loginRes = await apiService.login({
           identifier: cleanEmail,
@@ -391,10 +398,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }
       } else {
         setLoading(false);
+        setIsForgotBotVerified(false);
+        setForgotBotToken(undefined);
+        setForgotBotChallengeKey((k) => k + 1);
         setErrorMessage(translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
       }
     } catch (err: any) {
       setLoading(false);
+      setIsForgotBotVerified(false);
+      setForgotBotToken(undefined);
+      setForgotBotChallengeKey((k) => k + 1);
       setErrorMessage(translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء تغيير كلمة المرور' : 'An error occurred while changing password'));
     }
   };
@@ -435,6 +448,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         password,
         ...(loginRequires2FA && loginTotpCode.trim() ? { totpCode: loginTotpCode.trim() } : {}),
         fax_number: faxNumber,
+        botToken: loginBotToken,
       });
       clearTimeout(safetyTimer);
       setLoading(false);
@@ -442,14 +456,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       if (res.success && res.user) {
         setLoginRequires2FA(false);
         setLoginTotpCode('');
+        setIsLoginBotVerified(false);
+        setLoginBotToken(undefined);
         onSuccess(res.user);
       } else if (res.requires2FA) {
+        setIsLoginBotVerified(false);
+        setLoginBotToken(undefined);
+        setLoginBotChallengeKey((k) => k + 1);
         setLoginRequires2FA(true);
         setErrorMessage(
           translateServerMessage(res.error, lang) ||
             (isArabic ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter your 2FA authenticator code (6 digits)')
         );
       } else {
+        setIsLoginBotVerified(false);
+        setLoginBotToken(undefined);
+        setLoginBotChallengeKey((k) => k + 1);
         setErrorMessage(
           translateServerMessage(res.error, lang) || (isArabic ? 'بيانات الدخول غير صحيحة' : 'Invalid sign-in credentials')
         );
@@ -457,6 +479,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     } catch (err: any) {
       clearTimeout(safetyTimer);
       setLoading(false);
+      setIsLoginBotVerified(false);
+      setLoginBotToken(undefined);
+      setLoginBotChallengeKey((k) => k + 1);
       setErrorMessage(
         translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء محاولة تسجيل الدخول' : 'An error occurred while attempting to sign in')
       );
@@ -1046,8 +1071,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               {/* In-App Randomized Anti-Bot Challenge for Login */}
               <AntiBotChallenge
+                key={loginBotChallengeKey}
                 lang={lang}
-                onVerified={(ok) => setIsLoginBotVerified(ok)}
+                requireServerToken={true}
+                onVerified={(ok, token) => {
+                  setIsLoginBotVerified(ok);
+                  setLoginBotToken(ok ? token : undefined);
+                }}
                 className="my-1"
               />
 
@@ -1213,8 +1243,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   </div>
 
                   <AntiBotChallenge
+                    key={forgotBotChallengeKey}
                     lang={lang}
-                    onVerified={(ok) => setIsForgotBotVerified(ok)}
+                    requireServerToken={true}
+                    onVerified={(ok, token) => {
+                      setIsForgotBotVerified(ok);
+                      setForgotBotToken(ok ? token : undefined);
+                    }}
                     className="my-1"
                   />
 

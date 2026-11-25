@@ -1725,6 +1725,7 @@ export const apiService = {
     confirmPassword: string;
     email?: string;
     username?: string;
+    botToken?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
@@ -1733,9 +1734,10 @@ export const apiService = {
       };
     }
     try {
+      const reqHeaders = getAuthHeadersSnapshot(params.botToken ? { 'x-bot-token': params.botToken } : undefined);
       const res = await fetch('/api/auth/change-password-direct', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: reqHeaders,
         credentials: 'include',
         body: JSON.stringify(params),
       });
@@ -1803,6 +1805,7 @@ export const apiService = {
     otp: string;
     newPassword: string;
     confirmPassword: string;
+    botToken?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
@@ -1811,9 +1814,10 @@ export const apiService = {
       };
     }
     try {
+      const reqHeaders = getAuthHeadersSnapshot(params.botToken ? { 'x-bot-token': params.botToken } : undefined);
       const res = await fetch('/api/auth/reset-password-with-otp', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: reqHeaders,
         credentials: 'include',
         body: JSON.stringify(params),
       });
@@ -1850,6 +1854,7 @@ export const apiService = {
     isUnverified?: boolean;
     lang?: string;
     stepUpToken?: string;
+    botToken?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean; requiresPassword?: boolean; invalidPassword?: boolean; stepUpRequired?: boolean }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
@@ -1861,7 +1866,10 @@ export const apiService = {
       const executeReq = async (tok?: string) => {
         const res = await fetch('/api/auth/send-email-change-otp', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
+          headers: getAuthHeadersSnapshot({
+            'x-lang': params.lang || 'ar',
+            ...(params.botToken ? { 'x-bot-token': params.botToken } : {}),
+          }),
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });

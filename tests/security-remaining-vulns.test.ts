@@ -1,4 +1,7 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import vm from 'vm';
 import express from 'express';
 import request from 'supertest';
 import {
@@ -6,6 +9,11 @@ import {
   verifySecret,
   doesLedgerKeyBelongToKeys,
 } from '../api/index.ts';
+import {
+  promptBiometricAuth,
+  hashLockSecret,
+  verifyLockSecret,
+} from '../src/utils/biometrics.ts';
 
 function generateTotp(secretBase32: string, stepOffset = 0): string {
   const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -571,14 +579,19 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
     }
     expect(hit429).toBe(true);
 
-    // #11 /api/test/purge-unverified strips passwordHash & sensitive secrets
+    // #11 /api/test/purge-unverified strips passwordHash & sensitive secrets on non-empty remainingUsers
+    await createUser('rem11', baseSeed + 19);
     const purgeRes = await request(app).post('/api/test/purge-unverified').send({});
     expect(purgeRes.status).toBe(200);
-    for (const u of purgeRes.body.users || []) {
+    expect(Array.isArray(purgeRes.body.remainingUsers)).toBe(true);
+    expect(purgeRes.body.remainingUsers.length).toBeGreaterThan(0);
+    for (const u of purgeRes.body.remainingUsers) {
       expect(u.passwordHash).toBeUndefined();
       expect(u.pinHash).toBeUndefined();
       expect(u.patternHash).toBeUndefined();
       expect(u.twoFactorSecret).toBeUndefined();
+      expect(u.pinCode).toBeUndefined();
+      expect(u.patternPath).toBeUndefined();
     }
 
     // #14b Bot challenge ignores forged telemetry.elapsedMs when server elapsed time < 600ms
@@ -697,5 +710,451 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
       }
     }
     expect(txHit429).toBe(true);
+  });
+
+  it('[#3b] tri-currency-settle ignores +8% favorable client exchange rates and computes strictly with server refAtoB / refBtoC', async () => {
+    const cred = await createUser('tri_c', baseSeed + 31);
+    const deb = await createUser('tri_d', baseSeed + 32);
+    await makeFriends(cred, deb);
+
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({ userId: cred.user.id, walletCash: 500, currency: 'USD' });
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${deb.token}`)
+      .send({ userId: deb.user.id, walletCash: 500, currency: 'USD' });
+
+    // Confirm a 100 EUR debt owed by deb to cred
+    const triDebtId = `tx_tri_srv_${baseSeed}`;
+    const cr = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({
+        senderUserId: cred.user.id,
+        senderUsername: cred.username,
+        targetUsername: deb.username,
+        transaction: {
+          id: triDebtId,
+          contactName: deb.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'EUR',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(cr.status).toBe(200);
+
+    const conf = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${deb.token}`)
+      .send({
+        transactionId: triDebtId,
+        senderUsername: cred.username,
+        responderUsername: deb.username,
+        actionType: 'CONFIRM',
+      });
+    expect(conf.status).toBe(200);
+
+    // Fetch server reference rates via tri-currency-settle by passing client rates skewed +8% within ±10%
+    // Server rates: USD=1, EUR=0.92 => ref EUR->USD = 1/0.92 (~1.0869565). Skewed +8% rateAtoB = refAtoB * 0.925 (so 50 / rateAtoB tries to erase more EUR!)
+    const serverRefEurToUsd = 1 / 0.92;
+    const skewedAtoB = serverRefEurToUsd * 0.925; // ~ -7.5% (within ±10% sanity check)
+    const skewedBtoC = 1.08; // +8% on USD -> USD
+    const skewedAtoC = skewedAtoB * skewedBtoC;
+
+    const triRes = await request(app)
+      .post('/api/transactions/tri-currency-settle')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({
+        debtTransactionId: triDebtId,
+        payerUsername: cred.username,
+        creditorUsername: cred.username,
+        debtCurrency: 'EUR',
+        settlementCurrency: 'USD',
+        accountLedgerCurrency: 'USD',
+        paymentAmountInB: 50,
+        exchangeRates: {
+          rateAtoB: skewedAtoB,
+          rateBtoC: skewedBtoC,
+          rateAtoC: skewedAtoC,
+        },
+      });
+    expect(triRes.status).toBe(200);
+    // Server MUST use refBtoC = 1.0 (creditedAmountInC = 50, NOT 54) and refAtoB = 1/0.92 (settledAmountInA = 46 EUR, NOT ~49.7)
+    expect(triRes.body.creditedAmountInC).toBe(50);
+    expect(triRes.body.settledAmountInA).toBe(46);
+    expect(triRes.body.repaymentHistory[0].rates.rateAtoB).toBeCloseTo(serverRefEurToUsd, 4);
+    expect(triRes.body.repaymentHistory[0].rates.rateBtoC).toBe(1);
+
+    const credWalletAfter = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .query({ userId: cred.user.id, accountId: cred.user.id, mode: 'ONLINE' });
+    const debWalletAfter = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${deb.token}`)
+      .query({ userId: deb.user.id, accountId: deb.user.id, mode: 'ONLINE' });
+    // 500 - 108.7 (100 EUR loan) + 50 (repayment) = 441.3; 500 + 108.7 - 50 = 558.7
+    expect(credWalletAfter.body.walletCash).toBeCloseTo(441.3, 1);
+    expect(debWalletAfter.body.walletCash).toBeCloseTo(558.7, 1);
+  });
+
+  it('[#5b] closes remaining acc_sub and multi-segment ledger prefix bypasses', async () => {
+    const shortU = await createUser('ali', baseSeed + 33, `alix_${baseSeed}`);
+    const collidingU = await createUser('ali_acc_sub', baseSeed + 34, `alix_${baseSeed}_acc_sub_1`);
+    expect(
+      doesLedgerKeyBelongToKeys(
+        `alix_${baseSeed}_acc_sub_1_online`,
+        undefined,
+        new Set([shortU.username])
+      )
+    ).toBe(false);
+    expect(
+      doesLedgerKeyBelongToKeys(
+        `prefix_spoof_${shortU.username}_extra_${shortU.username}_online`,
+        undefined,
+        new Set([shortU.username])
+      )
+    ).toBe(false);
+    expect(collidingU.user.username).toBe(`alix_${baseSeed}_acc_sub_1`);
+  });
+
+  it('[#7 & #16b] enforces fail-closed security.rules and narrow HMR-only suppression in public/env-init.js', () => {
+    const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'security.rules'), 'utf8');
+    expect(rulesSrc).toContain("request.auth.token.get('email_verified', false) == true");
+    expect(rulesSrc).toMatch(/match\s+\/fairshare_ledgers\/\{ledgerId\}[\s\S]*allow write:\s*if false;/);
+    expect(rulesSrc).toMatch(/match\s+\/\{document=\*\*\}[\s\S]*allow read,\s*write:\s*if false;/);
+    expect(rulesSrc).toContain("'walletCash'");
+    expect(rulesSrc).toContain("'sensitiveActionLockUntil'");
+
+    const envInitSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'env-init.js'), 'utf8');
+    const listeners: Record<string, Array<(e: any) => any>> = { error: [], unhandledrejection: [] };
+    const winObj: any = {
+      EventTarget: class {},
+      addEventListener: (ev: string, fn: (e: any) => any) => {
+        if (listeners[ev]) listeners[ev].push(fn);
+      },
+      onerror: null,
+    };
+    vm.runInNewContext(envInitSrc, { window: winObj, EventTarget: winObj.EventTarget, String });
+
+    let wsPrevented = false;
+    listeners.error.forEach((fn) =>
+      fn({ message: 'WebSocket connection failed', preventDefault: () => { wsPrevented = true; }, stopImmediatePropagation: () => {} })
+    );
+    expect(wsPrevented).toBe(true);
+
+    let appErrorPrevented = false;
+    listeners.error.forEach((fn) =>
+      fn({ message: 'Uncaught ReferenceError: criticalPaymentBug', preventDefault: () => { appErrorPrevented = true; }, stopImmediatePropagation: () => {} })
+    );
+    expect(appErrorPrevented).toBe(false);
+    expect(winObj.onerror('Fatal runtime crash', 'app.js', 1, 1, new Error('crash'))).toBe(false);
+  });
+
+  it('[#9] biometrics utility fails closed without WebAuthn/keys and rejects plaintext secrets', async () => {
+    expect(await promptBiometricAuth('unlock', 'usr_missing')).toBe(false);
+    expect(await promptBiometricAuth('unlock', 'default')).toBe(false);
+    expect(await promptBiometricAuth('unlock', '')).toBe(false);
+
+    const hashed = await hashLockSecret('1234');
+    expect(hashed.startsWith('wsh$')).toBe(true);
+    expect(await verifyLockSecret('1234', hashed)).toBe(true);
+    expect(await verifyLockSecret('9999', hashed)).toBe(false);
+    expect(await verifyLockSecret('1234', '1234')).toBe(false);
+  });
+
+  it('[#10b] prevents cross-account IP lockout reset on login and prevents x-device-id rotation sub-account quota bypass', async () => {
+    const victim = await createUser('lvic', baseSeed + 35);
+    const attacker = await createUser('latt', baseSeed + 36);
+    const sharedIp = `198.51.101.${(baseSeed % 200) + 10}`;
+    const prevTrustProxy = process.env.TRUST_PROXY;
+    process.env.TRUST_PROXY = 'true';
+
+    try {
+      // Attacker fails 5 logins against victim from sharedIp -> IP + victim locked
+      for (let i = 0; i < 5; i++) {
+        const failRes = await request(app)
+          .post('/api/auth/login')
+          .set('User-Agent', 'Mozilla/5.0 FairShare-RemTest')
+          .set('x-forwarded-for', sharedIp)
+          .set('x-device-id', 'dev_brute_login_1')
+          .send({ identifier: victim.username, password: 'WrongPassword!123' });
+        expect([401, 429]).toContain(failRes.status);
+      }
+
+      // Immediately logging into attacker's own valid account from same sharedIp must NOT wipe the IP lockout on victim
+      const attackerLogin = await request(app)
+        .post('/api/auth/login')
+        .set('User-Agent', 'Mozilla/5.0 FairShare-RemTest')
+        .set('x-forwarded-for', sharedIp)
+        .set('x-device-id', 'dev_attacker_clean')
+        .send({ identifier: attacker.username, password: attacker.password });
+      // Either attacker itself is blocked by shared IP lockout (429) OR if allowed (200), victim IP lockout remains intact (429)!
+      if (attackerLogin.status === 200) {
+        const victimAfterAttackerLogin = await request(app)
+          .post('/api/auth/login')
+          .set('User-Agent', 'Mozilla/5.0 FairShare-RemTest')
+          .set('x-forwarded-for', sharedIp)
+          .set('x-device-id', 'dev_brute_login_2')
+          .send({ identifier: victim.username, password: 'WrongPassword!123' });
+        expect(victimAfterAttackerLogin.status).toBe(429);
+      } else {
+        expect(attackerLogin.status).toBe(429);
+      }
+
+      // Sub-account quota must NOT be bypassed by rotating x-device-id header
+      const subIp = `198.51.102.${(baseSeed % 200) + 10}`;
+      for (let i = 1; i <= 5; i++) {
+        const r = await request(app)
+          .post('/api/sync/accounts')
+          .set('Authorization', `Bearer ${attacker.token}`)
+          .set('x-forwarded-for', subIp)
+          .set('x-device-id', `rot_sub_dev_${i}`)
+          .send({
+            userId: attacker.user.id,
+            accounts: [
+              {
+                id: `acc_sub_rot_${i}_${baseSeed}`,
+                name: `Sub Rot ${i}`,
+                username: `sub_rot_${i}_${baseSeed}`,
+                email: `sub_rot_${i}_${baseSeed}@example.com`,
+              },
+            ],
+          });
+        expect([200, 201]).toContain(r.status);
+      }
+      const sixthRotated = await request(app)
+        .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${attacker.token}`)
+        .set('x-forwarded-for', subIp)
+        .set('x-device-id', 'rot_sub_dev_6')
+        .send({
+          userId: attacker.user.id,
+          accounts: [
+            {
+              id: `acc_sub_rot_6_${baseSeed}`,
+              name: 'Sub Rot 6',
+              username: `sub_rot_6_${baseSeed}`,
+              email: `sub_rot_6_${baseSeed}@example.com`,
+            },
+          ],
+        });
+      expect(sixthRotated.status).toBe(429);
+    } finally {
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrustProxy;
+    }
+  });
+
+  it('[#11b] hardens /api/test/set-rate against USD mutation, invalid keys, and prod access', async () => {
+    const usdMut = await request(app).post('/api/test/set-rate').send({ currency: 'USD', rate: 0.01 });
+    expect(usdMut.status).toBe(400);
+
+    const unknownCurr = await request(app).post('/api/test/set-rate').send({ currency: '__PROTO__', rate: 5 });
+    expect(unknownCurr.status).toBe(400);
+
+    const nonFinite = await request(app).post('/api/test/set-rate').send({ currency: 'EUR', rate: 'Infinity' });
+    expect(nonFinite.status).toBe(400);
+
+    const prevVercelEnvRate = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = 'production';
+    try {
+      const prodRateMut = await request(app).post('/api/test/set-rate').send({ currency: 'EUR', rate: 1.5 });
+      expect(prodRateMut.status).toBe(403);
+    } finally {
+      if (prevVercelEnvRate === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercelEnvRate;
+    }
+  });
+
+  it('[#12] enforces mandatory SHA-256 checksum on validate-backup and Step-Up + disposable email check on backup-merge', async () => {
+    const u = await createUser('bkp12', baseSeed + 37);
+
+    // 1. Missing or invalid checksum rejected on /api/sync/validate-backup
+    const payloadData = { contacts: [], transactions: [], accounts: [] };
+    const noChecksum = await request(app)
+      .post('/api/sync/validate-backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, backupContent: { data: payloadData } });
+    expect(noChecksum.status).toBe(400);
+    expect(noChecksum.body.valid).toBe(false);
+
+    const validChecksum = crypto.createHash('sha256').update(JSON.stringify(payloadData)).digest('hex');
+    const goodCheck = await request(app)
+      .post('/api/sync/validate-backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, backupContent: { data: payloadData, checksum: validChecksum } });
+    expect(goodCheck.status).toBe(200);
+    expect(goodCheck.body.valid).toBe(true);
+
+    // 2. Configure PIN -> backup-merge MUST require Step-Up token
+    const setPin = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentPassword: u.password, pinCode: '654321' });
+    expect(setPin.status).toBe(200);
+
+    const mergeNoStepUp = await request(app)
+      .post('/api/sync/backup-merge')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, mode: 'ONLINE', contacts: [], transactions: [] });
+    expect(mergeNoStepUp.status).toBe(403);
+    expect(mergeNoStepUp.body.stepUpRequired).toBe(true);
+
+    const stepUpRes = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, action: 'EXPORT_BACKUP', pinCode: '654321' });
+    expect(stepUpRes.status).toBe(200);
+
+    // 3. With valid Step-Up token, disposable email in contacts/transactions is still rejected
+    const mergeDisposable = await request(app)
+      .post('/api/sync/backup-merge')
+      .set('Authorization', `Bearer ${u.token}`)
+      .set('x-step-up-token', stepUpRes.body.stepUpToken)
+      .send({
+        userId: u.user.id,
+        mode: 'ONLINE',
+        contacts: [{ id: `c_disp_${baseSeed}`, name: 'Disposable', email: 'evil@mailinator.com' }],
+        transactions: [],
+      });
+    expect(mergeDisposable.status).toBe(400);
+  });
+
+  it('[#13 & #14a] blocks toggling dueDate presence on edit-direct and blocks fake/unauthorized debt reminders', async () => {
+    const cred = await createUser('rem13c', baseSeed + 38);
+    const deb = await createUser('rem13d', baseSeed + 39);
+    const stranger = await createUser('rem13s', baseSeed + 40);
+    await makeFriends(cred, deb);
+
+    // #13 Direct cashflow without dueDate cannot be edited to add a dueDate
+    const dirTxId = `tx_dir_nodate_${baseSeed}`;
+    const bkpRes = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({
+        userId: cred.user.id,
+        accountId: cred.user.id,
+        mode: 'ONLINE',
+        contacts: [{ id: `c_loc_dir_${baseSeed}`, name: 'Local Friend', isLocal: true }],
+        transactions: [
+          {
+            id: dirTxId,
+            contactId: `c_loc_dir_${baseSeed}`,
+            contactName: 'Local Friend',
+            isDirectDebt: true,
+            isDirectCashflow: true,
+            flowType: 'YOU_GAVE_THEM',
+            signedAmount: -25,
+            originalAmount: 25,
+            originalCurrency: 'USD',
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            date: new Date().toISOString(),
+          },
+        ],
+      });
+    expect(bkpRes.status).toBe(200);
+
+    const toggleDueRes = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({
+        userId: cred.user.id,
+        accountId: cred.user.id,
+        transactionId: dirTxId,
+        updates: {
+          dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        },
+      });
+    expect(toggleDueRes.status).toBe(400);
+    expect(toggleDueRes.body.invalidDueDate).toBe(true);
+
+    // #14a Fake debt reminders
+    // Non-friend and non-existent target return uniform 403 notFriends:true
+    const nonFriendRem = await request(app)
+      .post('/api/transactions/send-debt-reminder')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({ senderUsername: cred.username, targetUsername: stranger.username });
+    expect(nonFriendRem.status).toBe(403);
+    expect(nonFriendRem.body.notFriends).toBe(true);
+
+    const missingUserRem = await request(app)
+      .post('/api/transactions/send-debt-reminder')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({ senderUsername: cred.username, targetUsername: `no_such_user_${baseSeed}` });
+    expect(missingUserRem.status).toBe(403);
+    expect(missingUserRem.body.notFriends).toBe(true);
+
+    // Friends with NO open debt -> 400
+    const noDebtRem = await request(app)
+      .post('/api/transactions/send-debt-reminder')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({ senderUsername: cred.username, targetUsername: deb.username });
+    expect(noDebtRem.status).toBe(400);
+
+    // Create confirmed debt (cred lent deb $50 -> cred is creditor, deb is debtor)
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({ userId: cred.user.id, walletCash: 200, currency: 'USD' });
+    const remDebtId = `tx_rem_open_${baseSeed}`;
+    await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({
+        senderUserId: cred.user.id,
+        senderUsername: cred.username,
+        targetUsername: deb.username,
+        transaction: {
+          id: remDebtId,
+          contactName: deb.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    const confRem = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${deb.token}`)
+      .send({
+        transactionId: remDebtId,
+        senderUsername: cred.username,
+        responderUsername: deb.username,
+        actionType: 'CONFIRM',
+      });
+    expect(confRem.status).toBe(200);
+
+    // Debtor trying to send reminder to creditor MUST be rejected (403)
+    const debtorRem = await request(app)
+      .post('/api/transactions/send-debt-reminder')
+      .set('Authorization', `Bearer ${deb.token}`)
+      .send({ transactionId: remDebtId, senderUsername: deb.username, targetUsername: cred.username });
+    expect(debtorRem.status).toBe(403);
+
+    // Settled debt cannot receive reminders (settle then remind -> 400)
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${deb.token}`)
+      .send({ userId: deb.user.id, walletCash: 200, currency: 'USD' });
+    const setRes = await request(app)
+      .post('/api/transactions/settle')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({ transactionId: remDebtId, actorUsername: cred.username });
+    expect(setRes.status).toBe(200);
+
+    const settledRem = await request(app)
+      .post('/api/transactions/send-debt-reminder')
+      .set('Authorization', `Bearer ${cred.token}`)
+      .send({ transactionId: remDebtId, senderUsername: cred.username, targetUsername: deb.username });
+    expect(settledRem.status).toBe(400);
   });
 });

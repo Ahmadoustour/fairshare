@@ -358,8 +358,8 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     expect(rawDiskUser.passwordHash).not.toContain(u.password);
     expect(Array.isArray(rawDiskUser.passwordHistory)).toBe(true);
     expect(rawDiskUser.passwordHistory[0]).toMatch(/^scrypt\$/);
-    expect(rawDiskUser.pinCode).toMatch(/^scrypt\$/);
-    expect(rawDiskUser.pinCode).not.toContain('4826');
+    expect(rawDiskUser.pinCode).toMatch(/^scrypt\$[0-9a-f]+\$[0-9a-f]+$/i);
+    expect(rawDiskUser.pinCode).not.toBe('4826');
     expect(typeof rawDiskUser.patternPath).toBe('string');
     expect(rawDiskUser.patternPath).toMatch(/^scrypt\$/);
 

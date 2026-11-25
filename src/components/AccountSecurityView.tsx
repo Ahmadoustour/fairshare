@@ -284,7 +284,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [emailResendCooldown, setEmailResendCooldown] = useState(getEmailCd);
   const [emailSentToRecipient, setEmailSentToRecipient] = useState('');
   const [isEmailChangeBotVerified, setIsEmailChangeBotVerified] = useState(false);
+  const [emailChangeBotToken, setEmailChangeBotToken] = useState<string | undefined>(undefined);
+  const [emailChangeBotChallengeKey, setEmailChangeBotChallengeKey] = useState(0);
   const [isPasswordChangeBotVerified, setIsPasswordChangeBotVerified] = useState(false);
+  const [passwordChangeBotToken, setPasswordChangeBotToken] = useState<string | undefined>(undefined);
+  const [passwordChangeBotChallengeKey, setPasswordChangeBotChallengeKey] = useState(0);
 
   // Post-Login Email Verification State (with auto-open support)
   const [isVerifyingEmail, setIsVerifyingEmail] = useState(() => Boolean(autoOpenVerifyEmail && !authUser?.emailVerified));
@@ -759,11 +763,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       newEmail: cleanNew,
       ...(isUnverified ? { currentPassword: emailChangePassword } : {}),
       isUnverified,
+      botToken: emailChangeBotToken,
       lang,
     });
     setEmailLoading(false);
 
     if (res.success) {
+      setIsEmailChangeBotVerified(false);
+      setEmailChangeBotToken(undefined);
+      setEmailChangeBotChallengeKey((k) => k + 1);
       setEmailOtpSent(true);
       if (currentUserId) CooldownStorage.set('email_change_' + currentUserId, 60);
       setEmailResendCooldown(60);
@@ -779,6 +787,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               : `Verification code sent to your new email (${recipient}) successfully (check Inbox & Spam)`)
       );
     } else {
+      setIsEmailChangeBotVerified(false);
+      setEmailChangeBotToken(undefined);
+      setEmailChangeBotChallengeKey((k) => k + 1);
       if ((res as any).remainingSeconds) {
         const rem = Number((res as any).remainingSeconds);
         if (currentUserId) CooldownStorage.set('email_change_' + currentUserId, rem);
@@ -1087,10 +1098,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       oldPassword: oldPasswordInput,
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
+      botToken: passwordChangeBotToken,
     });
     setPasswordLoading(false);
 
     if (res.success) {
+      setIsPasswordChangeBotVerified(false);
+      setPasswordChangeBotToken(undefined);
+      setPasswordChangeBotChallengeKey((k) => k + 1);
       try {
         localStorage.removeItem('fairshare_user_credentials_v1');
       } catch {}
@@ -1116,6 +1131,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setConfirmPasswordInput('');
       onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully ✓ (24-hour sensitive actions freeze to protect your account)');
     } else {
+      setIsPasswordChangeBotVerified(false);
+      setPasswordChangeBotToken(undefined);
+      setPasswordChangeBotChallengeKey((k) => k + 1);
       setPasswordError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر تغيير كلمة المرور' : 'Could not change password'));
     }
   };
@@ -1949,8 +1967,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         )}
 
                         <AntiBotChallenge
+                          key={emailChangeBotChallengeKey}
                           lang={lang}
-                          onVerified={(ok) => setIsEmailChangeBotVerified(ok)}
+                          requireServerToken={true}
+                          onVerified={(ok, token) => {
+                            setIsEmailChangeBotVerified(ok);
+                            setEmailChangeBotToken(ok ? token : undefined);
+                          }}
                           className="my-1"
                         />
 
@@ -2235,8 +2258,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         </div>
 
                         <AntiBotChallenge
+                          key={passwordChangeBotChallengeKey}
                           lang={lang}
-                          onVerified={(ok) => setIsPasswordChangeBotVerified(ok)}
+                          requireServerToken={true}
+                          onVerified={(ok, token) => {
+                            setIsPasswordChangeBotVerified(ok);
+                            setPasswordChangeBotToken(ok ? token : undefined);
+                          }}
                           className="my-1"
                         />
 
