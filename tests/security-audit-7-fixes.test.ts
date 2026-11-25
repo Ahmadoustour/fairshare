@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
 import { app } from '../api/index.ts';
+import { storageService } from '../src/services/storageService.ts';
 
 function generateTotp(secretBase32: string, stepOffset = 0): string {
   const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -955,6 +956,551 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
       });
     expect(throttledOld.status).toBe(429);
     expect(throttledOld.body.rateLimitExceeded).toBe(true);
+  });
+
+  // =========================================================================
+  // Comprehensive Regression Closure Tests for the 7 Reported Vulnerabilities
+  // =========================================================================
+  it('[Closure #1] prevents wallet inflation via backup-merge & downward EXPENSE edit, and refunds only server-deducted delta on delete-direct', async () => {
+    const u = await createUser('cls1_wal', baseSeed + 101);
+    await seedWallet(u, 500);
+
+    // 1. Inject unbacked EXPENSE 500 via /api/sync/backup-merge and try decreasing to 1 -> walletCash MUST stay 500
+    const mergeExpId = `merge_exp_${baseSeed}`;
+    const mRes = await request(app)
+      .post('/api/sync/backup-merge')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        accountId: u.user.id,
+        mode: 'ONLINE',
+        walletCash: 99999,
+        contacts: [],
+        transactions: [
+          {
+            id: mergeExpId,
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            originalAmount: 500,
+            originalCurrency: 'USD',
+            signedAmount: -500,
+            mode: 'ONLINE',
+            serverWalletApplied: true,
+            serverWalletDelta: -500,
+            serverWalletCurrency: 'USD',
+          },
+        ],
+      });
+    expect(mRes.status).toBe(200);
+    expect(await getWalletCash(u)).toBe(500);
+
+    const downEdit = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        accountId: u.user.id,
+        mode: 'ONLINE',
+        transactionId: mergeExpId,
+        updates: { originalAmount: 1 },
+      });
+    expect(downEdit.status).toBe(200);
+    expect(await getWalletCash(u)).toBe(500);
+
+    // 2. Sync EXPENSE $20, increase via edit-direct to $50 (wallet becomes 470, serverWalletDelta=-30),
+    // then delete-direct -> must refund ONLY the $30 server-tracked delta (470 -> 500, NOT 520)
+    const backedExpId = `backed_exp_${baseSeed}`;
+    await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        accountId: u.user.id,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          {
+            id: backedExpId,
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            originalAmount: 20,
+            originalCurrency: 'USD',
+            signedAmount: -20,
+            mode: 'ONLINE',
+          },
+        ],
+      });
+
+    const incExp = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        accountId: u.user.id,
+        mode: 'ONLINE',
+        transactionId: backedExpId,
+        updates: { originalAmount: 50 },
+      });
+    expect(incExp.status).toBe(200);
+    expect(await getWalletCash(u)).toBe(470);
+
+    const delBacked = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        accountId: u.user.id,
+        mode: 'ONLINE',
+        transactionId: backedExpId,
+      });
+    expect(delBacked.status).toBe(200);
+    expect(await getWalletCash(u)).toBe(500);
+  });
+
+  it('[Closure #3 & #4] blocks sub-account stepUpToken on /api/export-backup & 2FA routes, and requires CHANGE_PASSWORD stepUpToken for password changes', async () => {
+    const u = await createUser('cls34_u', baseSeed + 102);
+
+    // Configure primary PIN = 1357
+    const setPin = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, currentPassword: u.password, pinCode: '1357' });
+    expect(setPin.status).toBe(200);
+
+    // 1. Sub-account step-up isolation
+    const stepLock = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, action: 'UPDATE_SECURITY_LOCK', pinCode: '1357' });
+    expect(stepLock.status).toBe(200);
+
+    const subName = `cls3sub_${baseSeed}`;
+    const syncSub = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        stepUpToken: stepLock.body.stepUpToken,
+        accounts: [{ id: `sub_${baseSeed}`, name: 'Sub', username: subName, pinCode: '8888' }],
+      });
+    expect(syncSub.status).toBe(200);
+    const actualSubId = (syncSub.body.accounts || []).find((a: any) => a.username === subName)?.id || `sub_${baseSeed}`;
+
+    // Sub-account requesting CHANGE_PASSWORD step-up must be blocked (403)
+    const subChgPwdStep = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, accountId: actualSubId, username: subName, action: 'CHANGE_PASSWORD', pinCode: '8888' });
+    expect(subChgPwdStep.status).toBe(403);
+    expect(subChgPwdStep.body.subAccountPrivilegeEscalationBlocked).toBe(true);
+
+    // Sub-account EXPORT_BACKUP token must be rejected on primary /api/export-backup & /api/auth/2fa/setup
+    const subExportStep = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, accountId: actualSubId, username: subName, action: 'EXPORT_BACKUP', pinCode: '8888' });
+    expect(subExportStep.status).toBe(200);
+
+    const primaryExportWithSub = await request(app)
+      .post('/api/export-backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, accountId: u.user.id, mode: 'ONLINE', stepUpToken: subExportStep.body.stepUpToken });
+    expect(primaryExportWithSub.status).toBe(403);
+
+    const setup2faWithSub = await request(app)
+      .post('/api/auth/2fa/setup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, stepUpToken: subExportStep.body.stepUpToken });
+    expect(setup2faWithSub.status).toBe(403);
+
+    // 2. Password change requires CHANGE_PASSWORD stepUpToken and rejects wrong-action tokens
+    const noStepDirect = await request(app)
+      .post('/api/auth/change-password-direct')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        oldPassword: u.password,
+        newPassword: 'Updated!Password42',
+        confirmPassword: 'Updated!Password42',
+        botToken: await getBotToken(),
+      });
+    expect(noStepDirect.status).toBe(403);
+    expect(noStepDirect.body.stepUpRequired).toBe(true);
+
+    const wrongActionStep = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, action: 'EXPORT_BACKUP', pinCode: '1357' });
+    expect(wrongActionStep.status).toBe(200);
+
+    const badActionDirect = await request(app)
+      .post('/api/auth/change-password-direct')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        oldPassword: u.password,
+        newPassword: 'Updated!Password42',
+        confirmPassword: 'Updated!Password42',
+        stepUpToken: wrongActionStep.body.stepUpToken,
+        botToken: await getBotToken(),
+      });
+    expect(badActionDirect.status).toBe(403);
+    expect(badActionDirect.body.actionMismatch).toBe(true);
+
+    const validChgStep = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, action: 'CHANGE_PASSWORD', pinCode: '1357' });
+    expect(validChgStep.status).toBe(200);
+
+    const okDirect = await request(app)
+      .post('/api/auth/change-password-direct')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        oldPassword: u.password,
+        newPassword: 'Updated!Password42',
+        confirmPassword: 'Updated!Password42',
+        stepUpToken: validChgStep.body.stepUpToken,
+        botToken: await getBotToken(),
+      });
+    expect(okDirect.status).toBe(200);
+    expect(okDirect.body.success).toBe(true);
+  });
+
+  it('[Closure #5] rejects skewed exchange rates in tri-currency-settle and settles using server reference rates', async () => {
+    const creditor = await createUser('cls5_c', baseSeed + 103);
+    const debtor = await createUser('cls5_d', baseSeed + 104);
+    await makeFriends(creditor, debtor);
+    await seedWallet(creditor, 500);
+    await seedWallet(debtor, 500);
+
+    const dId = `debt_tri_cls5_${baseSeed}`;
+    await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        senderUserId: creditor.user.id,
+        senderUsername: creditor.username,
+        targetUsername: debtor.username,
+        transaction: {
+          id: dId,
+          contactName: debtor.username,
+          flowType: 'YOU_GAVE_THEM',
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        transactionId: dId,
+        actionType: 'CONFIRM',
+        senderUsername: creditor.username,
+        responderUsername: debtor.username,
+      });
+
+    // Skewed >10% rate on tri-currency-settle MUST fail (400)
+    const badTri = await request(app)
+      .post('/api/transactions/tri-currency-settle')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: dId,
+        actorUsername: creditor.username,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 50,
+        paymentCurrency: 'EUR',
+        debtCurrency: 'USD',
+        ratePayToDebt: 2.0,
+      });
+    expect(badTri.status).toBe(400);
+    expect(badTri.body.rateDeviationBlocked).toBe(true);
+
+    // +8% favorable client skew must be ignored in favor of server EUR->USD reference rate (~1.087)
+    const skewedTri = await request(app)
+      .post('/api/transactions/tri-currency-settle')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: dId,
+        actorUsername: creditor.username,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 50,
+        paymentCurrency: 'EUR',
+        debtCurrency: 'USD',
+        ratePayToDebt: 1.087 * 1.08,
+      });
+    expect(skewedTri.status).toBe(200);
+    expect(Number(skewedTri.body.settledInDebtCurrency)).toBeLessThan(56);
+  });
+
+  it('[Closure #6] enforces global per-user login brute-force lock across rotating IPs/deviceIds/UAs for password & 2FA TOTP, throttles verify-email-change, and blocks bot/missing telemetry', async () => {
+    const u = await createUser('cls6_bf', baseSeed + 105);
+
+    // Enable 2FA so we can verify wrong-TOTP global per-user throttling too
+    const s2 = await request(app)
+      .post('/api/auth/2fa/setup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id });
+    const secret = s2.body.secret as string;
+    await request(app)
+      .post('/api/auth/2fa/enable')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, password: u.password, totpCode: generateTotp(secret) });
+
+    // 1. Automated bot UA and missing telemetry checks on verify-bot-challenge
+    const chBot = await request(app).get('/api/auth/bot-challenge').set('User-Agent', 'Mozilla/5.0 FairShare-Audit7');
+    const [ba, bb] = String(chBot.body.prompt || '1 + 1').split('+').map((s) => Number(s.trim()));
+    await new Promise((r) => setTimeout(r, 650));
+
+    const curlVerify = await request(app)
+      .post('/api/auth/verify-bot-challenge')
+      .set('User-Agent', 'curl/8.0.1')
+      .send({
+        challengeId: chBot.body.challengeId,
+        answer: String(ba + bb),
+        telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+      });
+    expect(curlVerify.status).toBe(403);
+    expect(curlVerify.body.isBot).toBe(true);
+
+    const prevVercel = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = 'production';
+    try {
+      const noTelemetry = await request(app)
+        .post('/api/auth/verify-bot-challenge')
+        .set('User-Agent', 'Mozilla/5.0 FairShare-Audit7')
+        .send({
+          challengeId: chBot.body.challengeId,
+          answer: String(ba + bb),
+        });
+      expect(noTelemetry.status).toBe(403);
+      expect(noTelemetry.body.isBot).toBe(true);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercel;
+    }
+
+    // 2. Global per-user login brute force across completely different IPs, deviceIds, and User-Agents
+    for (let i = 1; i <= 4; i++) {
+      const failPass = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', `198.18.0.${i}`)
+        .set('x-device-id', `rot-dev-${i}`)
+        .set('User-Agent', `Mozilla/5.0 Agent-${i}`)
+        .send({
+          identifier: u.username,
+          password: `WrongPassword!${i}`,
+          botToken: i >= 3 ? await getBotToken(`Mozilla/5.0 Agent-${i}`) : undefined,
+        });
+      if (i < 5) {
+        expect([401, 429]).toContain(failPass.status);
+      }
+    }
+    // 5th attempt triggers lock across brand new IP/device
+    const fail5 = await request(app)
+      .post('/api/auth/login')
+      .set('X-Forwarded-For', '198.18.0.55')
+      .set('x-device-id', 'rot-dev-55')
+      .set('User-Agent', 'Mozilla/5.0 Agent-55')
+      .send({
+        identifier: u.username,
+        password: 'WrongPassword!5',
+        botToken: await getBotToken('Mozilla/5.0 Agent-55'),
+      });
+    expect([401, 429]).toContain(fail5.status);
+
+    const lockedLogin = await request(app)
+      .post('/api/auth/login')
+      .set('X-Forwarded-For', '198.18.0.200')
+      .set('x-device-id', 'rot-dev-200')
+      .set('User-Agent', 'Mozilla/5.0 Agent-200')
+      .send({
+        identifier: u.username,
+        password: u.password,
+        totpCode: generateTotp(secret, 1),
+        botToken: await getBotToken('Mozilla/5.0 Agent-200'),
+      });
+    expect(lockedLogin.status).toBe(429);
+    expect(lockedLogin.body.locked).toBe(true);
+
+    // 3. Dedicated user for wrong-2FA TOTP throttling across rotating IPs + verify-email-change OTP throttling
+    const u2 = await createUser('cls6_2fa', baseSeed + 106);
+    const s2b = await request(app)
+      .post('/api/auth/2fa/setup')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id });
+    const sec2 = s2b.body.secret as string;
+    await request(app)
+      .post('/api/auth/2fa/enable')
+      .set('Authorization', `Bearer ${u2.token}`)
+      .send({ userId: u2.user.id, password: u2.password, totpCode: generateTotp(sec2) });
+
+    for (let i = 1; i <= 5; i++) {
+      const badTotp = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', `198.19.1.${i}`)
+        .set('x-device-id', `totp-dev-${i}`)
+        .set('User-Agent', `Mozilla/5.0 TotpAgent-${i}`)
+        .send({
+          identifier: u2.username,
+          password: u2.password,
+          totpCode: '000000',
+          botToken: i >= 3 ? await getBotToken(`Mozilla/5.0 TotpAgent-${i}`) : undefined,
+        });
+      expect([401, 429]).toContain(badTotp.status);
+    }
+    const locked2faLogin = await request(app)
+      .post('/api/auth/login')
+      .set('X-Forwarded-For', '198.19.1.99')
+      .set('x-device-id', 'totp-dev-99')
+      .set('User-Agent', 'Mozilla/5.0 TotpAgent-99')
+      .send({
+        identifier: u2.username,
+        password: u2.password,
+        totpCode: generateTotp(sec2, 1),
+        botToken: await getBotToken('Mozilla/5.0 TotpAgent-99'),
+      });
+    expect(locked2faLogin.status).toBe(429);
+    expect(locked2faLogin.body.locked).toBe(true);
+
+    // 4. verify-email-change throttling across rotating IPs
+    const u3 = await createUser('cls6_em', baseSeed + 107);
+    const newEmailTarget = `cls6_new_${baseSeed}@example.com`;
+    const sendEmOtp = await request(app)
+      .post('/api/auth/send-email-change-otp')
+      .set('Authorization', `Bearer ${u3.token}`)
+      .send({
+        userId: u3.user.id,
+        newEmail: newEmailTarget,
+        botToken: await getBotToken(),
+      });
+    expect(sendEmOtp.status).toBe(200);
+
+    for (let i = 1; i <= 5; i++) {
+      const badOtp = await request(app)
+        .post('/api/auth/verify-email-change')
+        .set('Authorization', `Bearer ${u3.token}`)
+        .set('X-Forwarded-For', `198.20.2.${i}`)
+        .send({ userId: u3.user.id, newEmail: newEmailTarget, otp: '000000' });
+      expect([400, 429]).toContain(badOtp.status);
+    }
+    const throttledEm = await request(app)
+      .post('/api/auth/verify-email-change')
+      .set('Authorization', `Bearer ${u3.token}`)
+      .set('X-Forwarded-For', '198.20.2.99')
+      .send({ userId: u3.user.id, newEmail: newEmailTarget, otp: sendEmOtp.body?.code || '123456' });
+    expect(throttledEm.status).toBe(429);
+    expect(throttledEm.body.rateLimitExceeded).toBe(true);
+  });
+
+  it('[Closure #7] encrypts localStorage financial/PII data (transactions, contacts, accounts, walletCash), hardens SecurityLockScreen & gates locked App.tsx workspace', () => {
+    const store: Record<string, string> = {};
+    const origLs = (globalThis as any).localStorage;
+    try {
+      (globalThis as any).localStorage = {
+        getItem: (k: string) => (k in store ? store[k] : null),
+        setItem: (k: string, v: string) => { store[k] = String(v); },
+        removeItem: (k: string) => { delete store[k]; },
+        clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
+        key: (i: number) => Object.keys(store)[i] ?? null,
+        get length() { return Object.keys(store).length; },
+      };
+
+      const secretNote = 'Confidential medical debt 98765';
+      const secretPhone = '+96170999888';
+      const secretEmail = 'private.client@example.com';
+
+      storageService.saveTransactions(
+        [{
+          id: 'tx_enc_1',
+          contactId: 'c_enc_1',
+          contactName: 'Secret Peer',
+          signedAmount: -450,
+          originalAmount: 450,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          note: secretNote,
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+        } as any],
+        'usr_enc_1',
+        'ONLINE'
+      );
+      storageService.saveContacts(
+        [{
+          id: 'c_enc_1',
+          name: 'Secret Peer',
+          phone: secretPhone,
+          mode: 'ONLINE',
+          netBalanceUSD: -450,
+          totalGivenUSD: 450,
+          totalPaidUSD: 0,
+          createdAt: new Date().toISOString(),
+        } as any],
+        'usr_enc_1',
+        'ONLINE'
+      );
+      storageService.saveAccounts([
+        {
+          id: 'usr_enc_1',
+          name: 'Owner Name',
+          username: 'owner_u',
+          email: secretEmail,
+          mode: 'ONLINE',
+        } as any,
+      ]);
+      storageService.saveWalletCash(1234.5, 'usr_enc_1', 'ONLINE');
+
+      const rawTxVal = store['fairshare_txs_usr_enc_1_ONLINE'];
+      const rawContactVal = store['fairshare_contacts_usr_enc_1_ONLINE'];
+      const rawAccVal = store['fairshare_user_accounts_v1'];
+      const rawWalletVal = store['fairshare_wallet_cash_usr_enc_1_ONLINE'];
+
+      expect(rawTxVal).toMatch(/^fs_enc_v1:/);
+      expect(rawContactVal).toMatch(/^fs_enc_v1:/);
+      expect(rawAccVal).toMatch(/^fs_enc_v1:/);
+      expect(rawWalletVal).toMatch(/^fs_enc_v1:/);
+
+      expect(rawTxVal).not.toContain(secretNote);
+      expect(rawContactVal).not.toContain(secretPhone);
+      expect(rawAccVal).not.toContain(secretEmail);
+      expect(rawWalletVal).not.toContain('1234.5');
+
+      // Round-trip decryption preserves exact domain data
+      const loadedTxs = storageService.loadTransactions('usr_enc_1', 'ONLINE');
+      expect(loadedTxs).toHaveLength(1);
+      expect(loadedTxs[0].note).toBe(secretNote);
+
+      const loadedContacts = storageService.loadContacts('usr_enc_1', 'ONLINE');
+      expect(loadedContacts).toHaveLength(1);
+      expect(loadedContacts[0].phone).toBe(secretPhone);
+
+      const loadedAccounts = storageService.loadAccounts();
+      expect(loadedAccounts[0].email).toBe(secretEmail);
+
+      expect(storageService.loadWalletCash('usr_enc_1', 'ONLINE')).toBe(1234.5);
+
+      // Verify SecurityLockScreen tamper + MAX_OFFLINE_UNLOCK_ATTEMPTS & App.tsx early-return workspace gating
+      const lockSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/SecurityLockScreen.tsx'), 'utf8');
+      expect(lockSrc).toContain('MAX_OFFLINE_UNLOCK_ATTEMPTS');
+      expect(lockSrc).toContain('computeLockStateTag');
+      expect(lockSrc).toContain('inMemoryLockThrottle');
+
+      const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+      const lockEarlyIdx = appSrc.indexOf('if (isLocked && settings.security?.isEnabled)');
+      const workspaceIdx = appSrc.indexOf('Main Responsive Workspace Container');
+      expect(lockEarlyIdx).toBeGreaterThan(-1);
+      expect(workspaceIdx).toBeGreaterThan(lockEarlyIdx);
+    } finally {
+      (globalThis as any).localStorage = origLs;
+    }
   });
 });
 

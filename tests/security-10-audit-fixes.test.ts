@@ -1327,8 +1327,26 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       });
     expect(respOk.status).toBe(200);
 
-    // 2. Activate 24h freeze on uA legitimately via /api/auth/change-password and test all 11 routes reject with 403 sensitiveActionFrozen
+    // 2. Activate 24h freeze on uA legitimately via /api/auth/change-password (enforcing CHANGE_PASSWORD step-up) and test all 11 routes reject with 403 sensitiveActionFrozen
     const newPwd = 'Fr3sh!PassV10_999';
+    const chNoStep = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({
+        userId: uA.user.id,
+        oldPassword: uA.password,
+        newPassword: newPwd,
+        confirmPassword: newPwd,
+      });
+    expect(chNoStep.status).toBe(403);
+    expect(chNoStep.body.stepUpRequired).toBe(true);
+
+    const stepChgPwd = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, action: 'CHANGE_PASSWORD', pinCode: '2468' });
+    expect(stepChgPwd.status).toBe(200);
+
     const chRes = await request(app)
       .post('/api/auth/change-password')
       .set('Authorization', `Bearer ${uA.token}`)
@@ -1337,6 +1355,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
         oldPassword: uA.password,
         newPassword: newPwd,
         confirmPassword: newPwd,
+        stepUpToken: stepChgPwd.body.stepUpToken,
       });
     expect(chRes.status).toBe(200);
     expect(chRes.body.inCoolDown).toBe(true);

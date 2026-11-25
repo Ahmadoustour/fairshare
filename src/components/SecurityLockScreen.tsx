@@ -18,36 +18,80 @@ interface SecurityLockScreenProps {
 interface LockThrottleState {
   failCount: number;
   lockedUntil: number;
+  tampered?: boolean;
 }
+
+const MAX_OFFLINE_UNLOCK_ATTEMPTS = 10;
+const inMemoryLockThrottle = new Map<string, LockThrottleState>();
 
 const getLockStorageKey = (userId?: string) => `fairshare_lock_attempts_${userId || 'local'}`;
 
+const computeLockStateTag = (key: string, failCount: number, lockedUntil: number): string => {
+  const input = `${key}|${failCount}|${lockedUntil}|fs_lock_guard_v1`;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h = Math.imul(h ^ input.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+};
+
 const loadLockState = (userId?: string): LockThrottleState => {
+  const key = getLockStorageKey(userId);
+  const memState = inMemoryLockThrottle.get(key) || { failCount: 0, lockedUntil: 0 };
   try {
-    if (typeof localStorage === 'undefined') return { failCount: 0, lockedUntil: 0 };
-    const raw = localStorage.getItem(getLockStorageKey(userId));
-    if (!raw) return { failCount: 0, lockedUntil: 0 };
+    if (typeof localStorage === 'undefined') return memState;
+    const raw = localStorage.getItem(key);
+    if (!raw) {
+      if (memState.failCount > 0 || memState.lockedUntil > Date.now()) {
+        // Storage was cleared manually during an active throttle/lockout -> escalate failure count
+        return {
+          failCount: memState.failCount + 1,
+          lockedUntil: Math.max(memState.lockedUntil, Date.now() + 60000),
+          tampered: true,
+        };
+      }
+      return { failCount: 0, lockedUntil: 0 };
+    }
     const parsed = JSON.parse(raw);
-    return {
-      failCount: typeof parsed?.failCount === 'number' && parsed.failCount >= 0 ? parsed.failCount : 0,
-      lockedUntil: typeof parsed?.lockedUntil === 'number' && parsed.lockedUntil > 0 ? parsed.lockedUntil : 0,
-    };
+    const failCount = typeof parsed?.failCount === 'number' && parsed.failCount >= 0 ? parsed.failCount : 0;
+    const lockedUntil = typeof parsed?.lockedUntil === 'number' && parsed.lockedUntil > 0 ? parsed.lockedUntil : 0;
+    const tagValid = parsed?.tag === computeLockStateTag(key, failCount, lockedUntil);
+    if (!tagValid || failCount < memState.failCount || lockedUntil < memState.lockedUntil) {
+      const nextFails = Math.max(failCount, memState.failCount) + 1;
+      const nextLock = Math.max(lockedUntil, memState.lockedUntil, Date.now() + 60000);
+      return { failCount: nextFails, lockedUntil: nextLock, tampered: true };
+    }
+    inMemoryLockThrottle.set(key, { failCount, lockedUntil });
+    return { failCount, lockedUntil };
   } catch {
-    return { failCount: 0, lockedUntil: 0 };
+    return {
+      failCount: memState.failCount + 1,
+      lockedUntil: Math.max(memState.lockedUntil, Date.now() + 60000),
+      tampered: true,
+    };
   }
 };
 
 const saveLockState = (userId: string | undefined, state: LockThrottleState) => {
+  const key = getLockStorageKey(userId);
+  const cleanState: LockThrottleState = {
+    failCount: Math.max(0, state.failCount),
+    lockedUntil: Math.max(0, state.lockedUntil),
+  };
+  inMemoryLockThrottle.set(key, cleanState);
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(getLockStorageKey(userId), JSON.stringify(state));
+    const tag = computeLockStateTag(key, cleanState.failCount, cleanState.lockedUntil);
+    localStorage.setItem(key, JSON.stringify({ ...cleanState, tag }));
   } catch {}
 };
 
 const clearLockState = (userId?: string) => {
+  const key = getLockStorageKey(userId);
+  inMemoryLockThrottle.delete(key);
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.removeItem(getLockStorageKey(userId));
+    localStorage.removeItem(key);
   } catch {}
 };
 
@@ -104,11 +148,18 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       nextLockedUntil = Math.max(nextLockedUntil, Date.now() + penaltySec * 1000);
     }
     saveLockState(userId, { failCount: nextFails, lockedUntil: nextLockedUntil });
+    if (nextFails >= MAX_OFFLINE_UNLOCK_ATTEMPTS || cur.tampered) {
+      clearLockState(userId);
+      setTimeout(() => {
+        onResetSecurity();
+      }, 650);
+      return { nextFails, lockedUntil: nextLockedUntil, forceResetTriggered: true };
+    }
     if (nextLockedUntil > Date.now()) {
       setLockedUntilMs(nextLockedUntil);
       setLockRemainingSec(Math.ceil((nextLockedUntil - Date.now()) / 1000));
     }
-    return { nextFails, lockedUntil: nextLockedUntil };
+    return { nextFails, lockedUntil: nextLockedUntil, forceResetTriggered: false };
   };
 
   // Trigger Biometrics automatically on open if enabled
@@ -224,7 +275,11 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
         setIsError(true);
         const lockedNowSec = failInfo.lockedUntil > Date.now() ? Math.ceil((failInfo.lockedUntil - Date.now()) / 1000) : 0;
         setErrorMessage(
-          lockedNowSec > 0
+          failInfo.forceResetTriggered
+            ? isArabic
+              ? 'تم تجاوز الحد الأقصى لمحاولات فتح القفل. سيتم تسجيل الخروج ومسح الجلسة المحلية.'
+              : 'Max unlock attempts exceeded. Logging out and clearing local vault.'
+            : lockedNowSec > 0
             ? isArabic
               ? `تم قفل المحاولات مؤقتاً (${lockedNowSec} ثانية)`
               : `Locked temporarily (${lockedNowSec}s remaining)`
@@ -284,7 +339,11 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       setIsError(true);
       const lockedNowSec = failInfo.lockedUntil > Date.now() ? Math.ceil((failInfo.lockedUntil - Date.now()) / 1000) : 0;
       setErrorMessage(
-        lockedNowSec > 0
+        failInfo.forceResetTriggered
+          ? isArabic
+            ? 'تم تجاوز الحد الأقصى لمحاولات فتح القفل. سيتم تسجيل الخروج ومسح الجلسة المحلية.'
+            : 'Max unlock attempts exceeded. Logging out and clearing local vault.'
+          : lockedNowSec > 0
           ? isArabic
             ? `تم قفل المحاولات مؤقتاً (${lockedNowSec} ثانية)`
             : `Locked temporarily (${lockedNowSec}s remaining)`

@@ -278,7 +278,10 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
             <input
               type="number"
               value={userAnswer}
-              onChange={(e) => setUserAnswer(e.target.value)}
+              onChange={(e) => {
+                recordHumanInteraction();
+                setUserAnswer(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();

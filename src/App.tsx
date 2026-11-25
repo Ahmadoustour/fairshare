@@ -8044,6 +8044,14 @@ export default function App() {
     settingsRef.current = updated;
     setSettings(updated);
     storageService.saveSettings(updated, activeAccount.id, activeAccount.mode);
+    storageService.purgeOnlineVault(activeAccount.id);
+    if (authUser?.id && authUser.id !== activeAccount.id) {
+      storageService.purgeOnlineVault(authUser.id);
+    }
+    transactionsRef.current = [];
+    contactsRef.current = [];
+    setTransactions([]);
+    setContacts([]);
     setIsLocked(false);
 
     // Full logout and immediate redirect to login modal
@@ -10603,6 +10611,29 @@ export default function App() {
     );
   }
 
+  if (isLocked && settings.security?.isEnabled) {
+    return (
+      <div dir={isArabic ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100 flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-800 dark:selection:text-emerald-300 overflow-x-hidden transition-colors duration-200">
+        {toastMessage && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 animate-in fade-in slide-in-from-top-2 duration-200 w-11/12 max-w-sm md:max-w-md pointer-events-none">
+            <div className="px-4 py-2.5 rounded-xl bg-white/95 dark:bg-[#121721]/95 border border-slate-200/90 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-semibold text-xs shadow-xl dark:shadow-2xl flex items-center gap-2 backdrop-blur-md justify-center text-center">
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 flex-shrink-0" />
+              <span>{toastMessage}</span>
+            </div>
+          </div>
+        )}
+
+        <SecurityLockScreen
+          security={settings.security}
+          lang={lang}
+          userId={authUser?.id || activeAccount.id}
+          onUnlock={() => setIsLocked(false)}
+          onResetSecurity={handleResetSecurity}
+        />
+      </div>
+    );
+  }
+
   const handleOpenFriendRequests = () => {
     if (!authUser?.emailVerified) {
       showToast(
@@ -11148,17 +11179,6 @@ export default function App() {
             setFriendRequestsCount((c) => Math.max(0, c - 1));
           }}
           onShowToast={showToast}
-        />
-      )}
-
-      {/* Device Lock Screen */}
-      {isLocked && settings.security?.isEnabled && (
-        <SecurityLockScreen
-          security={settings.security}
-          lang={lang}
-          userId={authUser?.id || activeAccount.id}
-          onUnlock={() => setIsLocked(false)}
-          onResetSecurity={handleResetSecurity}
         />
       )}
 

@@ -4329,7 +4329,7 @@ function resolveSenderWalletFromUsersAndLedgers(
   };
 }
 
-const PRIMARY_ONLY_STEP_UP_ACTION_SET = new Set(['DELETE_ACCOUNT', 'CHANGE_EMAIL', 'UPDATE_SECURITY_LOCK', 'UNFRIEND']);
+const PRIMARY_ONLY_STEP_UP_ACTION_SET = new Set(['DELETE_ACCOUNT', 'CHANGE_EMAIL', 'CHANGE_PASSWORD', 'UPDATE_SECURITY_LOCK', 'UNFRIEND']);
 
 async function saveStepUpToken(
   token: string,
@@ -12311,6 +12311,35 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     }
 
     if (matchedUser) {
+      const userLoginThreatKey = `user_login_${String(matchedUser.id || cleanIdNoAt).toLowerCase()}`;
+      const userLoginRec = threatStore.get(userLoginThreatKey);
+      if (!bypassThreat && userLoginRec) {
+        if (userLoginRec.lockedUntil && now < userLoginRec.lockedUntil) {
+          const waitSec = Math.ceil((userLoginRec.lockedUntil - now) / 1000);
+          return res.status(429).json({
+            success: false,
+            locked: true,
+            requiresCaptcha: true,
+            remainingSeconds: waitSec,
+            error: isAr
+              ? `تم حظر محاولات الدخول لهذا الحساب مؤقتاً لتكرار المحاولات الخاطئة. يرجى الانتظار ${waitSec} ثانية وحل اختبار التحقق البشري.`
+              : `Login attempts for this account have been temporarily blocked due to repeated failed attempts. Please wait ${waitSec} seconds and solve the human verification test.`,
+          });
+        }
+        if (userLoginRec.backoffDelayMs > 0 && (now - userLoginRec.lastAttemptAt) < userLoginRec.backoffDelayMs) {
+          const waitSec = Math.ceil((userLoginRec.backoffDelayMs - (now - userLoginRec.lastAttemptAt)) / 1000);
+          return res.status(429).json({
+            success: false,
+            locked: true,
+            requiresCaptcha: true,
+            remainingSeconds: waitSec,
+            error: isAr
+              ? `يرجى الانتظار ${waitSec} ثانية لحماية الحساب من محاولات التخمين الآلي.`
+              : `Please wait ${waitSec} seconds to protect the account from automated guessing attempts.`,
+          });
+        }
+      }
+
       // Check if unverified account has expired (> 7 days grace period)
       if (matchedUser.emailVerified === false && matchedUser.createdAt) {
         const age = now - new Date(matchedUser.createdAt).getTime();
@@ -12349,19 +12378,20 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
 
       if (!passwordMatches) {
         if (!bypassThreat) {
-          threatRec.failedAttempts += 1;
+          const baseFails = Math.max(threatRec.failedAttempts, userLoginRec?.failedAttempts || 0) + 1;
+          threatRec.failedAttempts = baseFails;
           threatRec.lastAttemptAt = now;
 
           // Exponential backoff: 1s, 2s, 4s, 8s... kicks in progressively on repeated failures
-          if (threatRec.failedAttempts >= 2) {
-            threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
+          if (baseFails >= 2) {
+            threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, baseFails - 2), 60000);
             threatRec.requiresCaptcha = true;
           } else {
             threatRec.backoffDelayMs = 0;
           }
-          if (threatRec.failedAttempts >= 5) {
-            const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
-            threatRec.lockedUntil = now + lockDurationMs;
+          if (baseFails >= 5) {
+            const lockDurationMs = Math.min(15000 * Math.pow(2, baseFails - 5), 300000);
+            threatRec.lockedUntil = Math.max(threatRec.lockedUntil || 0, now + lockDurationMs);
           }
 
           if (!Array.isArray(threatRec.failedTargets)) threatRec.failedTargets = [];
@@ -12382,8 +12412,18 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
               }
             : { ...threatRec, failedTargets: [...threatRec.failedTargets] };
 
+          const nextUserLoginRec: MultiDimensionalThreat = {
+            failedAttempts: baseFails,
+            lastAttemptAt: now,
+            lockedUntil: Math.max(userLoginRec?.lockedUntil || 0, threatRec.lockedUntil),
+            backoffDelayMs: Math.max(userLoginRec?.backoffDelayMs || 0, threatRec.backoffDelayMs),
+            requiresCaptcha: Boolean(userLoginRec?.requiresCaptcha || threatRec.requiresCaptcha),
+            failedTargets: [failedTargetId],
+          };
+
           threatStore.set(threatSig, threatRec);
           threatStore.set(ipLockKey, nextIpRec);
+          threatStore.set(userLoginThreatKey, nextUserLoginRec);
           loginFailedAttempts.set(ipLockKey, { count: nextIpRec.failedAttempts, lockedUntil: nextIpRec.lockedUntil });
         }
 
@@ -12419,17 +12459,18 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         const valid = await verifyTotpForUser(matchedUser, String(totpCode).trim(), false);
         if (!valid) {
           if (!bypassThreat) {
-            threatRec.failedAttempts += 1;
+            const baseFails = Math.max(threatRec.failedAttempts, userLoginRec?.failedAttempts || 0) + 1;
+            threatRec.failedAttempts = baseFails;
             threatRec.lastAttemptAt = now;
-            if (threatRec.failedAttempts >= 2) {
-              threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, threatRec.failedAttempts - 2), 60000);
+            if (baseFails >= 2) {
+              threatRec.backoffDelayMs = Math.min(1000 * Math.pow(2, baseFails - 2), 60000);
               threatRec.requiresCaptcha = true;
             } else {
               threatRec.backoffDelayMs = 0;
             }
-            if (threatRec.failedAttempts >= 5) {
-              const lockDurationMs = Math.min(15000 * Math.pow(2, threatRec.failedAttempts - 5), 300000);
-              threatRec.lockedUntil = now + lockDurationMs;
+            if (baseFails >= 5) {
+              const lockDurationMs = Math.min(15000 * Math.pow(2, baseFails - 5), 300000);
+              threatRec.lockedUntil = Math.max(threatRec.lockedUntil || 0, now + lockDurationMs);
             }
             if (!Array.isArray(threatRec.failedTargets)) threatRec.failedTargets = [];
             const failedTargetId = String(matchedUser.id || cleanIdNoAt).toLowerCase();
@@ -12449,8 +12490,18 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
                 }
               : { ...threatRec, failedTargets: [...threatRec.failedTargets] };
 
+            const nextUserLoginRec: MultiDimensionalThreat = {
+              failedAttempts: baseFails,
+              lastAttemptAt: now,
+              lockedUntil: Math.max(userLoginRec?.lockedUntil || 0, threatRec.lockedUntil),
+              backoffDelayMs: Math.max(userLoginRec?.backoffDelayMs || 0, threatRec.backoffDelayMs),
+              requiresCaptcha: Boolean(userLoginRec?.requiresCaptcha || threatRec.requiresCaptcha),
+              failedTargets: [failedTargetId],
+            };
+
             threatStore.set(threatSig, threatRec);
             threatStore.set(ipLockKey, nextIpRec);
+            threatStore.set(userLoginThreatKey, nextUserLoginRec);
             loginFailedAttempts.set(ipLockKey, { count: nextIpRec.failedAttempts, lockedUntil: nextIpRec.lockedUntil });
           }
 
@@ -12494,6 +12545,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       }
       // Successful login: clear only failed attempts belonging solely to this user (never let Account A login wipe brute-force lockouts on Account B from same IP)
       const matchedIdLow = String(matchedUser.id || '').toLowerCase();
+      threatStore.delete(userLoginThreatKey);
       const remainingSigTargets = (sigRec?.failedTargets || []).filter((t) => t !== matchedIdLow);
       if (remainingSigTargets.length === 0) {
         threatStore.delete(threatSig);
@@ -12664,6 +12716,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           : 'Password change rejected: Unauthorized bot detected.',
       });
     }
+
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'CHANGE_PASSWORD', { forcePrimary: true }))) return;
 
     if (cleanNew !== cleanConfirm) {
       return res.status(400).json({
@@ -14018,7 +14072,15 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       });
     }
 
+    const emailChgThreat = extractThreatContext(req);
+    const emailChgThrottleKeys = [
+      `email_chg_otp:${String(pending.userId || auth.authUser.id || cleanUserId).toLowerCase()}:${emailChgThreat.ip}`,
+      `email_chg_otp_user:${String(pending.userId || auth.authUser.id || cleanUserId).toLowerCase()}`,
+    ];
+    if (!checkSecurityVerifyThrottle(emailChgThrottleKeys, res, isAr)) return;
+
     if (!timingSafeEqualStrings(pending.otp.trim(), cleanOtp)) {
+      recordSecurityVerifyFailure(emailChgThrottleKeys);
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
         await cleanupPendingEmailChangeKeys();
@@ -14056,6 +14118,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
         error: isAr ? 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة' : 'Invalid verification code, please check and try again',
       });
     }
+    clearSecurityVerifyFailures(emailChgThrottleKeys);
 
     const targetNewEmail = pending.newEmail.trim().toLowerCase();
     const cleanOldEmail = pending.oldEmail.trim().toLowerCase();
@@ -17998,7 +18061,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           a.passwordHash !== undefined)
     );
     if (hasCredentialOrLockChangeInAccounts) {
-      if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK'))) return;
+      if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true }))) return;
     }
 
     // 3. Disposable Email Check across sub-accounts
@@ -21286,6 +21349,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     const originalTargetStatus = String(foundTargetTx?.status || 'PENDING_APPROVAL');
 
     const safeReason = reason !== undefined && reason !== null && String(reason).trim() ? sanitizeSafeText(String(reason)) : undefined;
+    let verifiedSettlementPayer: string | null = null;
+    let verifiedSettlementRecipient: string | null = null;
 
     // Outflow Wallet Sufficiency Guard for Responder on Confirmation:
     // If the responder is confirming a transaction where the responder is the one paying or lending money:
@@ -21464,6 +21529,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           }
         }
         const resolvedPayerNameForCheck = detectedPayerName || cleanSender;
+        verifiedSettlementPayer = detectedPayerName || null;
+        verifiedSettlementRecipient = detectedPayerName
+          ? (detectedPayerName === cleanSender ? cleanResponder : cleanSender)
+          : null;
         if (!detectedPayerObj || sanitizeUsername(detectedPayerObj.username) !== resolvedPayerNameForCheck) {
           detectedPayerObj = users.find((u) => sanitizeUsername(u.username) === resolvedPayerNameForCheck) || detectedPayerObj;
         }
@@ -22145,38 +22214,69 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         let recipientUser = cleanResponder;
         let execResolvedPayer: string | null = null;
         let execResolvedRecipient: string | null = null;
+        const execBilateralOwners = new Set<string>(
+          [senderUser?.id, responderUser?.id, cleanSender, cleanResponder].filter(Boolean) as string[]
+        );
         if (execExpandedDebtIds.size > 0) {
           for (const [lKey, entry] of Object.entries(ledgers)) {
             if (!Array.isArray(entry?.transactions)) continue;
-            const dCopy = entry.transactions.find(
-              (dTx: any) =>
-                dTx &&
-                dTx.id !== cleanTxId &&
-                !isServerSettlementTx(dTx) &&
-                ((dTx.id && execExpandedDebtIds.has(String(dTx.id))) ||
-                  (dTx.originalTxId && execExpandedDebtIds.has(String(dTx.originalTxId))))
-            );
-            if (!dCopy) continue;
-            const ownerName = sanitizeUsername(
-              entry.username ||
-              users.find((u) => u && entry.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
-              lKey.split('_')[0]
-            );
-            if (ownerName === cleanSender || ownerName === cleanResponder) {
-              if (isCreditorLedgerCopyServer(dCopy)) {
-                execResolvedRecipient = ownerName;
-                execResolvedPayer = ownerName === cleanSender ? cleanResponder : cleanSender;
-              } else {
-                execResolvedPayer = ownerName;
-                execResolvedRecipient = ownerName === cleanSender ? cleanResponder : cleanSender;
+            if (!doesLedgerKeyBelongToKeys(lKey, entry, execBilateralOwners)) continue;
+            for (const dCopy of entry.transactions) {
+              const settledByCurrentConfirmation = Boolean(
+                dCopy &&
+                Array.isArray(dCopy.repaymentHistory) &&
+                dCopy.repaymentHistory.some((r: any) => r && r.settlementTxId === cleanTxId)
+              );
+              if (
+                !dCopy ||
+                dCopy.id === cleanTxId ||
+                isServerSettlementTx(dCopy) ||
+                (dCopy.settled && !settledByCurrentConfirmation) ||
+                (dCopy.status && dCopy.status !== 'CONFIRMED') ||
+                isDirectTxServer(dCopy)
+              ) {
+                continue;
               }
-              break;
+              const dCopyId = String(dCopy.id || '');
+              const dCopyOrig = String(dCopy.originalTxId || '');
+              if (!execExpandedDebtIds.has(dCopyId) && (!dCopyOrig || !execExpandedDebtIds.has(dCopyOrig))) continue;
+              const dSender = sanitizeUsername(dCopy.senderUsername);
+              const dTarget = sanitizeUsername(dCopy.targetUsername || dCopy.contactName);
+              const isBilateral =
+                (dSender === cleanSender && dTarget === cleanResponder) ||
+                (dSender === cleanResponder && dTarget === cleanSender);
+              if (dSender && dTarget && !isBilateral) continue;
+
+              const ownerName = sanitizeUsername(
+                entry.username ||
+                users.find((u) => u && entry.userId && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())?.username ||
+                lKey.split('_')[0]
+              );
+              if (ownerName === cleanSender || ownerName === cleanResponder) {
+                const candidateRecipient = isCreditorLedgerCopyServer(dCopy)
+                  ? ownerName
+                  : (ownerName === cleanSender ? cleanResponder : cleanSender);
+                const candidatePayer = candidateRecipient === cleanSender ? cleanResponder : cleanSender;
+                if (execResolvedPayer !== null && (execResolvedPayer !== candidatePayer || execResolvedRecipient !== candidateRecipient)) {
+                  for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+                  return res.status(400).json({
+                    success: false,
+                    mixedDirectionSettlementBlocked: true,
+                    error: 'لا يمكن تأكيد تسوية تدمج ديوناً متعاكسة الاتجاه في معاملة واحدة',
+                  });
+                }
+                execResolvedPayer = candidatePayer;
+                execResolvedRecipient = candidateRecipient;
+              }
             }
           }
         }
         if (execResolvedPayer && execResolvedRecipient) {
           payerUser = execResolvedPayer;
           recipientUser = execResolvedRecipient;
+        } else if (verifiedSettlementPayer && verifiedSettlementRecipient) {
+          payerUser = verifiedSettlementPayer;
+          recipientUser = verifiedSettlementRecipient;
         }
         const payerObj = users.find((u) => {
           const uName = String(u.username || '').toLowerCase().replace(/^@+/, '');
@@ -22221,16 +22321,26 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           if (!Array.isArray(entry.transactions)) continue;
           let entryModified = false;
 
-          if (confirmAllowedDebtIds.size > 0) {
+          if (confirmAllowedDebtIds.size > 0 && doesLedgerKeyBelongToKeys(lKey, entry, execBilateralOwners)) {
             let confirmPoolInPayCurr = settleAmt;
             for (const dTx of entry.transactions) {
               const matchesDebt =
+                dTx &&
                 dTx.id !== cleanTxId &&
                 !isServerSettlementTx(dTx) &&
+                !isDirectTxServer(dTx) &&
+                (!dTx.status || dTx.status === 'CONFIRMED') &&
                 ((dTx.id && confirmAllowedDebtIds.has(String(dTx.id))) ||
                   (dTx.originalTxId && confirmAllowedDebtIds.has(String(dTx.originalTxId))));
 
               if (matchesDebt) {
+                const dTxSender = sanitizeUsername(dTx.senderUsername);
+                const dTxTarget = sanitizeUsername(dTx.targetUsername || dTx.contactName);
+                const dTxBilateral =
+                  (dTxSender === cleanSender && dTxTarget === cleanResponder) ||
+                  (dTxSender === cleanResponder && dTxTarget === cleanSender);
+                if (dTxSender && dTxTarget && !dTxBilateral) continue;
+
                 const debtKey = `${lKey}::${dTx.id}`;
                 if (isConfirmed) {
                   if (settledDebtKeys.has(debtKey) || dTx.settled) continue;
@@ -24248,6 +24358,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     let editPrepaidNextAmount: number | undefined = undefined;
     let editPrepaidNextCurrency: string | undefined = undefined;
 
+    let editMarkServerWalletApplied = false;
     if (locatedTx && locatedTx.isRequestCashflow && locatedTx.serverPrepaidDeducted === true && !locatedTx.serverPrepaidRefunded && !locatedTx.dueDate) {
       const prevAmt = locatedTx.originalAmount !== undefined ? Number(locatedTx.originalAmount) : Math.abs(Number(locatedTx.signedAmount || 0));
       const prevCurr = String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
@@ -24274,10 +24385,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     } else if (
       locatedTx &&
       !locatedTx.isRequestCashflow &&
-      (!locatedTx.dueDate || locatedTx.settled) &&
-      locatedTx.serverWalletApplied === true &&
-      typeof locatedTx.serverWalletDelta === 'number' &&
-      Number.isFinite(locatedTx.serverWalletDelta)
+      (!locatedTx.dueDate || locatedTx.settled)
     ) {
       const ownerEntry = (locatedOwnerKey && ledgers[locatedOwnerKey]) ||
         Object.entries(ledgers).find(([k, e]) => {
@@ -24303,15 +24411,32 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
         const nextCurr = String(updates.originalCurrency || prevCurr).toUpperCase();
         const lockedDirectFlow = !locatedTx.isRequestCashflow && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE');
         const nextFlow = lockedDirectFlow ? locatedTx.flowType : (updates.flowType || locatedTx.flowType);
-        const trackedCurr = String(locatedTx.serverWalletCurrency || prevCurr).toUpperCase();
-        const oldSignedWallet = serverConvertBetweenCurrencies(Number(locatedTx.serverWalletDelta), trackedCurr, walletCurr);
+        const isOutflowDirect = nextFlow === 'EXPENSE' || (nextFlow !== 'INCOME' && Number(locatedTx.signedAmount || 0) < 0);
+        const prevAppliedDelta = (
+          locatedTx.serverWalletApplied === true &&
+          typeof locatedTx.serverWalletDelta === 'number' &&
+          Number.isFinite(locatedTx.serverWalletDelta)
+        )
+          ? serverConvertBetweenCurrencies(
+              Number(locatedTx.serverWalletDelta),
+              String(locatedTx.serverWalletCurrency || prevCurr).toUpperCase(),
+              walletCurr
+            )
+          : 0;
+        const prevInWallet = serverConvertBetweenCurrencies(prevAmt, prevCurr, walletCurr);
+        const prevNominalSigned = isOutflowDirect ? -prevInWallet : prevInWallet;
         const newInWallet = serverConvertBetweenCurrencies(nextAmt, nextCurr, walletCurr);
-        const newSignedWallet = (nextFlow === 'EXPENSE' || (nextFlow !== 'INCOME' && Number(locatedTx.signedAmount || 0) < 0)) ? -newInWallet : newInWallet;
-        if (nextFlow === 'INCOME' && newSignedWallet > oldSignedWallet) {
-          // Never allow editing a direct INCOME upward to mint unbacked walletCash
+        const newNominalSigned = isOutflowDirect ? -newInWallet : newInWallet;
+        // Never allow editing a synced/unbacked transaction (INCOME increase or EXPENSE decrease) to mint unbacked walletCash
+        const maxAllowedAppliedDelta = prevAppliedDelta > 0 ? prevAppliedDelta : 0;
+        const rawProposedNewDelta = prevAppliedDelta + (newNominalSigned - prevNominalSigned);
+        const nextAppliedDelta = Math.min(rawProposedNewDelta, maxAllowedAppliedDelta);
+        const walletChange = roundServerCurrency(nextAppliedDelta - prevAppliedDelta, walletCurr);
+
+        if (nextFlow === 'INCOME' && walletChange > 0) {
           computedEditWalletCash = baseEditCash;
         } else {
-          const nextCash = roundServerCurrency(baseEditCash + (newSignedWallet - oldSignedWallet), walletCurr);
+          const nextCash = roundServerCurrency(baseEditCash + walletChange, walletCurr);
           if (nextCash < -0.001) {
             return res.status(400).json({
               success: false,
@@ -24319,8 +24444,9 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             });
           }
           computedEditWalletCash = nextCash;
-          editPrepaidNextAmount = roundServerCurrency(newSignedWallet, walletCurr);
+          editPrepaidNextAmount = roundServerCurrency(nextAppliedDelta, walletCurr);
           editPrepaidNextCurrency = walletCurr;
+          editMarkServerWalletApplied = true;
         }
       }
     }
@@ -24409,7 +24535,8 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           }
         } else {
           tx.isImmutable = false;
-          if (editPrepaidNextAmount !== undefined && editPrepaidNextCurrency && tx.serverWalletApplied === true) {
+          if (editPrepaidNextAmount !== undefined && editPrepaidNextCurrency && (tx.serverWalletApplied === true || editMarkServerWalletApplied)) {
+            tx.serverWalletApplied = true;
             tx.serverWalletDelta = editPrepaidNextAmount;
             tx.serverWalletCurrency = editPrepaidNextCurrency;
           }
@@ -29015,6 +29142,7 @@ app.post('/api/security/verify-step-up', async (req, res) => {
       'EXPORT_BACKUP',
       'UPDATE_SECURITY_LOCK',
       'CHANGE_EMAIL',
+      'CHANGE_PASSWORD',
       'DELETE_ACCOUNT',
       'UNFRIEND',
     ];
@@ -29092,8 +29220,7 @@ app.post('/api/security/verify-step-up', async (req, res) => {
       (explicitIdentifierProvided && matchedSubIdLow && authIdLow && matchedSubIdLow !== authIdLow)
     );
 
-    const PRIMARY_ONLY_STEP_UP_ACTIONS = new Set(['DELETE_ACCOUNT', 'CHANGE_EMAIL', 'UPDATE_SECURITY_LOCK', 'UNFRIEND']);
-    if (isSubAccountContext && PRIMARY_ONLY_STEP_UP_ACTIONS.has(action)) {
+    if (isSubAccountContext && PRIMARY_ONLY_STEP_UP_ACTION_SET.has(action)) {
       return res.status(403).json({
         success: false,
         verified: false,
@@ -29223,6 +29350,7 @@ app.post('/api/security/consume-step-up', async (req, res) => {
         tokenAlreadyConsumed: consumed.code === 'TOKEN_CONSUMED',
         tokenExpired: consumed.code === 'TOKEN_EXPIRED',
         actionMismatch: consumed.code === 'ACTION_MISMATCH',
+        subAccountForbidden: consumed.code === 'SUB_ACCOUNT_FORBIDDEN',
         tokenInvalid: consumed.code !== 'ACTION_MISMATCH',
         error: consumed.error,
       });
@@ -29880,7 +30008,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
       return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية إعداد المصادقة الثنائية لحساب آخر' : 'Forbidden' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
-    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK'))) return;
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true }))) return;
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
     const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId)));
@@ -29938,6 +30066,7 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
       return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تفعيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true }))) return;
 
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
@@ -30015,7 +30144,7 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
       return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تعطيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
-    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK'))) return;
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true }))) return;
 
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
@@ -30328,7 +30457,7 @@ app.post('/api/auth/verify-bot-challenge', (req, res) => {
     // Bot detection checks: rely strictly on server-side issuance elapsed time and verified signals (never client elapsedMs)
     const isKnownBadBot = ['puppeteer', 'selenium', 'playwright', 'headless', 'phantomjs', 'curl', 'python-requests'].some(b => userAgent.includes(b));
     const isTooFast = !record.createdAt || now - record.createdAt < 600;
-    const isUntrustedTelemetry = telemetry && (telemetry.isTrusted === false || telemetry.isHeadless === true);
+    const isUntrustedTelemetry = !telemetry || typeof telemetry !== 'object' || telemetry.isTrusted !== true || telemetry.isHeadless === true;
 
     if (!isLiveBot && (isKnownBadBot || isTooFast || isUntrustedTelemetry)) {
       botChallenges.delete(challengeId);

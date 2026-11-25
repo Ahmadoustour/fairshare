@@ -369,6 +369,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [forgotOtpInput, setForgotOtpInput] = useState('');
   const [passwordTotpCode, setPasswordTotpCode] = useState('');
   const [requiresPassword2FA, setRequiresPassword2FA] = useState(false);
+  const [passwordStepUpPrompt, setPasswordStepUpPrompt] = useState(false);
+  const [passwordStepUpPin, setPasswordStepUpPin] = useState('');
+  const [passwordStepUpToken, setPasswordStepUpToken] = useState<string | undefined>(undefined);
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
@@ -1103,6 +1106,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     const targetEmail = resolveActiveEmail();
     const targetUsername = activeAccount?.username || authUser.username;
 
+    let effStepUpToken = passwordStepUpToken;
+    if (!effStepUpToken && security.isEnabled && security.biometricsEnabled) {
+      effStepUpToken = await apiService.resolveBiometricStepUp('CHANGE_PASSWORD', targetUserId);
+    }
+
     const res = await apiService.changePasswordDirect({
       userId: targetUserId,
       email: targetEmail,
@@ -1111,6 +1119,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
       ...(passwordTotpCode.trim() ? { totpCode: passwordTotpCode.trim() } : {}),
+      ...(effStepUpToken ? { stepUpToken: effStepUpToken } : {}),
       botToken: passwordChangeBotToken,
     });
     setPasswordLoading(false);
@@ -1121,6 +1130,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setPasswordChangeBotChallengeKey((k) => k + 1);
       setPasswordTotpCode('');
       setRequiresPassword2FA(false);
+      setPasswordStepUpPrompt(false);
+      setPasswordStepUpPin('');
+      setPasswordStepUpToken(undefined);
       try {
         localStorage.removeItem('fairshare_user_credentials_v1');
       } catch {}
@@ -1149,6 +1161,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (res.requires2FA) {
         setRequiresPassword2FA(true);
       }
+      if (res.stepUpRequired) {
+        setPasswordStepUpPrompt(true);
+      }
+      setPasswordStepUpToken(undefined);
       setIsPasswordChangeBotVerified(false);
       setPasswordChangeBotToken(undefined);
       setPasswordChangeBotChallengeKey((k) => k + 1);
@@ -2341,6 +2357,78 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               placeholder="123456"
                               className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#121622] border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white font-mono text-center tracking-widest"
                             />
+                          </div>
+                        )}
+
+                        {passwordStepUpPrompt && (
+                          <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 space-y-2">
+                            <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>
+                                {isArabic
+                                  ? 'مطلوب تأكيد الأمان الثانوي (PIN / النمط) لتغيير كلمة المرور:'
+                                  : 'Secondary security lock verification (PIN / Pattern) required to change password:'}
+                              </span>
+                            </div>
+                            {security.method === 'pattern' ? (
+                              <div className="flex flex-col items-center py-1">
+                                <PatternLock
+                                  size={200}
+                                  onComplete={async (pat) => {
+                                    if (!authUser || pat.length < 4) return;
+                                    const stepRes = await apiService.verifyStepUp({
+                                      userId: authUser.id,
+                                      action: 'CHANGE_PASSWORD',
+                                      patternPath: pat,
+                                    });
+                                    if (stepRes.success && stepRes.stepUpToken) {
+                                      setPasswordStepUpToken(stepRes.stepUpToken);
+                                      setPasswordStepUpPrompt(false);
+                                      setPasswordError(null);
+                                      onShowToast(isArabic ? 'تم تأكيد الأمان الثانوي، اضغط تحديث كلمة المرور للمتابعة ✓' : 'Security lock verified, click Update Password to continue ✓');
+                                    } else {
+                                      setPasswordError(translateServerMessage(stepRes.error, lang) || (isArabic ? 'النمط غير صحيح' : 'Incorrect pattern'));
+                                    }
+                                  }}
+                                />
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="password"
+                                  inputMode="numeric"
+                                  maxLength={8}
+                                  value={passwordStepUpPin}
+                                  onChange={(e) => setPasswordStepUpPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                                  placeholder={isArabic ? 'رمز PIN الحالي' : 'Current PIN'}
+                                  className="flex-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#0D111D] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white font-mono text-center"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!passwordStepUpPin || passwordLoading}
+                                  onClick={async () => {
+                                    if (!authUser || !passwordStepUpPin) return;
+                                    const stepRes = await apiService.verifyStepUp({
+                                      userId: authUser.id,
+                                      action: 'CHANGE_PASSWORD',
+                                      pinCode: passwordStepUpPin,
+                                    });
+                                    if (stepRes.success && stepRes.stepUpToken) {
+                                      setPasswordStepUpToken(stepRes.stepUpToken);
+                                      setPasswordStepUpPrompt(false);
+                                      setPasswordStepUpPin('');
+                                      setPasswordError(null);
+                                      onShowToast(isArabic ? 'تم تأكيد رمز PIN، اضغط تحديث كلمة المرور للمتابعة ✓' : 'PIN verified, click Update Password to continue ✓');
+                                    } else {
+                                      setPasswordError(translateServerMessage(stepRes.error, lang) || (isArabic ? 'رمز PIN غير صحيح' : 'Incorrect PIN'));
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold"
+                                >
+                                  {isArabic ? 'تحقق' : 'Verify'}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
 

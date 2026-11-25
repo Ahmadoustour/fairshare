@@ -7,6 +7,7 @@
 import { Contact, Transaction, CurrencyCode, Language, UserAccount, AppSyncMode } from '../types';
 import {
   generateRandomAccountId,
+  generateSecureIdSuffix,
   isFriendContact,
   pruneExpiredPendingRequests,
   pruneRolling24hContactTimestamps,
@@ -143,6 +144,144 @@ export function safeLocalStorageSet(key: string, value: string): boolean {
   }
 }
 
+const DEVICE_VAULT_SEED_KEY = 'fairshare_device_vault_seed_v1';
+let inMemoryVaultSeed = '';
+
+function getDeviceVaultSeed(): string {
+  if (inMemoryVaultSeed) return inMemoryVaultSeed;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = localStorage.getItem(DEVICE_VAULT_SEED_KEY);
+      if (stored && stored.length >= 32) {
+        inMemoryVaultSeed = stored;
+        return stored;
+      }
+    }
+  } catch {}
+  let generated = '';
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      generated = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {}
+  if (!generated) {
+    generated = `${Date.now().toString(16)}_${generateSecureIdSuffix(24)}`;
+  }
+  inMemoryVaultSeed = generated;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DEVICE_VAULT_SEED_KEY, generated);
+    }
+  } catch {}
+  return generated;
+}
+
+function mix32(a: number, b: number): number {
+  let h = (a ^ b) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+function fnv1a64Hex(input: string, seedStr: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const combined = `${seedStr}|${input}`;
+  for (let i = 0; i < combined.length; i++) {
+    const c = combined.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = mix32(h2 + c + i, h1);
+  }
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+}
+
+function toBase64Utf8(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function fromBase64Utf8(b64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function xorCipherBytes(data: Uint8Array, seed: string, keyScope: string, nonce: string): Uint8Array {
+  const out = new Uint8Array(data.length);
+  let s1 = 0x243f6a88;
+  let s2 = 0x85a308d3;
+  const material = `${seed}|${keyScope}|${nonce}`;
+  for (let i = 0; i < material.length; i++) {
+    const ch = material.charCodeAt(i);
+    s1 = mix32(s1 + ch, s2 ^ i);
+    s2 = mix32(s2 ^ ch, s1 + 0x9e3779b9);
+  }
+  for (let i = 0; i < data.length; i++) {
+    s1 = mix32(s1 + 0x9e3779b9, s2 ^ i);
+    s2 = mix32(s2 + s1, i + 0x7f4a7c15);
+    out[i] = data[i] ^ ((s1 ^ (s2 >>> 8)) & 0xff);
+  }
+  return out;
+}
+
+export function protectLocalStorageValue(storageKey: string, plaintext: string): string {
+  try {
+    const seed = getDeviceVaultSeed();
+    let nonce = '';
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const nb = new Uint8Array(8);
+      crypto.getRandomValues(nb);
+      nonce = Array.from(nb, (b) => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      nonce = generateSecureIdSuffix(16).padEnd(16, '0').slice(0, 16);
+    }
+    const encoder = new TextEncoder();
+    const rawBytes = encoder.encode(plaintext);
+    const cipherBytes = xorCipherBytes(rawBytes, seed, storageKey, nonce);
+    const cipherB64 = toBase64Utf8(cipherBytes);
+    const mac = fnv1a64Hex(`${storageKey}|${nonce}|${cipherB64}`, seed);
+    return `fs_enc_v1:${nonce}:${mac}:${cipherB64}`;
+  } catch {
+    return plaintext;
+  }
+}
+
+export function unprotectLocalStorageValue(storageKey: string, stored: string | null): string | null {
+  if (stored === null || stored === undefined) return null;
+  if (!stored.startsWith('fs_enc_v1:')) {
+    return stored;
+  }
+  try {
+    const parts = stored.split(':');
+    if (parts.length !== 4) return null;
+    const [, nonce, mac, cipherB64] = parts;
+    const seed = getDeviceVaultSeed();
+    const expectedMac = fnv1a64Hex(`${storageKey}|${nonce}|${cipherB64}`, seed);
+    if (mac !== expectedMac) {
+      return null;
+    }
+    const cipherBytes = fromBase64Utf8(cipherB64);
+    const plainBytes = xorCipherBytes(cipherBytes, seed, storageKey, nonce);
+    return new TextDecoder().decode(plainBytes);
+  } catch {
+    return null;
+  }
+}
+
 export function safeLocalStorageGet(key: string): string | null {
   try {
     const val = localStorage.getItem(key);
@@ -154,6 +293,15 @@ export function safeLocalStorageGet(key: string): string | null {
     return inMemoryStorage.get(key) ?? null;
   }
   return inMemoryStorage.get(key) ?? null;
+}
+
+function safeProtectedGet(key: string): string | null {
+  const raw = safeLocalStorageGet(key);
+  return unprotectLocalStorageValue(key, raw);
+}
+
+function safeProtectedSet(key: string, plaintext: string): boolean {
+  return safeLocalStorageSet(key, protectLocalStorageValue(key, plaintext));
 }
 
 export const storageService = {
@@ -693,13 +841,13 @@ export const storageService = {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const primaryKey = `fairshare_contacts_${activeId}_ONLINE`;
-    let raw = safeLocalStorageGet(primaryKey);
+    let raw = safeProtectedGet(primaryKey);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (!raw && isAlias) {
       const fallbackIds = ['acc_current', 'acc_main'];
       for (const fbId of fallbackIds) {
         const fbKey = `fairshare_contacts_${fbId}_ONLINE`;
-        const cand = safeLocalStorageGet(fbKey);
+        const cand = safeProtectedGet(fbKey);
         if (cand) {
           raw = cand;
           break;
@@ -709,9 +857,9 @@ export const storageService = {
     let contacts: Contact[] = [];
     if (!raw) {
       // Check legacy once for initial migration
-      const legacy = safeLocalStorageGet(STORAGE_KEYS.CONTACTS);
+      const legacy = safeProtectedGet(STORAGE_KEYS.CONTACTS);
       if (legacy) {
-        safeLocalStorageSet(primaryKey, legacy);
+        safeProtectedSet(primaryKey, legacy);
         try {
           contacts = JSON.parse(legacy);
         } catch {
@@ -856,16 +1004,16 @@ export const storageService = {
     });
 
     const jsonStr = JSON.stringify(processed);
-    safeLocalStorageSet(primaryKey, jsonStr);
+    safeProtectedSet(primaryKey, jsonStr);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (isAlias) {
-      safeLocalStorageSet(`fairshare_contacts_acc_current_ONLINE`, jsonStr);
-      safeLocalStorageSet(`fairshare_contacts_acc_main_ONLINE`, jsonStr);
+      safeProtectedSet(`fairshare_contacts_acc_current_ONLINE`, jsonStr);
+      safeProtectedSet(`fairshare_contacts_acc_main_ONLINE`, jsonStr);
     }
   },
 
   getFriends(accountId: string): string[] {
-    const raw = safeLocalStorageGet(`fairshare_friends_${accountId}`);
+    const raw = safeProtectedGet(`fairshare_friends_${accountId}`);
     if (!raw) return [];
     try {
       return JSON.parse(raw);
@@ -875,7 +1023,7 @@ export const storageService = {
   },
 
   saveFriends(accountId: string, friends: string[]): void {
-    safeLocalStorageSet(`fairshare_friends_${accountId}`, JSON.stringify(friends));
+    safeProtectedSet(`fairshare_friends_${accountId}`, JSON.stringify(friends));
   },
 
   /**
@@ -885,7 +1033,7 @@ export const storageService = {
   getUserProfile(username: string): { id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string } | null {
     if (!username) return null;
     const clean = username.toLowerCase().replace(/^@+/, '').trim();
-    const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
+    const raw = safeProtectedGet('fairshare_user_profiles_cache');
     if (!raw) return null;
     try {
       const map = JSON.parse(raw);
@@ -898,7 +1046,7 @@ export const storageService = {
   saveUserProfile(profile: { id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }): void {
     if (!profile?.username) return;
     const clean = profile.username.toLowerCase().replace(/^@+/, '').trim();
-    const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
+    const raw = safeProtectedGet('fairshare_user_profiles_cache');
     let map: Record<string, any> = {};
     try {
       if (raw) map = JSON.parse(raw);
@@ -908,12 +1056,12 @@ export const storageService = {
       ...profile,
       username: clean,
     };
-    safeLocalStorageSet('fairshare_user_profiles_cache', JSON.stringify(map));
+    safeProtectedSet('fairshare_user_profiles_cache', JSON.stringify(map));
   },
 
   saveUserProfiles(profiles: Array<{ id?: string; username: string; name?: string; avatarColor?: string; avatarImage?: string; phone?: string }>): void {
     if (!Array.isArray(profiles) || profiles.length === 0) return;
-    const raw = safeLocalStorageGet('fairshare_user_profiles_cache');
+    const raw = safeProtectedGet('fairshare_user_profiles_cache');
     let map: Record<string, any> = {};
     try {
       if (raw) map = JSON.parse(raw);
@@ -927,20 +1075,20 @@ export const storageService = {
         username: clean,
       };
     }
-    safeLocalStorageSet('fairshare_user_profiles_cache', JSON.stringify(map));
+    safeProtectedSet('fairshare_user_profiles_cache', JSON.stringify(map));
   },
 
   getTransactions(accountId?: string, mode?: AppSyncMode): Transaction[] {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const primaryKey = `fairshare_txs_${activeId}_ONLINE`;
-    let raw = safeLocalStorageGet(primaryKey);
+    let raw = safeProtectedGet(primaryKey);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (!raw && isAlias) {
       const fallbackIds = ['acc_current', 'acc_main'];
       for (const fbId of fallbackIds) {
         const fbKey = `fairshare_txs_${fbId}_ONLINE`;
-        const cand = safeLocalStorageGet(fbKey);
+        const cand = safeProtectedGet(fbKey);
         if (cand) {
           raw = cand;
           break;
@@ -949,9 +1097,9 @@ export const storageService = {
     }
     if (!raw) {
       // Check legacy once for initial migration
-      const legacy = safeLocalStorageGet(STORAGE_KEYS.TRANSACTIONS);
+      const legacy = safeProtectedGet(STORAGE_KEYS.TRANSACTIONS);
       if (legacy) {
-        safeLocalStorageSet(primaryKey, legacy);
+        safeProtectedSet(primaryKey, legacy);
         try {
           const parsed = JSON.parse(legacy);
           return parsed.map((tx: any) => ({
@@ -1009,7 +1157,7 @@ export const storageService = {
 
       const pruned = pruneExpiredPendingRequests(processed);
       if (pruned.changed) {
-        safeLocalStorageSet(primaryKey, JSON.stringify(pruned.transactions));
+        safeProtectedSet(primaryKey, JSON.stringify(pruned.transactions));
         mergePrunedSummary(activeId, pruned);
       }
       return pruned.transactions;
@@ -1054,11 +1202,11 @@ export const storageService = {
       });
 
     const jsonStr = JSON.stringify(filtered);
-    safeLocalStorageSet(primaryKey, jsonStr);
+    safeProtectedSet(primaryKey, jsonStr);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (isAlias) {
-      safeLocalStorageSet(`fairshare_txs_acc_current_ONLINE`, jsonStr);
-      safeLocalStorageSet(`fairshare_txs_acc_main_ONLINE`, jsonStr);
+      safeProtectedSet(`fairshare_txs_acc_current_ONLINE`, jsonStr);
+      safeProtectedSet(`fairshare_txs_acc_main_ONLINE`, jsonStr);
     }
   },
 
@@ -1071,7 +1219,7 @@ export const storageService = {
     
     // 1. Read key for this account (ONLINE)
     const modeKey = `fairshare_wallet_cash_${activeId}_ONLINE`;
-    const rawModeVal = safeLocalStorageGet(modeKey);
+    const rawModeVal = safeProtectedGet(modeKey);
     if (rawModeVal !== null) {
       return parseFloat(rawModeVal) || 0;
     }
@@ -1080,7 +1228,7 @@ export const storageService = {
     const fallbackIds = Array.from(new Set([activeId, 'acc_current', 'acc_main'].filter(Boolean)));
     for (const fbId of fallbackIds) {
       const fbKey = `fairshare_wallet_cash_${fbId}_ONLINE`;
-      const fbVal = safeLocalStorageGet(fbKey);
+      const fbVal = safeProtectedGet(fbKey);
       if (fbVal !== null) {
         return parseFloat(fbVal) || 0;
       }
@@ -1095,13 +1243,13 @@ export const storageService = {
     const modeKey = `fairshare_wallet_cash_${activeId}_ONLINE`;
     const cashStr = cash.toString();
 
-    safeLocalStorageSet(modeKey, cashStr);
+    safeProtectedSet(modeKey, cashStr);
 
     // Keep standard alias keys in lockstep only for guest/default alias accounts
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (isAlias) {
-      safeLocalStorageSet(`fairshare_wallet_cash_acc_current_ONLINE`, cashStr);
-      safeLocalStorageSet(`fairshare_wallet_cash_acc_main_ONLINE`, cashStr);
+      safeProtectedSet(`fairshare_wallet_cash_acc_current_ONLINE`, cashStr);
+      safeProtectedSet(`fairshare_wallet_cash_acc_main_ONLINE`, cashStr);
     }
 
     try {
@@ -1185,7 +1333,7 @@ export const storageService = {
   },
 
   getAccounts(): UserAccount[] {
-    const raw = safeLocalStorageGet(STORAGE_KEYS.ACCOUNTS);
+    const raw = safeProtectedGet(STORAGE_KEYS.ACCOUNTS);
     if (!raw) {
       return [];
     }
@@ -1235,7 +1383,7 @@ export const storageService = {
       if (cleanE) seenEmails.add(cleanE);
       deduplicated.push(acc);
     }
-    safeLocalStorageSet(STORAGE_KEYS.ACCOUNTS, JSON.stringify(deduplicated));
+    safeProtectedSet(STORAGE_KEYS.ACCOUNTS, JSON.stringify(deduplicated));
   },
 
   createDefaultAccount(): UserAccount {
@@ -1479,6 +1627,7 @@ export const storageService = {
           k.startsWith(`fairshare_deleted_contacts_${accountId}`) ||
           k.startsWith(`fairshare_wallet_cash_${accountId}`) ||
           k.startsWith(`fairshare_settings_${accountId}`) ||
+          k.startsWith(`fairshare_lock_attempts_${accountId}`) ||
           k === 'fairshare_draft_ONLINE' ||
           k === `fairshare_draft_${accountId}` ||
           k === 'fairshare_wallet_cash_acc_current_ONLINE' ||

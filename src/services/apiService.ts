@@ -13,6 +13,7 @@ import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '..
 import { safeString } from '../utils/safeString';
 import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
 import { signBiometricChallenge } from '../utils/biometrics';
+import { protectLocalStorageValue, unprotectLocalStorageValue } from './storageService';
 
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
 let handshakeFetchPromise: Promise<string | null> | null = null;
@@ -660,7 +661,7 @@ export function reconcileLocalUserRegistries(
 
     // 2. Reconcile fairshare_user_accounts_v1 against authoritative session/profiles
     if (authById.size > 0 || authByUser.size > 0) {
-      const rawAccs = localStorage.getItem('fairshare_user_accounts_v1');
+      const rawAccs = unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1'));
       if (rawAccs) {
         const accs = JSON.parse(rawAccs);
         if (Array.isArray(accs)) {
@@ -677,7 +678,7 @@ export function reconcileLocalUserRegistries(
             }
           }
           if (accsChanged) {
-            localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(accs));
+            localStorage.setItem('fairshare_user_accounts_v1', protectLocalStorageValue('fairshare_user_accounts_v1', JSON.stringify(accs)));
           }
         }
       }
@@ -722,7 +723,7 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
 
   // Also search local user accounts list
   try {
-    const localAccounts = JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]');
+    const localAccounts = JSON.parse(unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1')) || '[]');
     if (Array.isArray(localAccounts)) {
       for (const a of localAccounts) {
         if (!a) continue;
@@ -883,7 +884,7 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
 
   // 3. Clean up in accounts list in localStorage
   try {
-    const rawAccs = localStorage.getItem('fairshare_user_accounts_v1');
+    const rawAccs = unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1'));
     if (rawAccs) {
       const accs = JSON.parse(rawAccs);
       if (Array.isArray(accs)) {
@@ -917,7 +918,7 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
           }
         }
         if (accsChanged) {
-          localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(accs));
+          localStorage.setItem('fairshare_user_accounts_v1', protectLocalStorageValue('fairshare_user_accounts_v1', JSON.stringify(accs)));
         }
       }
     }
@@ -1727,7 +1728,15 @@ export const apiService = {
     username?: string;
     totpCode?: string;
     botToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; requires2FA?: boolean }> {
+    stepUpToken?: string;
+  }): Promise<{
+    success: boolean;
+    message?: string;
+    error?: string;
+    requires2FA?: boolean;
+    stepUpRequired?: boolean;
+    subAccountForbidden?: boolean;
+  }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1735,7 +1744,10 @@ export const apiService = {
       };
     }
     try {
-      const reqHeaders = getAuthHeadersSnapshot(params.botToken ? { 'x-bot-token': params.botToken } : undefined);
+      const extraHeaders: Record<string, string> = {};
+      if (params.botToken) extraHeaders['x-bot-token'] = params.botToken;
+      if (params.stepUpToken) extraHeaders['x-step-up-token'] = params.stepUpToken;
+      const reqHeaders = getAuthHeadersSnapshot(Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined);
       const res = await fetch('/api/auth/change-password-direct', {
         method: 'POST',
         headers: reqHeaders,
@@ -1754,6 +1766,8 @@ export const apiService = {
       return {
         success: false,
         requires2FA: Boolean(serverRes?.requires2FA),
+        stepUpRequired: Boolean(serverRes?.stepUpRequired),
+        subAccountForbidden: Boolean(serverRes?.subAccountForbidden || serverRes?.subAccountPrivilegeEscalationBlocked),
         error: serverRes?.error ? safeString(serverRes.error) : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
       };
     } catch (err: any) {
@@ -1965,7 +1979,7 @@ export const apiService = {
         }
 
         try {
-          const rawAccs = localStorage.getItem('fairshare_user_accounts_v1');
+          const rawAccs = unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1'));
           if (rawAccs) {
             const parsedAccs = JSON.parse(rawAccs);
             if (Array.isArray(parsedAccs)) {
@@ -1983,7 +1997,7 @@ export const apiService = {
                 }
               }
               if (changedAccs) {
-                localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify(parsedAccs));
+                localStorage.setItem('fairshare_user_accounts_v1', protectLocalStorageValue('fairshare_user_accounts_v1', JSON.stringify(parsedAccs)));
               }
             }
           }
