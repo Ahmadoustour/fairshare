@@ -796,6 +796,11 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
       .set('Authorization', `Bearer ${debtor.token}`)
       .send({ requestId: frId, action: 'ACCEPT', username: debtor.username });
 
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ userId: creditor.user.id, walletCash: 500, currency: 'USD' });
+
     // Create 100 USD debt (creditor lent 100 USD to debtor)
     const txId = `tx_cred_auth_${ts}`;
     const createRes = await request(app)

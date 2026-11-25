@@ -786,6 +786,11 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
       .set('Authorization', `Bearer ${debtor.token}`)
       .send({ requestId: frId, action: 'ACCEPT', username: debtor.username });
 
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ userId: creditor.user.id, walletCash: 500, currency: 'EUR' });
+
     // Create confirmed debt (creditor lent 100 EUR to debtor)
     const txId = `tx_sec_${baseSeed}`;
     const createTx = await request(app)

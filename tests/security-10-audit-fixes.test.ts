@@ -85,6 +85,11 @@ async function createConfirmedBilateralDebt(
   amount = 100,
   currency = 'USD'
 ) {
+  await request(app)
+    .post('/api/test/seed-wallet-cash')
+    .set('Authorization', `Bearer ${creditor.token}`)
+    .send({ userId: creditor.user.id, walletCash: Math.max(500, Math.abs(amount) * 2), currency });
+
   const createRes = await request(app)
     .post('/api/transactions/create-online')
     .set('Authorization', `Bearer ${creditor.token}`)
@@ -528,6 +533,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     expect(badCurrCreate.body.invalidCurrency).toBe(true);
 
     // Forged CONFIRMED, settled, isImmutable, confirmedBy, remainingAmount: 0, repaymentHistory stripped and forced PENDING_APPROVAL
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id, walletCash: 500, currency: 'USD' });
     const txId = `tx_v3_forged_${seed}`;
     const createRes = await request(app)
       .post('/api/transactions/create-online')
@@ -1175,6 +1181,8 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     expect(noStepCreate.status).toBe(403);
     expect(noStepCreate.body.stepUpRequired).toBe(true);
 
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id, walletCash: 500, currency: 'USD' });
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uB.token}`).send({ userId: uB.user.id, walletCash: 500, currency: 'USD' });
     const okCreate = await request(app)
       .post('/api/transactions/create-online')
       .set('Authorization', `Bearer ${uA.token}`)
@@ -1795,7 +1803,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       .send({ transactionId: rcfDueId, payerUsername: uB.username, amount: 20 });
     expect(debtorSettle.status).toBe(403);
 
-    // Creditor uA reduces/settles 20 USD -> remaining drops to 30, uA wallet credited +20 (=> 220) while uB wallet stays 200
+    // Creditor uA reduces/settles 20 USD -> remaining drops to 30, uA wallet credited +20 (=> 220) and uB wallet debited -20 (=> 180)
     const credPr = await request(app)
       .post('/api/transactions/partial-repayment')
       .set('Authorization', `Bearer ${uA.token}`)
@@ -1808,7 +1816,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       request(app).get('/api/sync/restore').set('Authorization', `Bearer ${uB.token}`).query({ userId: uB.user.id, accountId: uB.user.id, mode: 'ONLINE' }),
     ]);
     expect(restA2.body.walletCash).toBe(220);
-    expect(restB2.body.walletCash).toBe(200);
+    expect(restB2.body.walletCash).toBe(180);
   });
 
   // =========================================================================
@@ -1821,6 +1829,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     ]);
     await makeFriends(uA, uB);
 
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id, walletCash: 500, currency: 'USD' });
     const pendId = `tx_d16_pend_${seed}`;
     const futureDue = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const createPend = await request(app)
@@ -2000,6 +2009,8 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     const txAId = `tx_idem_a_${seed}`;
     const txBId = `tx_idem_b_${seed}`;
 
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id, walletCash: 100, currency: 'USD' });
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uB.token}`).send({ userId: uB.user.id, walletCash: 200, currency: 'USD' });
     const crA = await request(app)
       .post('/api/transactions/create-online')
       .set('Authorization', `Bearer ${uA.token}`)
@@ -2083,7 +2094,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       .get('/api/sync/restore')
       .set('Authorization', `Bearer ${uA.token}`)
       .query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' });
-    expect(restA.body.walletCash).toBe(0);
+    expect(restA.body.walletCash).toBe(70); // 100 - 30 prepaid (backup walletCash: 77777 ignored)
     const injTx = (restA.body.transactions || []).find((t: any) => t.id === `tx_d18_inj_${seed}`);
     if (injTx) {
       expect(injTx.status).toBe('PENDING_APPROVAL');
@@ -2150,7 +2161,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       });
     expect(wrongResetTotp.status).toBe(401);
 
-    // Original password STILL works AND the same OTP STILL works when omitting totpCode (returns requires2FA: true without token)
+    // Omitting totpCode on a 2FA-enabled account MUST fail with 401 requires2FA BEFORE mutating password or sessions
     const noTotpReset = await request(app)
       .post('/api/auth/reset-password-with-otp')
       .set('User-Agent', 'Mozilla/5.0 FairShare-Test')
@@ -2162,13 +2173,19 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
         newPassword: 'Reset19!NewPassA',
         confirmPassword: 'Reset19!NewPassA',
       });
-    expect(noTotpReset.status).toBe(200);
+    expect(noTotpReset.status).toBe(401);
     expect(noTotpReset.body.requires2FA).toBe(true);
     expect(noTotpReset.body.token).toBeUndefined();
+
+    // Existing session & original password MUST remain intact until OTP + TOTP both pass
+    const meStillValid = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${uA.token}`);
+    expect(meStillValid.status).toBe(200);
 
     // 2. respond-online ignores spoofed body.amount / regex note and preserves server debt balance (use non-frozen uC)
     const uC = await createUser('d19c', seed + 118);
     await makeFriends(uB, uC);
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uB.token}`).send({ userId: uB.user.id, walletCash: 500, currency: 'USD' });
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uC.token}`).send({ userId: uC.user.id, walletCash: 500, currency: 'USD' });
 
     const d19Id = `tx_d19_debt_${seed}`;
     await request(app)
@@ -2368,6 +2385,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     expect(syncedForged.pendingAmountModification).toBeUndefined();
 
     // 3. edit-pending validates settlementRateType, ignores spoofed modId, and slices newReasons <= 12
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${creditor.token}`).send({ userId: creditor.user.id, walletCash: 200, currency: 'USD' });
     const pendTxId = `tx_d20_pend_${seed}`;
     await request(app)
       .post('/api/transactions/create-online')

@@ -323,6 +323,10 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       createUser('c4out', seed + 9),
     ]);
     await makeFriends(creditor, debtor);
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ userId: creditor.user.id, walletCash: 500, currency: 'USD' });
 
     // Create confirmed debt: creditor lent 100 EUR to debtor
     const debtId = `tx_c4_main_${seed}`;
@@ -712,6 +716,10 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
 
     // [Item 9] Untrusted client state in backup / backup-merge / sync-batch cannot promote PENDING_APPROVAL -> CONFIRMED or settle peer debt
     await makeFriends(uA, uB);
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${uA.token}`)
+      .send({ userId: uA.user.id, walletCash: 500, currency: 'USD' });
     const peerTxId = `tx_h9_peer_${seed}`;
     const createPeerPayload = {
       senderUserId: uA.user.id,
@@ -1305,6 +1313,11 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     expect(nonOwnerResolve.status).toBe(200);
     expect(nonOwnerResolve.body.email).toBeUndefined();
     expect(nonOwnerResolve.body.passwordHash).toBeUndefined();
+
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${u18.token}`)
+      .send({ userId: u18.user.id, walletCash: 200, currency: 'USD' });
 
     const txRes = await request(app)
       .post('/api/transactions/create-online')

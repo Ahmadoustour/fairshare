@@ -250,7 +250,9 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
               <Bot className="w-4 h-4 text-emerald-500" />
-              {loading ? (isAr ? 'جاري تجهيز الاختبار...' : 'Preparing challenge...') : question}
+              {loading
+                ? (isAr ? 'جاري تجهيز الاختبار...' : 'Preparing challenge...')
+                : (question || (isAr ? 'أدخل ناتج العملية الظاهرة في الصورة' : 'Enter the result shown in the image'))}
             </span>
             <button
               type="button"
