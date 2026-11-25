@@ -1107,10 +1107,16 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
       .send({ userId: u.user.id, accountId: u.user.id, mode: 'ONLINE', stepUpToken: subExportStep.body.stepUpToken });
     expect(primaryExportWithSub.status).toBe(403);
 
+    const subExportStep2 = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, accountId: actualSubId, username: subName, action: 'EXPORT_BACKUP', pinCode: '8888' });
+    expect(subExportStep2.status).toBe(200);
+
     const setup2faWithSub = await request(app)
       .post('/api/auth/2fa/setup')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, stepUpToken: subExportStep.body.stepUpToken });
+      .send({ userId: u.user.id, stepUpToken: subExportStep2.body.stepUpToken });
     expect(setup2faWithSub.status).toBe(403);
 
     // 2. Password change requires CHANGE_PASSWORD stepUpToken and rejects wrong-action tokens
@@ -1210,33 +1216,39 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
       .set('Authorization', `Bearer ${creditor.token}`)
       .send({
         debtTransactionId: dId,
-        actorUsername: creditor.username,
-        payerUsername: debtor.username,
-        recipientUsername: creditor.username,
-        paymentAmount: 50,
-        paymentCurrency: 'EUR',
+        creditorUsername: creditor.username,
+        paymentAmountInB: 50,
+        settlementCurrency: 'EUR',
         debtCurrency: 'USD',
-        ratePayToDebt: 2.0,
+        accountLedgerCurrency: 'SAR',
+        exchangeRates: {
+          rateAtoB: 2.0,
+          rateBtoC: 3.75 / 0.92,
+          rateAtoC: 2.0 * (3.75 / 0.92),
+        },
       });
     expect(badTri.status).toBe(400);
     expect(badTri.body.rateDeviationBlocked).toBe(true);
 
-    // +8% favorable client skew must be ignored in favor of server EUR->USD reference rate (~1.087)
+    // -8% favorable client skew on rateAtoB (0.92 * 0.92 = 0.8464 -> tries 59.07 USD) must be ignored in favor of server USD->EUR reference rate (0.92 -> 54.35 USD)
     const skewedTri = await request(app)
       .post('/api/transactions/tri-currency-settle')
       .set('Authorization', `Bearer ${creditor.token}`)
       .send({
         debtTransactionId: dId,
-        actorUsername: creditor.username,
-        payerUsername: debtor.username,
-        recipientUsername: creditor.username,
-        paymentAmount: 50,
-        paymentCurrency: 'EUR',
+        creditorUsername: creditor.username,
+        paymentAmountInB: 50,
+        settlementCurrency: 'EUR',
         debtCurrency: 'USD',
-        ratePayToDebt: 1.087 * 1.08,
+        accountLedgerCurrency: 'SAR',
+        exchangeRates: {
+          rateAtoB: 0.92 * 0.92,
+          rateBtoC: 3.75 / 0.92,
+          rateAtoC: 0.92 * 0.92 * (3.75 / 0.92),
+        },
       });
     expect(skewedTri.status).toBe(200);
-    expect(Number(skewedTri.body.settledInDebtCurrency)).toBeLessThan(56);
+    expect(Number(skewedTri.body.settledAmountInA)).toBeLessThan(56);
   });
 
   it('[Closure #6] enforces global per-user login brute-force lock across rotating IPs/deviceIds/UAs for password & 2FA TOTP, throttles verify-email-change, and blocks bot/missing telemetry', async () => {
@@ -1269,6 +1281,10 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
     expect(curlVerify.status).toBe(403);
     expect(curlVerify.body.isBot).toBe(true);
 
+    const chBot2 = await request(app).get('/api/auth/bot-challenge').set('User-Agent', 'Mozilla/5.0 FairShare-Audit7');
+    const [ba2, bb2] = String(chBot2.body.prompt || '1 + 1').split('+').map((s) => Number(s.trim()));
+    await new Promise((r) => setTimeout(r, 650));
+
     const prevVercel = process.env.VERCEL_ENV;
     process.env.VERCEL_ENV = 'production';
     try {
@@ -1276,8 +1292,8 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
         .post('/api/auth/verify-bot-challenge')
         .set('User-Agent', 'Mozilla/5.0 FairShare-Audit7')
         .send({
-          challengeId: chBot.body.challengeId,
-          answer: String(ba + bb),
+          challengeId: chBot2.body.challengeId,
+          answer: String(ba2 + bb2),
         });
       expect(noTelemetry.status).toBe(403);
       expect(noTelemetry.body.isBot).toBe(true);
@@ -1463,10 +1479,10 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
       const rawAccVal = store['fairshare_user_accounts_v1'];
       const rawWalletVal = store['fairshare_wallet_cash_usr_enc_1_ONLINE'];
 
-      expect(rawTxVal).toMatch(/^fs_enc_v1:/);
-      expect(rawContactVal).toMatch(/^fs_enc_v1:/);
-      expect(rawAccVal).toMatch(/^fs_enc_v1:/);
-      expect(rawWalletVal).toMatch(/^fs_enc_v1:/);
+      expect(rawTxVal).toMatch(/^fs_enc_v[12]:/);
+      expect(rawContactVal).toMatch(/^fs_enc_v[12]:/);
+      expect(rawAccVal).toMatch(/^fs_enc_v[12]:/);
+      expect(rawWalletVal).toMatch(/^fs_enc_v[12]:/);
 
       expect(rawTxVal).not.toContain(secretNote);
       expect(rawContactVal).not.toContain(secretPhone);
@@ -1474,18 +1490,18 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
       expect(rawWalletVal).not.toContain('1234.5');
 
       // Round-trip decryption preserves exact domain data
-      const loadedTxs = storageService.loadTransactions('usr_enc_1', 'ONLINE');
+      const loadedTxs = storageService.getTransactions('usr_enc_1', 'ONLINE');
       expect(loadedTxs).toHaveLength(1);
       expect(loadedTxs[0].note).toBe(secretNote);
 
-      const loadedContacts = storageService.loadContacts('usr_enc_1', 'ONLINE');
+      const loadedContacts = storageService.getContacts('usr_enc_1', 'ONLINE');
       expect(loadedContacts).toHaveLength(1);
       expect(loadedContacts[0].phone).toBe(secretPhone);
 
-      const loadedAccounts = storageService.loadAccounts();
+      const loadedAccounts = storageService.getAccounts();
       expect(loadedAccounts[0].email).toBe(secretEmail);
 
-      expect(storageService.loadWalletCash('usr_enc_1', 'ONLINE')).toBe(1234.5);
+      expect(storageService.getWalletCash('usr_enc_1', 'ONLINE')).toBe(1234.5);
 
       // Verify SecurityLockScreen tamper + MAX_OFFLINE_UNLOCK_ATTEMPTS & App.tsx early-return workspace gating
       const lockSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/SecurityLockScreen.tsx'), 'utf8');

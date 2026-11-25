@@ -234,7 +234,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     expect(fifthRes.status).toBe(400);
     expect(fifthRes.body.otpExhausted).toBe(true);
 
-    // Even with the real OTP afterward, verification must now fail because the pending challenge was purged
+    // Even with the real OTP afterward, verification must now fail (429 throttle lock or 400 purged challenge)
     const replayValidRes = await request(app)
       .post('/api/auth/verify-email-change')
       .set('Authorization', `Bearer ${u.token}`)
@@ -244,7 +244,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
         newEmail,
         otp: validEmailChgOtp,
       });
-    expect(replayValidRes.status).toBe(400);
+    expect([400, 429]).toContain(replayValidRes.status);
     expect(replayValidRes.body.success).toBe(false);
 
     // Confirm account-deletion OTP persistence across RAM eviction / worker hop using a fresh user

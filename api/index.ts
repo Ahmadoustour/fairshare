@@ -4314,6 +4314,7 @@ function resolveSenderWalletFromUsersAndLedgers(
   for (const [lKey, lEntry] of Object.entries(ledgersMap)) {
     if (!lEntry || lKey.endsWith('_accounts_list')) continue;
     if (!doesLedgerKeyBelongToKeys(lKey, lEntry, senderKeys)) continue;
+    if (!isUserRecordSubAccountServer(senderUser) && isSubAccountLedgerEntryServer(lKey, lEntry, senderUser)) continue;
     if (cash === undefined && typeof lEntry.walletCash === 'number' && !isNaN(lEntry.walletCash)) {
       cash = lEntry.walletCash;
     }
@@ -5780,7 +5781,7 @@ async function pruneExpiredPendingRequestsForLedgers(
       for (const [sKey, sEntry] of Object.entries(mergedSenderLedgers)) {
         if (!sEntry || sKey.endsWith('_accounts_list')) continue;
         if (!doesLedgerKeyBelongToKeys(sKey, sEntry, senderPrefixSet)) continue;
-        if (sKey.endsWith('_ONLINE')) {
+        if (sKey.endsWith('_ONLINE') && (isUserRecordSubAccountServer(senderUser) || !isSubAccountLedgerEntryServer(sKey, sEntry, senderUser))) {
           sEntry.walletCash = nextCash;
           sEntry.updatedAt = nowRefundIso;
         }
@@ -5886,18 +5887,64 @@ export function doesLedgerKeyBelongToKeys(key: string, entry: ServerLedgerEntry 
   return false;
 }
 
+export function isSubAccountLedgerEntryServer(
+  key: string,
+  entry: ServerLedgerEntry | undefined,
+  primaryUser?: ServerUser
+): boolean {
+  const kLow = String(key || '').trim().toLowerCase();
+  const entryAccLow = String((entry as any)?.accountId || '').trim().toLowerCase();
+  const entryUidLow = String(entry?.userId || '').trim().toLowerCase();
+  const entryUnameLow = String(entry?.username || '').trim().toLowerCase().replace(/^@+/, '');
+  const genericAccs = new Set(['acc_current', 'acc_main', 'default', 'current', 'main']);
+
+  if (entryAccLow && !genericAccs.has(entryAccLow)) {
+    if (entryAccLow.startsWith('acc_sub') || entryAccLow.startsWith('sub-')) return true;
+    if (entryUidLow && entryAccLow !== entryUidLow && (!entryUnameLow || entryAccLow !== entryUnameLow)) {
+      return true;
+    }
+  }
+  if (entryUidLow && (entryUidLow.startsWith('acc_sub') || entryUidLow.startsWith('sub-'))) {
+    return true;
+  }
+  if (primaryUser) {
+    const pIdLow = String(primaryUser.id || '').trim().toLowerCase();
+    const pUnameLow = String(primaryUser.username || '').trim().toLowerCase().replace(/^@+/, '');
+    if (entryUidLow && pIdLow && entryUidLow !== pIdLow && (!pUnameLow || entryUidLow !== pUnameLow)) {
+      return true;
+    }
+    for (const p of [pIdLow, pUnameLow].filter(Boolean)) {
+      if (kLow.startsWith(`${p}_`)) {
+        const suffix = kLow.slice(p.length + 1);
+        if (suffix.startsWith('acc_sub') || suffix.startsWith('sub-')) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function isUserRecordSubAccountServer(u: ServerUser | undefined): boolean {
+  if (!u) return false;
+  const uIdLow = String(u.id || '').trim().toLowerCase();
+  return Boolean((u as any)?.parentUserId || uIdLow.startsWith('acc_sub') || uIdLow.startsWith('sub-'));
+}
+
 function resolveCanonicalOnlineWalletServer(
   ledgers: Record<string, ServerLedgerEntry>,
   ownerUser: ServerUser | undefined,
   ownerKeys: Set<string>,
   fallbackCurr: string = 'USD'
 ): { cash: number; currency: string; hasExplicitCash: boolean } {
+  const ownerIsSubAccount = isUserRecordSubAccountServer(ownerUser);
   let cash: number | undefined =
     typeof ownerUser?.walletCash === 'number' && !isNaN(ownerUser.walletCash) ? ownerUser.walletCash : undefined;
   let curr = String((ownerUser as any)?.walletCurrency || ownerUser?.preferredCurrency || '').trim().toUpperCase();
   for (const [lk, le] of Object.entries(ledgers)) {
     if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
     if (!doesLedgerKeyBelongToKeys(lk, le, ownerKeys)) continue;
+    if (!ownerIsSubAccount && isSubAccountLedgerEntryServer(lk, le, ownerUser)) continue;
     if (cash === undefined && typeof le.walletCash === 'number' && !isNaN(le.walletCash)) {
       cash = le.walletCash;
     }
@@ -5924,6 +5971,7 @@ function applyCanonicalOnlineWalletDeltaServer(
   amountCurrency: string,
   nowIso: string = new Date().toISOString()
 ): { nextCash: number; walletCurrency: string } {
+  const ownerIsSubAccount = isUserRecordSubAccountServer(ownerUser);
   const wallet = resolveCanonicalOnlineWalletServer(ledgers, ownerUser, ownerKeys, amountCurrency);
   const deltaInWalletCurr = serverConvertBetweenCurrencies(Math.abs(amount), amountCurrency, wallet.currency);
   const signedDelta = amount >= 0 ? deltaInWalletCurr : -deltaInWalletCurr;
@@ -5934,6 +5982,7 @@ function applyCanonicalOnlineWalletDeltaServer(
   for (const [lk, le] of Object.entries(ledgers)) {
     if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
     if (!doesLedgerKeyBelongToKeys(lk, le, ownerKeys)) continue;
+    if (!ownerIsSubAccount && isSubAccountLedgerEntryServer(lk, le, ownerUser)) continue;
     le.walletCash = nextCash;
     le.updatedAt = nowIso;
   }
@@ -7169,6 +7218,7 @@ interface PendingRegistration {
   expiresAt: number;
   lastSentAt: number;
   failedAttempts?: number;
+  resendCount?: number;
 }
 
 interface PendingPasswordReset {
@@ -12112,8 +12162,34 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
 });
 
 // 3. REGISTER RESEND OTP ROUTE
+const registerResendIpStore = new Map<string, number[]>();
+
 app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/auth/resend-otp', '/auth/resend-otp'], async (req, res) => {
   try {
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr
+          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
+          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+      });
+    }
+
+    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || (!isProdRuntime() && process.env.NODE_ENV === 'test');
+    const ua = String(req.headers['user-agent'] || '').toLowerCase();
+    const isBotUa = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'wget', 'httpie'].some((s) => ua.includes(s));
+    const reqBotToken = req.body?.botToken || req.headers['x-bot-token'];
+    if ((!isAuthorizedLiveTestBot(req) && isBotUa) || (reqBotToken && !isBotTokenValid(reqBotToken, req))) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr ? 'تم رفض الطلب: تم رصد نشاط آلي غير مصرح به' : 'Request blocked: Unauthorized bot activity detected',
+      });
+    }
+
     const { email } = req.body || {};
     if (!email) {
       return res.status(400).json({ success: false, error: 'البريد الإلكتروني مطلوب' });
@@ -12133,9 +12209,35 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       });
     }
 
-    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const isAuthorizedTest = isAuthorizedLiveTestBot(req) || (!isProdRuntime() && process.env.NODE_ENV === 'test');
     const bypassCooldown = isAuthorizedTest && req.headers['x-bypass-cooldown'] === 'true';
+    const now = Date.now();
+
+    if (!bypassCooldown) {
+      const resendThreat = extractThreatContext(req);
+      const ipWindowMs = 15 * 60 * 1000;
+      const ipTimestamps = (registerResendIpStore.get(resendThreat.ip) || []).filter((ts) => now - ts < ipWindowMs);
+      if (ipTimestamps.length >= 20) {
+        return res.status(429).json({
+          success: false,
+          rateLimitExceeded: true,
+          error: isAr
+            ? 'تم تجاوز الحد الأقصى لطلبات إعادة إرسال الرمز من هذا العنوان. يرجى الانتظار قليلاً.'
+            : 'Too many OTP resend requests from this IP. Please try again later.',
+        });
+      }
+      if ((pending.resendCount || 0) >= 5) {
+        return res.status(429).json({
+          success: false,
+          rateLimitExceeded: true,
+          error: isAr
+            ? 'تم استنفاد الحد الأقصى لإعادة إرسال رمز التحقق لهذا الطلب. يرجى بدء طلب تسجيل جديد.'
+            : 'Maximum OTP resend attempts reached for this pending registration. Please start a new registration.',
+        });
+      }
+      ipTimestamps.push(now);
+      registerResendIpStore.set(resendThreat.ip, ipTimestamps);
+    }
+
     const rateLimit = bypassCooldown ? { allowed: true, remainingSec: 0 } : checkAndSetOtpRateLimit([cleanEmail]);
     if (!rateLimit.allowed) {
       return res.status(200).json({
@@ -12148,11 +12250,11 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       });
     }
 
-    const now = Date.now();
     const otp = generateCsprngDigits(6);
     pending.otp = otp;
     pending.expiresAt = now + 15 * 60 * 1000;
     pending.lastSentAt = now;
+    pending.resendCount = (pending.resendCount || 0) + 1;
     pendingRegistrations.set(cleanEmail, pending);
     await saveStoredPendingRegistration(cleanEmail, pending);
 
@@ -13747,6 +13849,13 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     // For unverified accounts, require password proof before consuming OTP quota or dispatching OTP to cleanNewEmail
     const accountIsUnverified = !Boolean(user.emailVerified);
     if (accountIsUnverified) {
+      const emailPwdThreat = extractThreatContext(req);
+      const emailPwdThrottleKeys = [
+        `emailpwd:${String(user.id || userId || '').toLowerCase()}:${emailPwdThreat.ip}`,
+        `emailpwd_user:${String(user.id || userId || '').toLowerCase()}`,
+      ];
+      if (!checkSecurityVerifyThrottle(emailPwdThrottleKeys, res, isAr)) return;
+
       const rawCurrentPassword = req.body?.currentPassword ?? req.body?.password;
       const passwordHashToCheck = user.passwordHash;
       const hasValidPassword = Boolean(
@@ -13758,6 +13867,9 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
           verifySecret(String(rawCurrentPassword).trim(), passwordHashToCheck))
       );
       if (!hasValidPassword) {
+        if (rawCurrentPassword !== undefined && rawCurrentPassword !== null && String(rawCurrentPassword).length > 0) {
+          recordSecurityVerifyFailure(emailPwdThrottleKeys);
+        }
         return res.status(401).json({
           success: false,
           requiresPassword: true,
@@ -13767,6 +13879,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
             : 'Current password verification is required to change email on an unverified account',
         });
       }
+      clearSecurityVerifyFailures(emailPwdThrottleKeys);
     }
 
     // Strict progressive cooldown + hourly (5) & daily (8) OTP rate limit check per user/email (supports x-bypass-cooldown ONLY for authorized test runners)
@@ -13912,6 +14025,15 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'CHANGE_EMAIL'))) return;
 
+    const cleanUserId = String(userId || '').trim().toLowerCase();
+    const earlyThrottleUid = String(cleanUserId || auth.authUser.id || '').toLowerCase();
+    const earlyEmailChgThreat = extractThreatContext(req);
+    const earlyEmailChgThrottleKeys = [
+      `email_chg_otp:${earlyThrottleUid}:${earlyEmailChgThreat.ip}`,
+      `email_chg_otp_user:${earlyThrottleUid}`,
+    ];
+    if (!checkSecurityVerifyThrottle(earlyEmailChgThrottleKeys, res, isAr)) return;
+
     // Honeypot Trap Check
     if (isHoneypotTriggered(req)) {
       return res.status(403).json({
@@ -13941,7 +14063,6 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     }
 
     const cleanOtp = String(otp).trim();
-    const cleanUserId = String(userId || '').trim().toLowerCase();
     const currentEmail = String(req.body.currentEmail || req.body.email || req.body.oldEmail || '').trim().toLowerCase();
     const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
 
@@ -14284,15 +14405,31 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         users[userIdx].biometricsEnabled
       );
       const rawProfilePassword = req.body?.currentPassword ?? req.body?.password;
-      const profilePasswordHash = users[userIdx].passwordHash;
-      const hasValidProfilePassword = Boolean(
+      const hasNonEmptyProfilePassword = Boolean(
         rawProfilePassword !== undefined &&
         rawProfilePassword !== null &&
-        String(rawProfilePassword).length > 0 &&
+        String(rawProfilePassword).length > 0
+      );
+      const profPwdThreat = extractThreatContext(req);
+      const profPwdThrottleKeys = [
+        `prof_pwd:${String(users[userIdx].id || '').toLowerCase()}:${profPwdThreat.ip}`,
+        `prof_pwd_user:${String(users[userIdx].id || '').toLowerCase()}`,
+      ];
+      if (hasNonEmptyProfilePassword && !checkSecurityVerifyThrottle(profPwdThrottleKeys, res, isAr)) return;
+      const profilePasswordHash = users[userIdx].passwordHash;
+      const hasValidProfilePassword = Boolean(
+        hasNonEmptyProfilePassword &&
         profilePasswordHash &&
         (verifySecret(String(rawProfilePassword), profilePasswordHash) ||
           verifySecret(String(rawProfilePassword).trim(), profilePasswordHash))
       );
+      if (hasNonEmptyProfilePassword) {
+        if (hasValidProfilePassword) {
+          clearSecurityVerifyFailures(profPwdThrottleKeys);
+        } else {
+          recordSecurityVerifyFailure(profPwdThrottleKeys);
+        }
+      }
 
       let usernameChanged = false;
       if (cleanUsername) {
@@ -14620,14 +14757,25 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
     }
 
+    const delOtpThreat = extractThreatContext(req);
+    const delOtpThrottleKeys = [
+      `delotp_pwd:${String(targetUser.id || auth.authUser.id || '').toLowerCase()}:${delOtpThreat.ip}`,
+      `delotp_pwd_user:${String(targetUser.id || auth.authUser.id || '').toLowerCase()}`,
+    ];
+    if (!checkSecurityVerifyThrottle(delOtpThrottleKeys, res, isAr)) return;
+
     const cleanPass = password !== undefined ? String(password).trim() : '';
     if (!targetUser.passwordHash || !cleanPass || (!verifySecret(cleanPass, targetUser.passwordHash) && !verifySecret(String(password || ''), targetUser.passwordHash))) {
+      if (cleanPass.length > 0) {
+        recordSecurityVerifyFailure(delOtpThrottleKeys);
+      }
       return res.status(401).json({
         success: false,
         invalidPassword: true,
         error: isAr ? 'كلمة المرور غير صحيحة' : 'Incorrect password',
       });
     }
+    clearSecurityVerifyFailures(delOtpThrottleKeys);
 
     const ledgers = await getUserLedgers([cleanId, cleanUser, targetUser.id, targetUser.username].filter(Boolean));
     await getUserFriendRequests([cleanId, cleanUser, targetUser.id, targetUser.username].filter(Boolean));
@@ -14830,14 +14978,25 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         });
       }
 
+      const delAccThreat = extractThreatContext(req);
+      const delAccThrottleKeys = [
+        `delacc_pwd:${String(targetUser.id || '').toLowerCase()}:${delAccThreat.ip}`,
+        `delacc_pwd_user:${String(targetUser.id || '').toLowerCase()}`,
+      ];
+      if (!checkSecurityVerifyThrottle(delAccThrottleKeys, res, isAr)) return;
+
       const cleanPass = password !== undefined ? String(password).trim() : '';
       if (!targetUser.passwordHash || !cleanPass || (!verifySecret(cleanPass, targetUser.passwordHash) && !verifySecret(String(password || ''), targetUser.passwordHash))) {
+        if (cleanPass.length > 0) {
+          recordSecurityVerifyFailure(delAccThrottleKeys);
+        }
         return res.status(401).json({
           success: false,
           invalidPassword: true,
           error: isAr ? 'كلمة المرور غير صحيحة لتأكيد حذف الحساب' : 'Invalid password for account deletion',
         });
       }
+      clearSecurityVerifyFailures(delAccThrottleKeys);
 
       if (targetUser.email && targetUser.emailVerified) {
         const cleanOtp = String(otp || '').trim();
@@ -15813,8 +15972,11 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       cleanAccSubLower !== cleanUidSubLower &&
       (!resolvedCallerUsername || cleanAccSubLower !== resolvedCallerUsername) &&
       accountId !== 'acc_current' &&
-      accountId !== 'acc_main'
+      accountId !== 'acc_main' &&
+      cleanAccSubLower !== 'default'
     );
+    const isUserRecordSubAccount = isUserRecordSubAccountServer(user) || (isSpecificSubAccount && cleanUidSubLower === cleanAccSubLower);
+    const canSharePrimaryUserWalletInBackup = !isSpecificSubAccount || isUserRecordSubAccount || (user && String(user.id || '').trim().toLowerCase() === cleanAccSubLower);
 
     const cleanCurrReq = currency ? String(currency).trim().toUpperCase() : undefined;
     const cleanWalletCurrReq = walletCurrency ? String(walletCurrency).trim().toUpperCase() : undefined;
@@ -15830,13 +15992,19 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         error: isAr ? 'إحدى العملات المحددة غير مدعومة على الخادم' : 'Unsupported currency specified',
       });
     }
-    const finalCurrency = cleanCurrReq || existingSameMode?.currency || user?.preferredCurrency || 'USD';
-    const finalWalletCurrency = cleanWalletCurrReq || existingSameMode?.walletCurrency || user?.walletCurrency || finalCurrency;
-    const finalSecondaryCurrency = cleanSecCurrReq || existingSameMode?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
-    const prevServerWalletCurr = String(existingSameMode?.walletCurrency || user?.walletCurrency || existingSameMode?.currency || user?.preferredCurrency || 'USD').trim().toUpperCase();
+    const finalCurrency = cleanCurrReq || existingSameMode?.currency || (canSharePrimaryUserWalletInBackup ? user?.preferredCurrency : undefined) || 'USD';
+    const finalWalletCurrency = cleanWalletCurrReq || existingSameMode?.walletCurrency || (canSharePrimaryUserWalletInBackup ? user?.walletCurrency : undefined) || finalCurrency;
+    const finalSecondaryCurrency = cleanSecCurrReq || existingSameMode?.secondaryCurrency || (canSharePrimaryUserWalletInBackup ? user?.secondaryCurrency : undefined) || (finalCurrency === 'USD' ? 'LBP' : 'USD');
+    const prevServerWalletCurr = String(
+      existingSameMode?.walletCurrency ||
+      (canSharePrimaryUserWalletInBackup ? user?.walletCurrency : undefined) ||
+      existingSameMode?.currency ||
+      (canSharePrimaryUserWalletInBackup ? user?.preferredCurrency : undefined) ||
+      'USD'
+    ).trim().toUpperCase();
     const serverBaseCash = typeof existingSameMode?.walletCash === 'number'
       ? existingSameMode.walletCash
-      : (typeof user?.walletCash === 'number' ? user.walletCash : 0);
+      : (canSharePrimaryUserWalletInBackup && typeof user?.walletCash === 'number' ? user.walletCash : 0);
     const finalWalletCash =
       prevServerWalletCurr !== String(finalWalletCurrency).trim().toUpperCase() &&
       isSupportedServerCurrency(prevServerWalletCurr) &&
@@ -16748,15 +16916,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    // Unify walletCash strictly across all ledgers of the SAME mode belonging to this user
+    // Unify walletCash strictly across ledgers belonging to the SAME account scope (primary vs isolated sub-account)
     const genericBackupAccIds = new Set(['acc_current', 'acc_main', 'default']);
-    const backupCandidatePrefixes = Array.from(new Set([
-      userId,
-      user?.id,
-      user?.username,
-      req.body?.username,
-      accountId && !genericBackupAccIds.has(String(accountId).toLowerCase()) ? accountId : undefined,
-    ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+    const backupCandidatePrefixes = Array.from(new Set(
+      isSpecificSubAccount
+        ? [accountId]
+        : [
+            userId,
+            user?.id,
+            user?.username,
+            req.body?.username,
+          ]
+    .filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
 
     const mergedContactArchById = new Map<string, any>();
     const mergedContactArchByName = new Map<string, any>();
@@ -16766,14 +16937,24 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       if (mc.name) mergedContactArchByName.set(String(mc.name).toLowerCase().replace(/^@+/, ''), mc);
     }
 
+    const backupSubLockObj = isSpecificSubAccount
+      ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, String(accountId))
+      : null;
+    const backupSubUname = backupSubLockObj?.username ? String(backupSubLockObj.username) : undefined;
     const backupCandidatePrefixSet = new Set(backupCandidatePrefixes);
     for (const [key, lEntry] of Object.entries(ledgers)) {
       if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${currentMode}`)) continue;
       const entryAccLower = String(lEntry.accountId || '').trim().toLowerCase();
-      const belongsToUser =
-        doesLedgerKeyBelongToKeys(key, lEntry, backupCandidatePrefixSet) ||
-        Boolean(entryAccLower && !genericBackupAccIds.has(entryAccLower) && backupCandidatePrefixSet.has(entryAccLower));
-      if (belongsToUser) {
+      let belongsToTargetScope = false;
+      if (isSpecificSubAccount) {
+        belongsToTargetScope = doesLedgerEntryMatchSubAccountOnlyServer(key, lEntry, String(accountId), backupSubUname);
+      } else {
+        const keyOwned =
+          doesLedgerKeyBelongToKeys(key, lEntry, backupCandidatePrefixSet) ||
+          Boolean(entryAccLower && !genericBackupAccIds.has(entryAccLower) && backupCandidatePrefixSet.has(entryAccLower));
+        belongsToTargetScope = keyOwned && (isUserRecordSubAccount || !isSubAccountLedgerEntryServer(key, lEntry, user));
+      }
+      if (belongsToTargetScope) {
         lEntry.walletCash = finalWalletCash;
         lEntry.hasManualBaseCash = finalHasManualBaseCash;
         lEntry.currency = finalCurrency;
@@ -16811,8 +16992,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       await saveContactQuotas([contactQuotaKey]);
     }
 
-    // Also persist wallet cash and preferred currency to user profile
-    if (user) {
+    // Persist wallet cash and preferred currency to user profile ONLY when operating on that user record's own scope (not another primary record when syncing a sub-account)
+    if (user && canSharePrimaryUserWalletInBackup) {
       if (currentMode === 'ONLINE') {
         user.walletCash = finalWalletCash;
       }
@@ -16877,39 +17058,68 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
     return await withUserLocks([String(userId), String(req.body?.username || ''), String(req.body?.accountId || '')].filter(Boolean), async () => {
       const targetMode = req.body?.mode || 'ONLINE';
       const user = await getUserRecord(String(userId));
+      const cleanWalletAccId = String(req.body?.accountId || '').trim();
+      const cleanWalletAccLower = cleanWalletAccId.toLowerCase().replace(/^@+/, '');
+      const cleanWalletUidLower = String(userId || '').trim().toLowerCase();
+      const resolvedWalletUname = String(user?.username || req.body?.username || '').trim().toLowerCase().replace(/^@+/, '');
+      const genericWalletAccIds = new Set(['acc_current', 'acc_main', 'default']);
+      const isSpecificSubWallet = Boolean(
+        cleanWalletAccId &&
+        !genericWalletAccIds.has(cleanWalletAccLower) &&
+        cleanWalletAccLower !== cleanWalletUidLower &&
+        (!user?.id || cleanWalletAccLower !== String(user.id).trim().toLowerCase()) &&
+        (!resolvedWalletUname || cleanWalletAccLower !== resolvedWalletUname)
+      );
+      const isWalletUserRecordSub = isUserRecordSubAccountServer(user) || (isSpecificSubWallet && cleanWalletUidLower === cleanWalletAccLower);
+      const canShareWalletUserRecord = !isSpecificSubWallet || isWalletUserRecordSub || Boolean(user && String(user.id || '').trim().toLowerCase() === cleanWalletAccLower);
+      const walletSubLockObj = isSpecificSubWallet
+        ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanWalletAccId)
+        : null;
+      const walletSubUname = walletSubLockObj?.username ? String(walletSubLockObj.username) : undefined;
+
       const walletLookupKeys = Array.from(
         new Set([String(userId), user?.id, user?.username, req.body?.username, req.body?.accountId].filter(Boolean) as string[])
       );
       const ledgers = await getUserLedgers(walletLookupKeys);
-      const genericWalletAccIds = new Set(['acc_current', 'acc_main', 'default']);
-      const walletSyncCandidatePrefixes = Array.from(new Set([
-        userId,
-        user?.id,
-        user?.username,
-        req.body?.username,
-        req.body?.accountId && !genericWalletAccIds.has(String(req.body.accountId).toLowerCase()) ? req.body.accountId : undefined,
-      ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+      const walletSyncCandidatePrefixes = Array.from(new Set(
+        isSpecificSubWallet
+          ? [cleanWalletAccId]
+          : [userId, user?.id, user?.username, req.body?.username]
+      .filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+
+      const matchesWalletLedgerScope = (key: string, lEntry: ServerLedgerEntry): boolean => {
+        const entryAccLower = String(lEntry.accountId || '').trim().toLowerCase();
+        if (isSpecificSubWallet) {
+          return doesLedgerEntryMatchSubAccountOnlyServer(key, lEntry, cleanWalletAccId, walletSubUname);
+        }
+        const owned =
+          doesLedgerKeyBelongToKeys(key, lEntry, walletSyncPrefixSet) ||
+          Boolean(entryAccLower && !genericWalletAccIds.has(entryAccLower) && walletSyncPrefixSet.has(entryAccLower));
+        return owned && (isWalletUserRecordSub || !isSubAccountLedgerEntryServer(key, lEntry, user));
+      };
 
       const walletSyncPrefixSet = new Set(walletSyncCandidatePrefixes);
       let existingLedger: ServerLedgerEntry | undefined;
       for (const [key, lEntry] of Object.entries(ledgers)) {
         if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${targetMode}`)) continue;
-        const entryAccLower = String(lEntry.accountId || '').trim().toLowerCase();
-        if (
-          doesLedgerKeyBelongToKeys(key, lEntry, walletSyncPrefixSet) ||
-          Boolean(entryAccLower && !genericWalletAccIds.has(entryAccLower) && walletSyncPrefixSet.has(entryAccLower))
-        ) {
+        if (matchesWalletLedgerScope(key, lEntry)) {
           existingLedger = lEntry;
           break;
         }
       }
 
-      const prevWalletCurr = String(existingLedger?.walletCurrency || user?.walletCurrency || existingLedger?.currency || user?.preferredCurrency || 'USD').trim().toUpperCase();
+      const prevWalletCurr = String(
+        existingLedger?.walletCurrency ||
+        (canShareWalletUserRecord ? user?.walletCurrency : undefined) ||
+        existingLedger?.currency ||
+        (canShareWalletUserRecord ? user?.preferredCurrency : undefined) ||
+        'USD'
+      ).trim().toUpperCase();
       const targetWalletCurr = cleanWalletCurr || cleanCurr || prevWalletCurr;
       const currentServerCash =
         typeof existingLedger?.walletCash === 'number'
           ? existingLedger.walletCash
-          : (typeof user?.walletCash === 'number' ? user.walletCash : 0);
+          : (canShareWalletUserRecord && typeof user?.walletCash === 'number' ? user.walletCash : 0);
 
       const nextServerCash =
         targetWalletCurr !== prevWalletCurr && isSupportedServerCurrency(prevWalletCurr) && isSupportedServerCurrency(targetWalletCurr)
@@ -16929,7 +17139,7 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
 
       const dirtyWalletLedgers: Record<string, ServerLedgerEntry> = {};
       const nowIso = new Date().toISOString();
-      if (user) {
+      if (user && canShareWalletUserRecord) {
         if (targetMode === 'ONLINE') user.walletCash = nextServerCash;
         if (cleanCurr) user.preferredCurrency = cleanCurr;
         if (cleanWalletCurr) user.walletCurrency = cleanWalletCurr;
@@ -16940,11 +17150,7 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
       let updatedAny = false;
       for (const [key, lEntry] of Object.entries(ledgers)) {
         if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${targetMode}`)) continue;
-        const entryAccLower = String(lEntry.accountId || '').trim().toLowerCase();
-        const belongsToUser =
-          doesLedgerKeyBelongToKeys(key, lEntry, walletSyncPrefixSet) ||
-          Boolean(entryAccLower && !genericWalletAccIds.has(entryAccLower) && walletSyncPrefixSet.has(entryAccLower));
-        if (belongsToUser) {
+        if (matchesWalletLedgerScope(key, lEntry)) {
           lEntry.walletCash = nextServerCash;
           if (cleanCurr) lEntry.currency = cleanCurr;
           if (cleanWalletCurr) lEntry.walletCurrency = cleanWalletCurr;
@@ -16955,17 +17161,20 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
         }
       }
       if (!updatedAny) {
-        const defaultKey = `${userId}_${userId}_${targetMode}`;
+        const defaultAccountRef = isSpecificSubWallet ? cleanWalletAccId : String(userId);
+        const defaultKey = isSpecificSubWallet
+          ? `${userId}_${cleanWalletAccId}_${targetMode}`
+          : `${userId}_${userId}_${targetMode}`;
         const defaultEntry: ServerLedgerEntry = {
           contacts: [],
           transactions: [],
           walletCash: nextServerCash,
-          currency: cleanCurr || user?.preferredCurrency || 'USD',
+          currency: cleanCurr || (canShareWalletUserRecord ? user?.preferredCurrency : undefined) || 'USD',
           walletCurrency: targetWalletCurr,
-          secondaryCurrency: cleanSecCurr || user?.secondaryCurrency || 'LBP',
+          secondaryCurrency: cleanSecCurr || (canShareWalletUserRecord ? user?.secondaryCurrency : undefined) || 'LBP',
           userId: user?.id || String(userId),
           username: user?.username,
-          accountId: String(userId),
+          accountId: defaultAccountRef,
           mode: targetMode,
           updatedAt: nowIso,
         };
@@ -17123,12 +17332,28 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
       accountId !== rawUserId &&
       accountId !== userUsername &&
       accountId !== 'acc_current' &&
-      accountId !== 'acc_main'
+      accountId !== 'acc_main' &&
+      accountId.toLowerCase() !== 'default'
     );
+    const restoreUserIsSub = isUserRecordSubAccountServer(matchedUser) || (isSpecificSubAccount && rawUserId.toLowerCase() === accountId.toLowerCase());
+    const canRestoreUsePrimaryUserWallet = !isSpecificSubAccount || restoreUserIsSub || (matchedUser && String(matchedUser.id || '').trim().toLowerCase() === accountId.toLowerCase());
+    const restoreSubLockObj = isSpecificSubAccount
+      ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, accountId)
+      : null;
+    const restoreSubUname = restoreSubLockObj?.username ? String(restoreSubLockObj.username) : undefined;
 
     let entry = ledgers[ledgerKey] ||
       ledgers[`${rawUserId}_${safeAccountId}_${currentMode}`] ||
       ledgers[`${userUsername}_${safeAccountId}_${currentMode}`];
+    if (isSpecificSubAccount && !entry) {
+      const matchedSubKey = Object.keys(ledgers).find(
+        (k) =>
+          k.endsWith(`_${currentMode}`) &&
+          !k.endsWith('_accounts_list') &&
+          doesLedgerEntryMatchSubAccountOnlyServer(k, ledgers[k], accountId, restoreSubUname)
+      );
+      if (matchedSubKey) entry = ledgers[matchedSubKey];
+    }
 
     let primarySameModeKeys: string[] = [];
     const userDeletedTxIds = new Set<string>();
@@ -17138,7 +17363,12 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
       [String(userId).trim().toLowerCase(), ...userCandidatePrefixes.map((p) => String(p || '').trim().toLowerCase())].filter(Boolean)
     );
     for (const [k, lEntry] of Object.entries(ledgers)) {
-      if (!doesLedgerKeyBelongToKeys(k, lEntry, restoreOwnerKeySet)) continue;
+      if (isSpecificSubAccount) {
+        if (!doesLedgerEntryMatchSubAccountOnlyServer(k, lEntry, accountId, restoreSubUname)) continue;
+      } else {
+        if (!doesLedgerKeyBelongToKeys(k, lEntry, restoreOwnerKeySet)) continue;
+        if (!restoreUserIsSub && isSubAccountLedgerEntryServer(k, lEntry, matchedUser)) continue;
+      }
       if (Array.isArray(lEntry?.deletedTransactionIds)) {
         lEntry.deletedTransactionIds.forEach((id: string) => userDeletedTxIds.add(String(id).trim()));
       }
@@ -17163,7 +17393,10 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
           `${p}_acc_main_${currentMode}`,
         ]),
         ...Object.keys(ledgers).filter((k) =>
-          doesLedgerKeyBelongToKeys(k, ledgers[k], restoreOwnerKeySet) && k.endsWith(`_${currentMode}`) && !k.endsWith('_accounts_list')
+          doesLedgerKeyBelongToKeys(k, ledgers[k], restoreOwnerKeySet) &&
+          k.endsWith(`_${currentMode}`) &&
+          !k.endsWith('_accounts_list') &&
+          (restoreUserIsSub || !isSubAccountLedgerEntryServer(k, ledgers[k], matchedUser))
         ),
         ledgerKey,
       ]))
@@ -17590,10 +17823,14 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
       }
     }
 
-    // Query ledgers belonging strictly to ONLINE mode
+    // Query ledgers belonging strictly to ONLINE mode (excluding isolated sub-accounts when restoring primary)
     if (!isSpecificSubAccount && !entry) {
       const modeKeys = Object.keys(ledgers).filter(
-        (k) => doesLedgerKeyBelongToKeys(k, ledgers[k], restoreOwnerKeySet) && k.endsWith(`_${currentMode}`) && !k.endsWith('_accounts_list')
+        (k) =>
+          doesLedgerKeyBelongToKeys(k, ledgers[k], restoreOwnerKeySet) &&
+          k.endsWith(`_${currentMode}`) &&
+          !k.endsWith('_accounts_list') &&
+          (restoreUserIsSub || !isSubAccountLedgerEntryServer(k, ledgers[k], matchedUser))
       );
       const withData = modeKeys.filter(
         (k) => (ledgers[k]?.transactions?.length > 0 || ledgers[k]?.contacts?.length > 0)
@@ -17616,12 +17853,11 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
     const user = matchedUser || usersList.find((u) => u.id === userId);
 
     const finalHasManualBaseCash = Boolean(entry?.hasManualBaseCash);
-    // Determine final wallet cash from user profile / ONLINE ledger
+    // Determine final wallet cash strictly for the target account scope (sub-account vs primary)
     let finalWalletCash = 0;
     {
-      const userCash = typeof user?.walletCash === 'number' ? user.walletCash : undefined;
+      const userCash = canRestoreUsePrimaryUserWallet && typeof user?.walletCash === 'number' ? user.walletCash : undefined;
       const entryCash = typeof entry?.walletCash === 'number' ? entry.walletCash : undefined;
-      // In ONLINE mode, user profile cash is authoritative ground truth across all devices and sessions
       finalWalletCash = userCash !== undefined ? userCash : (entryCash !== undefined ? entryCash : 0);
 
       // Self-healing: if all contacts and transactions are deleted, orphan cash from deleted direct transactions is reconciled to 0!
@@ -17641,12 +17877,12 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
       if (entry) {
         entry.walletCash = finalWalletCash;
       }
-      if (user && user.walletCash !== finalWalletCash) {
+      if (canRestoreUsePrimaryUserWallet && user && user.walletCash !== finalWalletCash) {
         user.walletCash = finalWalletCash;
         await saveUserRecord(user);
       }
       // Ensure all primary same-mode keys share the exact same walletCash so no stale key can ever cause flickering
-      if (primarySameModeKeys && primarySameModeKeys.length > 0) {
+      if (!isSpecificSubAccount && primarySameModeKeys && primarySameModeKeys.length > 0) {
         const dirtyRestoreLedgers: Record<string, ServerLedgerEntry> = {};
         for (const smKey of primarySameModeKeys) {
           if (ledgers[smKey] && ledgers[smKey].walletCash !== finalWalletCash) {
@@ -17660,9 +17896,9 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
       }
     }
 
-    const finalCurrency = entry?.currency || user?.preferredCurrency || 'USD';
-    const finalWalletCurrency = entry?.walletCurrency || user?.walletCurrency || finalCurrency;
-    const finalSecondaryCurrency = entry?.secondaryCurrency || user?.secondaryCurrency || (finalCurrency === 'USD' ? 'LBP' : 'USD');
+    const finalCurrency = entry?.currency || (canRestoreUsePrimaryUserWallet ? user?.preferredCurrency : undefined) || 'USD';
+    const finalWalletCurrency = entry?.walletCurrency || (canRestoreUsePrimaryUserWallet ? user?.walletCurrency : undefined) || finalCurrency;
+    const finalSecondaryCurrency = entry?.secondaryCurrency || (canRestoreUsePrimaryUserWallet ? user?.secondaryCurrency : undefined) || (finalCurrency === 'USD' ? 'LBP' : 'USD');
 
     if (!isSpecificSubAccount && currentMode === 'ONLINE' && (userUsername || userId)) {
       const myLowerId = String(userId || '').trim().toLowerCase();
@@ -20748,6 +20984,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         for (const [sKey, sEntry] of Object.entries(ledgers)) {
           if (!sEntry || sKey.endsWith('_accounts_list') || !sKey.endsWith('_ONLINE')) continue;
           if (!doesLedgerKeyBelongToKeys(sKey, sEntry, senderOwnerKeys)) continue;
+          if (!isUserRecordSubAccountServer(sender) && isSubAccountLedgerEntryServer(sKey, sEntry, sender)) continue;
           sEntry.walletCash = nextSenderCash;
           sEntry.updatedAt = deductNowIso;
         }
@@ -20776,7 +21013,12 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         targetKeys.add(`${targetUser.id}_acc_main_ONLINE`);
         const targetLookupKeys = new Set<string>([targetUser.id, cleanTargetUser].filter(Boolean));
         for (const k of Object.keys(ledgers)) {
-          if (doesLedgerKeyBelongToKeys(k, ledgers[k], targetLookupKeys) && k.endsWith('_ONLINE') && !k.endsWith('_accounts_list')) {
+          if (
+            doesLedgerKeyBelongToKeys(k, ledgers[k], targetLookupKeys) &&
+            k.endsWith('_ONLINE') &&
+            !k.endsWith('_accounts_list') &&
+            (isUserRecordSubAccountServer(targetUser) || !isSubAccountLedgerEntryServer(k, ledgers[k], targetUser))
+          ) {
             targetKeys.add(k);
           }
         }
@@ -21005,7 +21247,12 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         senderKeys.add(`${sender.id}_acc_main_ONLINE`);
         const senderLookupKeys = new Set<string>([sender.id, cleanSenderUser].filter(Boolean));
         for (const k of Object.keys(ledgers)) {
-          if (doesLedgerKeyBelongToKeys(k, ledgers[k], senderLookupKeys) && k.endsWith('_ONLINE') && !k.endsWith('_accounts_list')) {
+          if (
+            doesLedgerKeyBelongToKeys(k, ledgers[k], senderLookupKeys) &&
+            k.endsWith('_ONLINE') &&
+            !k.endsWith('_accounts_list') &&
+            (isUserRecordSubAccountServer(sender) || !isSubAccountLedgerEntryServer(k, ledgers[k], sender))
+          ) {
             senderKeys.add(k);
           }
         }
@@ -21375,7 +21622,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         const respOwnerKeys = new Set<string>([responderUser?.id, cleanResponder].filter(Boolean) as string[]);
         for (const [key, entry] of Object.entries(ledgers)) {
           if (!key.endsWith('_ONLINE') || key.endsWith('_accounts_list') || !Array.isArray(entry?.transactions)) continue;
-          const isRespLedger = doesLedgerKeyBelongToKeys(key, entry, respOwnerKeys);
+          const isRespLedger = doesLedgerKeyBelongToKeys(key, entry, respOwnerKeys) &&
+            (isUserRecordSubAccountServer(responderUser) || !isSubAccountLedgerEntryServer(key, entry, responderUser));
           if (isRespLedger) {
             if (!responderLedgerEntry && typeof entry.walletCash === 'number') {
               responderLedgerEntry = entry;
@@ -21630,6 +21878,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       for (const [key, entry] of Object.entries(ledgers)) {
         const matchesKey = doesLedgerKeyBelongToKeys(key, entry, matchPrefixes);
         if (!matchesKey || !Array.isArray(entry.transactions)) continue;
+        if (userObj && !isUserRecordSubAccountServer(userObj) && isSubAccountLedgerEntryServer(key, entry, userObj)) continue;
         let matched = false;
         for (const tx of entry.transactions) {
           const isMatch = foundTargetTx
@@ -21742,18 +21991,20 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     delete debtTx.pendingSettlement;
                     if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
                     const fullRepId = `rep_settle_${cleanTxId}_${debtTx.id}`;
+                    const blockFullRepPayer = verifiedSettlementPayer || cleanSender;
+                    const blockFullRepRecipient = verifiedSettlementRecipient || cleanResponder;
                     if (!debtTx.repaymentHistory.some((r: any) => r && (r.repaymentId === fullRepId || r.settlementTxId === cleanTxId))) {
                       debtTx.repaymentHistory.push({
                         repaymentId: fullRepId,
                         settlementTxId: cleanTxId,
-                        payerUsername: cleanSender,
+                        payerUsername: blockFullRepPayer,
                         amount: paidInDebtCurr,
                         paidAmount: roundServerCurrency(consumedInPay, payCurrency),
                         paymentCurrency: payCurrency,
                         debtCurrency: debtCurrency,
                         exchangeRate: isCross && consumedInPay > 0 ? (paidInDebtCurr / consumedInPay) : 1,
                         date: new Date().toISOString(),
-                        note: `تم تأكيد استلام سداد وتصفية كامل الدين بموجب تصفية الحساب المعتمدة (${paidInDebtCurr} ${debtCurrency}) بواسطة @${cleanResponder} ✓`,
+                        note: `تم تأكيد استلام سداد وتصفية كامل الدين بموجب تصفية الحساب المعتمدة (${paidInDebtCurr} ${debtCurrency}) بواسطة @${blockFullRepRecipient} ✓`,
                       });
                     }
                     debtTx.updatedAt = new Date().toISOString();
@@ -21778,18 +22029,20 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     delete debtTx.pendingSettlement;
                     if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
                     const repId = `rep_settle_${cleanTxId}_${debtTx.id}`;
+                    const blockPartRepPayer = verifiedSettlementPayer || cleanSender;
+                    const blockPartRepRecipient = verifiedSettlementRecipient || cleanResponder;
                     if (!debtTx.repaymentHistory.some((r: any) => r && (r.repaymentId === repId || r.settlementTxId === cleanTxId))) {
                       debtTx.repaymentHistory.push({
                         repaymentId: repId,
                         settlementTxId: cleanTxId,
-                        payerUsername: cleanSender,
+                        payerUsername: blockPartRepPayer,
                         amount: settleInDebtCurr,
                         paidAmount: roundServerCurrency(paidSliceInPayCurr, payCurrency),
                         paymentCurrency: payCurrency,
                         debtCurrency: debtCurrency,
                         exchangeRate: isCross && paidSliceInPayCurr > 0 ? (settleInDebtCurr / paidSliceInPayCurr) : 1,
                         date: new Date().toISOString(),
-                        note: `تم تأكيد استلام سداد بقيمة ${roundServerCurrency(paidSliceInPayCurr, payCurrency)} ${payCurrency}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
+                        note: `تم تأكيد استلام سداد بقيمة ${roundServerCurrency(paidSliceInPayCurr, payCurrency)} ${payCurrency}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${blockPartRepRecipient} ✓`,
                       });
                     }
                     debtTx.updatedAt = new Date().toISOString();
@@ -22104,18 +22357,20 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   delete debtTx.pendingSettlement;
                   if (!Array.isArray(debtTx.repaymentHistory)) debtTx.repaymentHistory = [];
                   const repId = `rep_settle_${cleanTxId}_${debtTx.id}`;
+                  const sweepRepPayer = verifiedSettlementPayer || cleanSender;
+                  const sweepRepRecipient = verifiedSettlementRecipient || cleanResponder;
                   if (!debtTx.repaymentHistory.some((r: any) => r && (r.repaymentId === repId || r.settlementTxId === cleanTxId))) {
                     debtTx.repaymentHistory.push({
                       repaymentId: repId,
                       settlementTxId: cleanTxId,
-                      payerUsername: cleanSender,
+                      payerUsername: sweepRepPayer,
                       amount: settleInDebtCurr,
                       paidAmount: roundServerCurrency(paidSliceInPayCurr, payCurrency),
                       paymentCurrency: payCurrency,
                       debtCurrency: debtCurrency,
                       exchangeRate: isCross && paidSliceInPayCurr > 0 ? (settleInDebtCurr / paidSliceInPayCurr) : 1,
                       date: new Date().toISOString(),
-                      note: `تم تأكيد استلام سداد بقيمة ${roundServerCurrency(paidSliceInPayCurr, payCurrency)} ${payCurrency}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${cleanResponder} ✓`,
+                      note: `تم تأكيد استلام سداد بقيمة ${roundServerCurrency(paidSliceInPayCurr, payCurrency)} ${payCurrency}${isCross ? ` (يعادل ${settleInDebtCurr} ${debtCurrency})` : ''} بواسطة @${sweepRepRecipient} ✓`,
                     });
                   }
                   debtTx.updatedAt = new Date().toISOString();
@@ -22398,8 +22653,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           }
 
           if (isConfirmed && originalTargetStatus === 'PENDING_APPROVAL' && lKey.endsWith('_ONLINE') && !lKey.endsWith('_accounts_list')) {
-            const isRecipient = doesLedgerKeyBelongToKeys(lKey, entry, recKeySet);
-            const isPayer = doesLedgerKeyBelongToKeys(lKey, entry, payKeySet);
+            const isRecipient = doesLedgerKeyBelongToKeys(lKey, entry, recKeySet) &&
+              (isUserRecordSubAccountServer(recipientObj) || !isSubAccountLedgerEntryServer(lKey, entry, recipientObj));
+            const isPayer = doesLedgerKeyBelongToKeys(lKey, entry, payKeySet) &&
+              (isUserRecordSubAccountServer(payerObj) || !isSubAccountLedgerEntryServer(lKey, entry, payerObj));
 
             if (isRecipient && recipientObj) {
               entry.walletCash = recipientObj.walletCash;
@@ -22514,7 +22771,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 }
               }
               if (lKey.endsWith('_accounts_list') || !lKey.endsWith('_ONLINE')) continue;
-              if (doesLedgerKeyBelongToKeys(lKey, lEntry, senderPrefixSet)) {
+              if (doesLedgerKeyBelongToKeys(lKey, lEntry, senderPrefixSet) && (isUserRecordSubAccountServer(senderUser) || !isSubAccountLedgerEntryServer(lKey, lEntry, senderUser))) {
                 lEntry.walletCash = nextSenderCash;
                 lEntry.updatedAt = nowRefundIso;
               }
@@ -23950,13 +24207,21 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     }
 
     const callerMode = req.body?.mode || 'ONLINE';
+    const delSubLockObj = isSubAccDelTarget ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId) : null;
+    const delSubUname = delSubLockObj?.username ? String(delSubLockObj.username) : undefined;
+    const delCallerIsSub = isUserRecordSubAccountServer(callerUser) || (isSubAccDelTarget && Boolean(callerUser && String(callerUser.id || '').toLowerCase() === cleanAccId.toLowerCase()));
+    const canDelUseCallerUserWallet = !isSubAccDelTarget || delCallerIsSub;
     const genericDelAccIds = new Set(['acc_current', 'acc_main', 'default']);
-    const callerCandidatePrefixes = Array.from(new Set([
-      effectiveUserId ? effectiveUserId.toLowerCase() : '',
-      cleanUid.toLowerCase(),
-      cleanAccId && !genericDelAccIds.has(cleanAccId.toLowerCase()) ? cleanAccId.toLowerCase() : '',
-      cleanUsername,
-    ].filter(Boolean)));
+    const callerCandidatePrefixes = Array.from(new Set(
+      isSubAccDelTarget
+        ? [cleanAccId.toLowerCase(), delSubUname ? delSubUname.toLowerCase() : '']
+        : [
+            effectiveUserId ? effectiveUserId.toLowerCase() : '',
+            cleanUid.toLowerCase(),
+            cleanAccId && !genericDelAccIds.has(cleanAccId.toLowerCase()) ? cleanAccId.toLowerCase() : '',
+            cleanUsername,
+          ]
+    .filter(Boolean)));
     let resolvedWalletCash: number | undefined = undefined;
 
     if (locatedTx) {
@@ -23964,20 +24229,24 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         Object.entries(ledgers).find(([k, e]) => {
           if (!e || k.endsWith('_accounts_list')) return false;
           const kl = k.toLowerCase();
-          return kl.endsWith(`_${callerMode.toLowerCase()}`) && doesLedgerKeyBelongToKeys(k, e, new Set(callerCandidatePrefixes));
+          if (!kl.endsWith(`_${callerMode.toLowerCase()}`)) return false;
+          if (isSubAccDelTarget) {
+            return doesLedgerEntryMatchSubAccountOnlyServer(k, e, cleanAccId, delSubUname);
+          }
+          return doesLedgerKeyBelongToKeys(k, e, new Set(callerCandidatePrefixes)) && (delCallerIsSub || !isSubAccountLedgerEntryServer(k, e, callerUser));
         })?.[1];
       const canonDelWallet = callerMode === 'ONLINE'
         ? resolveCanonicalOnlineWalletServer(
             ledgers,
-            callerUser,
+            canDelUseCallerUserWallet ? callerUser : undefined,
             new Set(callerCandidatePrefixes),
             String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase()
           )
         : null;
       const baseCash = typeof ownerEntry?.walletCash === 'number'
         ? ownerEntry.walletCash
-        : (canonDelWallet ? canonDelWallet.cash : (typeof callerUser?.walletCash === 'number' ? callerUser.walletCash : 0));
-      const walletCurr = String(ownerEntry?.walletCurrency || canonDelWallet?.currency || callerUser?.walletCurrency || 'USD').toUpperCase();
+        : (canonDelWallet ? canonDelWallet.cash : (canDelUseCallerUserWallet && typeof callerUser?.walletCash === 'number' ? callerUser.walletCash : 0));
+      const walletCurr = String(ownerEntry?.walletCurrency || canonDelWallet?.currency || (canDelUseCallerUserWallet ? callerUser?.walletCurrency : undefined) || 'USD').toUpperCase();
 
       const isDirectCash = !locatedTx.isRequestCashflow && Boolean(
         locatedTx.isDirectCashflow || locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE'
@@ -24008,13 +24277,17 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     let deletedCount = 0;
     const nowIso = new Date().toISOString();
 
-    const delSubLockObj = isSubAccDelTarget ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId) : null;
-    const delSubUname = delSubLockObj?.username ? String(delSubLockObj.username) : undefined;
     const delCallerSet = new Set(callerCandidatePrefixes);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
-      if (isSubAccDelTarget && !doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, delSubUname)) continue;
-      const belongsToCaller = doesLedgerKeyBelongToKeys(key, entry, delCallerSet);
+      if (isSubAccDelTarget) {
+        if (!doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, delSubUname)) continue;
+      } else {
+        if (!delCallerIsSub && isSubAccountLedgerEntryServer(key, entry, callerUser)) continue;
+      }
+      const belongsToCaller = isSubAccDelTarget
+        ? doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, delSubUname)
+        : doesLedgerKeyBelongToKeys(key, entry, delCallerSet);
       if (!belongsToCaller) continue;
 
       const beforeLen = entry.transactions.length;
@@ -24048,7 +24321,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
 
     if (callerMode === 'ONLINE' && typeof resolvedWalletCash === 'number' && !isNaN(resolvedWalletCash) && effectiveUserId) {
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
-      if (uIdx !== -1) {
+      if (uIdx !== -1 && (!isSubAccDelTarget || String(users[uIdx].id || '').toLowerCase() === cleanAccId.toLowerCase())) {
         users[uIdx].walletCash = resolvedWalletCash;
         await saveUserRecord(users[uIdx]);
       }
@@ -24059,8 +24332,11 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
       for (const [key, lEntry] of Object.entries(ledgers)) {
         if (!lEntry || key.endsWith('_accounts_list')) continue;
         const keyLower = key.toLowerCase();
-        const belongs = doesLedgerKeyBelongToKeys(key, lEntry, delWalletSet);
-        if (belongs && (key.endsWith(`_${callerMode}`) || keyLower.endsWith(`_${callerMode.toLowerCase()}`))) {
+        if (!key.endsWith(`_${callerMode}`) && !keyLower.endsWith(`_${callerMode.toLowerCase()}`)) continue;
+        const belongs = isSubAccDelTarget
+          ? doesLedgerEntryMatchSubAccountOnlyServer(key, lEntry, cleanAccId, delSubUname)
+          : (doesLedgerKeyBelongToKeys(key, lEntry, delWalletSet) && (delCallerIsSub || !isSubAccountLedgerEntryServer(key, lEntry, callerUser)));
+        if (belongs) {
           lEntry.walletCash = resolvedWalletCash;
           lEntry.updatedAt = nowIso;
         }
@@ -24344,14 +24620,24 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       }
     }
 
-    const callerCandidatePrefixes = Array.from(new Set([
-      effectiveUserId,
-      cleanUid,
-      cleanUsername,
-      cleanAccId,
-      callerUser?.id,
-      callerUser?.username,
-    ].filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
+    const editSubLockObj = isSubAccEditTarget ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId) : null;
+    const editSubUname = editSubLockObj?.username ? String(editSubLockObj.username) : undefined;
+    const editCallerIsSub = isUserRecordSubAccountServer(callerUser) || (isSubAccEditTarget && Boolean(callerUser && String(callerUser.id || '').toLowerCase() === cleanAccId.toLowerCase()));
+    const canEditUseCallerUserWallet = !isSubAccEditTarget || editCallerIsSub;
+    const editWalletOwnerUser = canEditUseCallerUserWallet ? callerUser : undefined;
+
+    const callerCandidatePrefixes = Array.from(new Set(
+      isSubAccEditTarget
+        ? [cleanAccId, editSubUname]
+        : [
+            effectiveUserId,
+            cleanUid,
+            cleanUsername,
+            cleanAccId,
+            callerUser?.id,
+            callerUser?.username,
+          ]
+    .filter(Boolean).map((s) => String(s).toLowerCase().replace(/^@+/, ''))));
 
     // Strictly ignore client-supplied walletCash; compute exclusively server-side
     let computedEditWalletCash: number | undefined = undefined;
@@ -24364,7 +24650,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       const prevCurr = String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
       const nextAmt = updates.originalAmount !== undefined ? Number(updates.originalAmount) : prevAmt;
       const nextCurr = String(updates.originalCurrency || prevCurr).toUpperCase();
-      const senderW = resolveSenderWalletFromUsersAndLedgers(callerUser, ledgers, new Set(callerCandidatePrefixes), nextCurr);
+      const senderW = resolveSenderWalletFromUsersAndLedgers(editWalletOwnerUser, ledgers, new Set(callerCandidatePrefixes), nextCurr);
       const oldPrepaidAmt = typeof locatedTx.serverPrepaidAmount === 'number' ? locatedTx.serverPrepaidAmount : prevAmt;
       const oldPrepaidCurr = String(locatedTx.serverPrepaidCurrency || prevCurr).toUpperCase();
       const oldPrepaidInWallet = serverConvertBetweenCurrencies(oldPrepaidAmt, oldPrepaidCurr, senderW.currency);
@@ -24391,17 +24677,21 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
         Object.entries(ledgers).find(([k, e]) => {
           if (!e || k.endsWith('_accounts_list')) return false;
           const kl = k.toLowerCase();
-          return kl.endsWith('_online') && doesLedgerKeyBelongToKeys(k, e, new Set(callerCandidatePrefixes));
+          if (!kl.endsWith('_online')) return false;
+          if (isSubAccEditTarget) {
+            return doesLedgerEntryMatchSubAccountOnlyServer(k, e, cleanAccId, editSubUname);
+          }
+          return doesLedgerKeyBelongToKeys(k, e, new Set(callerCandidatePrefixes)) && (editCallerIsSub || !isSubAccountLedgerEntryServer(k, e, callerUser));
         })?.[1];
       const canonEditWallet = resolveCanonicalOnlineWalletServer(
         ledgers,
-        callerUser,
+        editWalletOwnerUser,
         new Set(callerCandidatePrefixes),
         String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase()
       );
       const hasOwnerEntryCash = Boolean(ownerEntry && typeof ownerEntry.walletCash === 'number');
       if (hasOwnerEntryCash || canonEditWallet.hasExplicitCash) {
-        const walletCurr = String(ownerEntry?.walletCurrency || canonEditWallet.currency || callerUser?.walletCurrency || 'USD').toUpperCase();
+        const walletCurr = String(ownerEntry?.walletCurrency || canonEditWallet.currency || (canEditUseCallerUserWallet ? callerUser?.walletCurrency : undefined) || 'USD').toUpperCase();
         const baseEditCash = hasOwnerEntryCash ? ownerEntry.walletCash! : canonEditWallet.cash;
         const prevAmt = locatedTx.originalAmount !== undefined
           ? Number(locatedTx.originalAmount)
@@ -24456,13 +24746,17 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     const effModId = generateCsprngToken(`mod_dir_${cleanTxId}`);
     const effActor = cleanUsername || callerUser?.username || String(locatedTx?.senderUsername || locatedTx?.contactName || 'owner').replace(/^@+/, '');
 
-    const editSubLockObj = isSubAccEditTarget ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId) : null;
-    const editSubUname = editSubLockObj?.username ? String(editSubLockObj.username) : undefined;
     const editCallerSet = new Set(callerCandidatePrefixes);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
-      if (isSubAccEditTarget && !doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, editSubUname)) continue;
-      const belongsToCaller = doesLedgerKeyBelongToKeys(key, entry, editCallerSet);
+      if (isSubAccEditTarget) {
+        if (!doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, editSubUname)) continue;
+      } else {
+        if (!editCallerIsSub && isSubAccountLedgerEntryServer(key, entry, callerUser)) continue;
+      }
+      const belongsToCaller = isSubAccEditTarget
+        ? doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, editSubUname)
+        : doesLedgerKeyBelongToKeys(key, entry, editCallerSet);
       if (!belongsToCaller) continue;
 
       let modified = false;
@@ -24740,7 +25034,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     const callerMode = 'ONLINE';
     if (callerMode === 'ONLINE' && typeof computedEditWalletCash === 'number' && !isNaN(computedEditWalletCash) && effectiveUserId) {
       const uIdx = users.findIndex((u) => u.id === effectiveUserId);
-      if (uIdx !== -1) {
+      if (uIdx !== -1 && (!isSubAccEditTarget || String(users[uIdx].id || '').toLowerCase() === cleanAccId.toLowerCase())) {
         users[uIdx].walletCash = computedEditWalletCash;
         await saveUserRecord(users[uIdx]);
       }
@@ -26985,7 +27279,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
       const nowSettleDebIso = new Date().toISOString();
       for (const [lk, le] of Object.entries(ledgers)) {
         if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
-        if (doesLedgerKeyBelongToKeys(lk, le, settleDebtorKeySet)) {
+        if (doesLedgerKeyBelongToKeys(lk, le, settleDebtorKeySet) && (isUserRecordSubAccountServer(settleDebtorUser) || !isSubAccountLedgerEntryServer(lk, le, settleDebtorUser))) {
           le.walletCash = nextSettleDebtorWalletCash;
           le.updatedAt = nowSettleDebIso;
         }
@@ -27533,7 +27827,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       const nowMultiDebIso = new Date().toISOString();
       for (const [lk, le] of Object.entries(ledgers)) {
         if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
-        if (doesLedgerKeyBelongToKeys(lk, le, multiDebtorKeySet)) {
+        if (doesLedgerKeyBelongToKeys(lk, le, multiDebtorKeySet) && (isUserRecordSubAccountServer(multiDebtorUser) || !isSubAccountLedgerEntryServer(lk, le, multiDebtorUser))) {
           le.walletCash = nextMultiDebtorWalletCash;
           le.updatedAt = nowMultiDebIso;
         }
@@ -28417,7 +28711,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
       const nowTriDebIso = new Date().toISOString();
       for (const [lk, le] of Object.entries(ledgers)) {
         if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
-        if (doesLedgerKeyBelongToKeys(lk, le, triDebtorKeySet)) {
+        if (doesLedgerKeyBelongToKeys(lk, le, triDebtorKeySet) && (isUserRecordSubAccountServer(triDebtorUser) || !isSubAccountLedgerEntryServer(lk, le, triDebtorUser))) {
           le.walletCash = nextTriDebtorWalletCash;
           le.updatedAt = nowTriDebIso;
         }
@@ -29012,12 +29306,25 @@ app.post('/api/security/webauthn-register', async (req, res) => {
       return res.status(400).json({ success: false, error: 'بيانات مفتاح المصادقة الحيوية غير مكتملة' });
     }
 
+    const webauthnThreat = extractThreatContext(req);
+    const webauthnThrottleKeys = [
+      `webauthnpwd:${String(auth.authUser.id || '').toLowerCase()}:${webauthnThreat.ip}`,
+      `webauthnpwd_user:${String(auth.authUser.id || '').toLowerCase()}`,
+    ];
     const rawPwd = currentPassword ? String(currentPassword) : '';
+    if (rawPwd.length > 0 && !checkSecurityVerifyThrottle(webauthnThrottleKeys, res, isArWebAuthn)) return;
     const hasValidPwd = Boolean(
       rawPwd &&
       auth.authUser.passwordHash &&
       (verifySecret(rawPwd, auth.authUser.passwordHash) || verifySecret(rawPwd.trim(), auth.authUser.passwordHash))
     );
+    if (rawPwd.length > 0) {
+      if (hasValidPwd) {
+        clearSecurityVerifyFailures(webauthnThrottleKeys);
+      } else {
+        recordSecurityVerifyFailure(webauthnThrottleKeys);
+      }
+    }
     const hasExistingLock = Boolean(
       (auth.authUser.pinCode && String(auth.authUser.pinCode).trim()) ||
       (Array.isArray(auth.authUser.patternPath) ? auth.authUser.patternPath.length >= 3 : Boolean(auth.authUser.patternPath)) ||

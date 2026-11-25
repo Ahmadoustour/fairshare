@@ -197,6 +197,13 @@ function fnv1a64Hex(input: string, seedStr: string): string {
   return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 }
 
+function keyedIntegrity128Hex(input: string, seedStr: string): string {
+  const partA = fnv1a64Hex(`A|${seedStr}|${input}`, seedStr);
+  const reversed = `${input}|${seedStr}`.split('').reverse().join('');
+  const partB = fnv1a64Hex(`B|${reversed}`, `${seedStr}:mac2`);
+  return `${partA}${partB}`;
+}
+
 function toBase64Utf8(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {
     return Buffer.from(bytes).toString('base64');
@@ -208,12 +215,15 @@ function toBase64Utf8(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-function fromBase64Utf8(b64: string): Uint8Array {
+function fromBase64Utf8(b64: string): Uint8Array<ArrayBuffer> {
   if (typeof Buffer !== 'undefined') {
-    return new Uint8Array(Buffer.from(b64, 'base64'));
+    const raw = Buffer.from(b64, 'base64');
+    const out = new Uint8Array(new ArrayBuffer(raw.length));
+    out.set(raw);
+    return out;
   }
   const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) {
     out[i] = bin.charCodeAt(i);
   }
@@ -238,23 +248,79 @@ function xorCipherBytes(data: Uint8Array, seed: string, keyScope: string, nonce:
   return out;
 }
 
+async function deriveWebCryptoAesKey(seed: string, storageKey: string): Promise<CryptoKey | null> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+    const enc = new TextEncoder();
+    const rawMaterial = await crypto.subtle.digest('SHA-256', enc.encode(`${seed}|${storageKey}|aes_gcm_v1`));
+    return await crypto.subtle.importKey('raw', rawMaterial, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  } catch {
+    return null;
+  }
+}
+
+export async function protectVaultAesGcmAsync(storageKey: string, plaintext: string): Promise<string> {
+  try {
+    const seed = getDeviceVaultSeed();
+    const aesKey = await deriveWebCryptoAesKey(seed, storageKey);
+    if (!aesKey || typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+      return protectLocalStorageValue(storageKey, plaintext);
+    }
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(iv);
+    const enc = new TextEncoder();
+    const cipherBuf = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode(storageKey) },
+      aesKey,
+      enc.encode(plaintext)
+    );
+    return `fs_aes_v1:${toBase64Utf8(iv)}:${toBase64Utf8(new Uint8Array(cipherBuf))}`;
+  } catch {
+    return protectLocalStorageValue(storageKey, plaintext);
+  }
+}
+
+export async function unprotectVaultAesGcmAsync(storageKey: string, stored: string | null): Promise<string | null> {
+  if (stored === null || stored === undefined) return null;
+  if (!stored.startsWith('fs_aes_v1:')) {
+    return unprotectLocalStorageValue(storageKey, stored);
+  }
+  try {
+    const parts = stored.split(':');
+    if (parts.length !== 3) return null;
+    const [, ivB64, cipherB64] = parts;
+    const seed = getDeviceVaultSeed();
+    const aesKey = await deriveWebCryptoAesKey(seed, storageKey);
+    if (!aesKey) return null;
+    const enc = new TextEncoder();
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: fromBase64Utf8(ivB64), additionalData: enc.encode(storageKey) },
+      aesKey,
+      fromBase64Utf8(cipherB64)
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return null;
+  }
+}
+
 export function protectLocalStorageValue(storageKey: string, plaintext: string): string {
   try {
     const seed = getDeviceVaultSeed();
     let nonce = '';
     if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      const nb = new Uint8Array(8);
+      const nb = new Uint8Array(12);
       crypto.getRandomValues(nb);
       nonce = Array.from(nb, (b) => b.toString(16).padStart(2, '0')).join('');
     } else {
-      nonce = generateSecureIdSuffix(16).padEnd(16, '0').slice(0, 16);
+      nonce = generateSecureIdSuffix(24).padEnd(24, '0').slice(0, 24);
     }
     const encoder = new TextEncoder();
     const rawBytes = encoder.encode(plaintext);
-    const cipherBytes = xorCipherBytes(rawBytes, seed, storageKey, nonce);
+    const cipherBytes = xorCipherBytes(rawBytes, seed, `v2:${storageKey}`, nonce);
     const cipherB64 = toBase64Utf8(cipherBytes);
-    const mac = fnv1a64Hex(`${storageKey}|${nonce}|${cipherB64}`, seed);
-    return `fs_enc_v1:${nonce}:${mac}:${cipherB64}`;
+    const mac = keyedIntegrity128Hex(`v2|${storageKey}|${nonce}|${cipherB64}`, seed);
+    return `fs_enc_v2:${nonce}:${mac}:${cipherB64}`;
   } catch {
     return plaintext;
   }
@@ -262,14 +328,23 @@ export function protectLocalStorageValue(storageKey: string, plaintext: string):
 
 export function unprotectLocalStorageValue(storageKey: string, stored: string | null): string | null {
   if (stored === null || stored === undefined) return null;
-  if (!stored.startsWith('fs_enc_v1:')) {
+  if (!stored.startsWith('fs_enc_v1:') && !stored.startsWith('fs_enc_v2:')) {
     return stored;
   }
   try {
     const parts = stored.split(':');
     if (parts.length !== 4) return null;
-    const [, nonce, mac, cipherB64] = parts;
+    const [prefix, nonce, mac, cipherB64] = parts;
     const seed = getDeviceVaultSeed();
+    if (prefix === 'fs_enc_v2') {
+      const expectedMac = keyedIntegrity128Hex(`v2|${storageKey}|${nonce}|${cipherB64}`, seed);
+      if (mac !== expectedMac) {
+        return null;
+      }
+      const cipherBytes = fromBase64Utf8(cipherB64);
+      const plainBytes = xorCipherBytes(cipherBytes, seed, `v2:${storageKey}`, nonce);
+      return new TextDecoder().decode(plainBytes);
+    }
     const expectedMac = fnv1a64Hex(`${storageKey}|${nonce}|${cipherB64}`, seed);
     if (mac !== expectedMac) {
       return null;
@@ -595,7 +670,7 @@ export const storageService = {
     // Mark isArchived in ONLINE contacts and transactions
     for (const acc of accList) {
       const cKey = this.getStorageKey('fairshare_contacts', acc, 'ONLINE');
-      const rawC = safeLocalStorageGet(cKey);
+      const rawC = safeProtectedGet(cKey);
       if (rawC) {
         try {
           const clist: Contact[] = JSON.parse(rawC);
@@ -618,11 +693,11 @@ export const storageService = {
             }
             return c;
           });
-          if (changed) safeLocalStorageSet(cKey, JSON.stringify(updated));
+          if (changed) safeProtectedSet(cKey, JSON.stringify(updated));
         } catch {}
       }
       const tKey = this.getStorageKey('fairshare_txs', acc, 'ONLINE');
-      const rawT = safeLocalStorageGet(tKey);
+      const rawT = safeProtectedGet(tKey);
       if (rawT) {
         try {
           const tlist: Transaction[] = JSON.parse(rawT);
@@ -658,7 +733,7 @@ export const storageService = {
             }
             return tx;
           });
-          if (changed) safeLocalStorageSet(tKey, JSON.stringify(updated));
+          if (changed) safeProtectedSet(tKey, JSON.stringify(updated));
         } catch {}
       }
     }
@@ -724,7 +799,7 @@ export const storageService = {
     const extraMatchedIds = new Set<string>();
     for (const acc of accList) {
       const cKey = this.getStorageKey('fairshare_contacts', acc, 'ONLINE');
-      const rawC = safeLocalStorageGet(cKey);
+      const rawC = safeProtectedGet(cKey);
       if (rawC) {
         try {
           const clist: Contact[] = JSON.parse(rawC);
@@ -750,11 +825,11 @@ export const storageService = {
             }
             return c;
           });
-          if (changed) safeLocalStorageSet(cKey, JSON.stringify(updated));
+          if (changed) safeProtectedSet(cKey, JSON.stringify(updated));
         } catch {}
       }
       const tKey = this.getStorageKey('fairshare_txs', acc, 'ONLINE');
-      const rawT = safeLocalStorageGet(tKey);
+      const rawT = safeProtectedGet(tKey);
       if (rawT) {
         try {
           const tlist: Transaction[] = JSON.parse(rawT);
@@ -790,7 +865,7 @@ export const storageService = {
             }
             return tx;
           });
-          if (changed) safeLocalStorageSet(tKey, JSON.stringify(updated));
+          if (changed) safeProtectedSet(tKey, JSON.stringify(updated));
         } catch {}
       }
     }

@@ -26,13 +26,48 @@ const inMemoryLockThrottle = new Map<string, LockThrottleState>();
 
 const getLockStorageKey = (userId?: string) => `fairshare_lock_attempts_${userId || 'local'}`;
 
+const LOCK_GUARD_SALT_KEY = 'fairshare_lock_guard_salt_v2';
+let inMemoryLockGuardSalt = '';
+
+const getLockGuardSalt = (): string => {
+  if (inMemoryLockGuardSalt) return inMemoryLockGuardSalt;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = localStorage.getItem(LOCK_GUARD_SALT_KEY);
+      if (existing && existing.length >= 24) {
+        inMemoryLockGuardSalt = existing;
+        return existing;
+      }
+    }
+  } catch {}
+  let created = '';
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const buf = new Uint8Array(16);
+      crypto.getRandomValues(buf);
+      created = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {}
+  if (!created) created = 'fs_fallback_guard_salt_v2';
+  inMemoryLockGuardSalt = created;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LOCK_GUARD_SALT_KEY, created);
+    }
+  } catch {}
+  return created;
+};
+
 const computeLockStateTag = (key: string, failCount: number, lockedUntil: number): string => {
-  const input = `${key}|${failCount}|${lockedUntil}|fs_lock_guard_v1`;
-  let h = 0x811c9dc5;
+  const input = `${key}|${failCount}|${lockedUntil}|${getLockGuardSalt()}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
   for (let i = 0; i < input.length; i++) {
-    h = Math.imul(h ^ input.charCodeAt(i), 0x01000193) >>> 0;
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul((h2 ^ (ch + i)) ^ (h1 >>> 13), 0x85ebca6b) >>> 0;
   }
-  return h.toString(16).padStart(8, '0');
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 };
 
 const loadLockState = (userId?: string): LockThrottleState => {

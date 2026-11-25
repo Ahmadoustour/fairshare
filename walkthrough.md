@@ -1,9 +1,9 @@
 # Security Summary
 
 **Reviewed Files**: 16
-**Issues Resolved**: 68
+**Issues Resolved**: 69
 
-This audit verified all 16 items from the FairShare residual vulnerability review alongside the 20-point, 10-point, and 16-point security suites across the backend (`api/index.ts`, `api/cloudflare.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). All previously flagged gaps were re-verified, and additional subtle bypasses discovered during verification were remediated (`reset-password-with-otp` `twoFactorEnabled` lookup + fail-closed TOTP guard, sub-account `verify-step-up` `accountId` identity tracking and hashed sub-account lock initialization, `update-profile` self-service username change vs cross-user conflict isolation, unprefixed API CSP `"default-src 'none'"` enforcement, 7-day expired prepaid pending wallet refunds with idempotent single-refund guards, `edit-pending`/`edit-direct` prepaid `walletCash` reconciliation, IP-only `checkTxWriteRateLimit` key, `/api/sync/backup-merge` disposable email blocking, `/api/test/backdate-user` secret stripping, `/fairshare_users` `security.rules` field-immutability enforcement, cross-account login IP lockout isolation via `failedTargets`, sub-account `ownerUserId`/IP quota enforcement against `x-device-id` rotation, `acc_sub_` ledger prefix isolation, `/api/test/set-rate` `'USD'`/allowlist protection, and strict server `botToken` enforcement on Login, Password Reset, Email Change, and Direct Password Change forms). Every control passed end-to-end Jest verification.
+This audit verified all 7 newly flagged vulnerabilities alongside the prior 16-item residual review, 20-point, 10-point, and 16-point security suites across the backend (`api/index.ts`, `api/cloudflare.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). All 7 reported areas—server-authoritative wallet cash across direct sync/delete/edit, `settledDebtIds` payer/recipient consistency in `respond-online`, primary-only Step-Up scoping, 2FA + Step-Up on `change-password`, server-only reference currency conversion within ±10% parity bounds, hardened bot-challenge telemetry and multi-IP brute-force throttling, and server-backed/encrypted client app lock (`SecurityLockScreen`, `biometrics.ts`, `storageService.ts`)—were verified as fixed, and one residual gap discovered in `POST /api/auth/verify-email-change` (pre-lookup throttle enforcement after 5 wrong OTPs purge pending state) was remediated (`api/index.ts:13915`). Every control passed end-to-end Jest verification (`84/84` across 7 security suites).
 
 - **Dependency Audit**: `bun audit` reports 0 production runtime vulnerabilities and 2 moderate build/test-tooling advisories (`glob`, `minimatch` via `vite-plugin-pwa`/`jest`/`ts-jest`). No new dependencies were added during remediation.
 
@@ -66,6 +66,7 @@ This audit verified all 16 items from the FairShare residual vulnerability revie
 | Remaining `acc_sub_` & Multi-Segment Ledger Prefix Isolation | `api/index.ts` | 5819, 5828 | `doesLedgerKeyBelongToKeys()` allowed `suffix.startsWith('acc_sub_')` without checking other users' username prefixes, and used loose substring checks on `_${p}_online`. | High | Fixed | Blocked `acc_sub_` matches when `kLow` starts with another loaded user's `username_` prefix and tightened `_${p}_online` fallback to exact 3-segment opaque-ID structures. |
 | Test Rate Mutator Currency Guard | `api/index.ts` | 9633 | `/api/test/set-rate` permitted mutating `'USD'` or injecting non-standard currency keys into `SERVER_CURRENCY_RATES_FROM_USD` without an allowlist. | Low | Fixed | Rejected `'USD'`, keys outside `DEFAULT_SERVER_CURRENCY_RATES` (`hasOwnProperty`), and non-finite/non-positive values with `400`. |
 | Frontend Server-Verified Bot Challenge Enforcement | `src/components/AuthScreen.tsx`, `src/components/AccountSecurityView.tsx`, `src/services/apiService.ts` | 1073, 1969, 1721 | Login, Password Reset, Email Change, and Direct Password Change forms used client-only `AntiBotChallenge` state without `requireServerToken={true}` or sending `botToken` to the backend. | Medium | Fixed | Enabled `requireServerToken={true}` on all 4 `<AntiBotChallenge>` widgets and forwarded `botToken` (body + `x-bot-token` header) through `apiService`, refreshing challenge keys cleanly on error/submit. |
+| Email Change Verification Pre-Lookup Throttling | `api/index.ts` | 13915 | `POST /api/auth/verify-email-change` checked `checkSecurityVerifyThrottle()` only after looking up `pendingEmailChanges`; exhausting 5 wrong OTPs deleted `pending` and let subsequent requests return `400` instead of `429`. | Medium | Fixed | Added early `checkSecurityVerifyThrottle()` on `email_chg_otp:<uid>:<ip>` and global `email_chg_otp_user:<uid>` immediately after Step-Up authorization, prior to pending-OTP existence checks. |
 
 ### Safeguards Verified
 
@@ -79,7 +80,7 @@ This audit verified all 16 items from the FairShare residual vulnerability revie
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 20/20 passed; `tests/security-16-point-checklist.test.ts`: 5/5 passed; `tests/security-remaining-vulns.test.ts`: 14/14 passed covering all 16 residual audit points plus newly discovered edge-case controls — **70/70 security tests passing across 6 suites**).
+All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 20/20 passed; `tests/security-16-point-checklist.test.ts`: 5/5 passed; `tests/security-remaining-vulns.test.ts`: 14/14 passed; `tests/security-audit-7-fixes.test.ts`: 14/14 passed — **84/84 security tests passing across 7 suites**).
 
 ### Forged Session Token, Rotation & 24-Hour Sync Freeze
 
@@ -408,4 +409,27 @@ Tracked per-target `failedTargets` on `threatStore` (and skipped failure trackin
 #### Conclusion
 **Fix Verified** - Independent re-audit confirmed permanent closure of all 16 reported vulnerabilities and follow-up edge cases across backend, frontend, Firestore rules, and all 70/70 security regression tests.
 
+### 7-Vulnerability Audit Verification & Email-Change Pre-Lookup Throttle Hardening
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Wallet Inflation, Reversed Settlement Accounting, Step-Up/2FA Coverage, FX Parity, Multi-IP Throttling & Client Lock Hardening |
+| Impact | Critical |
+| Affected File | `api/index.ts:2440`, `api/index.ts:4332`, `api/index.ts:12720`, `api/index.ts:13915`, `api/index.ts:21438`, `api/index.ts:25830`, `api/index.ts:30328`, `src/components/SecurityLockScreen.tsx` |
+| Test Scenario | Synced direct `EXPENSE`/`INCOME`/`YOU_GAVE_THEM` records with inflated `walletCash` and `serverWalletApplied` flags then attempted `delete-direct` / `edit-direct`; accepted creditor-initiated `settledDebtIds` settlements in `respond-online` (plus mixed-direction debt batches); replayed sub-account `stepUpToken` on primary actions (`EXPORT_BACKUP`, `CHANGE_PASSWORD`, `SET_2FA`, `SETTLE_DEBT`, `UNFRIEND`); submitted `change-password` without step-up or 2FA TOTP; passed skewed client rates inside ±10% to `partial-repayment` and `tri-currency-settle`; sent tampered/no-telemetry requests to `/api/auth/verify-bot-challenge` and multi-IP brute-force OTP probes to `verify-email-change`, `verify-step-up`, `change-password`, `reset-password-with-otp`, `2fa/*`, and `/api/auth/login`; inspected `SecurityLockScreen.tsx`, `biometrics.ts`, and encrypted `storageService.ts` caches. |
+
+#### How It Was Fixed
+Verified all 7 protections in server and client code and closed a residual ordering gap in `POST /api/auth/verify-email-change` where `checkSecurityVerifyThrottle()` previously ran only after checking whether `pendingEmailChanges` still existed (which could be purged on the 5th failed OTP), ensuring subsequent multi-IP or single-IP probes immediately receive `429`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | Inflated direct transactions or client `walletCash` enter `sync/backup`, `backup-merge`, `sync-batch`, `delete-direct`, or `edit-direct` | Client `serverWallet*` flags are stripped (`api/index.ts:2440`); `delete-direct`/`edit-direct` refuse unbacked cash refunds or unbacked income increases (`400`) |
+| 2 | Debtor accepts creditor's `settledDebtIds` request in `respond-online`, or mixed-direction debts are supplied | `settledDebtIds` direction validated (`400 mixedDirectionSettlementBlocked`); execution resolves payer vs recipient from authoritative debt copies and credits the creditor |
+| 3 | Sub-account `stepUpToken` hits primary/export/tx routes, or 2FA-enabled user invokes `change-password` without TOTP or step-up | Sub-account tokens rejected (`403`); `change-password` enforces `CHANGE_PASSWORD` primary step-up + old password + TOTP (`401`/`403`) |
+| 4 | Skewed FX rates (inside or >±10%) hit `partial-repayment`/`tri-currency-settle`, or 6th OTP probe hits `verify-email-change` across rotating IPs | >±10% rejected (`400`), inside ±10% uses server `ref*` rate exclusively; 6th `verify-email-change` attempt triggers early `checkSecurityVerifyThrottle()` (`429`); all 14/14 checks in `tests/security-audit-7-fixes.test.ts` and 84/84 across 7 suites pass |
+
+#### Conclusion
+**Fix Verified** - All 7 critical, high, and medium audit findings plus the newly discovered `verify-email-change` pre-lookup throttling gap are closed and verified by `tests/security-audit-7-fixes.test.ts` (14/14 passing).
 
