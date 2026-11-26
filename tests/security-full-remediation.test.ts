@@ -1,8 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
+import { jest } from '@jest/globals';
 import {
   app,
+  DATA_DIR,
   securityVerifyAttemptStore,
   isUserRecordSubAccountServer,
   doesLedgerKeyBelongToKeys,
@@ -202,6 +204,81 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
       .query({ userId: owner.user.id, accountId: owner.user.id, mode: 'ONLINE' });
     expect(restPrim.status).toBe(200);
     expect(restPrim.body.walletCash).toBe(900);
+  });
+
+  it('[1b] isolates sub-account _ONLINE ledgers when primary accepts or auto-accepts friend requests', async () => {
+    const owner = await createVerifiedUser('rem_fr_own', baseSeed + 20);
+    const peerA = await createVerifiedUser('rem_fr_pa', baseSeed + 21);
+    const peerB = await createVerifiedUser('rem_fr_pb', baseSeed + 22);
+
+    const subUname = `rem_fr_sub_${baseSeed}`;
+    const regSub = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        userId: owner.user.id,
+        accounts: [
+          {
+            id: `acc_sub_fr_${baseSeed}`,
+            name: 'Sub Fr Iso',
+            username: subUname,
+            mode: 'ONLINE',
+          },
+        ],
+      });
+    expect(regSub.status).toBe(200);
+    const subId = String((regSub.body.accounts || []).find((a: any) => a.username === subUname)?.id || '');
+    expect(subId).toBeTruthy();
+
+    // Initialize sub-account's _ONLINE ledger explicitly
+    const initSubBkp = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        userId: owner.user.id,
+        accountId: subId,
+        mode: 'ONLINE',
+        currency: 'EUR',
+        walletCurrency: 'EUR',
+        contacts: [],
+        transactions: [],
+      });
+    expect(initSubBkp.status).toBe(200);
+
+    // 1. Standard friends/respond ACCEPT between primary owner and peerA
+    await makeFriends(owner, peerA);
+
+    // 2. Mutual reverse auto-accept via friends/send-request between peerB and primary owner
+    const frB = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${peerB.token}`)
+      .send({ senderUserId: peerB.user.id, senderUsername: peerB.username, targetUsername: owner.username });
+    expect([200, 201]).toContain(frB.status);
+    const frRev = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ senderUserId: owner.user.id, senderUsername: owner.username, targetUsername: peerB.username });
+    expect(frRev.status).toBe(200);
+    expect(frRev.body.autoAccepted).toBe(true);
+
+    // Sub-account ledger must NOT receive primary's friend cards (peerA or peerB)
+    const subRestore = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .query({ userId: owner.user.id, accountId: subId, mode: 'ONLINE' });
+    expect(subRestore.status).toBe(200);
+    const subContacts = subRestore.body.contacts || [];
+    expect(subContacts.some((c: any) => c.username === peerA.username || c.username === peerB.username)).toBe(false);
+
+    // Primary ledger DOES contain peerA and peerB
+    const primRestore = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .query({ userId: owner.user.id, accountId: owner.user.id, mode: 'ONLINE' });
+    expect(primRestore.status).toBe(200);
+    const primContacts = primRestore.body.contacts || [];
+    expect(primContacts.some((c: any) => c.username === peerA.username)).toBe(true);
+    expect(primContacts.some((c: any) => c.username === peerB.username)).toBe(true);
   });
 
   it('[2] send-reset-otp preserves parentUserId/isSubAccount when hydrating sub-accounts', async () => {
@@ -680,6 +757,186 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
       else process.env.LIVE_TEST_BOT_SECRET = prevSecret;
       if (prevAllow === undefined) delete process.env.ALLOW_PROD_LIVE_TEST_BOT;
       else process.env.ALLOW_PROD_LIVE_TEST_BOT = prevAllow;
+    }
+  });
+
+  it('[5b] verifies Cloudflare Turnstile token enforcement in /api/auth/verify-bot-challenge when TURNSTILE_SECRET_KEY is configured', async () => {
+    const prevSecret = process.env.TURNSTILE_SECRET_KEY;
+    const origFetch = globalThis.fetch;
+    const tsCalls: string[] = [];
+    let siteVerifyOk = true;
+    process.env.TURNSTILE_SECRET_KEY = 'ts_secret_audit_check';
+    (globalThis as any).fetch = jest.fn(async (input: any) => {
+      tsCalls.push(String(input));
+      return new Response(JSON.stringify({ success: siteVerifyOk }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const solveChallengeWithTurnstile = async (turnstileToken?: string) => {
+      const ua = 'Mozilla/5.0 FairShare-TurnstileTest';
+      const ip = '203.0.113.55';
+      const ch = await request(app).get('/api/auth/bot-challenge').set('User-Agent', ua).set('X-Forwarded-For', ip);
+      expect(ch.status).toBe(200);
+      const [a, b] = String(ch.body.prompt || '2 + 3').split('+').map((s) => Number(s.trim()));
+      await new Promise((r) => setTimeout(r, 650));
+      return request(app)
+        .post('/api/auth/verify-bot-challenge')
+        .set('User-Agent', ua)
+        .set('X-Forwarded-For', ip)
+        .set('x-simulate-turnstile-test', 'true')
+        .send({
+          challengeId: ch.body.challengeId,
+          answer: String(a + b),
+          telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+          ...(turnstileToken !== undefined ? { turnstileToken } : {}),
+        });
+    };
+
+    try {
+      const missingTok = await solveChallengeWithTurnstile(undefined);
+      expect(missingTok.status).toBe(403);
+      expect(missingTok.body.isBot).toBe(true);
+
+      siteVerifyOk = false;
+      const badTok = await solveChallengeWithTurnstile('bad_ts_token');
+      expect(badTok.status).toBe(403);
+      expect(badTok.body.isBot).toBe(true);
+
+      siteVerifyOk = true;
+      const goodTok = await solveChallengeWithTurnstile('valid_ts_token');
+      expect(goodTok.status).toBe(200);
+      expect(goodTok.body.token).toBeTruthy();
+      expect(tsCalls.some((u) => u.includes('challenges.cloudflare.com/turnstile/v0/siteverify'))).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY;
+      else process.env.TURNSTILE_SECRET_KEY = prevSecret;
+    }
+  });
+
+  it('[6b] enforces per-user lookup rate limits on resolve-identifier (15/min) and users/search (20/min)', async () => {
+    const caller = await createVerifiedUser('rem_lkp_c', baseSeed + 25);
+    const target = await createVerifiedUser('rem_lkp_t', baseSeed + 26);
+
+    for (let i = 0; i < 15; i++) {
+      const ok = await request(app)
+        .post('/api/auth/resolve-identifier')
+        .set('Authorization', `Bearer ${caller.token}`)
+        .set('x-simulate-lookup-rate-limit-test', 'true')
+        .set('X-Forwarded-For', '203.0.113.71')
+        .send({ identifier: target.username });
+      expect(ok.status).toBe(200);
+    }
+    const blockedResolve = await request(app)
+      .post('/api/auth/resolve-identifier')
+      .set('Authorization', `Bearer ${caller.token}`)
+      .set('x-simulate-lookup-rate-limit-test', 'true')
+      .set('X-Forwarded-For', '203.0.113.71')
+      .send({ identifier: target.username });
+    expect(blockedResolve.status).toBe(429);
+    expect(blockedResolve.body.rateLimitExceeded).toBe(true);
+
+    for (let i = 0; i < 20; i++) {
+      const ok = await request(app)
+        .get('/api/users/search')
+        .query({ q: target.username })
+        .set('Authorization', `Bearer ${caller.token}`)
+        .set('x-simulate-lookup-rate-limit-test', 'true')
+        .set('X-Forwarded-For', '203.0.113.72');
+      expect(ok.status).toBe(200);
+    }
+    const blockedSearch = await request(app)
+      .get('/api/users/search')
+      .query({ q: target.username })
+      .set('Authorization', `Bearer ${caller.token}`)
+      .set('x-simulate-lookup-rate-limit-test', 'true')
+      .set('X-Forwarded-For', '203.0.113.72');
+    expect(blockedSearch.status).toBe(429);
+    expect(blockedSearch.body.rateLimitExceeded).toBe(true);
+  });
+
+  it('[8b] persists securityVerifyAttemptStore lockout state into Cloudflare KV and enforces across memory+disk clears', async () => {
+    const u = await createVerifiedUser('rem_cf_thr', baseSeed + 27);
+    const prevEnv = {
+      TEST_CLOUDFLARE: process.env.TEST_CLOUDFLARE,
+      CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+      CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+      CLOUDFLARE_KV_NAMESPACE_ID: process.env.CLOUDFLARE_KV_NAMESPACE_ID,
+      CLOUDFLARE_D1_DATABASE_ID: process.env.CLOUDFLARE_D1_DATABASE_ID,
+    };
+    const origFetch = globalThis.fetch;
+    const kvMap = new Map<string, string>();
+    const quotasDir = path.join(DATA_DIR, 'quotas');
+
+    try {
+      process.env.TEST_CLOUDFLARE = '1';
+      process.env.CLOUDFLARE_ACCOUNT_ID = 'cf-acc-thr';
+      process.env.CLOUDFLARE_API_TOKEN = 'cf-tok-thr';
+      process.env.CLOUDFLARE_KV_NAMESPACE_ID = 'cf-kv-thr';
+      delete process.env.CLOUDFLARE_D1_DATABASE_ID;
+
+      (globalThis as any).fetch = jest.fn(async (input: any, init?: any) => {
+        const urlStr = String(input);
+        const method = String(init?.method || 'GET').toUpperCase();
+        const marker = '/values/';
+        const idx = urlStr.indexOf(marker);
+        if (idx !== -1) {
+          const key = decodeURIComponent(urlStr.slice(idx + marker.length).split('?')[0]);
+          if (method === 'PUT') {
+            kvMap.set(key, String(init?.body ?? ''));
+            return new Response(JSON.stringify({ success: true }), { status: 200 });
+          }
+          if (method === 'GET') {
+            if (!kvMap.has(key)) return new Response('', { status: 404 });
+            return new Response(kvMap.get(key)!, { status: 200 });
+          }
+          if (method === 'DELETE') {
+            kvMap.delete(key);
+            return new Response(JSON.stringify({ success: true }), { status: 200 });
+          }
+        }
+        return new Response(JSON.stringify({ success: false }), { status: 404 });
+      });
+
+      for (let i = 0; i < 5; i++) {
+        const bad = await request(app)
+          .post('/api/auth/2fa/setup')
+          .set('Authorization', `Bearer ${u.token}`)
+          .set('X-Forwarded-For', '203.0.113.88')
+          .send({ userId: u.user.id, password: `Wrong!Cf${i}` });
+        expect(bad.status).toBe(401);
+      }
+
+      // Allow fire-and-forget putCloudflareKV writes to settle
+      await new Promise((r) => setTimeout(r, 60));
+      const secKvKeys = Array.from(kvMap.keys()).filter((k) => k.startsWith('fairshare_q:sec_throttle'));
+      expect(secKvKeys.length).toBeGreaterThanOrEqual(1);
+
+      // Wipe in-memory store AND local disk sec_throttle split files so KV fallback is strictly required
+      securityVerifyAttemptStore.clear();
+      if (fs.existsSync(quotasDir)) {
+        for (const f of fs.readdirSync(quotasDir)) {
+          if (f.includes('sec_throttle')) {
+            try { fs.unlinkSync(path.join(quotasDir, f)); } catch {}
+          }
+        }
+      }
+
+      const lockedFromKv = await request(app)
+        .post('/api/auth/2fa/setup')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('X-Forwarded-For', '203.0.113.88')
+        .send({ userId: u.user.id, password: u.password });
+      expect(lockedFromKv.status).toBe(429);
+      expect(lockedFromKv.body.rateLimitExceeded).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 });

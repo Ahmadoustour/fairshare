@@ -127,7 +127,7 @@ const getLockGuardSalt = (): string => {
   return created;
 };
 
-const computeLockStateTag = (key: string, failCount: number, lockedUntil: number): string => {
+export const computeLockStateTag = (key: string, failCount: number, lockedUntil: number): string => {
   const input = `${key}|${failCount}|${lockedUntil}|${getLockGuardSalt()}`;
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -139,7 +139,7 @@ const computeLockStateTag = (key: string, failCount: number, lockedUntil: number
   return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 };
 
-const loadLockState = (userId?: string): LockThrottleState => {
+export const loadLockState = (userId?: string): LockThrottleState => {
   const key = getLockStorageKey(userId);
   const memState = inMemoryLockThrottle.get(key) || { failCount: 0, lockedUntil: 0 };
   try {
@@ -176,7 +176,7 @@ const loadLockState = (userId?: string): LockThrottleState => {
   }
 };
 
-const saveLockState = (userId: string | undefined, state: LockThrottleState) => {
+export const saveLockState = (userId: string | undefined, state: LockThrottleState) => {
   const key = getLockStorageKey(userId);
   const cleanState: LockThrottleState = {
     failCount: Math.max(0, state.failCount),
@@ -205,7 +205,7 @@ const saveLockState = (userId: string | undefined, state: LockThrottleState) => 
   } catch {}
 };
 
-const clearLockState = (userId?: string) => {
+export const clearLockState = (userId?: string) => {
   const key = getLockStorageKey(userId);
   inMemoryLockThrottle.delete(key);
   try {

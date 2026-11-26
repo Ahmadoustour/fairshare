@@ -24,6 +24,15 @@ import {
   clearPendingUnloadBackup,
   PENDING_UNLOAD_BACKUP_KEY,
 } from '../src/services/apiService.ts';
+import {
+  saveLockState,
+  loadLockState,
+  clearLockState,
+} from '../src/components/SecurityLockScreen.tsx';
+import {
+  performWebAuthnAssertion,
+  registerBiometricCredential,
+} from '../src/utils/biometrics.ts';
 
 async function getBotToken(ua = 'Mozilla/5.0 FairShare-DeepAuditTest'): Promise<string> {
   const ch = await request(app).get('/api/auth/bot-challenge').set('User-Agent', ua);
@@ -296,6 +305,8 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     expect(primaryRestoreAfterSubEdit.status).toBe(200);
     expect(primaryRestoreAfterSubEdit.body.walletCash).toBe(400);
     expect(primaryRestoreAfterSubEdit.body.walletCurrency).toBe('USD');
+    expect((primaryRestoreAfterSubEdit.body.transactions || []).some((t: any) => t.id === subTxId)).toBe(false);
+    expect((primaryRestoreAfterSubEdit.body.contacts || []).some((c: any) => c.id === subContactId)).toBe(false);
 
     // Cross-scope guard: primary (without sub-account accountId) cannot edit sub-account tx -> 403 subAccountForbidden
     const primEditSubBlocked = await request(app)
@@ -864,6 +875,67 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       try {
         const cleanup = JSON.parse(fs.readFileSync(pendingFile, 'utf-8') || '{}');
         delete cleanup[pendEmail];
+        fs.writeFileSync(pendingFile, JSON.stringify(cleanup, null, 2), 'utf-8');
+      } catch {}
+    }
+  });
+
+  it('[#4b] enforces 20-request per-15-min IP cap across distinct pending registrations in register-resend-otp', async () => {
+    const pendingFile = path.join(os.tmpdir(), `fairshare-test-data-${process.pid}`, 'pending_registrations.json');
+    let curPending: Record<string, any> = {};
+    try {
+      curPending = JSON.parse(fs.readFileSync(pendingFile, 'utf-8') || '{}');
+    } catch {}
+    let nowCursor = Date.now();
+    const ipEmails = Array.from({ length: 21 }, (_, idx) => `deep_ip_res_${baseSeed}_${idx}@gmail.com`);
+    for (let idx = 0; idx < ipEmails.length; idx++) {
+      const em = ipEmails[idx];
+      curPending[em] = {
+        otp: '123456',
+        expiresAt: nowCursor + 60 * 60 * 1000,
+        lastSentAt: 0,
+        resendCount: 0,
+        userData: {
+          username: `deep_ip_${baseSeed}_${idx}`,
+          email: em,
+          password: 'ResendPass#2026!',
+          name: `Deep IP ${idx}`,
+        },
+      };
+    }
+    fs.mkdirSync(path.dirname(pendingFile), { recursive: true });
+    fs.writeFileSync(pendingFile, JSON.stringify(curPending, null, 2), 'utf-8');
+
+    const prevTrustProxy = process.env.TRUST_PROXY;
+    process.env.TRUST_PROXY = 'true';
+    const dateSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowCursor);
+    try {
+      for (let idx = 0; idx < 20; idx++) {
+        nowCursor += 100;
+        const ok = await request(app)
+          .post('/api/auth/register-resend-otp')
+          .set('User-Agent', 'Mozilla/5.0 FairShare-DeepAuditTest')
+          .set('X-Forwarded-For', '198.51.100.88')
+          .send({ email: ipEmails[idx] });
+        expect(ok.status).toBe(200);
+        expect(ok.body.success).toBe(true);
+      }
+
+      nowCursor += 100;
+      const blocked21 = await request(app)
+        .post('/api/auth/register-resend-otp')
+        .set('User-Agent', 'Mozilla/5.0 FairShare-DeepAuditTest')
+        .set('X-Forwarded-For', '198.51.100.88')
+        .send({ email: ipEmails[20] });
+      expect(blocked21.status).toBe(429);
+      expect(blocked21.body.rateLimitExceeded).toBe(true);
+    } finally {
+      dateSpy.mockRestore();
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrustProxy;
+      try {
+        const cleanup = JSON.parse(fs.readFileSync(pendingFile, 'utf-8') || '{}');
+        for (const em of ipEmails) delete cleanup[em];
         fs.writeFileSync(pendingFile, JSON.stringify(cleanup, null, 2), 'utf-8');
       } catch {}
     }
@@ -1929,6 +2001,215 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       clearVaultCacheForTest();
       (global as any).localStorage = prevLS;
       (global as any).window = prevWin;
+    }
+  });
+
+  it('[#12] verifies runtime tamper detection in SecurityLockScreen, IndexedDB key isolation in storageService, and WebAuthn assertion checks', async () => {
+    // Helper creating an in-memory IndexedDB mock compatible with storageService & biometrics
+    const idbDatabases = new Map<string, Map<string, Map<string, any>>>();
+    const createMockIndexedDB = () => ({
+      open: (dbName: string) => {
+        const req: any = {
+          result: null,
+          error: null,
+          onupgradeneeded: null,
+          onsuccess: null,
+          onerror: null,
+        };
+        queueMicrotask(() => {
+          let stores = idbDatabases.get(dbName);
+          const isNew = !stores;
+          if (!stores) {
+            stores = new Map();
+            idbDatabases.set(dbName, stores);
+          }
+          const dbObj: any = {
+            objectStoreNames: {
+              contains: (sName: string) => stores!.has(sName),
+            },
+            createObjectStore: (sName: string) => {
+              if (!stores!.has(sName)) stores!.set(sName, new Map());
+              return {};
+            },
+            transaction: (sName: string) => {
+              const storeData = stores!.get(sName) || new Map<string, any>();
+              stores!.set(sName, storeData);
+              const tx: any = {
+                oncomplete: null,
+                onerror: null,
+                error: null,
+                objectStore: () => ({
+                  get: (key: string) => {
+                    const gReq: any = { result: undefined, onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      gReq.result = storeData.get(key);
+                      gReq.onsuccess?.();
+                      tx.oncomplete?.();
+                    });
+                    return gReq;
+                  },
+                  put: (val: any) => {
+                    const k = val?.id;
+                    if (k !== undefined) storeData.set(k, val);
+                    queueMicrotask(() => {
+                      tx.oncomplete?.();
+                    });
+                    return {};
+                  },
+                }),
+              };
+              return tx;
+            },
+            close: () => {},
+          };
+          req.result = dbObj;
+          if (isNew && typeof req.onupgradeneeded === 'function') {
+            req.onupgradeneeded();
+          }
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    });
+
+    const origLs = (globalThis as any).localStorage;
+    const origIdb = (globalThis as any).indexedDB;
+    const origWin = (globalThis as any).window;
+    const origNav = (globalThis as any).navigator;
+    const storeMap = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, String(v)); },
+      removeItem: (k: string) => { storeMap.delete(k); },
+      key: (idx: number) => Array.from(storeMap.keys())[idx] ?? null,
+      get length() { return storeMap.size; },
+    };
+    (globalThis as any).indexedDB = createMockIndexedDB();
+
+    try {
+      // 1. SecurityLockScreen runtime tamper & deletion-during-throttle resistance
+      const lockUid = `rt_lock_${baseSeed}`;
+      clearLockState(lockUid);
+      const lockedFuture = Date.now() + 30000;
+      saveLockState(lockUid, { failCount: 4, lockedUntil: lockedFuture });
+      const loadedOk = loadLockState(lockUid);
+      expect(loadedOk.failCount).toBe(4);
+      expect(loadedOk.tampered).toBeUndefined();
+
+      const lockKey = `fairshare_lock_attempts_${lockUid}`;
+      const existingRaw = JSON.parse(storeMap.get(lockKey) || '{}');
+      // Mutate counter without recomputing tag -> tampered: true + escalated counter
+      storeMap.set(lockKey, JSON.stringify({ ...existingRaw, failCount: 0, lockedUntil: 0 }));
+      const loadedMutated = loadLockState(lockUid);
+      expect(loadedMutated.tampered).toBe(true);
+      expect(loadedMutated.failCount).toBeGreaterThanOrEqual(5);
+      expect(loadedMutated.lockedUntil).toBeGreaterThan(Date.now());
+
+      // Delete localStorage entry completely mid-throttle -> inMemoryLockThrottle catches & escalates
+      storeMap.delete(lockKey);
+      const loadedDeleted = loadLockState(lockUid);
+      expect(loadedDeleted.tampered).toBe(true);
+      expect(loadedDeleted.failCount).toBe(5);
+      expect(loadedDeleted.lockedUntil).toBeGreaterThanOrEqual(Date.now() + 50000);
+      clearLockState(lockUid);
+
+      // 2. storageService with IndexedDB enabled: never persists raw vault seed in localStorage and writes fs_aes_v1 directly
+      clearVaultCacheForTest();
+      const idbTxKey = `fairshare_txs_idb_rt_${baseSeed}_ONLINE`;
+      const secretNotePayload = JSON.stringify([{ id: 'tx_idb_1', note: 'IDB AES Vault Only' }]);
+      storageService.saveTransactions(JSON.parse(secretNotePayload), `idb_rt_${baseSeed}`, 'ONLINE');
+      await flushPendingVaultEncryption();
+      expect(storeMap.get('fairshare_device_vault_seed_v1')).toBeUndefined();
+      expect(storeMap.get(idbTxKey)).toMatch(/^fs_aes_v1:/);
+      clearVaultCacheForTest();
+      await hydrateVaultAesGcmCache();
+      const reloadedFromIdb = storageService.getTransactions(`idb_rt_${baseSeed}`, 'ONLINE');
+      expect(reloadedFromIdb).toHaveLength(1);
+      expect(reloadedFromIdb[0].note).toBe('IDB AES Vault Only');
+
+      // 3. biometrics.ts performWebAuthnAssertion & registerBiometricCredential runtime verification
+      const bioReg = await registerBiometricCredential(`bio_rt_${baseSeed}`);
+      expect(bioReg).not.toBeNull();
+      expect(bioReg?.credentialId).toMatch(/^cred_/);
+      expect(bioReg?.publicKeySpki).toBeTruthy();
+      expect(await registerBiometricCredential('default')).toBeNull();
+
+      const subtle = globalThis.crypto.subtle;
+      const expectedHostname = 'app.fairshare.example';
+      const expectedOrigin = `https://${expectedHostname}`;
+      const rpHash = new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(expectedHostname)));
+      const challengeBytes = new Uint8Array(32).fill(7);
+      const challengeB64Url = Buffer.from(challengeBytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+      let mockAssertionConfig = {
+        type: 'webauthn.get',
+        challenge: challengeB64Url,
+        origin: expectedOrigin,
+        flags: 0x05, // UP (0x01) + UV (0x04)
+        rpHashOverride: rpHash,
+      };
+
+      const buildMockCredential = () => {
+        const authData = new Uint8Array(37);
+        authData.set(mockAssertionConfig.rpHashOverride, 0);
+        authData[32] = mockAssertionConfig.flags;
+        const clientDataBytes = new TextEncoder().encode(
+          JSON.stringify({
+            type: mockAssertionConfig.type,
+            challenge: mockAssertionConfig.challenge,
+            origin: mockAssertionConfig.origin,
+          })
+        );
+        return {
+          rawId: new Uint8Array([1, 2, 3, 4]).buffer,
+          response: {
+            signature: new Uint8Array([9, 8, 7, 6]).buffer,
+            authenticatorData: authData.buffer,
+            clientDataJSON: clientDataBytes.buffer,
+          },
+        };
+      };
+
+      (globalThis as any).window = {
+        PublicKeyCredential: class {},
+        location: { hostname: expectedHostname, origin: expectedOrigin },
+        crypto: globalThis.crypto,
+      };
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        writable: true,
+        value: {
+          credentials: {
+            get: async () => buildMockCredential(),
+          },
+        },
+      });
+
+      expect(await performWebAuthnAssertion(challengeBytes)).toBe(true);
+
+      mockAssertionConfig = { ...mockAssertionConfig, origin: 'https://evil.example' };
+      expect(await performWebAuthnAssertion(challengeBytes)).toBe(false);
+
+      mockAssertionConfig = { ...mockAssertionConfig, origin: expectedOrigin, type: 'webauthn.create' };
+      expect(await performWebAuthnAssertion(challengeBytes)).toBe(false);
+
+      mockAssertionConfig = { ...mockAssertionConfig, type: 'webauthn.get', flags: 0x01 }; // Missing UV
+      expect(await performWebAuthnAssertion(challengeBytes)).toBe(false);
+
+      const badRpHash = new Uint8Array(rpHash);
+      badRpHash[0] ^= 0xff;
+      mockAssertionConfig = { ...mockAssertionConfig, flags: 0x05, rpHashOverride: badRpHash };
+      expect(await performWebAuthnAssertion(challengeBytes)).toBe(false);
+    } finally {
+      clearVaultCacheForTest();
+      (globalThis as any).localStorage = origLs;
+      (globalThis as any).indexedDB = origIdb;
+      (globalThis as any).window = origWin;
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        writable: true,
+        value: origNav,
+      });
     }
   });
 });

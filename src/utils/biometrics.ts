@@ -110,7 +110,7 @@ export async function isBiometricsAvailable(): Promise<boolean> {
   return false;
 }
 
-async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boolean> {
+export async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boolean> {
   if (typeof window === 'undefined' || !window.PublicKeyCredential || !navigator?.credentials?.get) {
     return false;
   }

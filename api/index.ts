@@ -18884,8 +18884,9 @@ const handleResolveIdentifier = async (req: express.Request, res: express.Respon
     const auth = await requireAuth(req, res);
     if (!auth) return;
     const lookupThreat = extractThreatContext(req);
-    const isTestBypass = !isProdRuntime() && process.env.NODE_ENV === 'test';
-    if (!isTestBypass && !isAuthorizedLiveTestBot(req)) {
+    const simulateLookupLimitTest = !isProdRuntime() && String(req.headers['x-simulate-lookup-rate-limit-test'] || '') === 'true';
+    const isTestBypass = !isProdRuntime() && process.env.NODE_ENV === 'test' && !simulateLookupLimitTest;
+    if (simulateLookupLimitTest || (!isTestBypass && !isAuthorizedLiveTestBot(req))) {
       if (
         !checkLookupRateLimit(`resolve_u:${String(auth.authUser.id || '').toLowerCase()}`, 15, res) ||
         !checkLookupRateLimit(`resolve_ip:${lookupThreat.ip}`, 25, res)
@@ -19083,8 +19084,9 @@ app.get(['/api/users/search', '/users/search'], async (req, res) => {
     const auth = await requireAuth(req, res);
     if (!auth) return;
     const searchThreat = extractThreatContext(req);
-    const isTestSearchBypass = !isProdRuntime() && process.env.NODE_ENV === 'test';
-    if (!isTestSearchBypass && !isAuthorizedLiveTestBot(req)) {
+    const simulateSearchLimitTest = !isProdRuntime() && String(req.headers['x-simulate-lookup-rate-limit-test'] || '') === 'true';
+    const isTestSearchBypass = !isProdRuntime() && process.env.NODE_ENV === 'test' && !simulateSearchLimitTest;
+    if (simulateSearchLimitTest || (!isTestSearchBypass && !isAuthorizedLiveTestBot(req))) {
       if (
         !checkLookupRateLimit(`search_u:${String(auth.authUser.id || '').toLowerCase()}`, 20, res) ||
         !checkLookupRateLimit(`search_ip:${searchThreat.ip}`, 30, res)
@@ -31696,7 +31698,8 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
 
     // Optional Cloudflare Turnstile verification when configured in production
     const turnstileSecret = String(process.env.TURNSTILE_SECRET_KEY || '').trim();
-    if (turnstileSecret && !isLiveBot && !isTest) {
+    const simulateTurnstileTest = !isProdRuntime() && String(req.headers['x-simulate-turnstile-test'] || '') === 'true';
+    if (turnstileSecret && ((!isLiveBot && !isTest) || simulateTurnstileTest)) {
       const cleanTsTok = String(turnstileToken || '').trim();
       if (!cleanTsTok) {
         recentFails.push(now);
