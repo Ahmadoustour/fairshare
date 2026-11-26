@@ -9874,8 +9874,8 @@ export default function App() {
 
   const handleDeleteAccount = async (
     id: string,
-    credentials?: { password?: string; otp?: string }
-  ): Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean }> => {
+    credentials?: { password?: string; otp?: string; totpCode?: string }
+  ): Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean; requires2FA?: boolean }> => {
     const targetToDelete = accounts.find((a) => a.id === id) || (activeAccount?.id === id ? activeAccount : undefined);
     const targetEmail = targetToDelete?.email || (authUser?.id === id || activeAccount?.id === id ? authUser?.email : '');
     const targetUsername = targetToDelete?.username || (authUser?.id === id || activeAccount?.id === id ? authUser?.username : '');
@@ -9889,6 +9889,7 @@ export default function App() {
         username: targetUsername,
         password: credentials?.password,
         otp: credentials?.otp,
+        totpCode: credentials?.totpCode,
         secureDelete: true,
         lang,
       });
@@ -9903,6 +9904,7 @@ export default function App() {
           error: errMsg,
           otpLocked: Boolean(delRes?.otpLocked),
           otpExpired: Boolean(delRes?.otpExpired),
+          requires2FA: Boolean(delRes?.requires2FA),
         };
       }
     }

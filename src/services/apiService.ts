@@ -3531,6 +3531,7 @@ export const apiService = {
     canDelete: boolean;
     hasPassword?: boolean;
     hasVerifiedEmail?: boolean;
+    twoFactorEnabled?: boolean;
     blockers?: {
       unsettledDebts?: number;
       unsettledCurrencies?: { currency: string; netAmount: number }[];
@@ -3658,6 +3659,7 @@ export const apiService = {
     username?: string;
     password?: string;
     otp?: string;
+    totpCode?: string;
     stepUpToken?: string;
     secureDelete?: boolean;
     lang?: string;

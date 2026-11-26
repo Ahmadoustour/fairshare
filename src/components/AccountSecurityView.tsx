@@ -64,8 +64,8 @@ interface AccountSecurityViewProps {
   onOpenAddAccount?: (mode?: 'LOGIN' | 'REGISTER') => void;
   onDeleteAccount: (
     id: string,
-    credentials?: { password?: string; otp?: string }
-  ) => Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean } | void> | void;
+    credentials?: { password?: string; otp?: string; totpCode?: string }
+  ) => Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean; requires2FA?: boolean } | void> | void;
   security: SecurityConfig;
   onSaveSecurity: (updatedSecurity: SecurityConfig) => void;
   onLogout: () => void;
@@ -115,6 +115,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     canDelete: boolean;
     hasPassword?: boolean;
     hasVerifiedEmail?: boolean;
+    twoFactorEnabled?: boolean;
     blockers?: {
       unsettledDebts?: number;
       unsettledCurrencies?: { currency: string; netAmount: number }[];
@@ -129,6 +130,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [delOtpSent, setDelOtpSent] = useState(false);
   const [delOtp, setDelOtp] = useState('');
   const [delOtpLoading, setDelOtpLoading] = useState(false);
+  const [delTotpCode, setDelTotpCode] = useState('');
+  const [delRequires2FA, setDelRequires2FA] = useState(false);
   const [delSubmitting, setDelSubmitting] = useState(false);
   const [delError, setDelError] = useState<string | null>(null);
 
@@ -138,6 +141,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setDelOtpSent(false);
     setDelOtp('');
     setDelOtpLoading(false);
+    setDelTotpCode('');
+    setDelRequires2FA(false);
     setDelSubmitting(false);
     setDelError(null);
     setDelPreflight(null);
@@ -149,7 +154,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       (accountToDelete.id && accountToDelete.id !== 'acc_current' && accountToDelete.id !== 'acc_main')
     );
     if (!isServerBacked) {
-      setDelPreflight({ canDelete: true, hasPassword: false, hasVerifiedEmail: false });
+      setDelPreflight({ canDelete: true, hasPassword: false, hasVerifiedEmail: false, twoFactorEnabled: false });
       return;
     }
 
@@ -164,10 +169,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       })
       .then((res) => {
         if (cancelled) return;
+        const twoFaReq = Boolean(res?.twoFactorEnabled || (authUser?.twoFactorEnabled && String(accountToDelete.id) === String(authUser.id)));
+        setDelRequires2FA(twoFaReq);
         setDelPreflight({
           canDelete: Boolean(res?.canDelete),
           hasPassword: res?.hasPassword,
           hasVerifiedEmail: res?.hasVerifiedEmail,
+          twoFactorEnabled: twoFaReq,
           blockers: res?.blockerSummary || res?.blockers,
           error: res?.error,
         });
@@ -2897,6 +2905,23 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         />
                       </div>
                     )}
+
+                    {(delPreflight.twoFactorEnabled || delRequires2FA) && (
+                      <div className="space-y-1">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {isArabic ? 'رمز التحقق الثنائي (2FA Authenticator)' : 'Two-Factor Authentication Code (2FA)'}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={delTotpCode}
+                          onChange={(e) => setDelTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder={isArabic ? 'أدخل رمز المصادقة المكون من 6 أرقام' : 'Enter 6-digit 2FA code'}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                        />
+                      </div>
+                    )}
                   </div>
                 ) : null}
 
@@ -2922,7 +2947,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       delPreflightLoading ||
                       !delPreflight?.canDelete ||
                       (delPreflight?.hasPassword !== false && !delPassword) ||
-                      (Boolean(delPreflight?.hasVerifiedEmail) && delOtp.length < 6)
+                      (Boolean(delPreflight?.hasVerifiedEmail) && delOtp.length < 6) ||
+                      ((Boolean(delPreflight?.twoFactorEnabled) || delRequires2FA) && delTotpCode.trim().length < 6)
                     }
                     onClick={async () => {
                       const id = accountToDelete.id;
@@ -2932,8 +2958,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         const res = await onDeleteAccount(id, {
                           password: delPassword || undefined,
                           otp: delOtp || undefined,
+                          totpCode: delTotpCode.trim() || undefined,
                         });
                         if (res && res.success === false) {
+                          if (res.requires2FA) {
+                            setDelRequires2FA(true);
+                          }
                           if (res.otpLocked) {
                             setDelOtpSent(false);
                             setDelOtp('');

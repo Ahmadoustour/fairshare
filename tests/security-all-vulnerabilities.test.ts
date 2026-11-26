@@ -5,6 +5,8 @@ import request from 'supertest';
 import {
   app,
   deepSanitize,
+  getSafeServerErrorMessage,
+  extractThreatContext,
   USERS_SPLIT_DIR,
   pendingAccountDeletions,
   stepUpTokens,
@@ -17,6 +19,12 @@ import {
 } from '../src/utils/debtMatching';
 import { hashLockSecret, verifyLockSecret } from '../src/utils/biometrics';
 import { saveLocalCredential } from '../src/services/apiService';
+import {
+  protectLocalStorageValue,
+  protectVaultAesGcmAsync,
+  hydrateVaultAesGcmCache,
+  clearVaultCacheForTest,
+} from '../src/services/storageService';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -1081,5 +1089,195 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     const viteCfg = fs.readFileSync(path.join(process.cwd(), 'vite.config.ts'), 'utf-8');
     expect(viteCfg).toContain('navigateFallbackDenylist');
     expect(viteCfg).toContain('/^\\/api($|\\/)/');
+  });
+
+  it('[18] enforces 500 error redaction, strict proxy IP precedence, prod cloudflare status auth, and vault seed migration', async () => {
+    // 1. Safe server error message redaction in production for 5xx/undefined status codes
+    const origVercelEnv = process.env.VERCEL_ENV;
+    try {
+      process.env.VERCEL_ENV = 'production';
+      expect(
+        getSafeServerErrorMessage(new Error('SQLITE_ERROR: /var/app/secret.db failed'), 'Internal server error')
+      ).toBe('Internal server error');
+      expect(
+        getSafeServerErrorMessage(new Error('Internal stack trace leak'), 'Internal server error', 500)
+      ).toBe('Internal server error');
+      expect(
+        getSafeServerErrorMessage(new Error('Amount must be positive'), 'Fallback', 400)
+      ).toBe('Amount must be positive');
+
+      process.env.VERCEL_ENV = '';
+      expect(
+        getSafeServerErrorMessage(new Error('Debug SQL error'), 'Internal server error', 500)
+      ).toBe('Debug SQL error');
+    } finally {
+      if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = origVercelEnv;
+    }
+
+    // 2. Proxy IP extraction precedence (non-Vercel ignores x-vercel-forwarded-for; nginx ignores cf-connecting-ip)
+    const origTrust = process.env.TRUST_PROXY;
+    const origTrustCf = process.env.TRUST_CLOUDFLARE_PROXY;
+    try {
+      const mkReq = (headers: Record<string, string>) =>
+        ({
+          headers,
+          body: {},
+          socket: { remoteAddress: '127.0.0.1' },
+        }) as any;
+
+      process.env.TRUST_PROXY = 'nginx';
+      delete process.env.TRUST_CLOUDFLARE_PROXY;
+      expect(
+        extractThreatContext(
+          mkReq({
+            'x-vercel-forwarded-for': '203.0.113.1',
+            'cf-connecting-ip': '203.0.113.2',
+            'x-real-ip': '198.51.100.10',
+            'x-forwarded-for': '198.51.100.11, 10.0.0.1',
+          })
+        ).ip
+      ).toBe('198.51.100.10');
+
+      process.env.TRUST_PROXY = 'true';
+      process.env.TRUST_CLOUDFLARE_PROXY = 'false';
+      expect(
+        extractThreatContext(
+          mkReq({
+            'cf-connecting-ip': '203.0.113.2',
+            'x-forwarded-for': '198.51.100.22, 10.0.0.2',
+          })
+        ).ip
+      ).toBe('198.51.100.22');
+
+      process.env.TRUST_PROXY = 'cloudflare';
+      delete process.env.TRUST_CLOUDFLARE_PROXY;
+      expect(
+        extractThreatContext(
+          mkReq({
+            'x-vercel-forwarded-for': '203.0.113.1',
+            'cf-connecting-ip': '203.0.113.55',
+            'x-forwarded-for': '198.51.100.22',
+          })
+        ).ip
+      ).toBe('203.0.113.55');
+    } finally {
+      if (origTrust === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = origTrust;
+      if (origTrustCf === undefined) delete process.env.TRUST_CLOUDFLARE_PROXY;
+      else process.env.TRUST_CLOUDFLARE_PROXY = origTrustCf;
+    }
+
+    // 3. /api/cloudflare/status requires authentication in production and masks upstream error details
+    const origSessionSecret = process.env.SESSION_SECRET;
+    process.env.SESSION_SECRET = 'test_prod_session_secret_at_least_32_bytes_long!';
+    const cfUser = await createUser('cf_prod', baseSeed + 98);
+    try {
+      process.env.VERCEL_ENV = 'production';
+      const unauthCf = await request(app).get('/api/cloudflare/status');
+      expect(unauthCf.status).toBe(401);
+
+      const authCf = await request(app)
+        .get('/api/cloudflare/status')
+        .set('Authorization', `Bearer ${cfUser.token}`);
+      expect(authCf.status).toBe(200);
+      expect(authCf.body.provider).toBe('cloudflare');
+      if (authCf.body.error) {
+        expect(authCf.body.error).toBe('Cloudflare verification check failed');
+      }
+    } finally {
+      if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = origVercelEnv;
+      if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+      else process.env.SESSION_SECRET = origSessionSecret;
+    }
+
+    // 4. Client vault never silently falls back to raw plaintext and migrates pre-IDB fs_aes_v1 + deletes residual seed
+    const origLs = (globalThis as any).localStorage;
+    const origIdb = (globalThis as any).indexedDB;
+    const storeMap = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeMap.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        storeMap.delete(k);
+      },
+      key: (idx: number) => Array.from(storeMap.keys())[idx] ?? null,
+      get length() {
+        return storeMap.size;
+      },
+    };
+    delete (globalThis as any).indexedDB;
+    clearVaultCacheForTest();
+
+    try {
+      const secretText = JSON.stringify({ memo: 'Vault hardening test', amount: 123.45 });
+      const sealedSync = protectLocalStorageValue('vault_sync_key', secretText);
+      expect(sealedSync.startsWith('fs_enc_v2:')).toBe(true);
+      expect(sealedSync).not.toContain('Vault hardening test');
+
+      // Seeded pre-IDB AES-GCM ciphertext leaves fairshare_device_vault_seed_v1 in localStorage
+      const preIdbAes = await protectVaultAesGcmAsync('vault_pre_idb_key', secretText);
+      expect(preIdbAes.startsWith('fs_aes_v1:')).toBe(true);
+      storeMap.set('vault_pre_idb_key', preIdbAes);
+      expect(storeMap.get('fairshare_device_vault_seed_v1')).toBeTruthy();
+
+      // Enable IndexedDB vault and hydrate -> migrates ciphertext to IDB non-extractable key & deletes seed
+      const idbStore = new Map<string, any>();
+      (globalThis as any).indexedDB = {
+        open: () => {
+          const req: any = {};
+          queueMicrotask(() => {
+            const isNew = idbStore.size === 0;
+            req.result = {
+              objectStoreNames: { contains: () => !isNew },
+              createObjectStore: () => ({}),
+              transaction: () => {
+                const tx: any = {
+                  objectStore: () => ({
+                    get: (k: string) => {
+                      const gReq: any = {};
+                      queueMicrotask(() => {
+                        gReq.result = idbStore.get(k);
+                        gReq.onsuccess?.();
+                        tx.oncomplete?.();
+                      });
+                      return gReq;
+                    },
+                    put: (val: any) => {
+                      if (val?.id !== undefined) idbStore.set(val.id, val);
+                      queueMicrotask(() => {
+                        tx.oncomplete?.();
+                      });
+                      return {};
+                    },
+                  }),
+                };
+                return tx;
+              },
+              close: () => {},
+            };
+            if (isNew && typeof req.onupgradeneeded === 'function') req.onupgradeneeded();
+            req.onsuccess?.();
+          });
+          return req;
+        },
+      };
+      clearVaultCacheForTest();
+      await hydrateVaultAesGcmCache();
+
+      const migratedCipher = storeMap.get('vault_pre_idb_key');
+      expect(migratedCipher).toMatch(/^fs_aes_v1:/);
+      expect(migratedCipher).not.toBe(preIdbAes);
+      expect(storeMap.get('fairshare_device_vault_seed_v1')).toBeUndefined();
+    } finally {
+      clearVaultCacheForTest();
+      if (origLs === undefined) delete (globalThis as any).localStorage;
+      else (globalThis as any).localStorage = origLs;
+      if (origIdb === undefined) delete (globalThis as any).indexedDB;
+      else (globalThis as any).indexedDB = origIdb;
+    }
   });
 });

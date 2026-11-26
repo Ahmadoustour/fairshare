@@ -441,25 +441,21 @@ export async function unprotectVaultAesGcmAsync(storageKey: string, stored: stri
 }
 
 export function protectLocalStorageValue(storageKey: string, plaintext: string): string {
-  try {
-    const seed = getDeviceVaultSeed();
-    let nonce = '';
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      const nb = new Uint8Array(12);
-      crypto.getRandomValues(nb);
-      nonce = Array.from(nb, (b) => b.toString(16).padStart(2, '0')).join('');
-    } else {
-      nonce = generateSecureIdSuffix(24).padEnd(24, '0').slice(0, 24);
-    }
-    const encoder = new TextEncoder();
-    const rawBytes = encoder.encode(plaintext);
-    const cipherBytes = xorCipherBytes(rawBytes, seed, `v2:${storageKey}`, nonce);
-    const cipherB64 = toBase64Utf8(cipherBytes);
-    const mac = keyedIntegrity128Hex(`v2|${storageKey}|${nonce}|${cipherB64}`, seed);
-    return `fs_enc_v2:${nonce}:${mac}:${cipherB64}`;
-  } catch {
-    return plaintext;
+  const seed = getDeviceVaultSeed();
+  let nonce = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const nb = new Uint8Array(12);
+    crypto.getRandomValues(nb);
+    nonce = Array.from(nb, (b) => b.toString(16).padStart(2, '0')).join('');
+  } else {
+    nonce = generateSecureIdSuffix(24).padEnd(24, '0').slice(0, 24);
   }
+  const encoder = new TextEncoder();
+  const rawBytes = encoder.encode(plaintext);
+  const cipherBytes = xorCipherBytes(rawBytes, seed, `v2:${storageKey}`, nonce);
+  const cipherB64 = toBase64Utf8(cipherBytes);
+  const mac = keyedIntegrity128Hex(`v2|${storageKey}|${nonce}|${cipherB64}`, seed);
+  return `fs_enc_v2:${nonce}:${mac}:${cipherB64}`;
 }
 
 export function unprotectLocalStorageValue(storageKey: string, stored: string | null): string | null {
@@ -531,9 +527,9 @@ export async function flushPendingVaultEncryption(): Promise<void> {
 
 export async function hydrateVaultAesGcmCache(): Promise<void> {
   try {
-    if (hasIndexedDbVaultSupport()) {
-      await getOrCreateIndexedDbVaultKey().catch(() => null);
-    }
+    const idbKey = hasIndexedDbVaultSupport()
+      ? await getOrCreateIndexedDbVaultKey().catch(() => null)
+      : null;
     const keys = new Set<string>();
     try {
       if (typeof localStorage !== 'undefined' && typeof localStorage.length === 'number') {
@@ -550,12 +546,46 @@ export async function hydrateVaultAesGcmCache(): Promise<void> {
       keys.add(k);
     }
 
+    let hasLegacyRemaining = false;
     for (const key of keys) {
+      if (key === DEVICE_VAULT_SEED_KEY) continue;
       const raw = safeLocalStorageGet(key);
       if (!raw) continue;
       if (raw.startsWith('fs_aes_v1:')) {
         if (vaultAesCipherCache.get(key) === raw && vaultPlaintextCache.has(key)) continue;
-        await hydrateSingleVaultKeyAsync(key, raw);
+        const plain = await hydrateSingleVaultKeyAsync(key, raw);
+        if (plain !== null && idbKey) {
+          // Ensure ciphertexts created with a pre-IDB fallback seed are migrated to the non-extractable IDB key
+          const parts = raw.split(':');
+          let decryptedWithIdb = false;
+          if (parts.length === 3) {
+            try {
+              const enc = new TextEncoder();
+              await crypto.subtle.decrypt(
+                { name: 'AES-GCM', iv: fromBase64Utf8(parts[1]), additionalData: enc.encode(key) },
+                idbKey,
+                fromBase64Utf8(parts[2])
+              );
+              decryptedWithIdb = true;
+            } catch {}
+          }
+          if (!decryptedWithIdb) {
+            const curVer = vaultWriteVersion.get(key) || 0;
+            const reCipher = await protectVaultAesGcmAsync(key, plain);
+            if (
+              reCipher.startsWith('fs_aes_v1:') &&
+              (vaultWriteVersion.get(key) || 0) === curVer &&
+              safeLocalStorageGet(key) === raw
+            ) {
+              vaultAesCipherCache.set(key, reCipher);
+              safeLocalStorageSet(key, reCipher);
+            } else {
+              hasLegacyRemaining = true;
+            }
+          }
+        } else if (plain === null) {
+          hasLegacyRemaining = true;
+        }
       } else if (raw.startsWith('fs_enc_v1:') || raw.startsWith('fs_enc_v2:')) {
         const plain = unprotectLocalStorageValue(key, raw);
         if (plain !== null) {
@@ -569,9 +599,16 @@ export async function hydrateVaultAesGcmCache(): Promise<void> {
           ) {
             vaultAesCipherCache.set(key, aesCipher);
             safeLocalStorageSet(key, aesCipher);
+          } else {
+            hasLegacyRemaining = true;
           }
         }
       }
+    }
+    if (idbKey && !hasLegacyRemaining && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(DEVICE_VAULT_SEED_KEY);
+      } catch {}
     }
   } catch {}
 }
