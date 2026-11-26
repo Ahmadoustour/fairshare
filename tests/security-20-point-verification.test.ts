@@ -1050,14 +1050,14 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
       const savedSettingsPlain = unprotectLocalStorageValue('fairshare_settings_usr_mem_1_ONLINE', savedSettingsRaw);
       expect(savedSettingsPlain).not.toContain('"pinCode"');
       expect(savedSettingsPlain).not.toContain('"patternPath"');
-      expect(savedSettingsPlain).toContain('wsh$');
+      expect(savedSettingsPlain).toContain('pbkdf2$100000$');
     } finally {
       if (prevLs === undefined) delete (globalThis as any).localStorage;
       else (globalThis as any).localStorage = prevLs;
     }
 
     const h = await hashLockSecret('8520');
-    expect(h).toMatch(/^wsh\$/);
+    expect(h).toMatch(/^pbkdf2\$100000\$/);
     expect(await verifyLockSecret('8520', h)).toBe(true);
     expect(await verifyLockSecret('0000', h)).toBe(false);
     expect(await verifyLockSecret('', h)).toBe(false);

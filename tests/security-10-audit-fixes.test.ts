@@ -1943,7 +1943,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     await makeFriends(uA, uB);
 
     // Enable 2FA on uA (with NO PIN/Pattern yet) -> 2FA-only user must STILL provide currentPassword on webauthn-register!
-    const setup2fa = await request(app).post('/api/auth/2fa/setup').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id });
+    const setup2fa = await request(app).post('/api/auth/2fa/setup').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id, password: uA.password });
     expect(setup2fa.status).toBe(200);
     const tfaSecret = setup2fa.body.secret as string;
     const step0 = Math.floor(Date.now() / 1000 / 30);
@@ -2139,7 +2139,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     await makeFriends(uA, uB);
 
     // 1. reset-password-with-otp with 2FA enabled: wrong TOTP must fail (401) WITHOUT consuming OTP or changing password
-    const s2fa = await request(app).post('/api/auth/2fa/setup').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id });
+    const s2fa = await request(app).post('/api/auth/2fa/setup').set('Authorization', `Bearer ${uA.token}`).send({ userId: uA.user.id, password: uA.password });
     const sec19 = s2fa.body.secret as string;
     const step19 = Math.floor(Date.now() / 1000 / 30);
     const genTotp = (sec: string, st: number): string => {

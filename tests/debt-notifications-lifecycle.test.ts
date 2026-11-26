@@ -9116,7 +9116,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             PublicKeyCredential: mockPKC,
             location: { hostname: 'localhost' },
           };
-          (globalThis as any).navigator = { credentials: { get: async () => ({ id: 'cred_w4' }) } };
+          (globalThis as any).navigator = {
+            credentials: {
+              get: async (opts: any) => {
+                const ch = opts?.publicKey?.challenge;
+                const chBytes = ch instanceof Uint8Array ? ch : new Uint8Array(ch || []);
+                const chB64Url = Buffer.from(chBytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                const clientDataBytes = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge: chB64Url }));
+                return {
+                  id: 'cred_w4',
+                  rawId: new ArrayBuffer(16),
+                  response: {
+                    signature: new ArrayBuffer(64),
+                    authenticatorData: new ArrayBuffer(37),
+                    clientDataJSON: clientDataBytes.buffer.slice(clientDataBytes.byteOffset, clientDataBytes.byteOffset + clientDataBytes.byteLength),
+                  },
+                };
+              },
+            },
+          };
           expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(true);
         } finally {
           if (origWindow === undefined) delete (globalThis as any).window;

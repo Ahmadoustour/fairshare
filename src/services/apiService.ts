@@ -3130,19 +3130,23 @@ export const apiService = {
     };
   },
 
-  async setup2FA(userId: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; error?: string }> {
+  async setup2FA(userId: string, password?: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; error?: string }> {
     try {
       const res = await fetch('/api/auth/2fa/setup', {
         method: 'POST',
         headers: getAuthHeadersSnapshot(),
         credentials: 'include',
-        body: JSON.stringify({ userId, ...(stepUpToken ? { stepUpToken } : {}) }),
+        body: JSON.stringify({
+          userId,
+          ...(password ? { currentPassword: password, password } : {}),
+          ...(stepUpToken ? { stepUpToken } : {}),
+        }),
       });
       const data = await res.json();
       if (res.status === 403 && data?.stepUpRequired && !stepUpToken) {
         const tok = await apiService.resolveBiometricStepUp('UPDATE_SECURITY_LOCK', userId);
         if (tok) {
-          return await apiService.setup2FA(userId, tok);
+          return await apiService.setup2FA(userId, password, tok);
         }
       }
       return data;

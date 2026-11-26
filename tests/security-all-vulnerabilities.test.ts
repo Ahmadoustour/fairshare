@@ -373,7 +373,7 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
 
     // Client lock hash & real localStorage plaintext credential scrubbing
     const clientPinHash = await hashLockSecret('4826');
-    expect(clientPinHash).toMatch(/^wsh\$/);
+    expect(clientPinHash).toMatch(/^pbkdf2\$100000\$/);
     expect(await verifyLockSecret('4826', clientPinHash)).toBe(true);
     expect(await verifyLockSecret('0000', clientPinHash)).toBe(false);
 
@@ -404,7 +404,7 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
     const setupRes = await request(app)
       .post('/api/auth/2fa/setup')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id });
+      .send({ userId: u.user.id, password: u.password });
     expect(setupRes.status).toBe(200);
     const serverSecret = setupRes.body.secret as string;
     expect(serverSecret).toBeTruthy();

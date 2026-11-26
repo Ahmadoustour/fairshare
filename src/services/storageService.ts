@@ -161,7 +161,15 @@ export function safeLocalStorageSet(key: string, value: string): boolean {
 }
 
 const DEVICE_VAULT_SEED_KEY = 'fairshare_device_vault_seed_v1';
+const VAULT_IDB_NAME = 'fairshare_vault_keystore';
+const VAULT_IDB_STORE = 'keys';
+const VAULT_IDB_KEY_ID = 'master_aes_gcm_v1';
 let inMemoryVaultSeed = '';
+let cachedNonExtractableVaultKey: CryptoKey | null = null;
+
+function hasIndexedDbVaultSupport(): boolean {
+  return typeof indexedDB !== 'undefined' && typeof crypto !== 'undefined' && Boolean(crypto.subtle);
+}
 
 function getDeviceVaultSeed(): string {
   if (inMemoryVaultSeed) return inMemoryVaultSeed;
@@ -186,11 +194,14 @@ function getDeviceVaultSeed(): string {
     generated = `${Date.now().toString(16)}_${generateSecureIdSuffix(24)}`;
   }
   inMemoryVaultSeed = generated;
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(DEVICE_VAULT_SEED_KEY, generated);
-    }
-  } catch {}
+  // Never write raw seed material into localStorage in browser contexts with IndexedDB keystore support
+  if (!hasIndexedDbVaultSupport()) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DEVICE_VAULT_SEED_KEY, generated);
+      }
+    } catch {}
+  }
   return generated;
 }
 
@@ -264,6 +275,53 @@ function xorCipherBytes(data: Uint8Array, seed: string, keyScope: string, nonce:
   return out;
 }
 
+async function getOrCreateIndexedDbVaultKey(): Promise<CryptoKey | null> {
+  if (!hasIndexedDbVaultSupport()) return null;
+  if (cachedNonExtractableVaultKey) return cachedNonExtractableVaultKey;
+  try {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(VAULT_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains(VAULT_IDB_STORE)) {
+          d.createObjectStore(VAULT_IDB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+    });
+    try {
+      const existing = await new Promise<CryptoKey | null>((resolve) => {
+        const tx = db.transaction(VAULT_IDB_STORE, 'readonly');
+        const req = tx.objectStore(VAULT_IDB_STORE).get(VAULT_IDB_KEY_ID);
+        req.onsuccess = () => resolve((req.result?.key as CryptoKey) || null);
+        req.onerror = () => resolve(null);
+      });
+      if (existing) {
+        cachedNonExtractableVaultKey = existing;
+        return existing;
+      }
+      const generatedKey = await crypto.subtle.generateKey(
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(VAULT_IDB_STORE, 'readwrite');
+        tx.objectStore(VAULT_IDB_STORE).put({ id: VAULT_IDB_KEY_ID, key: generatedKey });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+      });
+      cachedNonExtractableVaultKey = generatedKey;
+      return generatedKey;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 async function deriveWebCryptoAesKey(seed: string, storageKey: string): Promise<CryptoKey | null> {
   try {
     if (typeof crypto === 'undefined' || !crypto.subtle) return null;
@@ -277,8 +335,11 @@ async function deriveWebCryptoAesKey(seed: string, storageKey: string): Promise<
 
 export async function protectVaultAesGcmAsync(storageKey: string, plaintext: string): Promise<string> {
   try {
-    const seed = getDeviceVaultSeed();
-    const aesKey = await deriveWebCryptoAesKey(seed, storageKey);
+    let aesKey = await getOrCreateIndexedDbVaultKey();
+    if (!aesKey) {
+      const seed = getDeviceVaultSeed();
+      aesKey = await deriveWebCryptoAesKey(seed, storageKey);
+    }
     if (!aesKey || typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
       return protectLocalStorageValue(storageKey, plaintext);
     }
@@ -301,18 +362,36 @@ export async function unprotectVaultAesGcmAsync(storageKey: string, stored: stri
   if (!stored.startsWith('fs_aes_v1:')) {
     return unprotectLocalStorageValue(storageKey, stored);
   }
+  const parts = stored.split(':');
+  if (parts.length !== 3) return null;
+  const [, ivB64, cipherB64] = parts;
+  const enc = new TextEncoder();
+  const iv = fromBase64Utf8(ivB64);
+  const cipherBytes = fromBase64Utf8(cipherB64);
+
+  // 1. Try non-extractable IndexedDB key first in browser contexts
+  const idbKey = await getOrCreateIndexedDbVaultKey();
+  if (idbKey) {
+    try {
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv, additionalData: enc.encode(storageKey) },
+        idbKey,
+        cipherBytes
+      );
+      return new TextDecoder().decode(plainBuf);
+    } catch {
+      // Fall through to legacy seed key for pre-migration ciphertexts
+    }
+  }
+
   try {
-    const parts = stored.split(':');
-    if (parts.length !== 3) return null;
-    const [, ivB64, cipherB64] = parts;
     const seed = getDeviceVaultSeed();
     const aesKey = await deriveWebCryptoAesKey(seed, storageKey);
     if (!aesKey) return null;
-    const enc = new TextEncoder();
     const plainBuf = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: fromBase64Utf8(ivB64), additionalData: enc.encode(storageKey) },
+      { name: 'AES-GCM', iv, additionalData: enc.encode(storageKey) },
       aesKey,
-      fromBase64Utf8(cipherB64)
+      cipherBytes
     );
     return new TextDecoder().decode(plainBuf);
   } catch {

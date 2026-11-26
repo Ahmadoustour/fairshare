@@ -113,6 +113,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const syncAcc = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-device-id', `deep1-dev-${baseSeed}`)
       .set('User-Agent', 'Mozilla/5.0 FairShare-DeepAuditTest')
       .send({
         userId: owner.user.id,
@@ -264,6 +265,19 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       });
     expect(subTxBkp.status).toBe(200);
 
+    // Sub-account has 0 EUR isolated cash -> increasing outflow 25 -> 60 MUST fail 400 rather than borrowing primary's 400 USD!
+    const subEditOverdraft = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        userId: owner.user.id,
+        accountId: actualSubId,
+        transactionId: subTxId,
+        updates: { note: 'Sub overdraft attempt', originalAmount: 60, signedAmount: -60 },
+      });
+    expect(subEditOverdraft.status).toBe(400);
+
+    // Non-overdraft edit (25 -> 15 EUR) succeeds within sub-account scope without touching primary's 400 USD wallet
     const subEdit = await request(app)
       .post('/api/transactions/edit-direct')
       .set('Authorization', `Bearer ${owner.token}`)
@@ -271,7 +285,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
         userId: owner.user.id,
         accountId: actualSubId,
         transactionId: subTxId,
-        updates: { note: 'Sub edited note', originalAmount: 60, signedAmount: -60 },
+        updates: { note: 'Sub edited note', originalAmount: 15, signedAmount: -15 },
       });
     expect(subEdit.status).toBe(200);
 
@@ -298,25 +312,34 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
 
     // Primary creates & edits a direct expense while sub-account exists -> sub-account walletCash must stay 0 EUR
     const primDirTxId = `tx_prim_dir_${baseSeed}`;
-    await request(app)
-      .post('/api/transactions/create-online')
+    const primDirBkp = await request(app)
+      .post('/api/sync/backup')
       .set('Authorization', `Bearer ${owner.token}`)
       .send({
-        senderUserId: owner.user.id,
-        senderUsername: owner.username,
-        transaction: {
-          id: primDirTxId,
-          contactName: 'Primary Local Shop',
-          isDirectDebt: true,
-          isDirectCashflow: true,
-          flowType: 'EXPENSE',
-          signedAmount: -50,
-          originalAmount: 50,
-          originalCurrency: 'USD',
-          mode: 'ONLINE',
-          status: 'CONFIRMED',
-        },
+        userId: owner.user.id,
+        accountId: owner.user.id,
+        mode: 'ONLINE',
+        currency: 'USD',
+        walletCurrency: 'USD',
+        contacts: primaryRestoreAfterSubEdit.body.contacts || [],
+        transactions: [
+          ...(primaryRestoreAfterSubEdit.body.transactions || []),
+          {
+            id: primDirTxId,
+            contactName: 'Primary Local Shop',
+            isDirectDebt: true,
+            isDirectCashflow: true,
+            flowType: 'EXPENSE',
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            date: new Date().toISOString(),
+          },
+        ],
       });
+    expect(primDirBkp.status).toBe(200);
     // Sub-account cannot edit or delete primary's tx -> 403 subAccountForbidden
     const subEditPrimBlocked = await request(app)
       .post('/api/transactions/edit-direct')
@@ -408,14 +431,17 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
 
     // Also verify ALL settlement/netting paths (respond-online CONFIRM settle, ledger/settle, settle-multi-debt, tri-currency-settle, debts/netting)
     // do NOT contaminate sub-accounts on either side!
-    const peerSubId = `acc_sub_peer_${baseSeed}`;
-    await request(app)
+    const peerSubIdReq = `acc_sub_peer_${baseSeed}`;
+    const peerSubSync = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${peer.token}`)
+      .set('x-device-id', `deep1-peer-dev-${baseSeed}`)
       .send({
         userId: peer.user.id,
-        accounts: [{ id: peerSubId, username: `sub_peer_${baseSeed}`, name: 'Peer Sub', mode: 'ONLINE' }],
+        accounts: [{ id: peerSubIdReq, username: `sub_peer_${baseSeed}`, name: 'Peer Sub', mode: 'ONLINE' }],
       });
+    expect(peerSubSync.status).toBe(200);
+    const peerSubId = (peerSubSync.body.accounts || []).find((a: any) => a.username === `sub_peer_${baseSeed}`)?.id || peerSubIdReq;
     await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${peer.token}`)
@@ -428,6 +454,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       const cRes = await request(app)
         .post('/api/transactions/create-online')
         .set('Authorization', `Bearer ${lender.token}`)
+        .set('x-bypass-cooldown', 'true')
         .send({
           senderUserId: lender.user.id,
           senderUsername: lender.username,
@@ -448,6 +475,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       const aRes = await request(app)
         .post('/api/transactions/respond-online')
         .set('Authorization', `Bearer ${borrower.token}`)
+        .set('x-bypass-cooldown', 'true')
         .send({ senderUsername: lender.username, responderUsername: borrower.username, actionType: 'CONFIRM', transactionId: id });
       expect(aRes.status).toBe(200);
     };
@@ -458,6 +486,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const sReq = await request(app)
       .post('/api/transactions/create-online')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: owner.user.id,
         senderUsername: owner.username,
@@ -479,6 +508,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const sConf = await request(app)
       .post('/api/transactions/respond-online')
       .set('Authorization', `Bearer ${peer.token}`)
+      .set('x-bypass-cooldown', 'true')
       .send({ senderUsername: owner.username, responderUsername: peer.username, actionType: 'CONFIRM', transactionId: `tx-settle-${dSettleResp}` });
     expect(sConf.status).toBe(200);
 
@@ -488,6 +518,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const lsRes = await request(app)
       .post('/api/ledger/settle')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-bypass-cooldown', 'true')
       .send({ transactionId: dLedgerSettle, payerUsername: peer.username });
     expect(lsRes.status).toBe(200);
 
@@ -499,6 +530,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const smRes = await request(app)
       .post('/api/transactions/settle-multi-debt')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-bypass-cooldown', 'true')
       .send({ payerUsername: peer.username, recipientUsername: owner.username, paymentAmount: 50, paymentCurrency: 'USD', debtTransactionIds: [dMulti1, dMulti2] });
     expect(smRes.status).toBe(200);
 
@@ -508,6 +540,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const triRes = await request(app)
       .post('/api/transactions/tri-currency-settle')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-bypass-cooldown', 'true')
       .send({ debtTransactionId: dTri, debtCurrency: 'USD', settlementCurrency: 'USD', accountLedgerCurrency: 'USD', paymentAmountInB: 25, payerUsername: peer.username });
     expect(triRes.status).toBe(200);
 
@@ -519,6 +552,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const netRes = await request(app)
       .post('/api/debts/netting')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-bypass-cooldown', 'true')
       .send({ userA: owner.username, userB: peer.username, currency: 'USD' });
     expect(netRes.status).toBe(200);
 
@@ -911,6 +945,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const syncAcc = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-device-id', `deep6-dev-${baseSeed}`)
       .send({
         userId: owner.user.id,
         accounts: [{ id: subId, username: subUsername, name: 'Sub Purge Iso', mode: 'ONLINE' }],
@@ -1140,6 +1175,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const subCreate = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-device-id', `deep8a-dev-${baseSeed}`)
       .send({
         userId: owner.user.id,
         accounts: [
@@ -1332,6 +1368,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const subFreshCreate = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-device-id', `deep8b-dev-${baseSeed}`)
       .send({
         userId: owner.user.id,
         accounts: [
@@ -1379,6 +1416,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const subCreate9 = await request(app)
       .post('/api/sync/accounts')
       .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-device-id', `deep9-dev-${baseSeed}`)
       .send({
         userId: owner.user.id,
         accounts: [
@@ -1585,6 +1623,19 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       });
     expect(rstUserReg.status).toBe(201);
     const rstUser = rstUserReg.body.user;
+    const rstToken = rstUserReg.body.token as string;
+    const rstVerReq = await request(app)
+      .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${rstToken}`)
+      .send({ email: rstGmail, userId: rstUser.id });
+    expect(rstVerReq.status).toBe(200);
+    if (rstVerReq.body?.code) {
+      const rstVerRes = await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${rstToken}`)
+        .send({ email: rstGmail, userId: rstUser.id, otp: rstVerReq.body.code });
+      expect(rstVerRes.status).toBe(200);
+    }
 
     const rst1 = await request(app)
       .post('/api/auth/send-reset-otp')

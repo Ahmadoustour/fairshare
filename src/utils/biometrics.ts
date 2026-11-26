@@ -115,15 +115,35 @@ async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boo
     return false;
   }
   try {
-    const credential = await navigator.credentials.get({
+    const credential = (await navigator.credentials.get({
       publicKey: {
         challenge: new Uint8Array(challengeBytes),
         timeout: 30000,
         userVerification: 'required',
         rpId: window.location.hostname,
       },
-    });
-    return Boolean(credential);
+    })) as PublicKeyCredential | null;
+    if (!credential || !(credential.rawId instanceof ArrayBuffer) || credential.rawId.byteLength === 0) {
+      return false;
+    }
+    const resp = credential.response as AuthenticatorAssertionResponse | undefined;
+    if (
+      !resp ||
+      !(resp.signature instanceof ArrayBuffer) ||
+      resp.signature.byteLength === 0 ||
+      !(resp.authenticatorData instanceof ArrayBuffer) ||
+      resp.authenticatorData.byteLength < 37 ||
+      !(resp.clientDataJSON instanceof ArrayBuffer) ||
+      resp.clientDataJSON.byteLength === 0
+    ) {
+      return false;
+    }
+    const clientData = JSON.parse(new TextDecoder().decode(new Uint8Array(resp.clientDataJSON)));
+    const expectedChallenge = bytesToBase64Url(challengeBytes);
+    if (clientData?.type !== 'webauthn.get' || clientData?.challenge !== expectedChallenge) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -253,8 +273,19 @@ export async function signBiometricChallenge(
   }
 }
 
+const PBKDF2_LOCK_ITERATIONS = 100000;
+
+function timingSafeStrEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 /**
- * Hashes a local lock PIN or serialized Pattern with a random 16-byte salt using WebCrypto SHA-256.
+ * Hashes a local lock PIN or serialized Pattern with a random 16-byte salt using WebCrypto PBKDF2 (100,000 iterations, SHA-256).
  */
 export async function hashLockSecret(raw: string): Promise<string> {
   const clean = String(raw || '');
@@ -263,37 +294,70 @@ export async function hashLockSecret(raw: string): Promise<string> {
     const salt = new Uint8Array(16);
     crypto.getRandomValues(salt);
     const saltB64 = bytesToBase64Url(salt);
-    const data = new TextEncoder().encode(`${saltB64}:${clean}`);
-    const digest = await crypto.subtle.digest('SHA-256', data);
-    const hashB64 = bytesToBase64Url(new Uint8Array(digest));
-    return `wsh$${saltB64}$${hashB64}`;
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(clean),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations: PBKDF2_LOCK_ITERATIONS, hash: 'SHA-256' },
+      keyMaterial,
+      256
+    );
+    const hashB64 = bytesToBase64Url(new Uint8Array(bits));
+    return `pbkdf2$${PBKDF2_LOCK_ITERATIONS}$${saltB64}$${hashB64}`;
   }
   throw new Error('Secure WebCrypto digest unavailable');
 }
 
 /**
- * Constant-time-style verification against a salted wsh$ hash.
+ * Constant-time-style verification against pbkdf2$ (or legacy wsh$) lock hashes.
  */
 export async function verifyLockSecret(
   raw: string,
   storedHash?: string
 ): Promise<boolean> {
   const clean = String(raw || '');
-  if (!clean) return false;
-  if (storedHash && storedHash.startsWith('wsh$')) {
+  if (!clean || !storedHash) return false;
+  if (typeof crypto === 'undefined' || !crypto.subtle) return false;
+
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const [, iterRaw, saltB64, expectedHashB64] = parts;
+    const iterations = Number(iterRaw);
+    if (!Number.isFinite(iterations) || iterations < 10000 || !saltB64 || !expectedHashB64) return false;
+    try {
+      const salt = base64UrlToBytes(saltB64);
+      const keyMaterial = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(clean),
+        { name: 'PBKDF2' },
+        false,
+        ['deriveBits']
+      );
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+        keyMaterial,
+        256
+      );
+      const actualHashB64 = bytesToBase64Url(new Uint8Array(bits));
+      return timingSafeStrEqual(actualHashB64, expectedHashB64);
+    } catch {
+      return false;
+    }
+  }
+
+  if (storedHash.startsWith('wsh$')) {
     const parts = storedHash.split('$');
     if (parts.length !== 3) return false;
     const [, saltB64, expectedHashB64] = parts;
-    if (typeof crypto === 'undefined' || !crypto.subtle) return false;
     const data = new TextEncoder().encode(`${saltB64}:${clean}`);
     const digest = await crypto.subtle.digest('SHA-256', data);
     const actualHashB64 = bytesToBase64Url(new Uint8Array(digest));
-    if (actualHashB64.length !== expectedHashB64.length) return false;
-    let diff = 0;
-    for (let i = 0; i < actualHashB64.length; i++) {
-      diff |= actualHashB64.charCodeAt(i) ^ expectedHashB64.charCodeAt(i);
-    }
-    return diff === 0;
+    return timingSafeStrEqual(actualHashB64, expectedHashB64);
   }
   return false;
 }

@@ -27,7 +27,73 @@ const inMemoryLockThrottle = new Map<string, LockThrottleState>();
 const getLockStorageKey = (userId?: string) => `fairshare_lock_attempts_${userId || 'local'}`;
 
 const LOCK_GUARD_SALT_KEY = 'fairshare_lock_guard_salt_v2';
+const LOCK_IDB_NAME = 'fairshare_lock_keystore';
+const LOCK_IDB_STORE = 'hmac_keys';
+const LOCK_IDB_KEY_ID = 'lock_hmac_v1';
 let inMemoryLockGuardSalt = '';
+let cachedLockHmacKey: CryptoKey | null = null;
+
+function hasIndexedDbHmacSupport(): boolean {
+  return typeof indexedDB !== 'undefined' && typeof crypto !== 'undefined' && Boolean(crypto.subtle);
+}
+
+async function getOrCreateLockHmacKey(): Promise<CryptoKey | null> {
+  if (!hasIndexedDbHmacSupport()) return null;
+  if (cachedLockHmacKey) return cachedLockHmacKey;
+  try {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(LOCK_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains(LOCK_IDB_STORE)) {
+          d.createObjectStore(LOCK_IDB_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+    });
+    try {
+      const existing = await new Promise<CryptoKey | null>((resolve) => {
+        const tx = db.transaction(LOCK_IDB_STORE, 'readonly');
+        const req = tx.objectStore(LOCK_IDB_STORE).get(LOCK_IDB_KEY_ID);
+        req.onsuccess = () => resolve((req.result?.key as CryptoKey) || null);
+        req.onerror = () => resolve(null);
+      });
+      if (existing) {
+        cachedLockHmacKey = existing;
+        return existing;
+      }
+      const key = await crypto.subtle.generateKey(
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign', 'verify']
+      );
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(LOCK_IDB_STORE, 'readwrite');
+        tx.objectStore(LOCK_IDB_STORE).put({ id: LOCK_IDB_KEY_ID, key });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+      });
+      cachedLockHmacKey = key;
+      return key;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function computeLockHmacAsync(key: string, failCount: number, lockedUntil: number): Promise<string | null> {
+  try {
+    const hmacKey = await getOrCreateLockHmacKey();
+    if (!hmacKey) return null;
+    const sig = await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(`${key}|${failCount}|${lockedUntil}`));
+    return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return null;
+  }
+}
 
 const getLockGuardSalt = (): string => {
   if (inMemoryLockGuardSalt) return inMemoryLockGuardSalt;
@@ -50,11 +116,13 @@ const getLockGuardSalt = (): string => {
   } catch {}
   if (!created) created = 'fs_fallback_guard_salt_v2';
   inMemoryLockGuardSalt = created;
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LOCK_GUARD_SALT_KEY, created);
-    }
-  } catch {}
+  if (!hasIndexedDbHmacSupport()) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(LOCK_GUARD_SALT_KEY, created);
+      }
+    } catch {}
+  }
   return created;
 };
 
@@ -118,6 +186,16 @@ const saveLockState = (userId: string | undefined, state: LockThrottleState) => 
     if (typeof localStorage === 'undefined') return;
     const tag = computeLockStateTag(key, cleanState.failCount, cleanState.lockedUntil);
     localStorage.setItem(key, JSON.stringify({ ...cleanState, tag }));
+    if (hasIndexedDbHmacSupport()) {
+      void computeLockHmacAsync(key, cleanState.failCount, cleanState.lockedUntil).then((hmacTag) => {
+        if (!hmacTag) return;
+        const latest = inMemoryLockThrottle.get(key);
+        if (!latest || latest.failCount !== cleanState.failCount || latest.lockedUntil !== cleanState.lockedUntil) return;
+        try {
+          localStorage.setItem(key, JSON.stringify({ ...cleanState, tag, hmacTag }));
+        } catch {}
+      });
+    }
   } catch {}
 };
 
@@ -152,6 +230,28 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
     const st = loadLockState(userId);
     return st.lockedUntil > Date.now() ? Math.ceil((st.lockedUntil - Date.now()) / 1000) : 0;
   });
+
+  useEffect(() => {
+    if (!hasIndexedDbHmacSupport() || typeof localStorage === 'undefined') return;
+    let active = true;
+    const verifyHmac = async () => {
+      try {
+        const key = getLockStorageKey(userId);
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed?.hmacTag) return;
+        const expected = await computeLockHmacAsync(key, Number(parsed.failCount || 0), Number(parsed.lockedUntil || 0));
+        if (active && expected && parsed.hmacTag !== expected) {
+          const nextLock = Date.now() + 60000;
+          saveLockState(userId, { failCount: Math.max(5, Number(parsed.failCount || 0) + 1), lockedUntil: nextLock });
+          setLockedUntilMs(nextLock);
+        }
+      } catch {}
+    };
+    void verifyHmac();
+    return () => { active = false; };
+  }, [userId]);
 
   useEffect(() => {
     if (!lockedUntilMs || lockedUntilMs <= Date.now()) {

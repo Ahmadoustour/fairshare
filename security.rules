@@ -314,7 +314,7 @@ service cloud.firestore {
                          'lockedPendingEmails'
                        ]);
 
-      allow delete: if isAccountOwner(userId);
+      allow delete: if false;
     }
 
     // ------------------------------------------------------------------------

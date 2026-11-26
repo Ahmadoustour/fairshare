@@ -116,7 +116,7 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
     const s2 = await request(app)
       .post('/api/auth/2fa/setup')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id });
+      .send({ userId: u.user.id, password: u.password });
     expect(s2.status).toBe(200);
     const secret = s2.body.secret as string;
 
@@ -862,7 +862,7 @@ describe('Remaining Security Vulnerabilities Closure Regression Suite', () => {
     expect(await promptBiometricAuth('unlock', '')).toBe(false);
 
     const hashed = await hashLockSecret('1234');
-    expect(hashed.startsWith('wsh$')).toBe(true);
+    expect(hashed.startsWith('pbkdf2$100000$')).toBe(true);
     expect(await verifyLockSecret('1234', hashed)).toBe(true);
     expect(await verifyLockSecret('9999', hashed)).toBe(false);
     expect(await verifyLockSecret('1234', '1234')).toBe(false);

@@ -534,7 +534,7 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
     const s2 = await request(app)
       .post('/api/auth/2fa/setup')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id });
+      .send({ userId: u.user.id, password: u.password });
     expect(s2.status).toBe(200);
     const secret = s2.body.secret as string;
 
@@ -1116,7 +1116,7 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
     const setup2faWithSub = await request(app)
       .post('/api/auth/2fa/setup')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id, stepUpToken: subExportStep2.body.stepUpToken });
+      .send({ userId: u.user.id, password: u.password, stepUpToken: subExportStep2.body.stepUpToken });
     expect(setup2faWithSub.status).toBe(403);
 
     // 2. Password change requires CHANGE_PASSWORD stepUpToken and rejects wrong-action tokens
@@ -1258,7 +1258,7 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
     const s2 = await request(app)
       .post('/api/auth/2fa/setup')
       .set('Authorization', `Bearer ${u.token}`)
-      .send({ userId: u.user.id });
+      .send({ userId: u.user.id, password: u.password });
     const secret = s2.body.secret as string;
     await request(app)
       .post('/api/auth/2fa/enable')
@@ -1350,7 +1350,7 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
     const s2b = await request(app)
       .post('/api/auth/2fa/setup')
       .set('Authorization', `Bearer ${u2.token}`)
-      .send({ userId: u2.user.id });
+      .send({ userId: u2.user.id, password: u2.password });
     const sec2 = s2b.body.secret as string;
     await request(app)
       .post('/api/auth/2fa/enable')
