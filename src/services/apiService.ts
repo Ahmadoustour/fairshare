@@ -13,7 +13,7 @@ import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '..
 import { safeString } from '../utils/safeString';
 import { canonicalizeEmail, areEmailsEqual } from '../utils/canonicalEmail';
 import { signBiometricChallenge } from '../utils/biometrics';
-import { protectLocalStorageValue, unprotectLocalStorageValue } from './storageService';
+import { safeProtectedGet, safeProtectedSet } from './storageService';
 
 let cachedRegistrationHandshake: { token: string; expiresAt: number } | null = null;
 let handshakeFetchPromise: Promise<string | null> | null = null;
@@ -152,7 +152,7 @@ const UNLOAD_BACKUP_TAB_ID = `${Date.now()}_${getSecureRandomHex(4)}`;
 export function savePendingUnloadBackup(queueKey: string, params: BackupLedgerParams): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    const raw = localStorage.getItem(PENDING_UNLOAD_BACKUP_KEY);
+    const raw = safeProtectedGet(PENDING_UNLOAD_BACKUP_KEY);
     let map: Record<string, { params: BackupLedgerParams; savedAt: number; savedSeq?: number; tabId?: string }> = {};
     if (raw) {
       const parsed = JSON.parse(raw);
@@ -161,14 +161,14 @@ export function savePendingUnloadBackup(queueKey: string, params: BackupLedgerPa
       }
     }
     map[queueKey] = { params, savedAt: Date.now(), savedSeq: ++unloadBackupSeq, tabId: UNLOAD_BACKUP_TAB_ID };
-    localStorage.setItem(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(map));
+    safeProtectedSet(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(map));
   } catch {}
 }
 
 export function getPendingUnloadBackup(userId?: string, accountId?: string): BackupLedgerParams | null {
   try {
     if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(PENDING_UNLOAD_BACKUP_KEY);
+    const raw = safeProtectedGet(PENDING_UNLOAD_BACKUP_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
@@ -204,7 +204,7 @@ export function clearPendingUnloadBackup(
       localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
       return;
     }
-    const raw = localStorage.getItem(PENDING_UNLOAD_BACKUP_KEY);
+    const raw = safeProtectedGet(PENDING_UNLOAD_BACKUP_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') {
@@ -250,7 +250,7 @@ export function clearPendingUnloadBackup(
     if (Object.keys(parsed).length === 0) {
       localStorage.removeItem(PENDING_UNLOAD_BACKUP_KEY);
     } else {
-      localStorage.setItem(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(parsed));
+      safeProtectedSet(PENDING_UNLOAD_BACKUP_KEY, JSON.stringify(parsed));
     }
   } catch {}
 }
@@ -661,7 +661,7 @@ export function reconcileLocalUserRegistries(
 
     // 2. Reconcile fairshare_user_accounts_v1 against authoritative session/profiles
     if (authById.size > 0 || authByUser.size > 0) {
-      const rawAccs = unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1'));
+      const rawAccs = safeProtectedGet('fairshare_user_accounts_v1');
       if (rawAccs) {
         const accs = JSON.parse(rawAccs);
         if (Array.isArray(accs)) {
@@ -678,7 +678,7 @@ export function reconcileLocalUserRegistries(
             }
           }
           if (accsChanged) {
-            localStorage.setItem('fairshare_user_accounts_v1', protectLocalStorageValue('fairshare_user_accounts_v1', JSON.stringify(accs)));
+            safeProtectedSet('fairshare_user_accounts_v1', JSON.stringify(accs));
           }
         }
       }
@@ -723,7 +723,7 @@ export function findLocalRegisteredUser(identifier: string): StoredUserRecord | 
 
   // Also search local user accounts list
   try {
-    const localAccounts = JSON.parse(unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1')) || '[]');
+    const localAccounts = JSON.parse(safeProtectedGet('fairshare_user_accounts_v1') || '[]');
     if (Array.isArray(localAccounts)) {
       for (const a of localAccounts) {
         if (!a) continue;
@@ -884,7 +884,7 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
 
   // 3. Clean up in accounts list in localStorage
   try {
-    const rawAccs = unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1'));
+    const rawAccs = safeProtectedGet('fairshare_user_accounts_v1');
     if (rawAccs) {
       const accs = JSON.parse(rawAccs);
       if (Array.isArray(accs)) {
@@ -918,7 +918,7 @@ export function freeEmailFromLocalRegistries(oldEmail: string, newEmail?: string
           }
         }
         if (accsChanged) {
-          localStorage.setItem('fairshare_user_accounts_v1', protectLocalStorageValue('fairshare_user_accounts_v1', JSON.stringify(accs)));
+          safeProtectedSet('fairshare_user_accounts_v1', JSON.stringify(accs));
         }
       }
     }
@@ -1979,7 +1979,7 @@ export const apiService = {
         }
 
         try {
-          const rawAccs = unprotectLocalStorageValue('fairshare_user_accounts_v1', localStorage.getItem('fairshare_user_accounts_v1'));
+          const rawAccs = safeProtectedGet('fairshare_user_accounts_v1');
           if (rawAccs) {
             const parsedAccs = JSON.parse(rawAccs);
             if (Array.isArray(parsedAccs)) {
@@ -1997,7 +1997,7 @@ export const apiService = {
                 }
               }
               if (changedAccs) {
-                localStorage.setItem('fairshare_user_accounts_v1', protectLocalStorageValue('fairshare_user_accounts_v1', JSON.stringify(parsedAccs)));
+                safeProtectedSet('fairshare_user_accounts_v1', JSON.stringify(parsedAccs));
               }
             }
           }
@@ -3607,6 +3607,7 @@ export const apiService = {
     email?: string;
     username?: string;
     password?: string;
+    stepUpToken?: string;
     lang?: string;
   }): Promise<{
     success: boolean;
@@ -3614,6 +3615,7 @@ export const apiService = {
     email?: string;
     otp?: string;
     requiresPassword?: boolean;
+    stepUpRequired?: boolean;
     rateLimitExceeded?: boolean;
     invalidPassword?: boolean;
     blockers?: any;
@@ -3621,13 +3623,23 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const res = await fetch('/api/auth/delete-account/request-otp', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      return await res.json();
+      const sendReq = async (stepUpToken?: string) => {
+        const res = await fetch('/api/auth/delete-account/request-otp', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(),
+          credentials: 'include',
+          body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
+        });
+        return { status: res.status, data: await res.json() };
+      };
+      const first = await sendReq(params.stepUpToken);
+      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'DELETE_ACCOUNT', params.userId);
+        if (token) {
+          return (await sendReq(token)).data;
+        }
+      }
+      return first.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر إرسال رمز التحقق لحذف الحساب' };
     }

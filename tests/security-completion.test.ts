@@ -281,7 +281,7 @@ describe('Security Audit Remediation & PoC Verification Suite', () => {
     const delOtpRes = await request(app)
       .post('/api/auth/delete-account/request-otp')
       .set('Authorization', `Bearer ${u2.token}`)
-      .send({ userId: u2.user.id, password: u2.password });
+      .send({ userId: u2.user.id, password: u2.password, stepUpToken: stepRes.body.stepUpToken });
     expect(delOtpRes.status).toBe(200);
     expect(delOtpRes.body.success).toBe(true);
 

@@ -1,9 +1,9 @@
 # Security Summary
 
-**Reviewed Files**: 16
-**Issues Resolved**: 69
+**Reviewed Files**: 17
+**Issues Resolved**: 76
 
-This audit verified all 7 newly flagged vulnerabilities alongside the prior 16-item residual review, 20-point, 10-point, and 16-point security suites across the backend (`api/index.ts`, `api/cloudflare.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`). All 7 reported areas—server-authoritative wallet cash across direct sync/delete/edit, `settledDebtIds` payer/recipient consistency in `respond-online`, primary-only Step-Up scoping, 2FA + Step-Up on `change-password`, server-only reference currency conversion within ±10% parity bounds, hardened bot-challenge telemetry and multi-IP brute-force throttling, and server-backed/encrypted client app lock (`SecurityLockScreen`, `biometrics.ts`, `storageService.ts`)—were verified as fixed, and one residual gap discovered in `POST /api/auth/verify-email-change` (pre-lookup throttle enforcement after 5 wrong OTPs purge pending state) was remediated (`api/index.ts:13915`). Every control passed end-to-end Jest verification (`84/84` across 7 security suites).
+This audit verified all 7 newly flagged vulnerabilities alongside the prior 16-item residual review, 20-point, 10-point, and 16-point security suites across the backend (`api/index.ts`, `api/cloudflare.ts`, `server.ts`, `package.json`, `security.rules`) and frontend (`src/*`), followed by a deeper sub-account, OTP-rotation, and client-storage encryption pass. All reported areas—server-authoritative wallet cash across direct sync/delete/edit, `settledDebtIds` payer/recipient consistency in `respond-online`, primary-only Step-Up scoping, 2FA + Step-Up on `change-password`, server-only reference currency conversion within ±10% parity bounds, hardened bot-challenge telemetry and multi-IP brute-force throttling, and server-backed/encrypted client app lock (`SecurityLockScreen`, `biometrics.ts`, `storageService.ts`)—were verified alongside deep-audit hardening across `usr-*` sub-account ledger detection (`isSubAccountLedgerEntryServer`), `sync-batch` & `backup-merge` sub-account `walletCash` / non-resurrection / settled-record locks, `contacts/validate-delete` & `export-backup` sub-account isolation, cross-OTP escalating brute-force lockouts (`delete-account`, `reset-password-with-otp`, `confirm-verify-email-otp`, `register-verify`), and encrypted `PENDING_UNLOAD_BACKUP_KEY` & `fairshare_settings_*` client vaults. Every control passed end-to-end Jest verification (**95/95 security tests passing across 8 suites**).
 
 - **Dependency Audit**: `bun audit` reports 0 production runtime vulnerabilities and 2 moderate build/test-tooling advisories (`glob`, `minimatch` via `vite-plugin-pwa`/`jest`/`ts-jest`). No new dependencies were added during remediation.
 
@@ -67,6 +67,13 @@ This audit verified all 7 newly flagged vulnerabilities alongside the prior 16-i
 | Test Rate Mutator Currency Guard | `api/index.ts` | 9633 | `/api/test/set-rate` permitted mutating `'USD'` or injecting non-standard currency keys into `SERVER_CURRENCY_RATES_FROM_USD` without an allowlist. | Low | Fixed | Rejected `'USD'`, keys outside `DEFAULT_SERVER_CURRENCY_RATES` (`hasOwnProperty`), and non-finite/non-positive values with `400`. |
 | Frontend Server-Verified Bot Challenge Enforcement | `src/components/AuthScreen.tsx`, `src/components/AccountSecurityView.tsx`, `src/services/apiService.ts` | 1073, 1969, 1721 | Login, Password Reset, Email Change, and Direct Password Change forms used client-only `AntiBotChallenge` state without `requireServerToken={true}` or sending `botToken` to the backend. | Medium | Fixed | Enabled `requireServerToken={true}` on all 4 `<AntiBotChallenge>` widgets and forwarded `botToken` (body + `x-bot-token` header) through `apiService`, refreshing challenge keys cleanly on error/submit. |
 | Email Change Verification Pre-Lookup Throttling | `api/index.ts` | 13915 | `POST /api/auth/verify-email-change` checked `checkSecurityVerifyThrottle()` only after looking up `pendingEmailChanges`; exhausting 5 wrong OTPs deleted `pending` and let subsequent requests return `400` instead of `429`. | Medium | Fixed | Added early `checkSecurityVerifyThrottle()` on `email_chg_otp:<uid>:<ip>` and global `email_chg_otp_user:<uid>` immediately after Step-Up authorization, prior to pending-OTP existence checks. |
+| Primary vs Sub-Account Sync Purge & Settlement Wallet Isolation | `api/index.ts` | 16175, 16594, 26667, 27180, 27675, 28600 | `POST /api/sync/backup` incoming-pending scans and `deletedTransactionIds`/`deletedContactIds`/`unfriendedPeers` purge loops, plus debtor/creditor wallet reads/updates in `partial-repayment`, `ledger/settle`, `settle-multi-debt`, and `tri-currency-settle`, could cross-match or overwrite sub-account and primary ledgers/wallets. | High | Fixed | Scoped `sync/backup` incoming-pending scans and deletion purge loops strictly via `belongsToBackupScope()`, excluded sub-account ledgers from primary debtor cash reads/writes, and prevented sub-account ledger copies from crediting primary `ownerUser.walletCash` in all 4 settlement endpoints. |
+| Account Deletion OTP Step-Up Enforcement | `api/index.ts`, `src/services/apiService.ts` | 14743, 3599 | `POST /api/auth/delete-account/request-otp` checked password and rate limits without enforcing `DELETE_ACCOUNT` Step-Up (`requireStepUpIfConfigured`) beforehand. | High | Fixed | Enforced `requireStepUpIfConfigured(req, res, auth.authUser, 'DELETE_ACCOUNT')` right after freeze validation on `/api/auth/delete-account/request-otp` and added WebAuthn Step-Up retry support in `apiService.requestAccountDeletionOtp()`. |
+| Live Web Crypto AES-GCM Storage Vault Integration | `src/services/storageService.ts`, `src/services/apiService.ts`, `src/main.tsx` | 465, 663, 6 | AES-GCM helpers (`protectVaultAesGcmAsync`/`unprotectVaultAesGcmAsync`) were unwired from active storage paths, leaving persisted browser records on synchronous `fs_enc_v2:` obfuscation. | High | Fixed | Wired asynchronous `fs_aes_v1:` Web Crypto AES-GCM upgrades, tamper-checked RAM cache (`vaultAesCipherCache`), startup `hydrateVaultAesGcmCache()` before React mount in `main.tsx`, and `safeProtectedGet`/`safeProtectedSet` for `fairshare_user_accounts_v1`. |
+| `usr-*` Sub-Account Sync-Batch & Backup-Merge Isolation | `api/index.ts` | 5901, 28823, 29774 | `isSubAccountLedgerEntryServer()` missed `usr-*` key suffixes; `sync/backup-merge` and `transactions/sync-batch` leaked primary `walletCash` onto fresh sub-account ledgers; `backup-merge` lacked deleted-tx/contact resurrection checks and `settled`/confirmed-cashflow immutability locks. | High | Fixed | Extended `isSubAccountLedgerEntryServer()` to `usr-*` and mismatched `accountId` entries, isolated sub-account initialization (`walletCash: 0` when unset) on `sync-batch` and `backup-merge`, blocked resurrecting `deletedTransactionIds`/`deletedContactIds` + `unfriendedPeers`, and locked `settled` / confirmed `isRequestCashflow` transactions. |
+| Scoped Contact Delete Validation, Export Backup & Bilateral Ledger Filters | `api/index.ts` | 21709, 27944, 29962, 30033 | `contacts/validate-delete`, `export-backup`, `debts/netting`, `respond-online`, `extend-debt`, `send-debt-reminder`, `modify-debt`, `ledger/settle`, `settle-multi-debt`, and `tri-currency-settle` could inspect or collide across primary and sub-account ledgers. | High | Fixed | Scoped `contacts/validate-delete` (`matchesValLedgerScope`) and `export-backup` strictly to primary vs `accountId` sub-account ledgers, and filtered primary owner `doesLedgerKeyBelongToKeys()` loops against sub-account entries across all bilateral endpoints. |
+| Escalating Cross-OTP Brute-Force Lockout | `api/index.ts` | 11730, 12040, 13269, 14993, 29221 | `delete-account`, `reset-password-with-otp`, `confirm-verify-email-otp`, and `register-verify` only tracked `failedAttempts` per single OTP record, allowing unlimited fresh-OTP brute-force retries across IPs. | High | Fixed | Added `checkSecurityVerifyThrottle()` + `recordSecurityVerifyFailure(..., 6)` + `clearSecurityVerifyFailures()` across all 4 OTP verification routes for escalating IP/user backoff (`429 rateLimitExceeded`) while preserving single-OTP 5-try exhaustion. |
+| Encrypted Unload Snapshots & Settings Vaults | `src/services/apiService.ts`, `src/services/storageService.ts` | 152, 1447 | `PENDING_UNLOAD_BACKUP_KEY` (containing full queued contacts/transactions) and `fairshare_settings_*` (`STORAGE_KEYS.SETTINGS`) wrote unencrypted JSON to browser `localStorage`. | Medium | Fixed | Migrated `savePendingUnloadBackup`/`getPendingUnloadBackup`/`clearPendingUnloadBackup` and `storageService.saveSettings`/`getSettings`/`saveWalletCash` to `safeProtectedGet`/`safeProtectedSet` (`fs_enc_v2:` -> Web Crypto `fs_aes_v1:`). |
 
 ### Safeguards Verified
 
@@ -80,7 +87,7 @@ This audit verified all 7 newly flagged vulnerabilities alongside the prior 16-i
 
 ## PoC Verification
 
-All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-20-point-verification.test.ts`: 10/10 passed; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 20/20 passed; `tests/security-16-point-checklist.test.ts`: 5/5 passed; `tests/security-remaining-vulns.test.ts`: 14/14 passed; `tests/security-audit-7-fixes.test.ts`: 14/14 passed — **84/84 security tests passing across 7 suites**).
+All verification traces below were executed directly against the application server and client utilities via Jest (`tests/security-deep-audit-fixes.test.ts`: 11/11 passed; `tests/security-20-point-verification.test.ts`: 10/10 passed; `tests/security-completion.test.ts`: 12/12 passed; `tests/security-all-vulnerabilities.test.ts`: 9/9 passed; `tests/security-10-audit-fixes.test.ts`: 20/20 passed; `tests/security-16-point-checklist.test.ts`: 5/5 passed; `tests/security-remaining-vulns.test.ts`: 14/14 passed; `tests/security-audit-7-fixes.test.ts`: 14/14 passed — **95/95 security tests passing across 8 suites**).
 
 ### Forged Session Token, Rotation & 24-Hour Sync Freeze
 
@@ -432,4 +439,52 @@ Verified all 7 protections in server and client code and closed a residual order
 
 #### Conclusion
 **Fix Verified** - All 7 critical, high, and medium audit findings plus the newly discovered `verify-email-change` pre-lookup throttling gap are closed and verified by `tests/security-audit-7-fixes.test.ts` (14/14 passing).
+
+### Deep Audit Follow-Up: Sub-Account Sync/Settlement Scope, Deletion OTP Step-Up & Live AES-GCM Vault
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Cross-Account Purge/Wallet Leakage, Step-Up Gap on Deletion OTP & Client Storage Cryptography |
+| Impact | High |
+| Affected File | `api/index.ts:14743`, `api/index.ts:16594`, `api/index.ts:26667`, `src/services/storageService.ts:465`, `src/services/apiService.ts:3605`, `src/main.tsx:6` |
+| Test Scenario | Synced `deletedTransactionIds` / `deletedContactIds` / `unfriendedPeers` between primary and sub-accounts (`POST /api/sync/backup`), executed bilateral `partial-repayment` on a primary debtor while keeping an isolated EUR sub-account wallet, invoked `POST /api/auth/delete-account/request-otp` with and without a `DELETE_ACCOUNT` `stepUpToken` on a PIN-protected account, and persisted transactions through `storageService.saveTransactions()` before clearing RAM cache and running `hydrateVaultAesGcmCache()`. |
+
+#### How It Was Fixed
+Restricted `POST /api/sync/backup` incoming-pending scans and purge loops strictly to `belongsToBackupScope()`, excluded sub-account ledgers from primary debtor/creditor wallet reads and writes in `partial-repayment`, `ledger/settle`, `settle-multi-debt`, and `tri-currency-settle`, enforced `requireStepUpIfConfigured(..., 'DELETE_ACCOUNT')` on `/api/auth/delete-account/request-otp` with client retry support, and wired `protectVaultAesGcmAsync` / `unprotectVaultAesGcmAsync` (`fs_aes_v1:`) + startup hydration across `storageService.ts`, `apiService.ts`, and `main.tsx`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | Primary and sub-account cross-purge `deletedTransactionIds` / `deletedContactIds` in `POST /api/sync/backup` | `belongsToBackupScope()` isolates each ledger; neither account's items are deleted |
+| 2 | Creditor records `partial-repayment` against primary debtor owning a `0 EUR` sub-account | Sub-account `walletCash` (`0`) and `walletCurrency` (`EUR`) remain untouched |
+| 3 | PIN-protected user calls `/api/auth/delete-account/request-otp` without vs with `DELETE_ACCOUNT` `stepUpToken` | Missing token returns `403 stepUpRequired: true`; valid token issues OTP (`200`) |
+| 4 | `storageService.saveTransactions()` seals data, flushes Web Crypto AES-GCM (`fs_aes_v1:`), clears cache, and hydrates | Stored value upgrades to `fs_aes_v1:` and `hydrateVaultAesGcmCache()` restores plaintext records cleanly |
+
+#### Conclusion
+**Fix Verified** - All 7 initial deep-audit checks in `tests/security-deep-audit-fixes.test.ts` passed (`[#1]`–`[#7]`).
+
+### Extended Deep-Audit Follow-Up: `usr-*` Sub-Accounts, Sync-Batch/Backup-Merge, Multi-OTP Throttling & Unload/Settings Vault Encryption
+
+#### Summary
+| Field | Value |
+| :--- | :--- |
+| Issue Type | Cross-Account Sync/Validation Leakage, Deletion Resurrection, Multi-OTP Brute Force & Unencrypted Browser Snapshots |
+| Impact | High |
+| Affected File | `api/index.ts:5901`, `api/index.ts:13269`, `api/index.ts:14993`, `api/index.ts:28823`, `api/index.ts:29774`, `api/index.ts:30033`, `src/services/apiService.ts:152`, `src/services/storageService.ts:1447` |
+| Test Scenario | Synced `transactions/sync-batch` and `sync/backup-merge` onto fresh `usr-*` and `acc_sub_*` sub-accounts while primary held `750 USD`; attempted to resurrect `deletedTransactionIds`/`deletedContactIds` and mutate a `settled: true` debt via `backup-merge`; tested `contacts/validate-delete` and `export-backup` between settled primary and `-200 USD` unsettled sub-account; rotated IPs and re-issued OTPs past failure #5 on `delete-account` and `reset-password-with-otp`; inspected `PENDING_UNLOAD_BACKUP_KEY` and `fairshare_settings_*` in `localStorage` before and after `hydrateVaultAesGcmCache()`. |
+
+#### How It Was Fixed
+Extended `isSubAccountLedgerEntryServer()` for `usr-*` and mismatched `accountId` scopes, isolated sub-account initialization (`walletCash: 0`) plus non-resurrection and `settled`/confirmed-cashflow immutability across `sync-batch` and `backup-merge`, isolated `contacts/validate-delete`, `export-backup`, `debts/netting`, and bilateral settlement ledger loops, added cross-OTP escalating throttling (`429 rateLimitExceeded`) across all 4 OTP endpoints, and encrypted `PENDING_UNLOAD_BACKUP_KEY` and `fairshare_settings_*` via `safeProtectedGet`/`safeProtectedSet`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+| :--- | :--- | :--- |
+| 1 | `sync-batch` and `backup-merge` target `usr-*` / `acc_sub_*` sub-accounts and attempt deleted/settled overwrite | Sub-account `walletCash` stays `0`, deleted records remain purged, and settled transactions stay locked |
+| 2 | `contacts/validate-delete` runs on primary vs unsettled sub-account, followed by scoped `export-backup` | Primary succeeds (`200`), sub-account blocks (`400`), and export returns sub-account ledger only |
+| 3 | Attacker exhausts OTP #1, requests OTP #2, and submits another wrong OTP across rotating IPs | `checkSecurityVerifyThrottle()` triggers escalating `429 rateLimitExceeded` |
+| 4 | Unload snapshot and settings are persisted, flushed to `fs_aes_v1:`, cleared from memory, and hydrated | Raw `localStorage` holds ciphertext only; round-trip decryption restores exact snapshot and settings |
+
+#### Conclusion
+**Fix Verified** - All 11/11 checks (`[#1]`–`[#11]`) in `tests/security-deep-audit-fixes.test.ts` and all **95/95 tests across all 8 security suites** pass cleanly.
 

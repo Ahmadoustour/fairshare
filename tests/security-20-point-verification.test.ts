@@ -15,7 +15,7 @@ import {
 } from '../api/index.ts';
 import { hashLockSecret, verifyLockSecret } from '../src/utils/biometrics';
 import { apiService, saveLocalCredential, removeLocalCredential } from '../src/services/apiService';
-import { storageService } from '../src/services/storageService';
+import { storageService, unprotectLocalStorageValue } from '../src/services/storageService';
 
 async function getBotToken(ua = 'Mozilla/5.0 FairShare-Test'): Promise<string> {
   const ch = await request(app).get('/api/auth/bot-challenge').set('User-Agent', ua);
@@ -1046,9 +1046,11 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
         'ONLINE'
       );
       const savedSettingsRaw = lsStore.get('fairshare_settings_usr_mem_1_ONLINE') || '';
-      expect(savedSettingsRaw).not.toContain('"pinCode"');
-      expect(savedSettingsRaw).not.toContain('"patternPath"');
-      expect(savedSettingsRaw).toContain('wsh$');
+      expect(savedSettingsRaw.startsWith('fs_enc_v2:') || savedSettingsRaw.startsWith('fs_aes_v1:')).toBe(true);
+      const savedSettingsPlain = unprotectLocalStorageValue('fairshare_settings_usr_mem_1_ONLINE', savedSettingsRaw);
+      expect(savedSettingsPlain).not.toContain('"pinCode"');
+      expect(savedSettingsPlain).not.toContain('"patternPath"');
+      expect(savedSettingsPlain).toContain('wsh$');
     } finally {
       if (prevLs === undefined) delete (globalThis as any).localStorage;
       else (globalThis as any).localStorage = prevLs;

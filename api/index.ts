@@ -5903,6 +5903,13 @@ export function isSubAccountLedgerEntryServer(
     if (entryUidLow && entryAccLow !== entryUidLow && (!entryUnameLow || entryAccLow !== entryUnameLow)) {
       return true;
     }
+    if (primaryUser) {
+      const pIdCheck = String(primaryUser.id || '').trim().toLowerCase();
+      const pUnameCheck = String(primaryUser.username || '').trim().toLowerCase().replace(/^@+/, '');
+      if (pIdCheck && entryAccLow !== pIdCheck && (!pUnameCheck || entryAccLow !== pUnameCheck)) {
+        return true;
+      }
+    }
   }
   if (entryUidLow && (entryUidLow.startsWith('acc_sub') || entryUidLow.startsWith('sub-'))) {
     return true;
@@ -5916,7 +5923,12 @@ export function isSubAccountLedgerEntryServer(
     for (const p of [pIdLow, pUnameLow].filter(Boolean)) {
       if (kLow.startsWith(`${p}_`)) {
         const suffix = kLow.slice(p.length + 1);
-        if (suffix.startsWith('acc_sub') || suffix.startsWith('sub-')) {
+        const suffixAcc = suffix.replace(/_(online|local)$/i, '');
+        if (
+          suffix.startsWith('acc_sub') ||
+          suffix.startsWith('sub-') ||
+          (suffixAcc.startsWith('usr-') && suffixAcc !== pIdLow && suffixAcc !== pUnameLow)
+        ) {
           return true;
         }
       }
@@ -11729,6 +11741,18 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     const cleanUserId = userId ? String(userId).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
     const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
+    const isArEvOtp = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
+    const evOtpThreat = extractThreatContext(req);
+    const evAuthIdKey = String(auth.authUser.id || '').trim().toLowerCase();
+    const evCanonicalEmail = canonEmail || cleanEmail;
+    const evIdentityKeys = Array.from(new Set([evAuthIdKey, cleanUserId, evCanonicalEmail].filter(Boolean)));
+    const evOtpThrottleKeys = Array.from(new Set([
+      ...evIdentityKeys.flatMap((idK) => [
+        `ev_otp:${idK}:${evOtpThreat.ip}`,
+        `ev_otp_user:${idK}`,
+      ]),
+    ]));
+    if (!checkSecurityVerifyThrottle(evOtpThrottleKeys, res, isArEvOtp)) return;
     
     // 1. Look up by userId, cleanUserId, cleanEmail, or canonEmail in memory
     let pending: PendingEmailVerification | undefined =
@@ -11879,6 +11903,15 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       });
     }
 
+    const pendingEvUidKey = String(pending.userId || '').trim().toLowerCase();
+    const pendingEvCanonEmail = pending.email ? canonicalizeEmail(String(pending.email).trim().toLowerCase()) : '';
+    const resolvedEvOtpThrottleKeys = Array.from(new Set([
+      ...evOtpThrottleKeys,
+      ...(pendingEvUidKey ? [`ev_otp:${pendingEvUidKey}:${evOtpThreat.ip}`, `ev_otp_user:${pendingEvUidKey}`] : []),
+      ...(pendingEvCanonEmail ? [`ev_otp:${pendingEvCanonEmail}:${evOtpThreat.ip}`, `ev_otp_user:${pendingEvCanonEmail}`] : []),
+    ]));
+    if (!checkSecurityVerifyThrottle(resolvedEvOtpThrottleKeys, res, isArEvOtp)) return;
+
     if (Date.now() > pending.expiresAt) {
       if (userId) pendingEmailVerifications.delete(userId);
       if (cleanUserId) pendingEmailVerifications.delete(cleanUserId);
@@ -11903,6 +11936,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     }
 
     if (!timingSafeEqualStrings(pending.otp.trim(), cleanOtp)) {
+      recordSecurityVerifyFailure(resolvedEvOtpThrottleKeys, 6);
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
         if (userId) pendingEmailVerifications.delete(userId);
@@ -11953,6 +11987,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
         error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز المكون من 6 أرقام وإعادة المحاولة',
       });
     }
+    clearSecurityVerifyFailures(resolvedEvOtpThrottleKeys);
 
     // Clean up pending across memory, disk, and cloud
     if (userId) pendingEmailVerifications.delete(userId);
@@ -12042,6 +12077,13 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     const cleanEmail = String(email).trim().toLowerCase();
     const canonEmail = canonicalizeEmail(cleanEmail);
     const cleanOtp = String(otp).trim();
+    const isArRegVer = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
+    const regOtpThreat = extractThreatContext(req);
+    const regOtpThrottleKeys = [
+      `reg_otp:${canonEmail || cleanEmail}:${regOtpThreat.ip}`,
+      `reg_otp_user:${canonEmail || cleanEmail}`,
+    ];
+    if (!checkSecurityVerifyThrottle(regOtpThrottleKeys, res, isArRegVer)) return;
 
     let pending = pendingRegistrations.get(cleanEmail) || (canonEmail ? pendingRegistrations.get(canonEmail) : undefined);
     if (!pending) {
@@ -12069,6 +12111,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     }
 
     if (!timingSafeEqualStrings(pending.otp.trim(), cleanOtp)) {
+      recordSecurityVerifyFailure(regOtpThrottleKeys, 6);
       console.warn(`[Auth Verify Failed] Invalid OTP attempt for ${cleanEmail}`);
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
@@ -12095,6 +12138,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
         error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
       });
     }
+    clearSecurityVerifyFailures(regOtpThrottleKeys);
 
     // Success: Create the actual user
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
@@ -13274,6 +13318,17 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
 
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    const rstOtpThreat = extractThreatContext(req);
+    const cleanRstUserId = userId ? String(userId).trim().toLowerCase() : '';
+    const canonRstEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
+    const rstIdentityKeys = Array.from(new Set([cleanRstUserId, canonRstEmail || cleanEmail].filter(Boolean)));
+    const rstOtpThrottleKeys = Array.from(new Set([
+      ...rstIdentityKeys.flatMap((idK) => [
+        `rst_otp:${idK}:${rstOtpThreat.ip}`,
+        `rst_otp_user:${idK}`,
+      ]),
+    ]));
+    if (!checkSecurityVerifyThrottle(rstOtpThrottleKeys, res, isAr)) return;
 
     // Honeypot Trap Check
     if (isHoneypotTriggered(req)) {
@@ -13414,6 +13469,15 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       });
     }
 
+    const pendingRstUidKey = String(pending.userId || '').trim().toLowerCase();
+    const pendingRstCanonEmail = pending.email ? canonicalizeEmail(String(pending.email).trim().toLowerCase()) : '';
+    const resolvedRstOtpThrottleKeys = Array.from(new Set([
+      ...rstOtpThrottleKeys,
+      ...(pendingRstUidKey ? [`rst_otp:${pendingRstUidKey}:${rstOtpThreat.ip}`, `rst_otp_user:${pendingRstUidKey}`] : []),
+      ...(pendingRstCanonEmail ? [`rst_otp:${pendingRstCanonEmail}:${rstOtpThreat.ip}`, `rst_otp_user:${pendingRstCanonEmail}`] : []),
+    ]));
+    if (!checkSecurityVerifyThrottle(resolvedRstOtpThrottleKeys, res, isAr)) return;
+
     if (Date.now() > pending.expiresAt) {
       if (pending.userId) {
         pendingPasswordResets.delete(pending.userId);
@@ -13432,6 +13496,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     }
 
     if (!timingSafeEqualStrings(pending.otp.trim(), cleanOtp)) {
+      recordSecurityVerifyFailure(resolvedRstOtpThrottleKeys, 6);
       pending.failedAttempts = (pending.failedAttempts || 0) + 1;
       if (pending.failedAttempts >= 5) {
         if (pending.userId) {
@@ -13483,6 +13548,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         error: 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة',
       });
     }
+    clearSecurityVerifyFailures(resolvedRstOtpThrottleKeys);
 
     const authoritativeResetId = String(pending.userId || '').trim().toLowerCase();
     const authoritativeResetEmail = String(pending.email || '').trim().toLowerCase();
@@ -14740,6 +14806,7 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
     }
 
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'DELETE_ACCOUNT'))) return;
 
     await getUsersByKeys([cleanId, cleanEmail, cleanUser].filter(Boolean));
     const users = getUsers();
@@ -14999,6 +15066,12 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       clearSecurityVerifyFailures(delAccThrottleKeys);
 
       if (targetUser.email && targetUser.emailVerified) {
+        const delOtpThrottleKeys = [
+          `del_otp:${String(targetUser.id || targetUid).toLowerCase()}:${delAccThreat.ip}`,
+          `del_otp_user:${String(targetUser.id || targetUid).toLowerCase()}`,
+        ];
+        if (!checkSecurityVerifyThrottle(delOtpThrottleKeys, res, isAr)) return;
+
         const cleanOtp = String(otp || '').trim();
         const delLookupKeys = [targetUid, targetUemail, canonicalizeEmail(targetUemail)].filter(Boolean);
         let delPending =
@@ -15030,6 +15103,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           });
         }
         if (!timingSafeEqualStrings(delPending.otp.trim(), cleanOtp)) {
+          recordSecurityVerifyFailure(delOtpThrottleKeys, 6);
           delPending.failedAttempts = (delPending.failedAttempts || 0) + 1;
           if (delPending.failedAttempts >= 5) {
             await clearDeletionOtpKeys();
@@ -15051,6 +15125,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             error: isAr ? 'رمز التحقق من البريد الإلكتروني غير صحيح' : 'Incorrect email verification code',
           });
         }
+        clearSecurityVerifyFailures(delOtpThrottleKeys);
       }
     }
 
@@ -16172,11 +16247,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    {
+    if (!isSpecificSubAccount || isUserRecordSubAccount) {
       const myUsername = (user?.username || '').trim().toLowerCase().replace(/^@+/, '');
       const myId = String(userId || '').trim().toLowerCase();
       for (const [k, lEntry] of Object.entries(ledgers)) {
         if (!k.endsWith('_ONLINE') || k.endsWith('_accounts_list') || !Array.isArray(lEntry?.transactions)) continue;
+        if (!isUserRecordSubAccount && isSubAccountLedgerEntryServer(k, lEntry, user)) continue;
         for (const stx of lEntry.transactions) {
           if (!stx || !stx.id) continue;
           const stxSender = String(stx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
@@ -16591,30 +16667,38 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
+    const backupSubLockObj = isSpecificSubAccount
+      ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, String(accountId))
+      : null;
+    const backupSubUname = backupSubLockObj?.username ? String(backupSubLockObj.username) : undefined;
     const callerUsernameClean = String(user?.username || '').trim().toLowerCase().replace(/^@+/, '');
     const backupOwnerKeys = new Set<string>(
       [String(userId).trim().toLowerCase(), user?.id ? String(user.id).trim().toLowerCase() : '', callerUsernameClean].filter(Boolean)
     );
     const belongsToBackupUser = (k: string, lEntry?: ServerLedgerEntry): boolean =>
       doesLedgerKeyBelongToKeys(k, lEntry, backupOwnerKeys);
+    const belongsToBackupScope = (k: string, lEntry?: ServerLedgerEntry): boolean => {
+      if (!lEntry || k.endsWith('_accounts_list')) return false;
+      if (isSpecificSubAccount) {
+        const matchesSub = doesLedgerEntryMatchSubAccountOnlyServer(k, lEntry, String(accountId), backupSubUname);
+        const ownedByCaller =
+          !lEntry.userId ||
+          backupOwnerKeys.has(String(lEntry.userId).trim().toLowerCase()) ||
+          String(lEntry.userId).trim().toLowerCase() === cleanAccSubLower;
+        return matchesSub && ownedByCaller;
+      }
+      return belongsToBackupUser(k, lEntry) && (isUserRecordSubAccount || !isSubAccountLedgerEntryServer(k, lEntry, user));
+    };
 
-    // Ensure all deletedTxIds are thoroughly purged from mergedTransactions and across all ledger entries for this user
+    // Ensure all deletedTxIds are thoroughly purged from mergedTransactions and across ledgers in THIS account scope
     // (EXCEPT immutable deleted-peer snapshots and immutable former-friend historical records)
     if (deletedTxSet.size > 0) {
       mergedTransactions = mergedTransactions.filter(
         (t) => Boolean(t?.isDeletedPeerSnapshot || t?.isFormerFriendTx) || (!deletedTxSet.has(t.id) && (!t.originalTxId || !deletedTxSet.has(t.originalTxId)))
       );
       for (const [k, lEntry] of Object.entries(ledgers)) {
-        const cleanAccLow = String(accountId || '').trim().toLowerCase();
-        const isGenericAccId = cleanAccLow === 'acc_current' || cleanAccLow === 'acc_main' || cleanAccLow === 'default';
-        const isSpecificOwnedSubLedger = Boolean(
-          cleanAccLow &&
-          !isGenericAccId &&
-          (doesLedgerKeyBelongToKeys(k, lEntry, new Set([cleanAccLow])) || String(lEntry?.accountId || '').trim().toLowerCase() === cleanAccLow) &&
-          (!lEntry?.userId || String(lEntry.userId).trim().toLowerCase() === String(userId).trim().toLowerCase() || (user?.id && String(lEntry.userId).trim().toLowerCase() === String(user.id).trim().toLowerCase()))
-        );
         if (
-          (belongsToBackupUser(k, lEntry) || isSpecificOwnedSubLedger) &&
+          belongsToBackupScope(k, lEntry) &&
           Array.isArray(lEntry?.transactions)
         ) {
           const prevLen = lEntry.transactions.length;
@@ -16863,12 +16947,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     };
     dirtyLedgerKeys.add(ledgerKey);
 
-    // Purge deleted transactions and contacts across ALL ledgers belonging to this user
+    // Purge deleted transactions and contacts strictly within THIS account's isolated ledger scope
     if (combinedDeletedTxIds.length > 0 || combinedDeletedContactIds.length > 0 || activeMergedNames.size > 0 || combinedUnfriendedPeers.length > 0) {
       const allDelTxSet = new Set(combinedDeletedTxIds);
       const allDelContactSet = new Set(combinedDeletedContactIds);
       for (const [k, lEntry] of Object.entries(ledgers)) {
-        if (!belongsToBackupUser(k, lEntry) || k.endsWith('_accounts_list') || !lEntry) continue;
+        if (!belongsToBackupScope(k, lEntry) || !lEntry) continue;
         lEntry.unfriendedPeers = Array.from(new Set([
           ...((Array.isArray(lEntry.unfriendedPeers) ? lEntry.unfriendedPeers : []).filter((p: any) => !verifiedBackupFriends.has(sanitizeUsername(p)))),
           ...combinedUnfriendedPeers,
@@ -16937,10 +17021,6 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       if (mc.name) mergedContactArchByName.set(String(mc.name).toLowerCase().replace(/^@+/, ''), mc);
     }
 
-    const backupSubLockObj = isSpecificSubAccount
-      ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, String(accountId))
-      : null;
-    const backupSubUname = backupSubLockObj?.username ? String(backupSubLockObj.username) : undefined;
     const backupCandidatePrefixSet = new Set(backupCandidatePrefixes);
     for (const [key, lEntry] of Object.entries(ledgers)) {
       if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${currentMode}`)) continue;
@@ -21716,10 +21796,16 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         const bilateralSettleOwners = new Set<string>(
           [senderUser?.id, responderUser?.id, cleanSender, cleanResponder].filter(Boolean) as string[]
         );
+        const senderSettleKeySet = new Set<string>([senderUser?.id, cleanSender].filter(Boolean).map((v) => String(v).toLowerCase()));
+        const respSettleKeySet = new Set<string>([responderUser?.id, cleanResponder].filter(Boolean).map((v) => String(v).toLowerCase()));
         const matchedOpenDebts = new Map<string, { tx: any; lKey: string; lEntry: any }>();
         for (const [lKey, lEntry] of Object.entries(ledgers)) {
           if (!Array.isArray(lEntry?.transactions)) continue;
           if (!doesLedgerKeyBelongToKeys(lKey, lEntry, bilateralSettleOwners)) continue;
+          const ownS = doesLedgerKeyBelongToKeys(lKey, lEntry, senderSettleKeySet);
+          const ownR = doesLedgerKeyBelongToKeys(lKey, lEntry, respSettleKeySet);
+          if (ownS && senderUser && !isUserRecordSubAccountServer(senderUser) && isSubAccountLedgerEntryServer(lKey, lEntry, senderUser)) continue;
+          if (ownR && responderUser && !isUserRecordSubAccountServer(responderUser) && isSubAccountLedgerEntryServer(lKey, lEntry, responderUser)) continue;
           for (const d of lEntry.transactions) {
             if (!d || isServerSettlementTx(d)) continue;
             const dId = String(d.id || '');
@@ -22197,7 +22283,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       if (foundTargetTx?.senderUserId) senderPrefixes.add(String(foundTargetTx.senderUserId).toLowerCase());
       for (const [lKey, lEntry] of Object.entries(ledgers)) {
         if (!Array.isArray(lEntry?.transactions)) continue;
-        const isSenderEntry = doesLedgerKeyBelongToKeys(lKey, lEntry, senderPrefixes);
+        const isSenderEntry =
+          doesLedgerKeyBelongToKeys(lKey, lEntry, senderPrefixes) &&
+          (!senderUser || isUserRecordSubAccountServer(senderUser) || !isSubAccountLedgerEntryServer(lKey, lEntry, senderUser));
         for (const t of lEntry.transactions) {
           if (!t) continue;
           const isMatch = foundTargetTx
@@ -22472,10 +22560,16 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         const execBilateralOwners = new Set<string>(
           [senderUser?.id, responderUser?.id, cleanSender, cleanResponder].filter(Boolean) as string[]
         );
+        const execSenderKeySet = new Set<string>([senderUser?.id, cleanSender].filter(Boolean).map((v) => String(v).toLowerCase()));
+        const execRespKeySet = new Set<string>([responderUser?.id, cleanResponder].filter(Boolean).map((v) => String(v).toLowerCase()));
         if (execExpandedDebtIds.size > 0) {
           for (const [lKey, entry] of Object.entries(ledgers)) {
             if (!Array.isArray(entry?.transactions)) continue;
             if (!doesLedgerKeyBelongToKeys(lKey, entry, execBilateralOwners)) continue;
+            const ownS = doesLedgerKeyBelongToKeys(lKey, entry, execSenderKeySet);
+            const ownR = doesLedgerKeyBelongToKeys(lKey, entry, execRespKeySet);
+            if (ownS && senderUser && !isUserRecordSubAccountServer(senderUser) && isSubAccountLedgerEntryServer(lKey, entry, senderUser)) continue;
+            if (ownR && responderUser && !isUserRecordSubAccountServer(responderUser) && isSubAccountLedgerEntryServer(lKey, entry, responderUser)) continue;
             for (const dCopy of entry.transactions) {
               const settledByCurrentConfirmation = Boolean(
                 dCopy &&
@@ -22576,7 +22670,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           if (!Array.isArray(entry.transactions)) continue;
           let entryModified = false;
 
-          if (confirmAllowedDebtIds.size > 0 && doesLedgerKeyBelongToKeys(lKey, entry, execBilateralOwners)) {
+          const isPrimaryBilateralEntry =
+            doesLedgerKeyBelongToKeys(lKey, entry, execBilateralOwners) &&
+            !(doesLedgerKeyBelongToKeys(lKey, entry, execSenderKeySet) && senderUser && !isUserRecordSubAccountServer(senderUser) && isSubAccountLedgerEntryServer(lKey, entry, senderUser)) &&
+            !(doesLedgerKeyBelongToKeys(lKey, entry, execRespKeySet) && responderUser && !isUserRecordSubAccountServer(responderUser) && isSubAccountLedgerEntryServer(lKey, entry, responderUser));
+          if (confirmAllowedDebtIds.size > 0 && isPrimaryBilateralEntry) {
             let confirmPoolInPayCurr = settleAmt;
             for (const dTx of entry.transactions) {
               const matchesDebt =
@@ -22947,7 +23045,9 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           const extActorKeys = new Set<string>(
             [extActorUser?.id ? extActorUser.id.toLowerCase() : '', cleanActor].filter(Boolean)
           );
-          const isActorLedger = doesLedgerKeyBelongToKeys(lKey, entry, extActorKeys);
+          const isActorLedger =
+            doesLedgerKeyBelongToKeys(lKey, entry, extActorKeys) &&
+            (!extActorUser || isUserRecordSubAccountServer(extActorUser) || !isSubAccountLedgerEntryServer(lKey, entry, extActorUser));
           if (isActorLedger && !actorTxCopy) {
             actorTxCopy = found;
           }
@@ -23399,16 +23499,24 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
     const beforeSnap = snapshotLedgerEntries(scopedLedgers);
 
     const senderRemKeySet = new Set([cleanSender, senderUserObj?.id?.toLowerCase()].filter(Boolean) as string[]);
+    const targetRemSet = new Set([cleanTarget, targetUser?.id?.toLowerCase()].filter(Boolean) as string[]);
     let isExplicitlyUnfriendedRem = false;
     for (const [lk, le] of Object.entries(scopedLedgers)) {
       if (!le || lk.endsWith('_accounts_list')) continue;
       const unf = Array.isArray(le.unfriendedPeers) ? le.unfriendedPeers.map((p: any) => sanitizeUsername(p)) : [];
-      if (doesLedgerKeyBelongToKeys(lk, le, senderRemKeySet) && unf.includes(cleanTarget)) {
+      if (
+        doesLedgerKeyBelongToKeys(lk, le, senderRemKeySet) &&
+        (!senderUserObj || isUserRecordSubAccountServer(senderUserObj) || !isSubAccountLedgerEntryServer(lk, le, senderUserObj)) &&
+        unf.includes(cleanTarget)
+      ) {
         isExplicitlyUnfriendedRem = true;
         break;
       }
-      const targetRemSet = new Set([cleanTarget, targetUser?.id?.toLowerCase()].filter(Boolean) as string[]);
-      if (doesLedgerKeyBelongToKeys(lk, le, targetRemSet) && unf.includes(cleanSender)) {
+      if (
+        doesLedgerKeyBelongToKeys(lk, le, targetRemSet) &&
+        (!targetUser || isUserRecordSubAccountServer(targetUser) || !isSubAccountLedgerEntryServer(lk, le, targetUser)) &&
+        unf.includes(cleanSender)
+      ) {
         isExplicitlyUnfriendedRem = true;
         break;
       }
@@ -23431,7 +23539,9 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
 
     for (const [lk, entry] of Object.entries(scopedLedgers)) {
       if (!Array.isArray(entry.transactions)) continue;
-      const isSenderLedger = doesLedgerKeyBelongToKeys(lk, entry, senderRemKeySet);
+      const isSenderLedger =
+        doesLedgerKeyBelongToKeys(lk, entry, senderRemKeySet) &&
+        (!senderUserObj || isUserRecordSubAccountServer(senderUserObj) || !isSubAccountLedgerEntryServer(lk, entry, senderUserObj));
       for (const tx of entry.transactions) {
         if (!tx || isServerSettlementTx(tx) || isDirectTxServer(tx)) continue;
         const txS = sanitizeUsername(tx.senderUsername);
@@ -24180,7 +24290,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         }
       }
 
-      // Sub-account ledger isolation: when targeting a sub-account, never allow mutating a primary-ledger transaction
+      // Sub-account ledger isolation: never allow sub-account to delete primary tx, or primary to delete sub-account tx
       if (isSubAccDelTarget && locatedOwnerKey) {
         const subLockObj = await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId);
         const subAccUname = subLockObj?.username ? String(subLockObj.username) : undefined;
@@ -24191,6 +24301,12 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
             error: 'لا يُسمح للحساب الفرعي بحذف معاملات الحساب الرئيسي',
           });
         }
+      } else if (!isSubAccDelTarget && locatedOwnerKey && !isUserRecordSubAccountServer(callerUser) && isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)) {
+        return res.status(403).json({
+          success: false,
+          subAccountForbidden: true,
+          error: 'لا يُسمح للحساب الرئيسي بحذف معاملات الحساب الفرعي دون تحديد الحساب الفرعي',
+        });
       }
 
       // Ownership verification for direct cashflow
@@ -24470,6 +24586,12 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             error: 'لا يُسمح للحساب الفرعي بتعديل معاملات الحساب الرئيسي',
           });
         }
+      } else if (!isSubAccEditTarget && locatedOwnerKey && !isUserRecordSubAccountServer(callerUser) && isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)) {
+        return res.status(403).json({
+          success: false,
+          subAccountForbidden: true,
+          error: 'لا يُسمح للحساب الرئيسي بتعديل معاملات الحساب الفرعي دون تحديد الحساب الفرعي',
+        });
       }
       if (isServerImmutableHistoryTx(locatedTx)) {
         return res.status(403).json({
@@ -25146,7 +25268,9 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     const modActorKeys = new Set([cleanActor, actorUser?.id?.toLowerCase()].filter(Boolean) as string[]);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
-      const isActorLedger = doesLedgerKeyBelongToKeys(key, entry, modActorKeys);
+      const isActorLedger =
+        doesLedgerKeyBelongToKeys(key, entry, modActorKeys) &&
+        (!actorUser || isUserRecordSubAccountServer(actorUser) || !isSubAccountLedgerEntryServer(key, entry, actorUser));
 
       for (const tx of entry.transactions) {
         if (!tx || isServerSettlementTx(tx)) continue;
@@ -26602,12 +26726,15 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       let authDebtorUsername = '';
       let authDebtorUser: ServerUser | undefined;
       for (const [lk, entry] of Object.entries(ledgers)) {
-        if (!Array.isArray(entry?.transactions)) continue;
+        if (!Array.isArray(entry?.transactions) || lk.endsWith('_accounts_list')) continue;
         const mCopy = entry.transactions.find((t: any) =>
           t && (t.id === debtTransactionId || t.originalTxId === debtTransactionId || (debtTx?.id && (t.id === debtTx.id || t.originalTxId === debtTx.id)))
         );
         if (mCopy && !isCreditorLedgerCopyServer(mCopy)) {
           const oUser = prUsers.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+          if (oUser && !isUserRecordSubAccountServer(oUser) && isSubAccountLedgerEntryServer(lk, entry, oUser)) {
+            continue;
+          }
           authDebtorUsername = sanitizeUsername(entry.username || oUser?.username || lk.split('_')[0]);
           if (oUser) authDebtorUser = oUser;
           break;
@@ -26665,6 +26792,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         for (const [lk, le] of Object.entries(ledgers)) {
           if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
           if (!doesLedgerKeyBelongToKeys(lk, le, prDebtorKeySet)) continue;
+          if (!isUserRecordSubAccountServer(prDebtorUser) && isSubAccountLedgerEntryServer(lk, le, prDebtorUser)) continue;
           if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
           if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
         }
@@ -26742,6 +26870,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
             const ownerUser = entry.userId
               ? prUsers.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())
               : (entry.username ? prUsers.find((u) => u && sanitizeUsername(u.username) === sanitizeUsername(entry.username)) : undefined);
+            const entryIsSubForOwner = Boolean(ownerUser && !isUserRecordSubAccountServer(ownerUser) && isSubAccountLedgerEntryServer(ledgerKey, entry, ownerUser));
             const credKeys = new Set<string>(
               [
                 ownerUser?.id?.toLowerCase(),
@@ -26751,7 +26880,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
               ].filter(Boolean) as string[]
             );
             const credTrackKey = ownerUser?.id?.toLowerCase() || (credKeys.size > 0 ? Array.from(credKeys)[0] : '');
-            if (credKeys.size > 0) {
+            if (credKeys.size > 0 && !entryIsSubForOwner) {
               if (!creditedPrEntries.has(credTrackKey)) {
                 creditedPrEntries.add(credTrackKey);
                 applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, settledInDebt, baseDebtCurrency, nowIso);
@@ -26796,7 +26925,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       }
       for (const [lk, le] of Object.entries(ledgers)) {
         if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
-        if (doesLedgerKeyBelongToKeys(lk, le, prDebtorKeySet)) {
+        if (doesLedgerKeyBelongToKeys(lk, le, prDebtorKeySet) && (isUserRecordSubAccountServer(prDebtorUser) || !isSubAccountLedgerEntryServer(lk, le, prDebtorUser))) {
           le.walletCash = nextPrDebtorWalletCash;
           le.updatedAt = nowIso;
         }
@@ -26945,7 +27074,10 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
         ) {
           matchingSettleCopies.push(tx);
           if (!targetTx) targetTx = tx;
-          if (doesLedgerKeyBelongToKeys(lKey, entry, settleAuthKeys)) {
+          if (
+            doesLedgerKeyBelongToKeys(lKey, entry, settleAuthKeys) &&
+            (isUserRecordSubAccountServer(auth.authUser) || !isSubAccountLedgerEntryServer(lKey, entry, auth.authUser))
+          ) {
             foundInCallerLedger = true;
             callerCopyTx = tx;
             targetTx = tx;
@@ -27150,12 +27282,15 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
     if (!isDirectSettleEntry) {
       let dUname = '';
       for (const [lKey, entry] of Object.entries(ledgers)) {
-        if (!Array.isArray(entry?.transactions)) continue;
+        if (!Array.isArray(entry?.transactions) || lKey.endsWith('_accounts_list')) continue;
         const mCopy = entry.transactions.find((tx: any) =>
           tx.id === cleanTxId || tx.originalTxId === cleanTxId || (targetTx?.id && (tx.id === targetTx.id || tx.originalTxId === targetTx.id))
         );
         if (mCopy && !isCreditorLedgerCopyServer(mCopy)) {
           const oUser = users.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+          if (oUser && !isUserRecordSubAccountServer(oUser) && isSubAccountLedgerEntryServer(lKey, entry, oUser)) {
+            continue;
+          }
           dUname = sanitizeUsername(entry.username || oUser?.username || lKey.split('_')[0]);
           if (oUser) settleDebtorUser = oUser;
           break;
@@ -27180,6 +27315,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
         for (const [lk, le] of Object.entries(ledgers)) {
           if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
           if (!doesLedgerKeyBelongToKeys(lk, le, settleDebtorKeySet)) continue;
+          if (!isUserRecordSubAccountServer(settleDebtorUser) && isSubAccountLedgerEntryServer(lk, le, settleDebtorUser)) continue;
           if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
           if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
         }
@@ -27238,6 +27374,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
             const ownerUser = entry.userId
               ? users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())
               : (entry.username ? users.find((u) => u && sanitizeUsername(u.username) === sanitizeUsername(entry.username)) : undefined);
+            const entryIsSubForOwner = Boolean(ownerUser && !isUserRecordSubAccountServer(ownerUser) && isSubAccountLedgerEntryServer(ledgerKey, entry, ownerUser));
             const credKeys = new Set<string>(
               [
                 ownerUser?.id?.toLowerCase(),
@@ -27247,7 +27384,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
               ].filter(Boolean) as string[]
             );
             const credTrackKey = ownerUser?.id?.toLowerCase() || (credKeys.size > 0 ? Array.from(credKeys)[0] : '');
-            if (credKeys.size > 0) {
+            if (credKeys.size > 0 && !entryIsSubForOwner) {
               if (!creditedEntries.has(credTrackKey)) {
                 creditedEntries.add(credTrackKey);
                 applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, settleAmt, txCurr, new Date().toISOString());
@@ -27454,10 +27591,19 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       }
     }
 
-    // Gather candidate debts
+    // Gather candidate debts (strictly skip sub-account ledgers when caller is a primary account unless explicitly listed by debtTransactionIds)
     const candidates: any[] = [];
-    for (const entry of Object.values(ledgers)) {
-      if (!Array.isArray(entry.transactions)) continue;
+    const multiCallerIsSub = isUserRecordSubAccountServer(auth.authUser);
+    for (const [lKey, entry] of Object.entries(ledgers)) {
+      if (!entry || lKey.endsWith('_accounts_list') || !Array.isArray(entry.transactions)) continue;
+      if (!multiCallerIsSub && !(Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0)) {
+        const entryOwnerObj = entry.userId
+          ? users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())
+          : undefined;
+        if (isSubAccountLedgerEntryServer(lKey, entry, entryOwnerObj)) {
+          continue;
+        }
+      }
       for (const tx of entry.transactions) {
         if (tx.settled || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || isServerImmutableHistoryTx(tx)) continue;
         const txTarget = String(tx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
@@ -27507,7 +27653,9 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         const multiAuthKeys = new Set([multiAuthId, multiAuthUser].filter(Boolean));
         for (const [lKey, entry] of Object.entries(ledgers)) {
           if (!Array.isArray(entry?.transactions)) continue;
-          const isCallerL = doesLedgerKeyBelongToKeys(lKey, entry, multiAuthKeys);
+          const isCallerL =
+            doesLedgerKeyBelongToKeys(lKey, entry, multiAuthKeys) &&
+            (isUserRecordSubAccountServer(auth.authUser) || !isSubAccountLedgerEntryServer(lKey, entry, auth.authUser));
           for (const t of entry.transactions) {
             if (isSameDebt(t, cand)) {
               matchingCandCopies.push(t);
@@ -27600,10 +27748,13 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         let candDebUname = '';
         let candDebUser: ServerUser | undefined;
         for (const [lk, entry] of Object.entries(ledgers)) {
-          if (!Array.isArray(entry?.transactions)) continue;
+          if (!Array.isArray(entry?.transactions) || lk.endsWith('_accounts_list')) continue;
           const mc = entry.transactions.find((t: any) => isSameDebt(t, biCand));
           if (mc && !isCreditorLedgerCopyServer(mc)) {
             const oUser = users.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+            if (oUser && !isUserRecordSubAccountServer(oUser) && isSubAccountLedgerEntryServer(lk, entry, oUser)) {
+              continue;
+            }
             candDebUname = sanitizeUsername(entry.username || oUser?.username || lk.split('_')[0]);
             if (oUser) candDebUser = oUser;
             break;
@@ -27675,6 +27826,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         for (const [lk, le] of Object.entries(ledgers)) {
           if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
           if (!doesLedgerKeyBelongToKeys(lk, le, multiDebtorKeySet)) continue;
+          if (!isUserRecordSubAccountServer(multiDebtorUser) && isSubAccountLedgerEntryServer(lk, le, multiDebtorUser)) continue;
           if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
           if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
         }
@@ -27784,6 +27936,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
               const ownerUser = entry.userId
                 ? users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())
                 : (entry.username ? users.find((u) => u && sanitizeUsername(u.username) === sanitizeUsername(entry.username)) : undefined);
+              const entryIsSubForOwner = Boolean(ownerUser && !isUserRecordSubAccountServer(ownerUser) && isSubAccountLedgerEntryServer(lKey, entry, ownerUser));
               const credKeys = new Set<string>(
                 [
                   ownerUser?.id?.toLowerCase(),
@@ -27793,7 +27946,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
                 ].filter(Boolean) as string[]
               );
               const credTrackKey = ownerUser?.id?.toLowerCase() || (credKeys.size > 0 ? Array.from(credKeys)[0] : '');
-              if (credKeys.size > 0) {
+              if (credKeys.size > 0 && !entryIsSubForOwner) {
                 if (!creditedForThisDebt.has(credTrackKey)) {
                   creditedForThisDebt.add(credTrackKey);
                   applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, appliedInDebtCurr, debtCurr, new Date().toISOString());
@@ -27958,6 +28111,9 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     const beforeSnap = snapshotLedgerEntries(ledgers);
 
     const isNetLedgerFor = (key: string, entry: any, uname: string, uObj?: ServerUser): boolean => {
+      if (uObj && !isUserRecordSubAccountServer(uObj) && isSubAccountLedgerEntryServer(key, entry, uObj)) {
+        return false;
+      }
       const netKeys = new Set([uname, uObj?.id?.toLowerCase(), sanitizeUsername(uObj?.username)].filter(Boolean) as string[]);
       if (doesLedgerKeyBelongToKeys(key, entry, netKeys)) return true;
       const eAcc = String(entry?.accountId || '').trim().toLowerCase();
@@ -28377,7 +28533,10 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
           ) {
             triMatchingCopies.push(tx);
             if (!debtTx) debtTx = tx;
-            if (doesLedgerKeyBelongToKeys(lKey, entry, triAuthKeys)) {
+            if (
+              doesLedgerKeyBelongToKeys(lKey, entry, triAuthKeys) &&
+              (isUserRecordSubAccountServer(auth.authUser) || !isSubAccountLedgerEntryServer(lKey, entry, auth.authUser))
+            ) {
               foundInCallerTriLedger = true;
               callerCopyTriTx = tx;
               debtTx = tx;
@@ -28570,12 +28729,15 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     if (!isDirectEntryTri) {
       let dUname = '';
       for (const [lKey, entry] of Object.entries(ledgers)) {
-        if (!Array.isArray(entry?.transactions)) continue;
+        if (!Array.isArray(entry?.transactions) || lKey.endsWith('_accounts_list')) continue;
         const mCopy = entry.transactions.find((t: any) =>
           t && (t.id === debtTransactionId || t.originalTxId === debtTransactionId || (debtTx?.id && (t.id === debtTx.id || t.originalTxId === debtTx.id)))
         );
         if (mCopy && !isCreditorLedgerCopyServer(mCopy)) {
           const ownerU = triUsers.find((u) => entry.userId && u.id.toLowerCase() === String(entry.userId).toLowerCase());
+          if (ownerU && !isUserRecordSubAccountServer(ownerU) && isSubAccountLedgerEntryServer(lKey, entry, ownerU)) {
+            continue;
+          }
           dUname = sanitizeUsername(entry.username || ownerU?.username || lKey.split('_')[0]);
           if (ownerU) triDebtorUser = ownerU;
           break;
@@ -28600,6 +28762,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
         for (const [lk, le] of Object.entries(ledgers)) {
           if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
           if (!doesLedgerKeyBelongToKeys(lk, le, triDebtorKeySet)) continue;
+          if (!isUserRecordSubAccountServer(triDebtorUser) && isSubAccountLedgerEntryServer(lk, le, triDebtorUser)) continue;
           if (curDebtCash === undefined && typeof le.walletCash === 'number') curDebtCash = le.walletCash;
           if (!debtWalletCurr && (le.walletCurrency || le.currency)) debtWalletCurr = String(le.walletCurrency || le.currency).toUpperCase();
         }
@@ -28658,6 +28821,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
             const ownerUser = entry.userId
               ? triUsers.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())
               : (entry.username ? triUsers.find((u) => u && sanitizeUsername(u.username) === sanitizeUsername(entry.username)) : undefined);
+            const entryIsSubForOwner = Boolean(ownerUser && !isUserRecordSubAccountServer(ownerUser) && isSubAccountLedgerEntryServer(lKey, entry, ownerUser));
             const credKeys = new Set<string>(
               [
                 ownerUser?.id?.toLowerCase(),
@@ -28667,7 +28831,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
               ].filter(Boolean) as string[]
             );
             const credTrackKey = ownerUser?.id?.toLowerCase() || (credKeys.size > 0 ? Array.from(credKeys)[0] : '');
-            if (credKeys.size > 0) {
+            if (credKeys.size > 0 && !entryIsSubForOwner) {
               if (!creditedTriEntries.has(credTrackKey)) {
                 creditedTriEntries.add(credTrackKey);
                 const credCanonWallet = resolveCanonicalOnlineWalletServer(ledgers, ownerUser, credKeys, currC);
@@ -28837,7 +29001,15 @@ app.post('/api/sync/backup-merge', async (req, res) => {
       : (ledgers[compositeKey] || ledgers[targetId]);
     const ledgerExistedWithWallet = Boolean(userLedger && typeof userLedger.walletCash === 'number');
 
+    const subMergeUserObj = isSubLedgerMerge && accountId ? await getUserRecord(String(accountId)) : undefined;
+    const isSubOrSubUserMerge = isSubLedgerMerge || isUserRecordSubAccountServer(preMergeUser);
     if (!userLedger) {
+      const initialSubWallet =
+        subMergeUserObj && typeof subMergeUserObj.walletCash === 'number'
+          ? Math.max(0, subMergeUserObj.walletCash)
+          : 0;
+      const initialPrimaryWallet =
+        typeof preMergeUser?.walletCash === 'number' ? Math.max(0, preMergeUser.walletCash) : 0;
       userLedger = {
         userId: targetId,
         accountId: accountId || targetId,
@@ -28845,13 +29017,11 @@ app.post('/api/sync/backup-merge', async (req, res) => {
         mode: 'ONLINE',
         contacts: [],
         transactions: [],
-        walletCash: typeof preMergeUser?.walletCash === 'number'
-          ? Math.max(0, preMergeUser.walletCash)
-          : 0,
+        walletCash: isSubOrSubUserMerge ? initialSubWallet : initialPrimaryWallet,
         updatedAt: new Date().toISOString(),
       };
       ledgers[compositeKey] = userLedger;
-      if (!isSubLedgerMerge) {
+      if (!isSubOrSubUserMerge) {
         ledgers[targetId] = userLedger;
       }
     }
@@ -28859,11 +29029,37 @@ app.post('/api/sync/backup-merge', async (req, res) => {
     const mergeUserObj = getUsers().find((u) => u.id === targetId || sanitizeUsername(u.username) === sanitizeUsername(targetId));
     await getUserFriendRequests(mergeLockKeys);
     const verifiedMergeFriends = getAcceptedFriendUsernamesSet(mergeUserObj?.username || targetId);
+    const scopedDeletedTxIdsMerge = new Set<string>();
+    const scopedDeletedContactIdsMerge = new Set<string>();
+    const scopedUnfriendedArrMerge: any[] = [
+      ...(Array.isArray(userLedger.unfriendedPeers) ? userLedger.unfriendedPeers : []),
+      ...(Array.isArray(req.body?.unfriendedPeers) ? req.body.unfriendedPeers : []),
+    ];
+    for (const [lk, le] of Object.entries(ledgers)) {
+      if (!le || lk.endsWith('_accounts_list')) continue;
+      const matchesScopeMerge = isSubLedgerMerge
+        ? doesLedgerEntryMatchSubAccountOnlyServer(lk, le, String(accountId || targetId), subMergeUserObj?.username)
+        : (doesLedgerKeyBelongToKeys(lk, le, new Set(mergeLockKeys.map((k) => k.toLowerCase()))) &&
+            (isUserRecordSubAccountServer(mergeUserObj) || !isSubAccountLedgerEntryServer(lk, le, mergeUserObj)));
+      if (!matchesScopeMerge) continue;
+      if (Array.isArray(le.deletedTransactionIds)) {
+        for (const id of le.deletedTransactionIds) {
+          const s = String(id || '').trim();
+          if (s) scopedDeletedTxIdsMerge.add(s);
+        }
+      }
+      if (Array.isArray(le.deletedContactIds)) {
+        for (const id of le.deletedContactIds) {
+          const s = String(id || '').trim();
+          if (s) scopedDeletedContactIdsMerge.add(s);
+        }
+      }
+      if (Array.isArray(le.unfriendedPeers)) {
+        scopedUnfriendedArrMerge.push(...le.unfriendedPeers);
+      }
+    }
     const entryUnfriendedSet = new Set<string>(
-      [
-        ...(Array.isArray(userLedger.unfriendedPeers) ? userLedger.unfriendedPeers : []),
-        ...(Array.isArray(req.body?.unfriendedPeers) ? req.body.unfriendedPeers : []),
-      ]
+      scopedUnfriendedArrMerge
         .map((p: any) => sanitizeUsername(p))
         .filter((p) => p && !verifiedMergeFriends.has(p))
     );
@@ -28947,6 +29143,9 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           };
           conflictsResolved++;
         } else {
+          if (incContact.id && scopedDeletedContactIdsMerge.has(String(incContact.id).trim())) {
+            continue;
+          }
           if (!isServerLocalContact(incContact) && !String(incContact.id || '').startsWith('c-online-friend-')) {
             incContact.id = generateServerFriendContactId();
           }
@@ -29015,7 +29214,12 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             continue;
           }
 
-          if (existing.isImmutable) {
+          const isProtectedDirectMerge = Boolean(
+            existing.isImmutable ||
+            existing.settled ||
+            (existing.isRequestCashflow && existing.status === 'CONFIRMED')
+          );
+          if (isProtectedDirectMerge) {
             const modRecImm = reconcilePendingAmountModificationServer(existing, incTx);
             mergedTransactionsMerge[existingIdx] = {
               ...existing,
@@ -29083,6 +29287,19 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           mergedTransactionsMerge[existingIdx] = mergedObj;
           conflictsResolved++;
         } else {
+          const incIdStr = String(incTx.id || '').trim();
+          const incOrigStr = String(incTx.originalTxId || '').trim();
+          if (
+            (incIdStr && scopedDeletedTxIdsMerge.has(incIdStr)) ||
+            (incOrigStr && scopedDeletedTxIdsMerge.has(incOrigStr))
+          ) {
+            continue;
+          }
+          const incSenderM = sanitizeUsername(incTx.senderUsername);
+          const incTargetM = sanitizeUsername(incTx.targetUsername);
+          if ((incSenderM && entryUnfriendedSet.has(incSenderM)) || (incTargetM && entryUnfriendedSet.has(incTargetM))) {
+            continue;
+          }
           const isNewPeerMerge = Boolean(!isDirectTxServer(incTx) && (incTx.targetUsername || incTx.senderUsername || incTx.senderUserId || incTx.targetUserId));
           if (isNewPeerMerge) {
             const myMergeUname = sanitizeUsername(mergeUserObj?.username || auth.authUser.username);
@@ -29238,7 +29455,7 @@ function checkSecurityVerifyThrottle(keyOrKeys: string | string[], res: express.
   return true;
 }
 
-function recordSecurityVerifyFailure(keyOrKeys: string | string[]): void {
+function recordSecurityVerifyFailure(keyOrKeys: string | string[], threshold: number = 5): void {
   const keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
   const now = Date.now();
   if (securityVerifyAttemptStore.size > 5000) {
@@ -29246,6 +29463,7 @@ function recordSecurityVerifyFailure(keyOrKeys: string | string[]): void {
       if (now - v.lastFailAt > 30 * 60 * 1000) securityVerifyAttemptStore.delete(k);
     }
   }
+  const lockAt = Math.max(1, threshold);
   for (const key of keys) {
     if (!key) continue;
     const cur = securityVerifyAttemptStore.get(key) || { fails: 0, lockedUntil: 0, lastFailAt: now };
@@ -29254,8 +29472,8 @@ function recordSecurityVerifyFailure(keyOrKeys: string | string[]): void {
     }
     cur.fails += 1;
     cur.lastFailAt = now;
-    if (cur.fails >= 5) {
-      const backoffMs = Math.min(60 * 1000 * Math.pow(2, cur.fails - 5), 30 * 60 * 1000);
+    if (cur.fails >= lockAt) {
+      const backoffMs = Math.min(60 * 1000 * Math.pow(2, cur.fails - lockAt), 30 * 60 * 1000);
       cur.lockedUntil = now + backoffMs;
     }
     securityVerifyAttemptStore.set(key, cur);
@@ -29797,21 +30015,61 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
 
       if (effectiveUserId) {
         const cleanBatchUid = String(effectiveUserId);
-        const batchResult = await withUserLocks([cleanBatchUid], async () => {
+        const batchResult = await withUserLocks([cleanBatchUid, cleanBatchAcc].filter(Boolean), async () => {
           const batchOwnerUser = await getUserRecord(cleanBatchUid);
-          const ledgers = await getUserLedgers([cleanBatchUid]);
+          const cleanBatchAccLow = cleanBatchAcc.toLowerCase();
+          const isSubBatchAccount = Boolean(
+            (cleanBatchAcc &&
+              !isGenericBatchAcc &&
+              cleanBatchAccLow !== cleanBatchUid.toLowerCase() &&
+              (!batchOwnerUser?.username || sanitizeUsername(cleanBatchAcc) !== sanitizeUsername(batchOwnerUser.username))) ||
+            isUserRecordSubAccountServer(batchOwnerUser)
+          );
+          const subBatchUserObj = isSubBatchAccount ? await getUserRecord(cleanBatchAcc || cleanBatchUid) : undefined;
+          const ledgers = await getUserLedgers([cleanBatchUid, cleanBatchAcc].filter(Boolean));
           const lKey = `${cleanBatchUid}_${accountId || 'acc_current'}_ONLINE`;
+          const initialBatchWalletCash = isSubBatchAccount
+            ? (subBatchUserObj && typeof subBatchUserObj.walletCash === 'number' ? Math.max(0, subBatchUserObj.walletCash) : 0)
+            : (typeof batchOwnerUser?.walletCash === 'number' ? Math.max(0, batchOwnerUser.walletCash) : 0);
           const entry = ledgers[lKey] || {
+            userId: cleanBatchUid,
+            accountId: cleanBatchAcc || 'acc_current',
+            username: batchOwnerUser?.username,
+            mode: 'ONLINE' as const,
             contacts: [],
             transactions: [],
-            walletCash: typeof batchOwnerUser?.walletCash === 'number' ? Math.max(0, batchOwnerUser.walletCash) : 0,
+            walletCash: initialBatchWalletCash,
             updatedAt: new Date().toISOString(),
           };
+          if (!entry.userId) entry.userId = cleanBatchUid;
+          if (!entry.accountId) entry.accountId = cleanBatchAcc || 'acc_current';
+          if (!entry.mode) entry.mode = 'ONLINE';
           const deletedTxSetBatch = new Set<string>(
             Array.isArray(entry.deletedTransactionIds) ? entry.deletedTransactionIds.map((id: any) => String(id).trim()) : []
           );
+          const unfriendedArrBatch: any[] = Array.isArray(entry.unfriendedPeers) ? [...entry.unfriendedPeers] : [];
+          const batchOwnerMatchKeys = new Set(
+            [cleanBatchUid, batchOwnerUser?.id, batchOwnerUser?.username].filter(Boolean).map((v) => String(v).toLowerCase())
+          );
+          for (const [bk, be] of Object.entries(ledgers)) {
+            if (!be || bk.endsWith('_accounts_list')) continue;
+            const inScope = isSubBatchAccount
+              ? doesLedgerEntryMatchSubAccountOnlyServer(bk, be, cleanBatchAcc || cleanBatchUid, subBatchUserObj?.username)
+              : (doesLedgerKeyBelongToKeys(bk, be, batchOwnerMatchKeys) &&
+                  (isUserRecordSubAccountServer(batchOwnerUser) || !isSubAccountLedgerEntryServer(bk, be, batchOwnerUser)));
+            if (!inScope) continue;
+            if (Array.isArray(be.deletedTransactionIds)) {
+              for (const did of be.deletedTransactionIds) {
+                const s = String(did || '').trim();
+                if (s) deletedTxSetBatch.add(s);
+              }
+            }
+            if (Array.isArray(be.unfriendedPeers)) {
+              unfriendedArrBatch.push(...be.unfriendedPeers);
+            }
+          }
           const unfriendedSetBatch = new Set<string>(
-            Array.isArray(entry.unfriendedPeers) ? entry.unfriendedPeers.map((p: any) => sanitizeUsername(p)).filter(Boolean) : []
+            unfriendedArrBatch.map((p: any) => sanitizeUsername(p)).filter(Boolean)
           );
           await getUserFriendRequests([cleanBatchUid, auth.authUser.username].filter(Boolean));
           const verifiedBatchFriends = getAcceptedFriendUsernamesSet(auth.authUser.username || cleanBatchUid);
@@ -29986,20 +30244,37 @@ const handleExportBackup = async (req: express.Request, res: express.Response) =
     const isAuthorizedTest = !isProdRuntime() && (isAuthorizedLiveTestBot(req) || process.env.NODE_ENV === 'test');
     const bypassCooldown = Boolean((req.headers['x-bypass-cooldown'] === 'true' || req.header('x-bypass-cooldown') === 'true' || req.query?.bypassCooldown === 'true') && isAuthorizedTest);
     const explicitUserId = req.body?.userId || req.query?.userId;
+    const explicitAccountId = String(req.body?.accountId || req.query?.accountId || '').trim();
+    const isGenericExpAcc = ['acc_current', 'acc_main', 'default', ''].includes(explicitAccountId.toLowerCase());
     if (explicitUserId && !(await canActForUser(auth.authUser, String(explicitUserId)))) {
       return res.status(403).json({
         success: false,
         error: 'لا تملك صلاحية تصدير بيانات حساب آخر',
       });
     }
-    const userId = String(explicitUserId || auth.authUser.id);
+    if (!isGenericExpAcc && !(await canActForUser(auth.authUser, explicitAccountId))) {
+      return res.status(403).json({
+        success: false,
+        error: 'لا تملك صلاحية تصدير بيانات هذا الحساب الفرعي',
+      });
+    }
+    const requestedId = String(explicitUserId || auth.authUser.id);
+    const exportUserObj = (await getUserRecord(requestedId)) || (explicitUserId ? undefined : auth.authUser);
+    const userId = exportUserObj?.id || requestedId;
 
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArExp)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'EXPORT_BACKUP', { forcePrimary: true }))) return;
 
+    const isSubExportAcc = Boolean(
+      (!isGenericExpAcc &&
+        explicitAccountId.toLowerCase() !== String(userId).toLowerCase() &&
+        (!exportUserObj?.username || sanitizeUsername(explicitAccountId) !== sanitizeUsername(exportUserObj.username))) ||
+      isUserRecordSubAccountServer(exportUserObj)
+    );
+
     if (!bypassCooldown) {
       const rateLimit = checkAndSetExportRateLimit([
-        `export:user:${userId}`,
+        `export:user:${userId}${isSubExportAcc && explicitAccountId ? `:${explicitAccountId}` : ''}`,
       ]);
       if (!rateLimit.allowed) {
         return res.status(429).json({
@@ -30011,11 +30286,40 @@ const handleExportBackup = async (req: express.Request, res: express.Response) =
       }
     }
 
-    const ledgers = await getUserLedgers([userId]);
-    const ledger =
-      ledgers[userId] ||
-      ledgers[`${userId}_${userId}_ONLINE`] ||
-      { contacts: [], transactions: [], walletCash: 0 };
+    const ledgers = await getUserLedgers([userId, requestedId, exportUserObj?.username, explicitAccountId].filter(Boolean) as string[]);
+    let ledger: any = null;
+    if (isSubExportAcc) {
+      const subExpTarget = explicitAccountId || userId;
+      const subExpUserObj = explicitAccountId ? await getUserRecord(explicitAccountId) : exportUserObj;
+      ledger =
+        ledgers[`${userId}_${subExpTarget}_ONLINE`] ||
+        ledgers[`${requestedId}_${subExpTarget}_ONLINE`] ||
+        ledgers[subExpTarget] ||
+        Object.entries(ledgers).find(([k, e]) =>
+          e && !k.endsWith('_accounts_list') && doesLedgerEntryMatchSubAccountOnlyServer(k, e, subExpTarget, subExpUserObj?.username)
+        )?.[1];
+    } else {
+      const expOwnerKeys = new Set([userId, requestedId, exportUserObj?.username].filter(Boolean).map((v) => String(v).toLowerCase()));
+      const candidates = [
+        ledgers[userId],
+        ledgers[`${userId}_${userId}_ONLINE`],
+        ledgers[`${userId}_acc_current_ONLINE`],
+        ledgers[requestedId],
+        ledgers[`${requestedId}_${requestedId}_ONLINE`],
+      ];
+      ledger = candidates.find((c) => c && !isSubAccountLedgerEntryServer('', c, exportUserObj));
+      if (!ledger) {
+        ledger = Object.entries(ledgers).find(([k, e]) =>
+          e &&
+          !k.endsWith('_accounts_list') &&
+          doesLedgerKeyBelongToKeys(k, e, expOwnerKeys) &&
+          !isSubAccountLedgerEntryServer(k, e, exportUserObj)
+        )?.[1];
+      }
+    }
+    if (!ledger) {
+      ledger = { contacts: [], transactions: [], walletCash: 0 };
+    }
 
     const exportChecksum = crypto
       .createHash('sha256')
@@ -30061,7 +30365,31 @@ app.post('/api/contacts/validate-delete', async (req, res) => {
     const cleanPeer = sanitizeUsername(peerUsername || targetUsername || contactName || '');
     const clientWantsLocal = Boolean(isOnlineLocal || isLocal || mode !== 'ONLINE');
 
-    const valKeys = Array.from(new Set([userId, username, auth.authUser.id, auth.authUser.username].filter(Boolean).map((v) => String(v))));
+    const valKeys = Array.from(new Set([userId, username, nonGenericValAcc, auth.authUser.id, auth.authUser.username].filter(Boolean).map((v) => String(v))));
+    const valOwnerUser = await getUserRecord(String(userId || auth.authUser.id));
+    const valIsSubScope = Boolean(
+      (nonGenericValAcc &&
+        nonGenericValAcc.toLowerCase() !== String(valOwnerUser?.id || userId || auth.authUser.id).toLowerCase() &&
+        (!valOwnerUser?.username || sanitizeUsername(nonGenericValAcc) !== sanitizeUsername(valOwnerUser.username))) ||
+      isUserRecordSubAccountServer(valOwnerUser)
+    );
+    const valSubUserObj = nonGenericValAcc ? await getUserRecord(nonGenericValAcc) : valOwnerUser;
+    const valOwnerKeySet = new Set(valKeys.map((v) => v.toLowerCase()));
+    const matchesValLedgerScope = (lKey: string, entry: any): boolean => {
+      if (!entry || lKey.endsWith('_accounts_list')) return false;
+      if (valIsSubScope) {
+        return doesLedgerEntryMatchSubAccountOnlyServer(
+          lKey,
+          entry,
+          nonGenericValAcc || String(valOwnerUser?.id || userId || auth.authUser.id),
+          valSubUserObj?.username
+        );
+      }
+      return (
+        doesLedgerKeyBelongToKeys(lKey, entry, valOwnerKeySet) &&
+        !isSubAccountLedgerEntryServer(lKey, entry, valOwnerUser || auth.authUser)
+      );
+    };
     const valLedgers = await getUserLedgers(valKeys);
 
     // Always inspect friendRequests & ledger contact classification authoritatively on server
@@ -30089,7 +30417,7 @@ app.post('/api/contacts/validate-delete', async (req, res) => {
     }
 
     for (const [lKey, entry] of Object.entries(valLedgers)) {
-      if (!entry || lKey.endsWith('_accounts_list')) continue;
+      if (!matchesValLedgerScope(lKey, entry)) continue;
       if (Array.isArray(entry.contacts)) {
         for (const c of entry.contacts) {
           if (!c) continue;
@@ -30120,7 +30448,7 @@ app.post('/api/contacts/validate-delete', async (req, res) => {
     let serverHasUnsettled = false;
 
     for (const [lKey, entry] of Object.entries(valLedgers)) {
-      if (!entry || lKey.endsWith('_accounts_list')) continue;
+      if (!matchesValLedgerScope(lKey, entry)) continue;
       if (Array.isArray(entry.contacts)) {
         for (const c of entry.contacts) {
           if (!c) continue;

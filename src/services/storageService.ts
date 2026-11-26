@@ -113,9 +113,25 @@ const DEFAULT_SETTINGS: AppSettings = {
 export const inMemoryStorage = new Map<string, string>();
 export let quotaExceededDetected = false;
 
+const vaultPlaintextCache = new Map<string, string>();
+const vaultAesCipherCache = new Map<string, string>();
+const vaultWriteVersion = new Map<string, number>();
+const knownProtectedKeys = new Set<string>();
+const pendingVaultUpgradePromises = new Set<Promise<void>>();
+
+export function clearVaultCacheForTest(): void {
+  vaultPlaintextCache.clear();
+  vaultAesCipherCache.clear();
+  vaultWriteVersion.clear();
+}
+
 export function resetQuotaExceededState(): void {
   quotaExceededDetected = false;
   inMemoryStorage.clear();
+  vaultPlaintextCache.clear();
+  vaultAesCipherCache.clear();
+  vaultWriteVersion.clear();
+  knownProtectedKeys.clear();
 }
 
 export function safeLocalStorageSet(key: string, value: string): boolean {
@@ -370,13 +386,114 @@ export function safeLocalStorageGet(key: string): string | null {
   return inMemoryStorage.get(key) ?? null;
 }
 
-function safeProtectedGet(key: string): string | null {
+function evictVaultKeyCache(key: string): void {
+  vaultPlaintextCache.delete(key);
+  vaultAesCipherCache.delete(key);
+  vaultWriteVersion.set(key, (vaultWriteVersion.get(key) || 0) + 1);
+}
+
+async function hydrateSingleVaultKeyAsync(key: string, rawAesCipher: string): Promise<string | null> {
+  if (!rawAesCipher || !rawAesCipher.startsWith('fs_aes_v1:')) return null;
+  const plain = await unprotectVaultAesGcmAsync(key, rawAesCipher);
+  if (plain !== null && safeLocalStorageGet(key) === rawAesCipher) {
+    vaultPlaintextCache.set(key, plain);
+    vaultAesCipherCache.set(key, rawAesCipher);
+  }
+  return plain;
+}
+
+export async function flushPendingVaultEncryption(): Promise<void> {
+  while (pendingVaultUpgradePromises.size > 0) {
+    const batch = Array.from(pendingVaultUpgradePromises);
+    await Promise.allSettled(batch);
+  }
+}
+
+export async function hydrateVaultAesGcmCache(): Promise<void> {
+  try {
+    const keys = new Set<string>();
+    try {
+      if (typeof localStorage !== 'undefined' && typeof localStorage.length === 'number') {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k) keys.add(k);
+        }
+      }
+    } catch {}
+    for (const k of inMemoryStorage.keys()) {
+      keys.add(k);
+    }
+    for (const k of knownProtectedKeys) {
+      keys.add(k);
+    }
+
+    for (const key of keys) {
+      const raw = safeLocalStorageGet(key);
+      if (!raw) continue;
+      if (raw.startsWith('fs_aes_v1:')) {
+        if (vaultAesCipherCache.get(key) === raw && vaultPlaintextCache.has(key)) continue;
+        await hydrateSingleVaultKeyAsync(key, raw);
+      } else if (raw.startsWith('fs_enc_v1:') || raw.startsWith('fs_enc_v2:')) {
+        const plain = unprotectLocalStorageValue(key, raw);
+        if (plain !== null) {
+          vaultPlaintextCache.set(key, plain);
+          const curVer = vaultWriteVersion.get(key) || 0;
+          const aesCipher = await protectVaultAesGcmAsync(key, plain);
+          if (
+            aesCipher.startsWith('fs_aes_v1:') &&
+            (vaultWriteVersion.get(key) || 0) === curVer &&
+            safeLocalStorageGet(key) === raw
+          ) {
+            vaultAesCipherCache.set(key, aesCipher);
+            safeLocalStorageSet(key, aesCipher);
+          }
+        }
+      }
+    }
+  } catch {}
+}
+
+export function safeProtectedGet(key: string): string | null {
   const raw = safeLocalStorageGet(key);
+  if (raw === null || raw === undefined) {
+    vaultPlaintextCache.delete(key);
+    vaultAesCipherCache.delete(key);
+    return null;
+  }
+  if (raw.startsWith('fs_aes_v1:')) {
+    if (vaultAesCipherCache.get(key) === raw && vaultPlaintextCache.has(key)) {
+      return vaultPlaintextCache.get(key) ?? null;
+    }
+    const p = hydrateSingleVaultKeyAsync(key, raw).then(() => undefined);
+    pendingVaultUpgradePromises.add(p);
+    void p.finally(() => pendingVaultUpgradePromises.delete(p));
+    return null;
+  }
   return unprotectLocalStorageValue(key, raw);
 }
 
-function safeProtectedSet(key: string, plaintext: string): boolean {
-  return safeLocalStorageSet(key, protectLocalStorageValue(key, plaintext));
+export function safeProtectedSet(key: string, plaintext: string): boolean {
+  const nextVer = (vaultWriteVersion.get(key) || 0) + 1;
+  vaultWriteVersion.set(key, nextVer);
+  knownProtectedKeys.add(key);
+  vaultPlaintextCache.set(key, plaintext);
+  vaultAesCipherCache.delete(key);
+
+  const syncOk = safeLocalStorageSet(key, protectLocalStorageValue(key, plaintext));
+  if (typeof crypto !== 'undefined' && Boolean(crypto.subtle)) {
+    const upgradePromise = protectVaultAesGcmAsync(key, plaintext)
+      .then((aesCipher) => {
+        if (!aesCipher.startsWith('fs_aes_v1:')) return;
+        if (vaultWriteVersion.get(key) !== nextVer) return;
+        if (safeLocalStorageGet(key) === null) return;
+        vaultAesCipherCache.set(key, aesCipher);
+        safeLocalStorageSet(key, aesCipher);
+      })
+      .catch(() => {});
+    pendingVaultUpgradePromises.add(upgradePromise);
+    void upgradePromise.finally(() => pendingVaultUpgradePromises.delete(upgradePromise));
+  }
+  return syncOk;
 }
 
 export const storageService = {
@@ -1328,12 +1445,12 @@ export const storageService = {
     }
 
     try {
-      const rawSettings = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+      const rawSettings = safeProtectedGet(STORAGE_KEYS.SETTINGS);
       if (rawSettings) {
         const s = JSON.parse(rawSettings);
         if (s.currentWalletCashUSD !== cash) {
           s.currentWalletCashUSD = cash;
-          safeLocalStorageSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
+          safeProtectedSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
         }
       }
     } catch {}
@@ -1344,12 +1461,12 @@ export const storageService = {
     const effectiveAccId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
 
-    let raw = safeLocalStorageGet(`fairshare_settings_${effectiveAccId}_ONLINE`);
+    let raw = safeProtectedGet(`fairshare_settings_${effectiveAccId}_ONLINE`);
     if (!raw && isAlias) {
       raw =
-        safeLocalStorageGet('fairshare_settings_acc_current_ONLINE') ||
-        safeLocalStorageGet('fairshare_settings_acc_main_ONLINE') ||
-        safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+        safeProtectedGet('fairshare_settings_acc_current_ONLINE') ||
+        safeProtectedGet('fairshare_settings_acc_main_ONLINE') ||
+        safeProtectedGet(STORAGE_KEYS.SETTINGS);
     }
 
     let parsed: AppSettings;
@@ -1362,7 +1479,7 @@ export const storageService = {
     } else {
       // Preserve global language/theme preference for brand-new accounts without leaking financial or security settings
       parsed = { ...DEFAULT_SETTINGS };
-      const globalRaw = safeLocalStorageGet(STORAGE_KEYS.SETTINGS);
+      const globalRaw = safeProtectedGet(STORAGE_KEYS.SETTINGS);
       if (globalRaw) {
         try {
           const g = JSON.parse(globalRaw);
@@ -1394,16 +1511,16 @@ export const storageService = {
       sanitizedSettings = { ...settings, security: cleanSec };
     }
     const serialized = JSON.stringify(sanitizedSettings);
-    safeLocalStorageSet(`fairshare_settings_${effectiveAccId}_ONLINE`, serialized);
+    safeProtectedSet(`fairshare_settings_${effectiveAccId}_ONLINE`, serialized);
     const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
     if (isAlias) {
-      safeLocalStorageSet('fairshare_settings_acc_current_ONLINE', serialized);
-      safeLocalStorageSet('fairshare_settings_acc_main_ONLINE', serialized);
+      safeProtectedSet('fairshare_settings_acc_current_ONLINE', serialized);
+      safeProtectedSet('fairshare_settings_acc_main_ONLINE', serialized);
     }
     const currentActiveId = safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const resolvedActiveId = (!currentActiveId || currentActiveId === 'acc_main') ? 'acc_current' : currentActiveId;
     if (effectiveAccId === resolvedActiveId) {
-      safeLocalStorageSet(STORAGE_KEYS.SETTINGS, serialized);
+      safeProtectedSet(STORAGE_KEYS.SETTINGS, serialized);
     }
   },
 
@@ -1717,7 +1834,11 @@ export const storageService = {
           keysToRemove.push(k);
         }
       }
-      keysToRemove.forEach((k) => localStorage.removeItem(k));
+      keysToRemove.forEach((k) => {
+        localStorage.removeItem(k);
+        inMemoryStorage.delete(k);
+        evictVaultKeyCache(k);
+      });
       // Prune per-account entries from shared debt deadline cache
       const deadlineCacheRaw = localStorage.getItem('fairshare_notified_debt_deadlines_v1');
       if (deadlineCacheRaw) {
@@ -1738,13 +1859,20 @@ export const storageService = {
           }
         } catch {}
       }
-      localStorage.removeItem('fairshare_draft_ONLINE');
-      localStorage.removeItem('fairshare_wallet_cash_acc_current_ONLINE');
-      localStorage.removeItem('fairshare_wallet_cash_acc_main_ONLINE');
-      localStorage.removeItem('fairshare_contacts_acc_current_ONLINE');
-      localStorage.removeItem('fairshare_contacts_acc_main_ONLINE');
-      localStorage.removeItem('fairshare_txs_acc_current_ONLINE');
-      localStorage.removeItem('fairshare_txs_acc_main_ONLINE');
+      const fixedPurgeKeys = [
+        'fairshare_draft_ONLINE',
+        'fairshare_wallet_cash_acc_current_ONLINE',
+        'fairshare_wallet_cash_acc_main_ONLINE',
+        'fairshare_contacts_acc_current_ONLINE',
+        'fairshare_contacts_acc_main_ONLINE',
+        'fairshare_txs_acc_current_ONLINE',
+        'fairshare_txs_acc_main_ONLINE',
+      ];
+      fixedPurgeKeys.forEach((fk) => {
+        localStorage.removeItem(fk);
+        inMemoryStorage.delete(fk);
+        evictVaultKeyCache(fk);
+      });
     } catch {}
   },
 
