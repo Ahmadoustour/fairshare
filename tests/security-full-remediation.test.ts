@@ -5,6 +5,8 @@ import {
   app,
   securityVerifyAttemptStore,
   isUserRecordSubAccountServer,
+  doesLedgerKeyBelongToKeys,
+  isSubAccountLedgerEntryServer,
 } from '../api/index.ts';
 import { hashLockSecret, verifyLockSecret } from '../src/utils/biometrics.ts';
 
@@ -426,4 +428,259 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
     const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'security.rules'), 'utf8');
     expect(rulesSrc).toContain('allow delete: if false;');
   });
+
+  it('[8] isolates explicit sub accountId in create-online & edit-pending even when sharing primary senderUsername, and defaults doesLedgerKeyBelongToKeys to exclude sub-accounts', async () => {
+    const subEntry = { userId: 'usr-100', username: 'alice', accountId: 'sub-999', contacts: [], transactions: [] } as any;
+    const primaryKeys = new Set(['usr-100', 'alice']);
+    expect(doesLedgerKeyBelongToKeys('usr-100_sub-999_ONLINE', subEntry, primaryKeys)).toBe(false);
+    expect(doesLedgerKeyBelongToKeys('usr-100_sub_tmp_ONLINE', { userId: 'usr-100', contacts: [], transactions: [] } as any, primaryKeys)).toBe(false);
+    expect(doesLedgerKeyBelongToKeys('usr-100_sub-999_ONLINE', subEntry, primaryKeys, { includeSubAccounts: true })).toBe(true);
+    expect(isSubAccountLedgerEntryServer('usr-100_sub_tmp_ONLINE', { contacts: [], transactions: [] } as any, { id: 'usr-100', username: 'alice' } as any)).toBe(true);
+
+    const owner = await createVerifiedUser('rem_ex_own', baseSeed + 10);
+    const peer = await createVerifiedUser('rem_ex_peer', baseSeed + 11);
+    await makeFriends(owner, peer);
+
+    const seedPrim = await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ userId: owner.user.id, walletCash: 500, currency: 'USD', walletCurrency: 'USD' });
+    expect(seedPrim.status).toBe(200);
+
+    // 8a. Even an unseeded ad-hoc sub accountId sharing primary senderUsername has 0 USD isolated balance (never falls back to primary 500 USD)
+    const adHocSubId = `sub_local_${baseSeed}`;
+    const adHocOver = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        senderUserId: owner.user.id,
+        senderUsername: owner.username,
+        accountId: adHocSubId,
+        targetUsername: peer.username,
+        transaction: {
+          id: `tx_sub_adhoc_${baseSeed}`,
+          accountId: adHocSubId,
+          contactName: peer.username,
+          senderUsername: owner.username,
+          targetUsername: peer.username,
+          originalAmount: 10,
+          signedAmount: -10,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(adHocOver.status).toBe(400);
+    expect(adHocOver.body.insufficientWalletCash).toBe(true);
+
+    // 8b. Register a sub-account under owner and seed its walletCash = 20 USD (primary stays 500 USD)
+    const subSharedUname = `rem_ex_sub_${baseSeed}`;
+    const regSub = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        userId: owner.user.id,
+        accounts: [{ id: `acc_sub_ex_${baseSeed}`, name: 'Shared Sub', username: subSharedUname, mode: 'ONLINE' }],
+      });
+    expect(regSub.status).toBe(200);
+    const subAccId = String((regSub.body.accounts || []).find((a: any) => a.username === subSharedUname)?.id || '');
+    expect(subAccId).toBeTruthy();
+
+    const seedSub = await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ userId: owner.user.id, accountId: subAccId, walletCash: 20, currency: 'USD', walletCurrency: 'USD' });
+    expect(seedSub.status).toBe(200);
+
+    // Primary restore must still be 500 USD after sub-account seeding!
+    const primaryAfterSeed = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .query({ userId: owner.user.id, accountId: owner.user.id, mode: 'ONLINE' });
+    expect(primaryAfterSeed.body.walletCash).toBe(500);
+
+    // Attempting 30 USD from subAccId (balance 20 USD) must FAIL even when senderUsername matches primary (balance 500 USD)
+    const overSub = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        senderUserId: owner.user.id,
+        senderUsername: owner.username,
+        accountId: subAccId,
+        targetUsername: peer.username,
+        transaction: {
+          id: `tx_sub_over_${baseSeed}`,
+          accountId: subAccId,
+          contactName: peer.username,
+          senderUsername: owner.username,
+          targetUsername: peer.username,
+          originalAmount: 30,
+          signedAmount: -30,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(overSub.status).toBe(400);
+    expect(overSub.body.insufficientWalletCash).toBe(true);
+
+    // Sending 15 USD from subAccId deducts ONLY from subAccId (20 -> 5), leaving primary at 500 USD
+    const txSubId = `tx_sub_ok_${baseSeed}`;
+    const okSub = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        senderUserId: owner.user.id,
+        senderUsername: owner.username,
+        accountId: subAccId,
+        targetUsername: peer.username,
+        transaction: {
+          id: txSubId,
+          accountId: subAccId,
+          contactName: peer.username,
+          senderUsername: owner.username,
+          targetUsername: peer.username,
+          originalAmount: 15,
+          signedAmount: -15,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(okSub.status).toBe(200);
+
+    const primaryMid = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .query({ userId: owner.user.id, accountId: owner.user.id, mode: 'ONLINE' });
+    expect(primaryMid.body.walletCash).toBe(500);
+
+    const subMid = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .query({ userId: owner.user.id, accountId: subAccId, mode: 'ONLINE' });
+    expect(subMid.body.walletCash).toBe(5);
+
+    // edit-pending to 18 USD adjusts ONLY subAccId (5 -> 2) and leaves primary untouched at 500 USD
+    const editSub = await request(app)
+      .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        transactionId: txSubId,
+        senderUsername: owner.username,
+        accountId: subAccId,
+        newAmount: 18,
+        newCurrency: 'USD',
+      });
+    expect(editSub.status).toBe(200);
+
+    const primaryAfter = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .query({ userId: owner.user.id, accountId: owner.user.id, mode: 'ONLINE' });
+    expect(primaryAfter.body.walletCash).toBe(500);
+
+    const subAfter = await request(app)
+      .get('/api/sync/restore')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .query({ userId: owner.user.id, accountId: subAccId, mode: 'ONLINE' });
+    expect(subAfter.body.walletCash).toBe(2);
+  });
+
+  it('[9] rejects huge finite overflow amounts (1e305 -> Infinity conversion wrap) across financial routes', async () => {
+    const creditor = await createVerifiedUser('rem_ovf_c', baseSeed + 12);
+    const debtor = await createVerifiedUser('rem_ovf_d', baseSeed + 13);
+
+    const hugeCreate = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        senderUserId: creditor.user.id,
+        senderUsername: creditor.username,
+        targetUsername: debtor.username,
+        transaction: {
+          id: `tx_ovf_${baseSeed}`,
+          contactName: debtor.username,
+          senderUsername: creditor.username,
+          targetUsername: debtor.username,
+          originalAmount: 1e305,
+          signedAmount: -1e305,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          mode: 'ONLINE',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(hugeCreate.status).toBe(400);
+
+    const hugePartial = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: `tx_any_${baseSeed}`,
+        paymentAmount: 1e305,
+        paymentCurrency: 'USD',
+        payerUsername: debtor.username,
+        actorUsername: creditor.username,
+      });
+    expect(hugePartial.status).toBe(400);
+
+    const hugeMulti = await request(app)
+      .post('/api/transactions/settle-multi-debt')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 1e305,
+        paymentCurrency: 'USD',
+        debtTransactionIds: [`tx_any_${baseSeed}`],
+      });
+    expect(hugeMulti.status).toBe(400);
+
+    const hugeTri = await request(app)
+      .post('/api/transactions/tri-currency-settle')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: `tx_any_${baseSeed}`,
+        debtCurrency: 'USD',
+        settlementCurrency: 'USD',
+        accountLedgerCurrency: 'LBP',
+        paymentAmountInB: 1e305,
+        payerUsername: debtor.username,
+      });
+    expect(hugeTri.status).toBe(400);
+  });
+
+  it('[10] randomizes SVG glyph paths per bot challenge and blocks /api/test/* unconditionally in production even with ALLOW_PROD_LIVE_TEST_BOT', async () => {
+    const c1 = await request(app).get('/api/auth/bot-challenge').set('User-Agent', 'Mozilla/5.0 FairShare-SvgJitter');
+    const c2 = await request(app).get('/api/auth/bot-challenge').set('User-Agent', 'Mozilla/5.0 FairShare-SvgJitter');
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    expect(c1.body.challengeSvg).not.toBe(c2.body.challengeSvg);
+
+    const prevVercel = process.env.VERCEL_ENV;
+    const prevSecret = process.env.LIVE_TEST_BOT_SECRET;
+    const prevAllow = process.env.ALLOW_PROD_LIVE_TEST_BOT;
+    process.env.VERCEL_ENV = 'production';
+    process.env.LIVE_TEST_BOT_SECRET = 'test_secret_prod_check';
+    process.env.ALLOW_PROD_LIVE_TEST_BOT = 'true';
+    try {
+      const testSeed = await request(app)
+        .post('/api/test/seed-wallet-cash')
+        .set('x-live-test-secret', 'test_secret_prod_check')
+        .send({ userId: 'any', walletCash: 100 });
+      expect(testSeed.status).toBe(403);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercel;
+      if (prevSecret === undefined) delete process.env.LIVE_TEST_BOT_SECRET;
+      else process.env.LIVE_TEST_BOT_SECRET = prevSecret;
+      if (prevAllow === undefined) delete process.env.ALLOW_PROD_LIVE_TEST_BOT;
+      else process.env.ALLOW_PROD_LIVE_TEST_BOT = prevAllow;
+    }
+  });
 });
+

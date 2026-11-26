@@ -118,6 +118,7 @@ const vaultAesCipherCache = new Map<string, string>();
 const vaultWriteVersion = new Map<string, number>();
 const knownProtectedKeys = new Set<string>();
 const pendingVaultUpgradePromises = new Set<Promise<void>>();
+const pendingAesKeys = new Set<string>();
 
 export function clearVaultCacheForTest(): void {
   vaultPlaintextCache.clear();
@@ -132,6 +133,7 @@ export function resetQuotaExceededState(): void {
   vaultAesCipherCache.clear();
   vaultWriteVersion.clear();
   knownProtectedKeys.clear();
+  pendingAesKeys.clear();
 }
 
 export function safeLocalStorageSet(key: string, value: string): boolean {
@@ -326,8 +328,36 @@ async function deriveWebCryptoAesKey(seed: string, storageKey: string): Promise<
   try {
     if (typeof crypto === 'undefined' || !crypto.subtle) return null;
     const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(`${seed}|${storageKey}`),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return await crypto.subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        salt: enc.encode(`fairshare:aes_gcm_v2:${storageKey}`),
+        iterations: 100000,
+        hash: 'SHA-256',
+      },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function deriveLegacyWebCryptoAesKey(seed: string, storageKey: string): Promise<CryptoKey | null> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+    const enc = new TextEncoder();
     const rawMaterial = await crypto.subtle.digest('SHA-256', enc.encode(`${seed}|${storageKey}|aes_gcm_v1`));
-    return await crypto.subtle.importKey('raw', rawMaterial, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    return await crypto.subtle.importKey('raw', rawMaterial, { name: 'AES-GCM' }, false, ['decrypt']);
   } catch {
     return null;
   }
@@ -387,13 +417,24 @@ export async function unprotectVaultAesGcmAsync(storageKey: string, stored: stri
   try {
     const seed = getDeviceVaultSeed();
     const aesKey = await deriveWebCryptoAesKey(seed, storageKey);
-    if (!aesKey) return null;
-    const plainBuf = await crypto.subtle.decrypt(
+    if (aesKey) {
+      try {
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: enc.encode(storageKey) },
+          aesKey,
+          cipherBytes
+        );
+        return new TextDecoder().decode(plainBuf);
+      } catch {}
+    }
+    const legacyKey = await deriveLegacyWebCryptoAesKey(seed, storageKey);
+    if (!legacyKey) return null;
+    const legacyPlainBuf = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv, additionalData: enc.encode(storageKey) },
-      aesKey,
+      legacyKey,
       cipherBytes
     );
-    return new TextDecoder().decode(plainBuf);
+    return new TextDecoder().decode(legacyPlainBuf);
   } catch {
     return null;
   }
@@ -490,6 +531,9 @@ export async function flushPendingVaultEncryption(): Promise<void> {
 
 export async function hydrateVaultAesGcmCache(): Promise<void> {
   try {
+    if (hasIndexedDbVaultSupport()) {
+      await getOrCreateIndexedDbVaultKey().catch(() => null);
+    }
     const keys = new Set<string>();
     try {
       if (typeof localStorage !== 'undefined' && typeof localStorage.length === 'number') {
@@ -535,6 +579,9 @@ export async function hydrateVaultAesGcmCache(): Promise<void> {
 export function safeProtectedGet(key: string): string | null {
   const raw = safeLocalStorageGet(key);
   if (raw === null || raw === undefined) {
+    if (pendingAesKeys.has(key) && vaultPlaintextCache.has(key)) {
+      return vaultPlaintextCache.get(key) ?? null;
+    }
     vaultPlaintextCache.delete(key);
     vaultAesCipherCache.delete(key);
     return null;
@@ -557,6 +604,27 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
   knownProtectedKeys.add(key);
   vaultPlaintextCache.set(key, plaintext);
   vaultAesCipherCache.delete(key);
+
+  if (hasIndexedDbVaultSupport()) {
+    pendingAesKeys.add(key);
+    const aesPromise = protectVaultAesGcmAsync(key, plaintext)
+      .then((aesCipher) => {
+        if (vaultWriteVersion.get(key) !== nextVer) return;
+        if (aesCipher.startsWith('fs_aes_v1:')) {
+          vaultAesCipherCache.set(key, aesCipher);
+          safeLocalStorageSet(key, aesCipher);
+        } else {
+          safeLocalStorageSet(key, protectLocalStorageValue(key, plaintext));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        pendingAesKeys.delete(key);
+      });
+    pendingVaultUpgradePromises.add(aesPromise);
+    void aesPromise.finally(() => pendingVaultUpgradePromises.delete(aesPromise));
+    return true;
+  }
 
   const syncOk = safeLocalStorageSet(key, protectLocalStorageValue(key, plaintext));
   if (typeof crypto !== 'undefined' && Boolean(crypto.subtle)) {

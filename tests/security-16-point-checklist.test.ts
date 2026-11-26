@@ -353,10 +353,14 @@ describe('FairShare 16-Point Security Checklist — Full Gap & Edge-Case Verific
       (globalThis as any).PublicKeyCredential = function PublicKeyCredential() {};
       (globalThis as any).window = {
         crypto: webCrypto,
-        location: { hostname: 'localhost' },
+        location: { hostname: 'localhost', origin: 'https://localhost' },
         PublicKeyCredential: (globalThis as any).PublicKeyCredential,
       };
       let allowPlatformCred = true;
+      let tamperMode: 'none' | 'badOrigin' | 'noUvFlag' | 'badRpHash' = 'none';
+      const validRpHash = new Uint8Array(
+        await webCrypto.subtle.digest('SHA-256', new TextEncoder().encode('localhost'))
+      );
       Object.defineProperty(globalThis, 'navigator', {
         configurable: true,
         value: {
@@ -366,13 +370,20 @@ describe('FairShare 16-Point Security Checklist — Full Gap & Edge-Case Verific
               const ch = opts?.publicKey?.challenge;
               const chBytes = ch instanceof Uint8Array ? ch : new Uint8Array(ch || []);
               const chB64Url = Buffer.from(chBytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-              const clientDataBytes = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge: chB64Url }));
+              const origin = tamperMode === 'badOrigin' ? 'https://evil.example' : 'https://localhost';
+              const clientDataBytes = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge: chB64Url, origin }));
+              const authBuf = new ArrayBuffer(37);
+              const authView = new Uint8Array(authBuf);
+              if (tamperMode !== 'badRpHash') {
+                authView.set(validRpHash, 0);
+              }
+              authView[32] = tamperMode === 'noUvFlag' ? 0x01 : 0x05; // UP | UV
               return {
                 id: 'mock_assertion',
                 rawId: new ArrayBuffer(16),
                 response: {
                   signature: new ArrayBuffer(64),
-                  authenticatorData: new ArrayBuffer(37),
+                  authenticatorData: authBuf,
                   clientDataJSON: clientDataBytes.buffer.slice(clientDataBytes.byteOffset, clientDataBytes.byteOffset + clientDataBytes.byteLength),
                 },
               };
@@ -385,8 +396,17 @@ describe('FairShare 16-Point Security Checklist — Full Gap & Edge-Case Verific
       expect(bioReg?.credentialId).toMatch(/^cred_/);
       expect(bioReg?.publicKeySpki).toBeTruthy();
 
-      // Valid ECDSA P-256 signature unlocks true
+      // Valid ECDSA P-256 signature + valid WebAuthn origin/flags/rpIdHash unlocks true
       expect(await promptBiometricAuth('Unlock', 'usr_bio_chk')).toBe(true);
+
+      // Tampered WebAuthn origin, missing UV flag, or mismatched rpIdHash returns false
+      tamperMode = 'badOrigin';
+      expect(await promptBiometricAuth('Unlock', 'usr_bio_chk')).toBe(false);
+      tamperMode = 'noUvFlag';
+      expect(await promptBiometricAuth('Unlock', 'usr_bio_chk')).toBe(false);
+      tamperMode = 'badRpHash';
+      expect(await promptBiometricAuth('Unlock', 'usr_bio_chk')).toBe(false);
+      tamperMode = 'none';
 
       // Platform authenticator rejection returns false
       allowPlatformCred = false;

@@ -32,6 +32,7 @@ const LOCK_IDB_STORE = 'hmac_keys';
 const LOCK_IDB_KEY_ID = 'lock_hmac_v1';
 let inMemoryLockGuardSalt = '';
 let cachedLockHmacKey: CryptoKey | null = null;
+const pendingLockHmacKeys = new Set<string>();
 
 function hasIndexedDbHmacSupport(): boolean {
   return typeof indexedDB !== 'undefined' && typeof crypto !== 'undefined' && Boolean(crypto.subtle);
@@ -187,14 +188,19 @@ const saveLockState = (userId: string | undefined, state: LockThrottleState) => 
     const tag = computeLockStateTag(key, cleanState.failCount, cleanState.lockedUntil);
     localStorage.setItem(key, JSON.stringify({ ...cleanState, tag }));
     if (hasIndexedDbHmacSupport()) {
-      void computeLockHmacAsync(key, cleanState.failCount, cleanState.lockedUntil).then((hmacTag) => {
-        if (!hmacTag) return;
-        const latest = inMemoryLockThrottle.get(key);
-        if (!latest || latest.failCount !== cleanState.failCount || latest.lockedUntil !== cleanState.lockedUntil) return;
-        try {
-          localStorage.setItem(key, JSON.stringify({ ...cleanState, tag, hmacTag }));
-        } catch {}
-      });
+      pendingLockHmacKeys.add(key);
+      void computeLockHmacAsync(key, cleanState.failCount, cleanState.lockedUntil)
+        .then((hmacTag) => {
+          if (!hmacTag) return;
+          const latest = inMemoryLockThrottle.get(key);
+          if (!latest || latest.failCount !== cleanState.failCount || latest.lockedUntil !== cleanState.lockedUntil) return;
+          try {
+            localStorage.setItem(key, JSON.stringify({ ...cleanState, tag, hmacTag }));
+          } catch {}
+        })
+        .finally(() => {
+          pendingLockHmacKeys.delete(key);
+        });
     }
   } catch {}
 };
@@ -240,7 +246,16 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
         const raw = localStorage.getItem(key);
         if (!raw) return;
         const parsed = JSON.parse(raw);
-        if (!parsed?.hmacTag) return;
+        if (!parsed?.hmacTag) {
+          if (pendingLockHmacKeys.has(key)) return;
+          const hasIdbKey = Boolean(await getOrCreateLockHmacKey());
+          if (active && hasIdbKey) {
+            const nextLock = Date.now() + 60000;
+            saveLockState(userId, { failCount: Math.max(5, Number(parsed?.failCount || 0) + 1), lockedUntil: nextLock });
+            setLockedUntilMs(nextLock);
+          }
+          return;
+        }
         const expected = await computeLockHmacAsync(key, Number(parsed.failCount || 0), Number(parsed.lockedUntil || 0));
         if (active && expected && parsed.hmacTag !== expected) {
           const nextLock = Date.now() + 60000;

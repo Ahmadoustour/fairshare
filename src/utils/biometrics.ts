@@ -140,8 +140,31 @@ async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boo
     }
     const clientData = JSON.parse(new TextDecoder().decode(new Uint8Array(resp.clientDataJSON)));
     const expectedChallenge = bytesToBase64Url(challengeBytes);
-    if (clientData?.type !== 'webauthn.get' || clientData?.challenge !== expectedChallenge) {
+    if (
+      clientData?.type !== 'webauthn.get' ||
+      clientData?.challenge !== expectedChallenge ||
+      clientData?.origin !== window.location.origin
+    ) {
       return false;
+    }
+    const authData = new Uint8Array(resp.authenticatorData);
+    const flags = authData[32];
+    const isUserPresent = (flags & 0x01) !== 0;
+    const isUserVerified = (flags & 0x04) !== 0;
+    if (!isUserPresent || !isUserVerified) {
+      return false;
+    }
+    const subtle = window.crypto?.subtle || globalThis.crypto?.subtle;
+    if (subtle && window.location.hostname) {
+      const expectedRpHash = new Uint8Array(
+        await subtle.digest('SHA-256', new TextEncoder().encode(window.location.hostname))
+      );
+      if (expectedRpHash.length !== 32) return false;
+      for (let i = 0; i < 32; i++) {
+        if (authData[i] !== expectedRpHash[i]) {
+          return false;
+        }
+      }
     }
     return true;
   } catch {
