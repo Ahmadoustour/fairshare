@@ -13500,30 +13500,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
 // 5. CHANGE PASSWORD - METHOD 1 (Direct with Old Password - Requires Active Authenticated Session)
 app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/change-password-direct', '/auth/change-password-direct'], async (req, res) => {
   try {
-    const auth = await requireAuth(req, res);
-    if (!auth) return;
-
-    const { userId, email, username, oldPassword, newPassword, confirmPassword } = req.body;
-
-    if (!oldPassword || !newPassword || !confirmPassword) {
-      return res.status(400).json({
-        success: false,
-        error: 'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)',
-      });
-    }
-
-    const cleanOld = String(oldPassword).trim();
-    const cleanNew = String(newPassword).trim();
-    const cleanConfirm = String(confirmPassword).trim();
-
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
-    const allowedTarget = await canActForAllIdentifiers(auth.authUser, [userId || auth.authUser.id, username, email]);
-    if (!allowedTarget) {
-      return res.status(403).json({
-        success: false,
-        error: isAr ? 'غير مصرح لك بتغيير كلمة مرور مستخدم آخر' : 'Forbidden: cannot change password for another user',
-      });
-    }
 
     // Honeypot Trap Check
     if (isHoneypotTriggered(req)) {
@@ -13548,6 +13525,30 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
         error: isAr
           ? 'تم رفض تغيير كلمة المرور: تم رصد نشاط آلي غير مصرح به (Bot Detected).'
           : 'Password change rejected: Unauthorized bot detected.',
+      });
+    }
+
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+
+    const { userId, email, username, oldPassword, newPassword, confirmPassword } = req.body;
+
+    if (!oldPassword || !newPassword || !confirmPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)',
+      });
+    }
+
+    const cleanOld = String(oldPassword).trim();
+    const cleanNew = String(newPassword).trim();
+    const cleanConfirm = String(confirmPassword).trim();
+
+    const allowedTarget = await canActForAllIdentifiers(auth.authUser, [userId || auth.authUser.id, username, email]);
+    if (!allowedTarget) {
+      return res.status(403).json({
+        success: false,
+        error: isAr ? 'غير مصرح لك بتغيير كلمة مرور مستخدم آخر' : 'Forbidden: cannot change password for another user',
       });
     }
 
@@ -14457,11 +14458,39 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
 // 8. CHANGE EMAIL - SEND OTP TO CURRENT (OLD) EMAIL OR TO NEW EMAIL IF UNVERIFIED (Requires Auth)
 app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/api/auth/request-email-change-otp', '/auth/request-email-change-otp'], async (req, res) => {
   try {
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+
+    // Honeypot Trap Check
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr
+          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
+          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+      });
+    }
+
+    // Strict Bot Check: Reject unauthorized bots
+    const isLiveBot = isAuthorizedLiveTestBot(req);
+    const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
+    const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
+    const token = req.body?.botToken || req.headers['x-bot-token'];
+
+    if ((!isLiveBot && isBotClient) || (token && !(await isBotTokenValid(token, req)))) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr
+          ? 'تم رفض تغيير البريد: تم رصد نشاط آلي غير مصرح به (Bot Detected).'
+          : 'Email change rejected: Unauthorized bot detected.',
+      });
+    }
+
     const auth = await requireAuth(req, res);
     if (!auth) return;
 
     const { userId, newEmail } = req.body || {};
-    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const allowedTarget = await canActForAllIdentifiers(auth.authUser, [
       userId || auth.authUser.id,
       req.body?.username,
@@ -14495,17 +14524,6 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       });
     }
 
-    // Honeypot Trap Check
-    if (isHoneypotTriggered(req)) {
-      return res.status(403).json({
-        success: false,
-        isBot: true,
-        error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
-      });
-    }
-
     // Disposable Email Check
     if (isDisposableEmail(cleanNewEmail)) {
       return res.status(400).json({
@@ -14513,22 +14531,6 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
         error: isAr
           ? 'عذراً، لا يُسمح بتغيير البريد إلى خدمة بريد مؤقت أو وهمي. يرجى استخدام بريد إلكتروني دائم.'
           : 'Disposable or temporary email services are not permitted. Please use a permanent email address.',
-      });
-    }
-
-    // Strict Bot Check: Reject unauthorized bots
-    const isLiveBot = isAuthorizedLiveTestBot(req);
-    const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
-    const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
-    const token = req.body?.botToken || req.headers['x-bot-token'];
-
-    if ((!isLiveBot && isBotClient) || (token && !(await isBotTokenValid(token, req)))) {
-      return res.status(403).json({
-        success: false,
-        isBot: true,
-        error: isAr
-          ? 'تم رفض تغيير البريد: تم رصد نشاط آلي غير مصرح به (Bot Detected).'
-          : 'Email change rejected: Unauthorized bot detected.',
       });
     }
 
@@ -14783,11 +14785,36 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
 // 9. CHANGE EMAIL - VERIFY OTP & UPDATE (Requires Auth)
 app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (req, res) => {
   try {
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+
+    // Honeypot Trap Check
+    if (isHoneypotTriggered(req)) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr
+          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
+          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+      });
+    }
+
+    // Bot Token Verification Check
+    const isLiveBot = isAuthorizedLiveTestBot(req);
+    const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
+    const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
+    const token = req.body?.botToken || req.headers['x-bot-token'];
+    if ((!isLiveBot && isBotClient) || (token && !(await isBotTokenValid(token, req)))) {
+      return res.status(403).json({
+        success: false,
+        isBot: true,
+        error: isAr ? 'رمز التحقق البشري غير صالح أو منتهي الصلاحية' : 'Invalid or expired bot verification token',
+      });
+    }
+
     const auth = await requireAuth(req, res);
     if (!auth) return;
 
     const { userId, otp } = req.body;
-    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const allowedTarget = await canActForAllIdentifiers(auth.authUser, [
       userId || auth.authUser.id,
       req.body?.username,
@@ -14810,27 +14837,6 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       `email_chg_otp_user:${earlyThrottleUid}`,
     ];
     if (!(await checkSecurityVerifyThrottle(earlyEmailChgThrottleKeys, res, isAr))) return;
-
-    // Honeypot Trap Check
-    if (isHoneypotTriggered(req)) {
-      return res.status(403).json({
-        success: false,
-        isBot: true,
-        error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
-      });
-    }
-
-    // Bot Token Verification Check
-    const token = req.body?.botToken || req.headers['x-bot-token'];
-    if (token && !(await isBotTokenValid(token, req))) {
-      return res.status(403).json({
-        success: false,
-        isBot: true,
-        error: isAr ? 'رمز التحقق البشري غير صالح أو منتهي الصلاحية' : 'Invalid or expired bot verification token',
-      });
-    }
 
     if (!otp) {
       return res.status(400).json({
@@ -19367,7 +19373,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
         if (thisUserChanged) {
           dirtyUsersById.set(String(existing.id).toLowerCase(), existing);
         }
-        sanitizedAccounts.push(sanitizeSubAccountSummary(acc, { id: existing.id, email: existing.email, username: existing.username, name: existing.name, phone: existing.phone, emailVerified: Boolean(existing.emailVerified) }));
+        sanitizedAccounts.push(sanitizeSubAccountSummary(acc, { id: existing.id, email: existing.email, username: existing.username, name: existing.name, phone: existing.phone, emailVerified: Boolean(existing.emailVerified), isSubAccount: isUserRecordSubAccountServer(existing) }));
       } else if (accEmail || accUser) {
         if (accUser) {
           const unameVal = validateUsername(accUser);
@@ -19466,7 +19472,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
           };
           registerOriginDeviceOnUser(newUser, extractThreatContext(req));
           dirtyUsersById.set(String(newUser.id).toLowerCase(), newUser);
-          sanitizedAccounts.push(sanitizeSubAccountSummary(acc, { id: serverSubUserId, name: safeNewName, phone: safeNewPhone, emailVerified: false }));
+          sanitizedAccounts.push(sanitizeSubAccountSummary(acc, { id: serverSubUserId, name: safeNewName, phone: safeNewPhone, emailVerified: false, isSubAccount: true }));
         } else {
           console.warn('[Sync Accounts] Rejected duplicate sub-account email/username:', accEmail, accUser);
         }
