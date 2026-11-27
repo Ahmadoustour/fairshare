@@ -86,6 +86,14 @@ async function makeFriends(
 describe('Comprehensive 10-Point Security Remediation Verification', () => {
   const baseSeed = Date.now() % 1000000;
 
+  beforeAll(async () => {
+    await request(app).post('/api/test/reset');
+  });
+
+  afterAll(async () => {
+    await request(app).post('/api/test/reset');
+  });
+
   it('[1] isolates sub-account create-online, edit-pending, and friend ledgers from primary walletCash and primary ledgers', async () => {
     const owner = await createVerifiedUser('rem_own', baseSeed + 1);
     const peer = await createVerifiedUser('rem_peer', baseSeed + 2);

@@ -2260,7 +2260,17 @@ function recalculateServerContactBalance(
     else if (cleanOwner) peerCandidate = sClean && sClean !== cleanOwner ? sClean : tgClean || tContact;
     else peerCandidate = tContact || tgClean || sClean;
 
-    const hasStrictIdMismatch = Boolean(t.contactId && contact.id && String(t.contactId).toLowerCase() !== String(contact.id).toLowerCase());
+    const legacyFriendAliasMatchesContact = Boolean(
+      !isServerLocalContact(contact) &&
+      cUser &&
+      extractLegacyOnlineFriendUsernameServer(t.contactId) === cUser
+    );
+    const hasStrictIdMismatch = Boolean(
+      !legacyFriendAliasMatchesContact &&
+      t.contactId &&
+      contact.id &&
+      String(t.contactId).toLowerCase() !== String(contact.id).toLowerCase()
+    );
     if (hasStrictIdMismatch) continue;
 
     const isMatch =
@@ -26576,7 +26586,24 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           }
         }
 
-        const actualRepaid = getTotalRepaidServer(refTx, baseCurr);
+        const actualRepaid = isCurrencyChange
+          ? getTotalRepaidServer(
+              {
+                ...refTx,
+                originalCurrency: baseCurr,
+                originalAmount: serverConvertBetweenCurrencies(
+                  Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0)),
+                  refOrigCurr,
+                  baseCurr
+                ),
+                remainingAmount:
+                  refTx.remainingAmount !== undefined
+                    ? serverConvertBetweenCurrencies(Number(refTx.remainingAmount), refOrigCurr, baseCurr)
+                    : undefined,
+              },
+              baseCurr
+            )
+          : getTotalRepaidServer(refTx, baseCurr);
 
         if (actualRepaid > 0) {
           if (parsedNewAmt < actualRepaid - 0.0001) {
@@ -26952,7 +26979,26 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
         const approvedNewAmt = Number(pendingMod.newAmount);
         const modCurrForCheck = String(pendingMod.currency || baseCurr).toUpperCase();
-        const actualRepaid = getTotalRepaidServer(refTx, modCurrForCheck);
+        const modOrigCurrForCheck = String(refTx.originalCurrency || 'USD').toUpperCase();
+        const actualRepaid =
+          modCurrForCheck !== modOrigCurrForCheck
+            ? getTotalRepaidServer(
+                {
+                  ...refTx,
+                  originalCurrency: modCurrForCheck,
+                  originalAmount: serverConvertBetweenCurrencies(
+                    Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0)),
+                    modOrigCurrForCheck,
+                    modCurrForCheck
+                  ),
+                  remainingAmount:
+                    refTx.remainingAmount !== undefined
+                      ? serverConvertBetweenCurrencies(Number(refTx.remainingAmount), modOrigCurrForCheck, modCurrForCheck)
+                      : undefined,
+                },
+                modCurrForCheck
+              )
+            : getTotalRepaidServer(refTx, modCurrForCheck);
         if (actualRepaid > 0 && approvedNewAmt < actualRepaid - 0.0001) {
           return res.status(400).json({
             success: false,
@@ -27012,7 +27058,11 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             const isNegativeSigned = isTxDatedRequest
               ? (tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || (tx.signedAmount || 0) < 0)
               : isEntryCreditor;
-            const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined }, modCurr);
+            const txPreOrigCurr = String(tx.originalCurrency || 'USD').toUpperCase();
+            const actualRepaid =
+              modCurr !== txPreOrigCurr
+                ? getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: modCurr }, modCurr)
+                : getTotalRepaidServer({ ...tx, remainingAmount: undefined }, modCurr);
             tx.originalAmount = approvedNewAmt;
             tx.remainingAmount = Math.max(0, roundServerCurrency(approvedNewAmt - actualRepaid, modCurr));
             tx.settled = tx.remainingAmount <= 0;

@@ -96,7 +96,7 @@ export async function verifyCloudflareToken(force: boolean = false): Promise<{
   }
 }
 
-let d1TableInitialized = false;
+let d1InitializedForDbId = '';
 
 export const D1_SCHEMA_STATEMENTS = [
   'CREATE TABLE IF NOT EXISTS fairshare_kv (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);',
@@ -244,9 +244,9 @@ export const D1_SCHEMA_STATEMENTS = [
 ];
 
 export async function ensureD1Table(): Promise<boolean> {
-  if (d1TableInitialized) return true;
   const cfg = getCloudflareConfig();
   if (!cfg.apiToken || !cfg.accountId || !cfg.d1DatabaseId) return false;
+  if (d1InitializedForDbId === cfg.d1DatabaseId) return true;
   try {
     for (const sql of D1_SCHEMA_STATEMENTS) {
       await queryCloudflareD1(sql);
@@ -254,7 +254,7 @@ export async function ensureD1Table(): Promise<boolean> {
     try {
       await queryCloudflareD1('ALTER TABLE users ADD COLUMN avatar_image TEXT;');
     } catch {}
-    d1TableInitialized = true;
+    d1InitializedForDbId = cfg.d1DatabaseId;
     return true;
   } catch {
     return false;
@@ -624,6 +624,7 @@ export async function clearCloudflareDatabase(): Promise<boolean> {
     return false;
   }
   try {
+    d1InitializedForDbId = '';
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
       await queryCloudflareD1('DELETE FROM users;');

@@ -124,6 +124,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
 
       const userObj = await registerTestUser(username, 'Archive User');
       const friendObj = await registerTestUser(friendUsername, 'Archive Friend');
+      await becomeMutualFriends(userObj, friendObj);
 
       const userId = userObj.id;
       const friendId = friendObj.id;
@@ -239,13 +240,17 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       };
 
       // Seed both a legacy username-prefixed ledger (simulating old stale ledger key) and primary userId ledger with archived contacts
-      await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${userObj.token}`).send({
+      const subAccSyncRes = await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${userObj.token}`).send({
         userId,
         accounts: [{ id: 'acc_legacy_alt', name: 'Legacy Alt', username: `${username}_alt`, mode: 'ONLINE' }],
       });
+      expect(subAccSyncRes.status).toBe(200);
+      const legacySubId = String(
+        (subAccSyncRes.body.accounts || []).find((a: any) => a.username === `${username}_alt`)?.id || 'acc_legacy_alt'
+      );
       const legacyBackup = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${userObj.token}`).send({
         userId: username,
-        accountId: 'acc_legacy_alt',
+        accountId: legacySubId,
         mode: 'ONLINE',
         contacts: [c1Archived, c2Archived, c3FriendArchived],
         transactions: [tx1Archived, tx2Archived, tx3Archived],
@@ -310,7 +315,9 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       const txsAfterReload: Transaction[] = reloadRes.body.transactions || [];
 
       for (const cid of [c1Archived.id, c2Archived.id, c3FriendArchived.id]) {
-        const found = contactsAfterReload.find((c) => c.id === cid);
+        const found = contactsAfterReload.find(
+          (c) => c.id === cid || (cid === c3FriendArchived.id && c.username === friendUsername)
+        );
         expect(found).toBeDefined();
         expect(Boolean(found?.isArchived)).toBe(false);
         expect(found?.archivedAt).toBeUndefined();
