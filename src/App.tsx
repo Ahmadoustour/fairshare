@@ -3,7 +3,7 @@
  * Full Cross-Platform Implementation: Exact Wallet Cash, Contact Search, Custom Category, Accurate Localization
  */
 
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Contact, Transaction, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode, AppNotification } from './types';
 import { storageService, AppSettings, SecurityConfig } from './services/storageService';
 import { generateWhatsAppSummary } from './utils/smartParser';
@@ -23,23 +23,24 @@ import { generateSecureIdSuffix } from './utils/debtMatching';
 
 import { Header } from './components/Header';
 import { BottomTabBar, TabletNavBar, DesktopSidebar, MainTab } from './components/BottomTabBar';
-import { QuickInputModal } from './components/QuickInputModal';
-import { UnifiedExpensesAndGroups } from './components/UnifiedExpensesAndGroups';
 import { ContactCardList } from './components/ContactCardList';
 import { PWAInstallBanner } from './components/PWAInstallButton';
-import { SecurityLockScreen } from './components/SecurityLockScreen';
-import { VerificationConfirmModal } from './components/VerificationConfirmModal';
-import { SettleConfirmModal, RepaymentPaymentMeta } from './components/SettleConfirmModal';
-import { AccountSecurityView } from './components/AccountSecurityView';
-import { AuthScreen } from './components/AuthScreen';
-import { PendingOnlineBanner } from './components/PendingOnlineBanner';
-import { DebtExtensionModal } from './components/DebtExtensionModal';
-import { DebtReductionModal } from './components/DebtReductionModal';
-import { NegotiateDebtModal } from './components/NegotiateDebtModal';
-import { NotificationCenterModal } from './components/NotificationCenterModal';
-import { ArchiveView } from './components/ArchiveView';
-import { FriendRequestsModal } from './components/FriendRequestsModal';
+import { SettleConfirmModal, type RepaymentPaymentMeta } from './components/SettleConfirmModal';
 import { AddContactModal } from './components/AddContactModal';
+
+const AuthScreen = lazy(() => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen })));
+const SecurityLockScreen = lazy(() => import('./components/SecurityLockScreen').then((m) => ({ default: m.SecurityLockScreen })));
+const UnifiedExpensesAndGroups = lazy(() => import('./components/UnifiedExpensesAndGroups').then((m) => ({ default: m.UnifiedExpensesAndGroups })));
+const ArchiveView = lazy(() => import('./components/ArchiveView').then((m) => ({ default: m.ArchiveView })));
+const AccountSecurityView = lazy(() => import('./components/AccountSecurityView').then((m) => ({ default: m.AccountSecurityView })));
+const QuickInputModal = lazy(() => import('./components/QuickInputModal').then((m) => ({ default: m.QuickInputModal })));
+const VerificationConfirmModal = lazy(() => import('./components/VerificationConfirmModal').then((m) => ({ default: m.VerificationConfirmModal })));
+const PendingOnlineBanner = lazy(() => import('./components/PendingOnlineBanner').then((m) => ({ default: m.PendingOnlineBanner })));
+const DebtExtensionModal = lazy(() => import('./components/DebtExtensionModal').then((m) => ({ default: m.DebtExtensionModal })));
+const DebtReductionModal = lazy(() => import('./components/DebtReductionModal').then((m) => ({ default: m.DebtReductionModal })));
+const NegotiateDebtModal = lazy(() => import('./components/NegotiateDebtModal').then((m) => ({ default: m.NegotiateDebtModal })));
+const NotificationCenterModal = lazy(() => import('./components/NotificationCenterModal').then((m) => ({ default: m.NotificationCenterModal })));
+const FriendRequestsModal = lazy(() => import('./components/FriendRequestsModal').then((m) => ({ default: m.FriendRequestsModal })));
 
 import {
   notificationService,
@@ -11019,19 +11020,21 @@ export default function App() {
           </div>
         )}
 
-        <AuthScreen
-          initialMode={authInitialMode}
-          onSuccess={handleAuthSuccess}
-          lang={lang}
-          savedAccounts={accounts}
-          onSwitchToSavedAccount={(id) => handleSwitchAccount(id)}
-          onLanguageChange={(newLang) => {
-            const updated = { ...settingsRef.current, language: newLang };
-            settingsRef.current = updated;
-            setSettings(updated);
-            storageService.saveSettings(updated, activeAccount.id, activeAccount.mode);
-          }}
-        />
+        <Suspense fallback={<div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-400">...</div>}>
+          <AuthScreen
+            initialMode={authInitialMode}
+            onSuccess={handleAuthSuccess}
+            lang={lang}
+            savedAccounts={accounts}
+            onSwitchToSavedAccount={(id) => handleSwitchAccount(id)}
+            onLanguageChange={(newLang) => {
+              const updated = { ...settingsRef.current, language: newLang };
+              settingsRef.current = updated;
+              setSettings(updated);
+              storageService.saveSettings(updated, activeAccount.id, activeAccount.mode);
+            }}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -11048,13 +11051,15 @@ export default function App() {
           </div>
         )}
 
-        <SecurityLockScreen
-          security={settings.security}
-          lang={lang}
-          userId={authUser?.id || activeAccount.id}
-          onUnlock={() => setIsLocked(false)}
-          onResetSecurity={handleResetSecurity}
-        />
+        <Suspense fallback={<div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-400">...</div>}>
+          <SecurityLockScreen
+            security={settings.security}
+            lang={lang}
+            userId={authUser?.id || activeAccount.id}
+            onUnlock={() => setIsLocked(false)}
+            onResetSecurity={handleResetSecurity}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -11213,24 +11218,26 @@ export default function App() {
 
         {/* Smart In-App Direct Notification Banner for Online Approvals - Displayed strictly on Transactions Log page */}
         {activeTab === 'FEED' && (
-          <PendingOnlineBanner
-            transactions={transactions}
-            contacts={contacts}
-            authUser={authUser}
-            activeAccount={activeAccount}
-            currencyCode={currencyCode}
-            walletCash={settings.currentWalletCashUSD ?? 0}
-            walletCurrency={settings.walletCurrency || 'USD'}
-            lang={lang}
-            highlightedTxId={deepLinkedTxId}
-            onVerifyTransaction={handleOpenVerifyModal}
-            onRespondDebtModification={handleRespondDebtModification}
-            onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
-            onStartEditPending={(tx) => setExternalEditPendingTx(tx)}
-            onCancelPendingTransaction={(tx) => handleDeleteTransaction(tx.id)}
-            onAcceptExtension={handleAcceptDebtExtension}
-            onRejectExtension={handleRejectDebtExtension}
-          />
+          <Suspense fallback={null}>
+            <PendingOnlineBanner
+              transactions={transactions}
+              contacts={contacts}
+              authUser={authUser}
+              activeAccount={activeAccount}
+              currencyCode={currencyCode}
+              walletCash={settings.currentWalletCashUSD ?? 0}
+              walletCurrency={settings.walletCurrency || 'USD'}
+              lang={lang}
+              highlightedTxId={deepLinkedTxId}
+              onVerifyTransaction={handleOpenVerifyModal}
+              onRespondDebtModification={handleRespondDebtModification}
+              onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
+              onStartEditPending={(tx) => setExternalEditPendingTx(tx)}
+              onCancelPendingTransaction={(tx) => handleDeleteTransaction(tx.id)}
+              onAcceptExtension={handleAcceptDebtExtension}
+              onRejectExtension={handleRejectDebtExtension}
+            />
+          </Suspense>
         )}
 
         {/* View Switcher: 3 Unified Screens */}
@@ -11276,125 +11283,131 @@ export default function App() {
 
           {/* TAB 2: Activity Feed */}
           {activeTab === 'FEED' && (
-            <UnifiedExpensesAndGroups
-              transactions={transactions}
-              contacts={contacts}
-              currencyCode={currencyCode}
-              lang={lang}
-              onDeleteTransaction={handleDeleteTransaction}
-              hideBalances={!!settings.security?.hideBalances}
-              onSettleSingleTransaction={handlePromptSettleSingleTransaction}
-              currentUsername={authUser?.username}
-              onOpenExtendModal={(tx) => setDebtExtensionModalTx(tx)}
-              onOpenReminderModal={(tx) => handleDirectSendReminder(tx)}
-              onDirectSendReminder={handleDirectSendReminder}
-              onOpenDebtReductionModal={(tx) => setDebtReductionModalTx(tx)}
-              onAcceptExtension={handleAcceptDebtExtension}
-              onRejectExtension={handleRejectDebtExtension}
-              activeSyncMode={activeAccount.mode}
-              highlightedTxId={deepLinkedTxId}
-              onEditPendingTransaction={handleEditPendingTransaction}
-              onRespondDebtModification={handleRespondDebtModification}
-              onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
-              externalEditingTx={externalEditPendingTx}
-              onClearExternalEditingTx={() => setExternalEditPendingTx(null)}
-              walletCash={settings.currentWalletCashUSD ?? 0}
-              walletCurrency={settings.walletCurrency || 'USD'}
-            />
+            <Suspense fallback={<div className="p-6 text-center text-xs text-slate-400">...</div>}>
+              <UnifiedExpensesAndGroups
+                transactions={transactions}
+                contacts={contacts}
+                currencyCode={currencyCode}
+                lang={lang}
+                onDeleteTransaction={handleDeleteTransaction}
+                hideBalances={!!settings.security?.hideBalances}
+                onSettleSingleTransaction={handlePromptSettleSingleTransaction}
+                currentUsername={authUser?.username}
+                onOpenExtendModal={(tx) => setDebtExtensionModalTx(tx)}
+                onOpenReminderModal={(tx) => handleDirectSendReminder(tx)}
+                onDirectSendReminder={handleDirectSendReminder}
+                onOpenDebtReductionModal={(tx) => setDebtReductionModalTx(tx)}
+                onAcceptExtension={handleAcceptDebtExtension}
+                onRejectExtension={handleRejectDebtExtension}
+                activeSyncMode={activeAccount.mode}
+                highlightedTxId={deepLinkedTxId}
+                onEditPendingTransaction={handleEditPendingTransaction}
+                onRespondDebtModification={handleRespondDebtModification}
+                onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
+                externalEditingTx={externalEditPendingTx}
+                onClearExternalEditingTx={() => setExternalEditPendingTx(null)}
+                walletCash={settings.currentWalletCashUSD ?? 0}
+                walletCurrency={settings.walletCurrency || 'USD'}
+              />
+            </Suspense>
           )}
 
           {/* TAB 3: Financial Archive Page */}
           {activeTab === 'ARCHIVE' && (
-            <ArchiveView
-              archivedContacts={archivedContacts}
-              activeFriends={contacts.filter((c) => !c.isArchived && isFriendContact(c))}
-              transactions={transactions}
-              currencyCode={currencyCode}
-              lang={lang}
-              onRestoreContact={handleRestoreContact}
-              onRestoreFormerFriend={handleRestoreFormerFriend}
-              currentUsername={authUser?.username}
-              currentUserId={authUser?.id || activeAccount?.id}
-            />
+            <Suspense fallback={<div className="p-6 text-center text-xs text-slate-400">...</div>}>
+              <ArchiveView
+                archivedContacts={archivedContacts}
+                activeFriends={contacts.filter((c) => !c.isArchived && isFriendContact(c))}
+                transactions={transactions}
+                currencyCode={currencyCode}
+                lang={lang}
+                onRestoreContact={handleRestoreContact}
+                onRestoreFormerFriend={handleRestoreFormerFriend}
+                currentUsername={authUser?.username}
+                currentUserId={authUser?.id || activeAccount?.id}
+              />
+            </Suspense>
           )}
 
           {/* TAB 4: Dedicated Account & Security Screen */}
           {activeTab === 'ACCOUNT_SECURITY' && (
-            <AccountSecurityView
-              authUser={authUser}
-              onUpdateAuthUser={(u) => {
-                const isVerified = Boolean(u.emailVerified && u.email?.trim());
-                const cleanU: AuthUser = {
-                  ...u,
-                  emailVerified: isVerified,
-                };
-                authUserRef.current = cleanU;
-                setAuthUser(cleanU);
-                setActiveAccount((prev) => {
-                  if (prev.id === cleanU.id) {
-                    const nextMode = 'ONLINE' as AppSyncMode;
-                    const updated: UserAccount = {
-                      ...prev,
-                      name: cleanU.name || cleanU.username,
-                      username: cleanU.username,
-                      email: cleanU.email,
-                      emailVerified: isVerified,
-                      mode: nextMode,
-                    };
-                    storageService.updateAccount(prev.id, updated);
-                    return updated;
-                  }
-                  return prev;
-                });
-                setAccounts((prevAccounts) => {
-                  const nextAccounts = prevAccounts.map((a) => {
-                    if (a.id === cleanU.id) {
-                      return {
-                        ...a,
+            <Suspense fallback={<div className="p-6 text-center text-xs text-slate-400">...</div>}>
+              <AccountSecurityView
+                authUser={authUser}
+                onUpdateAuthUser={(u) => {
+                  const isVerified = Boolean(u.emailVerified && u.email?.trim());
+                  const cleanU: AuthUser = {
+                    ...u,
+                    emailVerified: isVerified,
+                  };
+                  authUserRef.current = cleanU;
+                  setAuthUser(cleanU);
+                  setActiveAccount((prev) => {
+                    if (prev.id === cleanU.id) {
+                      const nextMode = 'ONLINE' as AppSyncMode;
+                      const updated: UserAccount = {
+                        ...prev,
                         name: cleanU.name || cleanU.username,
                         username: cleanU.username,
                         email: cleanU.email,
                         emailVerified: isVerified,
-                        mode: 'ONLINE' as AppSyncMode,
+                        mode: nextMode,
                       };
-                    } else {
-                      return {
-                        ...a,
-                        mode: 'ONLINE' as AppSyncMode,
-                      };
+                      storageService.updateAccount(prev.id, updated);
+                      return updated;
                     }
+                    return prev;
                   });
-                  storageService.saveAccounts(nextAccounts);
-                  syncUserAccounts(nextAccounts);
-                  return nextAccounts;
-                });
-              }}
-              accounts={accounts}
-              activeAccount={activeAccount}
-              onOpenAddAccount={(mode) => {
-                setAuthModalMode(mode || 'LOGIN');
-                setIsAuthModalOpen(true);
-              }}
-              onUpdateAccount={handleUpdateAccount}
-              onSwitchAccount={handleSwitchAccount}
-              onDeleteAccount={handleDeleteAccount}
-              security={
-                settings.security || {
-                  isEnabled: false,
-                  method: 'none',
-                  biometricsEnabled: false,
-                  hideBalances: false,
+                  setAccounts((prevAccounts) => {
+                    const nextAccounts = prevAccounts.map((a) => {
+                      if (a.id === cleanU.id) {
+                        return {
+                          ...a,
+                          name: cleanU.name || cleanU.username,
+                          username: cleanU.username,
+                          email: cleanU.email,
+                          emailVerified: isVerified,
+                          mode: 'ONLINE' as AppSyncMode,
+                        };
+                      } else {
+                        return {
+                          ...a,
+                          mode: 'ONLINE' as AppSyncMode,
+                        };
+                      }
+                    });
+                    storageService.saveAccounts(nextAccounts);
+                    syncUserAccounts(nextAccounts);
+                    return nextAccounts;
+                  });
+                }}
+                accounts={accounts}
+                activeAccount={activeAccount}
+                onOpenAddAccount={(mode) => {
+                  setAuthModalMode(mode || 'LOGIN');
+                  setIsAuthModalOpen(true);
+                }}
+                onUpdateAccount={handleUpdateAccount}
+                onSwitchAccount={handleSwitchAccount}
+                onDeleteAccount={handleDeleteAccount}
+                security={
+                  settings.security || {
+                    isEnabled: false,
+                    method: 'none',
+                    biometricsEnabled: false,
+                    hideBalances: false,
+                  }
                 }
-              }
-              onSaveSecurity={handleSaveSecurity}
-              onLogout={handleLogout}
-              contacts={contacts}
-              transactions={transactions}
-              walletCash={settings.currentWalletCashUSD ?? 0}
-              onShowToast={showToast}
-              lang={lang}
-              autoOpenVerifyEmail={autoOpenVerifyEmail}
-            />
+                onSaveSecurity={handleSaveSecurity}
+                onLogout={handleLogout}
+                contacts={contacts}
+                transactions={transactions}
+                walletCash={settings.currentWalletCashUSD ?? 0}
+                onShowToast={showToast}
+                lang={lang}
+                autoOpenVerifyEmail={autoOpenVerifyEmail}
+              />
+            </Suspense>
           )}
           </main>
         </div>
@@ -11416,44 +11429,48 @@ export default function App() {
       />
 
       {/* Quick Input Bottom Sheet */}
-      <QuickInputModal
-        isOpen={isQuickInputOpen}
-        onClose={() => setIsQuickInputOpen(false)}
-        contacts={contacts}
-        transactions={transactions}
-        onAddTransaction={handleAddTransaction}
-        currencyCode={currencyCode}
-        lang={lang}
-        initialContactName={quickInputPrefill.contactName}
-        initialContactId={quickInputPrefill.contactId}
-        initialIsFriend={quickInputPrefill.isFriend}
-        initialSign={quickInputPrefill.sign}
-        activeSyncMode={activeAccount.mode}
-        acceptedFriends={acceptedFriends}
-        unfriendedPeers={unfriendedPeers}
-        currentUsername={authUser?.username || activeAccount.username}
-        currentAccountName={activeAccount.name}
-        onOpenFriendRequests={
-          activeAccount.mode === 'ONLINE' && authUser?.username
-            ? () => {
-                setIsQuickInputOpen(false);
-                handleOpenFriendRequests();
+      {isQuickInputOpen && (
+        <Suspense fallback={null}>
+          <QuickInputModal
+            isOpen={isQuickInputOpen}
+            onClose={() => setIsQuickInputOpen(false)}
+            contacts={contacts}
+            transactions={transactions}
+            onAddTransaction={handleAddTransaction}
+            currencyCode={currencyCode}
+            lang={lang}
+            initialContactName={quickInputPrefill.contactName}
+            initialContactId={quickInputPrefill.contactId}
+            initialIsFriend={quickInputPrefill.isFriend}
+            initialSign={quickInputPrefill.sign}
+            activeSyncMode={activeAccount.mode}
+            acceptedFriends={acceptedFriends}
+            unfriendedPeers={unfriendedPeers}
+            currentUsername={authUser?.username || activeAccount.username}
+            currentAccountName={activeAccount.name}
+            onOpenFriendRequests={
+              activeAccount.mode === 'ONLINE' && authUser?.username
+                ? () => {
+                    setIsQuickInputOpen(false);
+                    handleOpenFriendRequests();
+                  }
+                : undefined
+            }
+            onOpenAddContact={(initName) => {
+              if (initName) {
+                setQuickInputPrefill((prev) => ({
+                  ...prev,
+                  contactName: initName,
+                }));
               }
-            : undefined
-        }
-        onOpenAddContact={(initName) => {
-          if (initName) {
-            setQuickInputPrefill((prev) => ({
-              ...prev,
-              contactName: initName,
-            }));
-          }
-          setIsQuickInputOpen(false);
-          setIsAddContactModalOpen(true);
-        }}
-        walletCash={settings.currentWalletCashUSD ?? 0}
-        walletCurrency={settings.walletCurrency || 'USD'}
-      />
+              setIsQuickInputOpen(false);
+              setIsAddContactModalOpen(true);
+            }}
+            walletCash={settings.currentWalletCashUSD ?? 0}
+            walletCurrency={settings.walletCurrency || 'USD'}
+          />
+        </Suspense>
+      )}
 
       {/* Add Contact Modal triggered from Contacts view or Quick Input */}
       {isAddContactModalOpen && (
@@ -11481,258 +11498,282 @@ export default function App() {
       )}
 
       {/* Friend Requests & Verified Connections Modal (Strictly Online Mode only) */}
-      {activeAccount.mode === 'ONLINE' && authUser?.username && (
-        <FriendRequestsModal
-          isOpen={isFriendRequestsOpen}
-          onClose={() => setIsFriendRequestsOpen(false)}
-          lang={lang}
-          currentUsername={authUser?.username}
-          currentUserId={authUser?.id}
-          existingFriends={acceptedFriends}
-          isVerified={Boolean(authUser?.emailVerified && authUser?.email?.trim())}
-          onFriendAccepted={(friendContact) => {
-            const cleanFriendUser = String(friendContact.username || friendContact.name || '')
-              .toLowerCase()
-              .replace(/^@+/, '')
-              .trim();
-            if (cleanFriendUser) {
-              setAcceptedFriends((prev) => {
-                const nextFriends = prev.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser)
-                  ? prev
-                  : [...prev, cleanFriendUser];
-                storageService.saveFriends(activeAccount.id || authUser?.id || '', nextFriends);
-                return nextFriends;
-              });
-            }
-            const targetFriendId = friendContact.id || generateRandomFriendContactId(contacts.map((c) => c.id));
-            const incomingPeerUidClean = String(friendContact.userId || '').trim().toLowerCase();
-            if (cleanFriendUser) {
-              setUnfriendedPeers((prev) => {
-                const next = prev.filter((u) => cleanUsername(u) !== cleanFriendUser);
-                unfriendedPeersRef.current = next;
-                return next;
-              });
-              storageService.clearDeletedContact(targetFriendId, cleanFriendUser, activeAccount.id, activeAccount.mode);
-              const hasArchivedOtherUidWithSameUsername = Boolean(
-                incomingPeerUidClean &&
-                  (contactsRef.current || []).some((c) => {
-                    if (!c || !c.isArchived || !isFriendContact(c)) return false;
-                    const cUidClean = String(c.userId || '').trim().toLowerCase();
-                    const cUserClean = cleanUsername(c.username || c.name);
-                    return Boolean(cUidClean && cUidClean !== incomingPeerUidClean && cUserClean === cleanFriendUser);
-                  })
-              );
-              if (!incomingPeerUidClean || !hasArchivedOtherUidWithSameUsername) {
-                storageService.untrackArchivedContactKey(`friend-user:${cleanFriendUser}`, activeAccount.id);
-              }
-            }
-            if (incomingPeerUidClean) {
-              storageService.untrackArchivedContactKey(`friend-uid:${incomingPeerUidClean}`, activeAccount.id);
-            }
-            // Historical former-friend transactions stay safely archived in Archive Room
-            // until the user explicitly clicks "Restore" (shown only for matching re-friended peer userId).
-            const newC: Contact = {
-              id: targetFriendId,
-              userId: friendContact.userId,
-              name: friendContact.name || `@${cleanFriendUser}`,
-              username: cleanFriendUser,
-              phone: friendContact.phone || undefined,
-              notes: friendContact.notes || undefined,
-              avatarColor: friendContact.avatarColor || DEFAULT_AVATAR_COLOR,
-              avatarImage: friendContact.avatarImage,
-              createdAt: new Date().toISOString(),
-              isOnline: true,
-              isOnlineVerified: true,
-              isFriend: true,
-              isOnlineLocal: false,
-              mode: 'ONLINE',
-              netBalanceUSD: 0,
-              totalGivenUSD: 0,
-              totalPaidUSD: 0,
-            };
-            handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newC));
-            const prevFriendContacts = contactsRef.current || [];
-            const incomingUidClean = String(friendContact.userId || '').trim().toLowerCase();
-            const existingIdx = prevFriendContacts.findIndex((c) => {
-              const isOnlineFriend = isFriendContact(c);
-              if (!isOnlineFriend) return false;
-              const cUidClean = String(c.userId || '').trim().toLowerCase();
-              if (incomingUidClean && cUidClean && incomingUidClean === cUidClean) return true;
-              if (incomingUidClean && cUidClean && incomingUidClean !== cUidClean) return false;
-              const cUser = String(c.username || c.name || '')
+      {activeAccount.mode === 'ONLINE' && authUser?.username && isFriendRequestsOpen && (
+        <Suspense fallback={null}>
+          <FriendRequestsModal
+            isOpen={isFriendRequestsOpen}
+            onClose={() => setIsFriendRequestsOpen(false)}
+            lang={lang}
+            currentUsername={authUser?.username}
+            currentUserId={authUser?.id}
+            existingFriends={acceptedFriends}
+            isVerified={Boolean(authUser?.emailVerified && authUser?.email?.trim())}
+            onFriendAccepted={(friendContact) => {
+              const cleanFriendUser = String(friendContact.username || friendContact.name || '')
                 .toLowerCase()
                 .replace(/^@+/, '')
-                .replace(/@+$/, '')
                 .trim();
-              return cUser === cleanFriendUser;
-            });
-            if (existingIdx !== -1) {
-              const existing = prevFriendContacts[existingIdx];
-              const alreadyNormalized =
-                existing.isFriend === true &&
-                existing.isOnlineLocal === false &&
-                existing.isOnlineVerified === true &&
-                existing.mode === 'ONLINE' &&
-                existing.username === cleanFriendUser &&
-                !existing.isArchived &&
-                (!incomingUidClean || String(existing.userId || '').trim().toLowerCase() === incomingUidClean);
-              if (!alreadyNormalized) {
-                const normalized = [...prevFriendContacts];
-                normalized[existingIdx] = {
-                  ...existing,
-                  userId: friendContact.userId || existing.userId,
-                  username: existing.username || cleanFriendUser,
-                  isArchived: false,
-                  archivedAt: undefined,
-                  isOnline: true,
-                  isOnlineVerified: true,
-                  isFriend: true,
-                  isOnlineLocal: false,
-                  mode: 'ONLINE',
-                };
-                contactsRef.current = normalized;
-                setContacts(normalized);
-                storageService.saveContacts(normalized, activeAccount.id, activeAccount.mode);
+              if (cleanFriendUser) {
+                setAcceptedFriends((prev) => {
+                  const nextFriends = prev.some((f) => f.toLowerCase().replace(/^@+/, '').trim() === cleanFriendUser)
+                    ? prev
+                    : [...prev, cleanFriendUser];
+                  storageService.saveFriends(activeAccount.id || authUser?.id || '', nextFriends);
+                  return nextFriends;
+                });
               }
-            } else {
-              const updated = [...prevFriendContacts, newC];
-              contactsRef.current = updated;
-              setContacts(updated);
-              storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
-              syncCurrentLedger(updated, transactionsRef.current, currentWalletCashRef.current, settingsRef.current);
-            }
-            setFriendRequestsCount((c) => Math.max(0, c - 1));
-          }}
-          onShowToast={showToast}
-        />
+              const targetFriendId = friendContact.id || generateRandomFriendContactId(contacts.map((c) => c.id));
+              const incomingPeerUidClean = String(friendContact.userId || '').trim().toLowerCase();
+              if (cleanFriendUser) {
+                setUnfriendedPeers((prev) => {
+                  const next = prev.filter((u) => cleanUsername(u) !== cleanFriendUser);
+                  unfriendedPeersRef.current = next;
+                  return next;
+                });
+                storageService.clearDeletedContact(targetFriendId, cleanFriendUser, activeAccount.id, activeAccount.mode);
+                const hasArchivedOtherUidWithSameUsername = Boolean(
+                  incomingPeerUidClean &&
+                    (contactsRef.current || []).some((c) => {
+                      if (!c || !c.isArchived || !isFriendContact(c)) return false;
+                      const cUidClean = String(c.userId || '').trim().toLowerCase();
+                      const cUserClean = cleanUsername(c.username || c.name);
+                      return Boolean(cUidClean && cUidClean !== incomingPeerUidClean && cUserClean === cleanFriendUser);
+                    })
+                );
+                if (!incomingPeerUidClean || !hasArchivedOtherUidWithSameUsername) {
+                  storageService.untrackArchivedContactKey(`friend-user:${cleanFriendUser}`, activeAccount.id);
+                }
+              }
+              if (incomingPeerUidClean) {
+                storageService.untrackArchivedContactKey(`friend-uid:${incomingPeerUidClean}`, activeAccount.id);
+              }
+              // Historical former-friend transactions stay safely archived in Archive Room
+              // until the user explicitly clicks "Restore" (shown only for matching re-friended peer userId).
+              const newC: Contact = {
+                id: targetFriendId,
+                userId: friendContact.userId,
+                name: friendContact.name || `@${cleanFriendUser}`,
+                username: cleanFriendUser,
+                phone: friendContact.phone || undefined,
+                notes: friendContact.notes || undefined,
+                avatarColor: friendContact.avatarColor || DEFAULT_AVATAR_COLOR,
+                avatarImage: friendContact.avatarImage,
+                createdAt: new Date().toISOString(),
+                isOnline: true,
+                isOnlineVerified: true,
+                isFriend: true,
+                isOnlineLocal: false,
+                mode: 'ONLINE',
+                netBalanceUSD: 0,
+                totalGivenUSD: 0,
+                totalPaidUSD: 0,
+              };
+              handleContactsViewCategoryChange(resolveCategoryAfterContactCreation(newC));
+              const prevFriendContacts = contactsRef.current || [];
+              const incomingUidClean = String(friendContact.userId || '').trim().toLowerCase();
+              const existingIdx = prevFriendContacts.findIndex((c) => {
+                const isOnlineFriend = isFriendContact(c);
+                if (!isOnlineFriend) return false;
+                const cUidClean = String(c.userId || '').trim().toLowerCase();
+                if (incomingUidClean && cUidClean && incomingUidClean === cUidClean) return true;
+                if (incomingUidClean && cUidClean && incomingUidClean !== cUidClean) return false;
+                const cUser = String(c.username || c.name || '')
+                  .toLowerCase()
+                  .replace(/^@+/, '')
+                  .replace(/@+$/, '')
+                  .trim();
+                return cUser === cleanFriendUser;
+              });
+              if (existingIdx !== -1) {
+                const existing = prevFriendContacts[existingIdx];
+                const alreadyNormalized =
+                  existing.isFriend === true &&
+                  existing.isOnlineLocal === false &&
+                  existing.isOnlineVerified === true &&
+                  existing.mode === 'ONLINE' &&
+                  existing.username === cleanFriendUser &&
+                  !existing.isArchived &&
+                  (!incomingUidClean || String(existing.userId || '').trim().toLowerCase() === incomingUidClean);
+                if (!alreadyNormalized) {
+                  const normalized = [...prevFriendContacts];
+                  normalized[existingIdx] = {
+                    ...existing,
+                    userId: friendContact.userId || existing.userId,
+                    username: existing.username || cleanFriendUser,
+                    isArchived: false,
+                    archivedAt: undefined,
+                    isOnline: true,
+                    isOnlineVerified: true,
+                    isFriend: true,
+                    isOnlineLocal: false,
+                    mode: 'ONLINE',
+                  };
+                  contactsRef.current = normalized;
+                  setContacts(normalized);
+                  storageService.saveContacts(normalized, activeAccount.id, activeAccount.mode);
+                }
+              } else {
+                const updated = [...prevFriendContacts, newC];
+                contactsRef.current = updated;
+                setContacts(updated);
+                storageService.saveContacts(updated, activeAccount.id, activeAccount.mode);
+                syncCurrentLedger(updated, transactionsRef.current, currentWalletCashRef.current, settingsRef.current);
+              }
+              setFriendRequestsCount((c) => Math.max(0, c - 1));
+            }}
+            onShowToast={showToast}
+          />
+        </Suspense>
       )}
 
       {/* Online Verification Double-Confirmation Modal */}
-      <VerificationConfirmModal
-        isOpen={verificationModalState.isOpen}
-        onClose={() =>
-          setVerificationModalState((prev) => ({ ...prev, isOpen: false, transaction: null }))
-        }
-        transaction={verificationModalState.transaction}
-        actionType={verificationModalState.actionType}
-        onExecute={handleExecuteVerification}
-        currencyCode={currencyCode}
-        lang={lang}
-        currentWalletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0)}
-        walletCurrency={settings.walletCurrency || currencyCode}
-      />
+      {verificationModalState.isOpen && (
+        <Suspense fallback={null}>
+          <VerificationConfirmModal
+            isOpen={verificationModalState.isOpen}
+            onClose={() =>
+              setVerificationModalState((prev) => ({ ...prev, isOpen: false, transaction: null }))
+            }
+            transaction={verificationModalState.transaction}
+            actionType={verificationModalState.actionType}
+            onExecute={handleExecuteVerification}
+            currencyCode={currencyCode}
+            lang={lang}
+            currentWalletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0)}
+            walletCurrency={settings.walletCurrency || currencyCode}
+          />
+        </Suspense>
+      )}
 
       {/* Single Debt Transaction Settle Confirm Modal */}
-      <SettleConfirmModal
-        isOpen={!!singleTxToSettle}
-        transaction={singleTxToSettle}
-        transactions={transactions}
-        currencyCode={currencyCode}
-        lang={lang}
-        activeSyncMode={activeAccount.mode}
-        currentUsername={activeAccount.username || authUser?.username}
-        walletCash={settings.currentWalletCashUSD ?? 0}
-        walletCurrency={settings.walletCurrency || 'USD'}
-        onClose={() => setSingleTxToSettle(null)}
-        onConfirm={(customAmt, paymentMeta) => {
-          if (singleTxToSettle) {
-            handleExecuteSettleSingleTransaction(singleTxToSettle, customAmt, paymentMeta);
-            setSingleTxToSettle(null);
-          }
-        }}
-      />
+      {!!singleTxToSettle && (
+        <SettleConfirmModal
+          isOpen={!!singleTxToSettle}
+          transaction={singleTxToSettle}
+          transactions={transactions}
+          currencyCode={currencyCode}
+          lang={lang}
+          activeSyncMode={activeAccount.mode}
+          currentUsername={activeAccount.username || authUser?.username}
+          walletCash={settings.currentWalletCashUSD ?? 0}
+          walletCurrency={settings.walletCurrency || 'USD'}
+          onClose={() => setSingleTxToSettle(null)}
+          onConfirm={(customAmt, paymentMeta) => {
+            if (singleTxToSettle) {
+              handleExecuteSettleSingleTransaction(singleTxToSettle, customAmt, paymentMeta);
+              setSingleTxToSettle(null);
+            }
+          }}
+        />
+      )}
 
       {/* In-App Notification Center Modal */}
-      <NotificationCenterModal
-        isOpen={isNotificationCenterOpen}
-        onClose={() => setIsNotificationCenterOpen(false)}
-        notifications={notifications}
-        onRefreshNotifications={() => {
-          setNotifications(notificationService.getNotifications(activeAccount.id));
-        }}
-        lang={lang}
-        accountId={activeAccount.id}
-        onOpenReminderModal={(txId) => {
-          const tx = transactions.find((t) => t.id === txId);
-          if (tx) {
-            handleDirectSendReminder(tx);
-            setIsNotificationCenterOpen(false);
-          }
-        }}
-        onOpenTransactionDetails={(txId) => {
-          setDeepLinkedTxId(txId);
-          setIsNotificationCenterOpen(false);
-          setActiveTab('FEED');
-        }}
-        onOpenFriendRequests={
-          activeAccount.mode === 'ONLINE' && authUser?.username
-            ? () => {
+      {isNotificationCenterOpen && (
+        <Suspense fallback={null}>
+          <NotificationCenterModal
+            isOpen={isNotificationCenterOpen}
+            onClose={() => setIsNotificationCenterOpen(false)}
+            notifications={notifications}
+            onRefreshNotifications={() => {
+              setNotifications(notificationService.getNotifications(activeAccount.id));
+            }}
+            lang={lang}
+            accountId={activeAccount.id}
+            onOpenReminderModal={(txId) => {
+              const tx = transactions.find((t) => t.id === txId);
+              if (tx) {
+                handleDirectSendReminder(tx);
                 setIsNotificationCenterOpen(false);
-                handleOpenFriendRequests();
               }
-            : undefined
-        }
-      />
+            }}
+            onOpenTransactionDetails={(txId) => {
+              setDeepLinkedTxId(txId);
+              setIsNotificationCenterOpen(false);
+              setActiveTab('FEED');
+            }}
+            onOpenFriendRequests={
+              activeAccount.mode === 'ONLINE' && authUser?.username
+                ? () => {
+                    setIsNotificationCenterOpen(false);
+                    handleOpenFriendRequests();
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
+      )}
 
       {/* Debt Extension Modal (Creditor direct vs Debtor request) */}
-      <DebtExtensionModal
-        isOpen={!!debtExtensionModalTx}
-        onClose={() => setDebtExtensionModalTx(null)}
-        transaction={debtExtensionModalTx}
-        lang={lang}
-        onExtendDirect={handleExtendDebtDirect}
-        onRequestExtension={handleRequestDebtExtension}
-        isOnlineMode={activeAccount.mode === 'ONLINE'}
-      />
+      {!!debtExtensionModalTx && (
+        <Suspense fallback={null}>
+          <DebtExtensionModal
+            isOpen={!!debtExtensionModalTx}
+            onClose={() => setDebtExtensionModalTx(null)}
+            transaction={debtExtensionModalTx}
+            lang={lang}
+            onExtendDirect={handleExtendDebtDirect}
+            onRequestExtension={handleRequestDebtExtension}
+            isOnlineMode={activeAccount.mode === 'ONLINE'}
+          />
+        </Suspense>
+      )}
 
       {/* Debt Reduction / Forgiveness Modal (Point 10: Unilateral Creditor Action) */}
-      <DebtReductionModal
-        isOpen={!!debtReductionModalTx}
-        onClose={() => setDebtReductionModalTx(null)}
-        transaction={debtReductionModalTx}
-        currencyCode={currencyCode}
-        lang={lang}
-        onConfirmReduction={handleConfirmDebtReduction}
-      />
+      {!!debtReductionModalTx && (
+        <Suspense fallback={null}>
+          <DebtReductionModal
+            isOpen={!!debtReductionModalTx}
+            onClose={() => setDebtReductionModalTx(null)}
+            transaction={debtReductionModalTx}
+            currencyCode={currencyCode}
+            lang={lang}
+            onConfirmReduction={handleConfirmDebtReduction}
+          />
+        </Suspense>
+      )}
 
       {/* Debt Negotiation Modal (Strict Bilateral Max 3 Rounds Cap) */}
       {negotiateModalTx && (
-        <NegotiateDebtModal
-          isOpen={!!negotiateModalTx}
-          onClose={() => setNegotiateModalTx(null)}
-          transaction={negotiateModalTx}
-          currentUsername={authUser?.username}
-          lang={lang}
-          currencyCode={currencyCode}
-          onProposeNegotiation={handleProposeNegotiation}
-          walletCash={settings.currentWalletCashUSD ?? 0}
-          walletCurrency={settings.walletCurrency || 'USD'}
-        />
+        <Suspense fallback={null}>
+          <NegotiateDebtModal
+            isOpen={!!negotiateModalTx}
+            onClose={() => setNegotiateModalTx(null)}
+            transaction={negotiateModalTx}
+            currentUsername={authUser?.username}
+            lang={lang}
+            currencyCode={currencyCode}
+            onProposeNegotiation={handleProposeNegotiation}
+            walletCash={settings.currentWalletCashUSD ?? 0}
+            walletCurrency={settings.walletCurrency || 'USD'}
+          />
+        </Suspense>
       )}
 
       {/* Unified Auth Modal (Register / Login / Add Account from same Auth system) */}
       {isAuthModalOpen && (
-        <AuthScreen
-          isModal={true}
-          initialMode={authModalMode}
-          onClose={() => setIsAuthModalOpen(false)}
-          onSuccess={(user, isNewReg) => {
-            handleAuthSuccess(user, isNewReg);
-            setIsAuthModalOpen(false);
-          }}
-          lang={lang}
-          savedAccounts={accounts}
-          onSwitchToSavedAccount={(id) => {
-            handleSwitchAccount(id);
-            setIsAuthModalOpen(false);
-          }}
-          onLanguageChange={(newLang) => {
-            const updated = { ...settingsRef.current, language: newLang };
-            settingsRef.current = updated;
-            setSettings(updated);
-            storageService.saveSettings(updated, activeAccount.id, activeAccount.mode);
-          }}
-        />
+        <Suspense fallback={null}>
+          <AuthScreen
+            isModal={true}
+            initialMode={authModalMode}
+            onClose={() => setIsAuthModalOpen(false)}
+            onSuccess={(user, isNewReg) => {
+              handleAuthSuccess(user, isNewReg);
+              setIsAuthModalOpen(false);
+            }}
+            lang={lang}
+            savedAccounts={accounts}
+            onSwitchToSavedAccount={(id) => {
+              handleSwitchAccount(id);
+              setIsAuthModalOpen(false);
+            }}
+            onLanguageChange={(newLang) => {
+              const updated = { ...settingsRef.current, language: newLang };
+              settingsRef.current = updated;
+              setSettings(updated);
+              storageService.saveSettings(updated, activeAccount.id, activeAccount.mode);
+            }}
+          />
+        </Suspense>
       )}
 
     </div>

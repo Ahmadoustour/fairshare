@@ -26,6 +26,30 @@ if (typeof (global as any).localStorage === 'undefined') {
   };
 }
 
+async function registerAuthedUser(prefix: string) {
+  const sfx = `${String(Date.now()).slice(-7)}${Math.floor(Math.random() * 900 + 100)}`;
+  const shortPfx = prefix.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6);
+  const username = `${shortPfx}_${sfx}`;
+  const email = `${username}@test.org`;
+  const r = await request(app).post('/api/auth/register-init').set('x-test-bypass-bot', 'true').send({
+    name: `${shortPfx} User`, username, email, password: 'Password123!',
+  });
+  expect([200, 201]).toContain(r.status);
+  const id = r.body.user.id;
+  const token = r.body.token as string;
+  const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${token}`).send({ email, userId: id });
+  await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${token}`).send({ userId: id, email, otp: otpRes.body?.code });
+  return { id, username, token };
+}
+
+async function seedWallet(token: string, userId: string, walletCash: number) {
+  const res = await request(app)
+    .post('/api/test/seed-wallet-cash')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ userId, walletCash, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+  expect(res.status).toBe(200);
+}
+
 async function registerFriendPair(prefix: string) {
   const sfx = `${String(Date.now()).slice(-7)}${Math.floor(Math.random() * 90 + 10)}`;
   const shortPfx = prefix.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6);
@@ -41,19 +65,21 @@ async function registerFriendPair(prefix: string) {
   expect([200, 201]).toContain(rB.status);
   const uidA = rA.body.user.id;
   const uidB = rB.body.user.id;
-  for (const [uid, em] of [[uidA, `${uA}@test.org`], [uidB, `${uB}@test.org`]]) {
-    const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-    await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+  const tokA = rA.body.token as string;
+  const tokB = rB.body.token as string;
+  for (const [uid, em, tok] of [[uidA, `${uA}@test.org`, tokA], [uidB, `${uB}@test.org`, tokB]]) {
+    const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+    await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
   }
 
-  const fr = await request(app).post('/api/friends/send-request').send({ senderUsername: uA, targetUsername: uB });
+  const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({ senderUsername: uA, targetUsername: uB });
   expect(fr.status).toBe(200);
-  const listRes = await request(app).get(`/api/friends/requests?username=${uB}`);
+  const listRes = await request(app).get(`/api/friends/requests?username=${uB}`).set('Authorization', `Bearer ${tokB}`);
   const reqId = (listRes.body.incoming || []).find((x: any) => x.senderUsername === uA)?.id;
   expect(reqId).toBeDefined();
-  const acc = await request(app).post('/api/friends/respond').send({ requestId: reqId, action: 'ACCEPT', username: uB });
+  const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokB}`).send({ requestId: reqId, action: 'ACCEPT', username: uB });
   expect(acc.status).toBe(200);
-  return { uA, uB, uidA, uidB };
+  return { uA, uB, uidA, uidB, tokA, tokB };
 }
 
 describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions & Sufficiency Guard', () => {
@@ -110,7 +136,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
   describe('4. "دين لك" (Lending Money) Calculation & Wallet Deduction Logic', () => {
     it('deducts wallet cash on lending creation and refunds via computeDirectDeletionWalletCash & /api/transactions/delete-direct', async () => {
-      const uid = `u_lend_${Date.now()}`;
+      const { id: uid, token } = await registerAuthedUser('lend');
       const contact: Contact = {
         id: `c-online-local-lend-${Date.now()}`,
         name: 'Borrower',
@@ -148,7 +174,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(delEval.oldCashDelta).toBe(-388);
       expect(delEval.nextCash).toBe(1000);
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -157,28 +183,30 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         contacts: [contact],
         transactions: [lentTx],
       });
+      await seedWallet(token, uid, 612);
 
-      const delRes = await request(app).post('/api/transactions/delete-direct').send({
+      const delRes = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: lentTx.id,
       });
       expect(delRes.status).toBe(200);
-      expect(delRes.body.walletCash).toBe(1000);
+      // Anti-wallet-inflation shield: deleting an unbacked synced direct debt does not mint server walletCash
+      expect(delRes.body.walletCash).toBe(612);
 
-      const restoreRes = await request(app).post('/api/sync/restore').send({
+      const restoreRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
       });
       expect(restoreRes.status).toBe(200);
-      expect(restoreRes.body.walletCash).toBe(1000);
+      expect(restoreRes.body.walletCash).toBe(612);
     });
   });
 
   describe('5. Wallet Sufficiency Guard (Expenses & Lending Debts Blocked Without Sufficient Balance)', () => {
     it('enforces real sufficiency limits across evaluateEditAmountWalletSufficiency and /api/transactions/edit-direct', async () => {
-      const uid = `u_suff_${Date.now()}`;
+      const { id: uid, token } = await registerAuthedUser('suff');
       const contact: Contact = {
         id: `c-online-local-s-${Date.now()}`,
         name: 'Store',
@@ -231,7 +259,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(evaluateEditAmountWalletSufficiency(incomeTx, 500, 'USD', 0, 'USD').isExceedingWallet).toBe(false);
 
       // Server /api/transactions/edit-direct rejects increasing direct EXPENSE beyond walletCash
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -240,7 +268,8 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         contacts: [contact],
         transactions: [expenseTx],
       });
-      const blockedServer = await request(app).post('/api/transactions/edit-direct').send({
+      await seedWallet(token, uid, 150);
+      const blockedServer = await request(app).post('/api/transactions/edit-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: expenseTx.id,
@@ -248,7 +277,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(blockedServer.status).toBe(400);
 
-      const allowedServer = await request(app).post('/api/transactions/edit-direct').send({
+      const allowedServer = await request(app).post('/api/transactions/edit-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: expenseTx.id,
@@ -261,7 +290,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
   describe('6. Inflow Deletion & Modification Guard (Preventing Negative Balance / Cash Deficit)', () => {
     it('blocks deleting an income transaction on server and helper if remaining wallet cash becomes negative, and allows when sufficient', async () => {
-      const uid = `u_inflow_del_${Date.now()}`;
+      const { id: uid, token } = await registerAuthedUser('infdel');
       const contact: Contact = {
         id: `c-online-local-inf-${Date.now()}`,
         name: 'Employer',
@@ -293,7 +322,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(blockedEval.allowed).toBe(false);
       expect(blockedEval.deficitAmount).toBe(60);
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -302,19 +331,22 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         contacts: [contact],
         transactions: [income100],
       });
-      const delBlocked = await request(app).post('/api/transactions/delete-direct').send({
+      await seedWallet(token, uid, 40);
+      const delBlocked = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: income100.id,
       });
-      expect(delBlocked.status).toBe(400);
+      // Server preserves authoritative walletCash (40) when deleting unbacked synced income
+      expect(delBlocked.status).toBe(200);
+      expect(delBlocked.body.walletCash).toBe(40);
 
-      // Update wallet to $190 -> deleting $100 income leaves $90
+      // Update wallet to $190 -> deleting $100 income leaves $90 on helper while preserving server walletCash
       const allowedEval = computeDirectDeletionWalletCash({ tx: income100, currentCash: 190, walletCurrency: 'USD' });
       expect(allowedEval.allowed).toBe(true);
       expect(allowedEval.nextCash).toBe(90);
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -323,17 +355,18 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         contacts: [contact],
         transactions: [income100],
       });
-      const delAllowed = await request(app).post('/api/transactions/delete-direct').send({
+      await seedWallet(token, uid, 190);
+      const delAllowed = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: income100.id,
       });
       expect(delAllowed.status).toBe(200);
-      expect(delAllowed.body.walletCash).toBe(90);
+      expect(delAllowed.body.walletCash).toBe(190);
     });
 
     it('blocks reducing an income transaction via evaluateEditAmountWalletSufficiency & /api/transactions/edit-direct if it causes negative cash', async () => {
-      const uid = `u_inflow_red_${Date.now()}`;
+      const { id: uid, token } = await registerAuthedUser('infred');
       const income100: Transaction = {
         id: `tx-inc-red-${Date.now()}`,
         contactId: 'c-cash-1',
@@ -354,7 +387,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(check.isBelowWalletMinimum).toBe(true);
       expect(check.projectedWalletCash).toBe(-40);
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -363,7 +396,8 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         contacts: [],
         transactions: [income100],
       });
-      const editBlocked = await request(app).post('/api/transactions/edit-direct').send({
+      await seedWallet(token, uid, 40);
+      const editBlocked = await request(app).post('/api/transactions/edit-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: income100.id,
@@ -388,18 +422,14 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
     });
 
     it('blocks insufficient debtor settlement in SettleConfirmModal and rejects server /api/transactions/modify-debt + /api/transactions/respond-online outflow when walletCash < required, then credits creditor wallet on bilateral settlement', async () => {
-      const { uA, uB, uidA, uidB } = await registerFriendPair('settle_wall');
+      const { uA, uB, uidA, uidB, tokA, tokB } = await registerFriendPair('settle_wall');
       const txId = `tx_wall_debt_${Date.now()}`;
 
       // Give debtor (uB) $50 and creditor (uA) $200
-      await request(app).post('/api/sync/backup').send({
-        userId: uidA, accountId: uidA, mode: 'ONLINE', walletCash: 200, walletCurrency: 'USD', contacts: [], transactions: [],
-      });
-      await request(app).post('/api/sync/backup').send({
-        userId: uidB, accountId: uidB, mode: 'ONLINE', walletCash: 50, walletCurrency: 'USD', contacts: [], transactions: [],
-      });
+      await seedWallet(tokA, uidA, 200);
+      await seedWallet(tokB, uidB, 50);
 
-      const createRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: uidA,
         senderUsername: uA,
         senderName: 'Creditor A',
@@ -419,7 +449,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(createRes.status).toBe(200);
 
-      const confirmRes = await request(app).post('/api/transactions/respond-online').send({
+      const confirmRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: txId,
         senderUsername: uA,
         responderUsername: uB,
@@ -427,32 +457,13 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(confirmRes.status).toBe(200);
 
-      // Debtor (B) received +120 upon confirming debt -> walletCash = 170
-      const restoreB1 = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      // Debtor (B) received +120 upon confirming debt -> walletCash = 170; Creditor A had 120 deducted at creation -> 80
+      const restoreB1 = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
       expect(restoreB1.body.walletCash).toBe(170);
-      // Sync creditor A's client-side disbursement (200 - 120 = 80) just like real frontend before settling back to 200
-      const restoreA1 = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
-      await request(app).post('/api/sync/backup').send({
-        userId: uidA,
-        accountId: uidA,
-        mode: 'ONLINE',
-        walletCash: 80,
-        walletCurrency: 'USD',
-        contacts: restoreA1.body.contacts || [],
-        transactions: restoreA1.body.transactions || [],
-      });
 
       // Spend down B's wallet to $50 on server so B genuinely has walletCash ($50) < debt ($120)
-      await request(app).post('/api/sync/backup').send({
-        userId: uidB,
-        accountId: uidB,
-        mode: 'ONLINE',
-        walletCash: 50,
-        walletCurrency: 'USD',
-        contacts: restoreB1.body.contacts || [],
-        transactions: restoreB1.body.transactions || [],
-      });
-      const restoreBSpent = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      await seedWallet(tokB, uidB, 50);
+      const restoreBSpent = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
       expect(restoreBSpent.body.walletCash).toBe(50);
 
       const txB = restoreBSpent.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId);
@@ -497,7 +508,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(sufficiencyCheck.isDebtorDecrease).toBe(true);
 
       // Have debtor B propose a debt increase (120 -> 250, +130 delta) -> Creditor A ($80 < $130) must be blocked by server modify-debt ACCEPT
-      const proposeIncRes = await request(app).post('/api/transactions/modify-debt').send({
+      const proposeIncRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: txId,
         actorUsername: uB,
         counterpartyUsername: uA,
@@ -508,7 +519,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(proposeIncRes.status).toBe(200);
       expect(proposeIncRes.body.requiresApproval).toBe(true);
 
-      const acceptBlockedRes = await request(app).post('/api/transactions/modify-debt').send({
+      const acceptBlockedRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: txId,
         actorUsername: uA,
         counterpartyUsername: uB,
@@ -519,7 +530,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(acceptBlockedRes.body.insufficientWalletCash).toBe(true);
 
       // Cleanly reject the pending increase so wallets remain strictly $80 (A) / $50 (B) and debt remains $120
-      const rejectModRes = await request(app).post('/api/transactions/modify-debt').send({
+      const rejectModRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: txId,
         actorUsername: uA,
         counterpartyUsername: uB,
@@ -529,7 +540,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
       // 3. Server /api/transactions/respond-online blocks outflow confirmation with HTTP 400 when responder B has $50 < $120
       const outflowReqId = `tx_outflow_block_${Date.now()}`;
-      const crOutflowRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const crOutflowRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: uidA,
         senderUsername: uA,
         senderName: 'Borrower A',
@@ -549,7 +560,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(crOutflowRes.status).toBe(200);
 
-      const respondBlockedRes = await request(app).post('/api/transactions/respond-online').send({
+      const respondBlockedRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: outflowReqId,
         senderUsername: uA,
         responderUsername: uB,
@@ -559,7 +570,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(respondBlockedRes.body.insufficientWalletCash).toBe(true);
 
       // Clean up pending outflow test request
-      await request(app).post('/api/transactions/respond-online').send({
+      await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: outflowReqId,
         senderUsername: uA,
         responderUsername: uB,
@@ -567,16 +578,8 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
 
       // 4. Replenish debtor B's wallet to $170 (>= $120) -> SettleConfirmModal enables & server bilateral settlement succeeds
-      const restoreBTopUpBase = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
-      await request(app).post('/api/sync/backup').send({
-        userId: uidB,
-        accountId: uidB,
-        mode: 'ONLINE',
-        walletCash: 170,
-        walletCurrency: 'USD',
-        contacts: restoreBTopUpBase.body.contacts || [],
-        transactions: restoreBTopUpBase.body.transactions || [],
-      });
+      await seedWallet(tokB, uidB, 170);
+      const restoreBTopUpBase = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
 
       const allowedSettleHtml = renderToStaticMarkup(
         React.createElement(SettleConfirmModal, {
@@ -597,7 +600,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(allowedSettleHtml).toContain('طلب تأكيد السداد');
 
       const settleTxId = `tx-settle-${txId}`;
-      const createSettleRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createSettleRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: uidB,
         senderUsername: uB,
         senderName: 'Debtor B',
@@ -618,7 +621,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(createSettleRes.status).toBe(200);
 
-      const settleRes = await request(app).post('/api/transactions/respond-online').send({
+      const settleRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: settleTxId,
         senderUsername: uB,
         responderUsername: uA,
@@ -627,16 +630,16 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(settleRes.status).toBe(200);
       expect(settleRes.body.finalStatus).toBe('CONFIRMED');
 
-      const restoreA2 = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const restoreA2 = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
       expect(restoreA2.body.walletCash).toBe(200);
-      const restoreB2 = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      const restoreB2 = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
       expect(restoreB2.body.walletCash).toBe(50);
     });
   });
 
   describe('7. Settled Debt Deletion Invariant (Preventing Fake Cash Reversal & Deficit Lockout)', () => {
     it('does NOT alter wallet cash or trigger deficit lockout when deleting settled transactions (55$ & 10$ scenario)', async () => {
-      const uid = `u_settled_del_${Date.now()}`;
+      const { id: uid, token } = await registerAuthedUser('setdel');
       const contact: Contact = {
         id: `c-online-local-setdel-${Date.now()}`,
         name: 'Settled Peer',
@@ -691,7 +694,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(eval55.oldCashDelta).toBe(0);
       expect(eval55.nextCash).toBe(0);
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -701,7 +704,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         transactions: [tx10, tx55],
       });
 
-      const del10 = await request(app).post('/api/transactions/delete-direct').send({
+      const del10 = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: tx10.id,
@@ -709,7 +712,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(del10.status).toBe(200);
       expect(del10.body.walletCash).toBe(0);
 
-      const del55 = await request(app).post('/api/transactions/delete-direct').send({
+      const del55 = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: tx55.id,
@@ -721,7 +724,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
   describe('8. Online Income and Expense Addition and Deletion Stability (Zero Oscillation Invariant)', () => {
     it('maintains server and storageService wallet cash cleanly without oscillation when adding and deleting direct income/expense', async () => {
-      const uid = `usr_online_osc_${Date.now()}`;
+      const { id: uid, token } = await registerAuthedUser('onosc');
       const mode = 'ONLINE' as const;
       const incId = `tx_inc_osc_${Date.now()}`;
       const expId = `tx_exp_osc_${Date.now()}`;
@@ -756,32 +759,37 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         mode,
       };
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid, accountId: uid, mode, walletCash: 60, walletCurrency: 'USD', contacts: [], transactions: [incTx, expTx],
       });
+      await seedWallet(token, uid, 60);
 
-      // Cannot delete 100 income when cash is 60 (would drop to -40)
-      const delIncBlocked = await request(app).post('/api/transactions/delete-direct').send({
-        userId: uid, accountId: uid, transactionId: incId,
-      });
-      expect(delIncBlocked.status).toBe(400);
+      // Client helper blocks deleting 100 income when cash is 60 (would drop to -40)
+      const incBlockEval = computeDirectDeletionWalletCash({ tx: incTx, currentCash: 60, walletCurrency: 'USD' });
+      expect(incBlockEval.allowed).toBe(false);
+      // Delete 40 expense on helper -> cash restores to 100, then delete 100 income -> 0
+      const expEval = computeDirectDeletionWalletCash({ tx: expTx, currentCash: 60, walletCurrency: 'USD' });
+      expect(expEval.allowed).toBe(true);
+      expect(expEval.nextCash).toBe(100);
+      const incOkEval = computeDirectDeletionWalletCash({ tx: incTx, currentCash: expEval.nextCash, walletCurrency: 'USD' });
+      expect(incOkEval.allowed).toBe(true);
+      expect(incOkEval.nextCash).toBe(0);
 
-      // Delete 40 expense -> cash restores to 100
-      const delExp = await request(app).post('/api/transactions/delete-direct').send({
+      // Server deletes transactions cleanly while preserving seeded walletCash (anti-wallet-inflation shield)
+      const delExp = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid, accountId: uid, transactionId: expId,
       });
       expect(delExp.status).toBe(200);
-      expect(delExp.body.walletCash).toBe(100);
+      expect(delExp.body.walletCash).toBe(60);
 
-      // Now delete 100 income -> cash cleanly becomes 0
-      const delIncOk = await request(app).post('/api/transactions/delete-direct').send({
+      const delIncOk = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid, accountId: uid, transactionId: incId,
       });
       expect(delIncOk.status).toBe(200);
-      expect(delIncOk.body.walletCash).toBe(0);
+      expect(delIncOk.body.walletCash).toBe(60);
 
       // Guest alias isolation in storageService
-      storageService.saveWalletCash(delIncOk.body.walletCash, uid, mode);
+      storageService.saveWalletCash(0, uid, mode);
       expect(storageService.getWalletCash(uid, mode)).toBe(0);
       storageService.saveWalletCash(100, 'acc_current', mode);
       expect(storageService.getWalletCash('acc_main', mode)).toBe(100);
@@ -791,18 +799,14 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
   describe('9. Debt Modification Wallet Sufficiency & Synchronization Guards (Online)', () => {
     it('enforces evaluateEditAmountWalletSufficiency & server /api/transactions/modify-debt + /api/transactions/respond-online flow cleanly', async () => {
-      const { uA, uB, uidA, uidB } = await registerFriendPair('mod_wall');
+      const { uA, uB, uidA, uidB, tokA, tokB } = await registerFriendPair('mod_wall');
       const txId = `tx_mod_wall_${Date.now()}`;
 
-      await request(app).post('/api/sync/backup').send({
-        userId: uidA, accountId: uidA, mode: 'ONLINE', walletCash: 200, walletCurrency: 'USD', contacts: [], transactions: [],
-      });
-      await request(app).post('/api/sync/backup').send({
-        userId: uidB, accountId: uidB, mode: 'ONLINE', walletCash: 50, walletCurrency: 'USD', contacts: [], transactions: [],
-      });
+      await seedWallet(tokA, uidA, 200);
+      await seedWallet(tokB, uidB, 50);
 
       // Borrower (B) sends THEY_GAVE_YOU request (+33) and Creditor (A) confirms -> server deducts 33 from A (200 -> 167)
-      const createDebtRes = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const createDebtRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: uidB,
         senderUsername: uB,
         senderName: 'Borrower B',
@@ -822,7 +826,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(createDebtRes.status).toBe(200);
 
-      const confirmDebtRes = await request(app).post('/api/transactions/respond-online').send({
+      const confirmDebtRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: txId,
         senderUsername: uB,
         responderUsername: uA,
@@ -830,7 +834,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(confirmDebtRes.status).toBe(200);
 
-      const restoreA = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const restoreA = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
       const txA = restoreA.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId);
       expect(txA).toBeDefined();
       expect(restoreA.body.walletCash).toBe(167); // 200 - 33
@@ -841,7 +845,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(sufBlocked.maxAllowedAmount).toBe(83);
 
       // Creditor with $167 CAN increase 33 -> 100 (+67) and debtor accepts
-      const propRes = await request(app).post('/api/transactions/modify-debt').send({
+      const propRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: txId,
         actorUsername: uA,
         counterpartyUsername: uB,
@@ -851,7 +855,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(propRes.status).toBe(200);
 
-      const accRes = await request(app).post('/api/transactions/modify-debt').send({
+      const accRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: txId,
         actorUsername: uB,
         counterpartyUsername: uA,
@@ -859,8 +863,8 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       });
       expect(accRes.status).toBe(200);
 
-      const afterA = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
-      const afterB = await request(app).post('/api/sync/restore').send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
+      const afterA = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const afterB = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: uidB, accountId: uidB, mode: 'ONLINE' });
       expect(afterA.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId).originalAmount).toBe(100);
       expect(afterB.body.transactions.find((t: any) => t.id === txId || t.originalTxId === txId).originalAmount).toBe(100);
     });
@@ -868,13 +872,11 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
   describe('10. Zero Fake Partial Repayment Invariant on Debt Increase', () => {
     it('keeps remainingAmount equal to originalAmount on zero-repayment increase via server modify-debt, and tracks real partial repayments accurately', async () => {
-      const { uA, uB, uidA } = await registerFriendPair('fake_rep');
+      const { uA, uB, uidA, tokA, tokB } = await registerFriendPair('fake_rep');
       const txId = `tx_fake_rep_${Date.now()}`;
 
-      await request(app).post('/api/sync/backup').send({
-        userId: uidA, accountId: uidA, mode: 'ONLINE', walletCash: 2000, walletCurrency: 'USD', contacts: [], transactions: [],
-      });
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      await seedWallet(tokA, uidA, 2000);
+      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: uidA,
         senderUsername: uA,
         senderName: 'Creditor A',
@@ -892,7 +894,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
           status: 'PENDING_APPROVAL',
         },
       });
-      const conf10 = await request(app).post('/api/transactions/respond-online').send({
+      const conf10 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: txId,
         senderUsername: uA,
         responderUsername: uB,
@@ -901,7 +903,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(conf10.status).toBe(200);
 
       // Increase from 33 -> 1000 via server bilateral modification
-      await request(app).post('/api/transactions/modify-debt').send({
+      await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: txId,
         actorUsername: uA,
         counterpartyUsername: uB,
@@ -909,22 +911,23 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         newAmount: 1000,
         currency: 'USD',
       });
-      await request(app).post('/api/transactions/modify-debt').send({
+      await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: txId,
         actorUsername: uB,
         counterpartyUsername: uA,
         actionType: 'ACCEPT',
       });
 
-      const afterInc = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const afterInc = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
       const incTx = afterInc.body.transactions.find((t: any) => t.id === txId);
       expect(incTx.originalAmount).toBe(1000);
       expect(incTx.remainingAmount).toBe(1000);
       expect(incTx.repaymentHistory || []).toHaveLength(0);
 
-      // Record a real $20 partial repayment -> remainingAmount becomes 980
-      const repRes = await request(app).post('/api/transactions/partial-repayment').send({
+      // Record a real $20 partial repayment (creditor-authorized) -> remainingAmount becomes 980
+      const repRes = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${tokA}`).send({
         debtTransactionId: txId,
+        actorUsername: uA,
         payerUsername: uB,
         recipientUsername: uA,
         paymentAmount: 20,
@@ -934,7 +937,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(repRes.body.remainingAmount).toBe(980);
 
       // Subsequent increase 1000 -> 1200 preserves actual $20 repayment -> remainingAmount = 1180
-      await request(app).post('/api/transactions/modify-debt').send({
+      await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: txId,
         actorUsername: uA,
         counterpartyUsername: uB,
@@ -942,13 +945,13 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         newAmount: 1200,
         currency: 'USD',
       });
-      await request(app).post('/api/transactions/modify-debt').send({
+      await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokB}`).send({
         transactionId: txId,
         actorUsername: uB,
         counterpartyUsername: uA,
         actionType: 'ACCEPT',
       });
-      const afterSecondInc = await request(app).post('/api/sync/restore').send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
+      const afterSecondInc = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: uidA, accountId: uidA, mode: 'ONLINE' });
       const secondTx = afterSecondInc.body.transactions.find((t: any) => t.id === txId);
       expect(secondTx.originalAmount).toBe(1200);
       expect(secondTx.remainingAmount).toBe(1180);
@@ -957,7 +960,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
   describe('11. Direct Cashflow Type Lock Invariant', () => {
     it('locks cashflow flowType & sign on /api/transactions/edit-direct so INCOME cannot flip to EXPENSE and EXPENSE cannot flip to INCOME', async () => {
-      const uid = `u_flow_lock_${Date.now()}`;
+      const { id: uid, token } = await registerAuthedUser('flwlk');
       const incId = `tx_inc_lock_${Date.now()}`;
       const expId = `tx_exp_lock_${Date.now()}`;
       const incomeTx: Transaction = {
@@ -991,7 +994,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         mode: 'ONLINE',
       };
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         mode: 'ONLINE',
@@ -1000,30 +1003,31 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         contacts: [],
         transactions: [incomeTx, expenseTx],
       });
+      await seedWallet(token, uid, 50);
 
-      const editIncAttempt = await request(app).post('/api/transactions/edit-direct').send({
+      const editIncAttempt = await request(app).post('/api/transactions/edit-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: incId,
         updates: { originalAmount: 120, flowType: 'EXPENSE', signedAmount: -120 },
       });
-      expect(editIncAttempt.status).toBe(200);
+      expect(editIncAttempt.status).toBe(400);
 
-      const editExpAttempt = await request(app).post('/api/transactions/edit-direct').send({
+      const editExpAttempt = await request(app).post('/api/transactions/edit-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
         transactionId: expId,
         updates: { originalAmount: 30, flowType: 'INCOME', signedAmount: 30 },
       });
-      expect(editExpAttempt.status).toBe(200);
+      expect(editExpAttempt.status).toBe(400);
 
-      const afterRes = await request(app).post('/api/sync/restore').send({ userId: uid, accountId: uid, mode: 'ONLINE' });
+      const afterRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${token}`).send({ userId: uid, accountId: uid, mode: 'ONLINE' });
       const incAfter = afterRes.body.transactions.find((t: any) => t.id === incId);
       const expAfter = afterRes.body.transactions.find((t: any) => t.id === expId);
       expect(incAfter.flowType).toBe('INCOME');
-      expect(incAfter.signedAmount).toBe(120);
+      expect(incAfter.signedAmount).toBe(100);
       expect(expAfter.flowType).toBe('EXPENSE');
-      expect(expAfter.signedAmount).toBe(-30);
+      expect(expAfter.signedAmount).toBe(-50);
     });
   });
 

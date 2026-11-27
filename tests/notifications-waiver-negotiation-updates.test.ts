@@ -33,6 +33,8 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
   const uDebtor = `debt_nwn_${ts}`;
   let credUser: any;
   let debtUser: any;
+  let credToken = '';
+  let debtToken = '';
 
   beforeAll(async () => {
     const r1 = await request(app).post('/api/auth/register-init').send({
@@ -49,26 +51,45 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     credUser = r1.body.user || { id: uCreditor, username: uCreditor, name: 'Creditor User' };
     debtUser = r2.body.user || { id: uDebtor, username: uDebtor, name: 'Debtor User' };
+    credToken = r1.body.token as string;
+    debtToken = r2.body.token as string;
 
-    for (const [uid, em] of [[credUser.id, `${uCreditor}@example.com`], [debtUser.id, `${uDebtor}@example.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    for (const [uid, em, tok] of [
+      [credUser.id, `${uCreditor}@example.com`, credToken],
+      [debtUser.id, `${uDebtor}@example.com`, debtToken],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
 
-    await request(app).post('/api/friends/send-request').send({
+    await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${credToken}`).send({
       senderUsername: uCreditor,
       targetUsername: uDebtor,
     });
-    const reqs = await request(app).get(`/api/friends/requests?username=${uDebtor}`);
+    const reqs = await request(app).get(`/api/friends/requests?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`);
     const pending = (reqs.body.incoming || []).find((r: any) => r.senderUsername === uCreditor);
     if (pending) {
-      await request(app).post('/api/friends/respond').send({
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${debtToken}`).send({
         requestId: pending.id,
         action: 'ACCEPT',
         username: uDebtor,
         userId: debtUser.id,
       });
     }
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${credToken}`).send({
+      userId: credUser.id,
+      walletCash: 1000,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debtToken}`).send({
+      userId: debtUser.id,
+      walletCash: 1000,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
   });
 
   beforeEach(() => {
@@ -90,35 +111,37 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       password: 'Password123!',
       name: 'User B',
     });
-    for (const [uid, em] of [[rA.body.user.id, `${uA}@example.com`], [rB.body.user.id, `${uB}@example.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    const tokA = rA.body.token as string;
+    const tokB = rB.body.token as string;
+    for (const [uid, em, tok] of [[rA.body.user.id, `${uA}@example.com`, tokA], [rB.body.user.id, `${uB}@example.com`, tokB]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
 
-    await request(app).post('/api/friends/send-request').send({
+    await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({
       senderUsername: uA,
       targetUsername: uB,
     });
 
-    const bNotifs = await request(app).get(`/api/notifications?username=${uB}`);
-    const aNotifsBefore = await request(app).get(`/api/notifications?username=${uA}`);
+    const bNotifs = await request(app).get(`/api/notifications?username=${uB}`).set('Authorization', `Bearer ${tokB}`);
+    const aNotifsBefore = await request(app).get(`/api/notifications?username=${uA}`).set('Authorization', `Bearer ${tokA}`);
     const recvNotif = bNotifs.body.notifications.find((n: any) => n.type === 'FRIEND_REQUEST_RECEIVED');
     expect(recvNotif).toBeDefined();
     expect(recvNotif.message).toBe(`قام @${uA} بطلب صداقتك`);
     expect(aNotifsBefore.body.notifications.some((n: any) => n.type === 'FRIEND_REQUEST_RECEIVED')).toBe(false);
 
-    const reqs = await request(app).get(`/api/friends/requests?username=${uB}`);
+    const reqs = await request(app).get(`/api/friends/requests?username=${uB}`).set('Authorization', `Bearer ${tokB}`);
     const reqItem = reqs.body.incoming.find((r: any) => r.senderUsername === uA);
     expect(reqItem).toBeDefined();
 
-    await request(app).post('/api/friends/respond').send({
+    await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokB}`).send({
       requestId: reqItem.id,
       action: 'ACCEPT',
       username: uB,
     });
 
-    const aNotifsAfter = await request(app).get(`/api/notifications?username=${uA}`);
-    const bNotifsAfter = await request(app).get(`/api/notifications?username=${uB}`);
+    const aNotifsAfter = await request(app).get(`/api/notifications?username=${uA}`).set('Authorization', `Bearer ${tokA}`);
+    const bNotifsAfter = await request(app).get(`/api/notifications?username=${uB}`).set('Authorization', `Bearer ${tokB}`);
     const accNotif = aNotifsAfter.body.notifications.find((n: any) => n.type === 'FRIEND_REQUEST_ACCEPTED');
     expect(accNotif).toBeDefined();
     expect(accNotif.message).toBe(`وافق @${uB} على طلب صداقتك`);
@@ -131,7 +154,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     const due2 = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
     const due3 = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
 
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -151,7 +174,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const conf1 = await request(app).post('/api/transactions/respond-online').send({
+    const conf1 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -160,7 +183,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(conf1.status).toBe(200);
 
     // Direct extension by creditor
-    const extDirect = await request(app).post('/api/transactions/extend-debt').send({
+    const extDirect = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${credToken}`).send({
       transactionId: txId,
       requestedBy: uCreditor,
       counterpartyUsername: uDebtor,
@@ -170,7 +193,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     expect(extDirect.status).toBe(200);
 
-    const debtPoll1 = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const debtPoll1 = await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`);
     const extDirNotif = debtPoll1.body.notifications.find(
       (n: any) => n.transactionId === txId && n.type === 'DEBT_EXTENDED'
     );
@@ -181,7 +204,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     );
 
     // Debtor requests extension -> Creditor accepts
-    await request(app).post('/api/transactions/extend-debt').send({
+    await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       requestedBy: uDebtor,
       counterpartyUsername: uCreditor,
@@ -189,7 +212,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       newDueDate: due3,
       reason: 'Need one more week',
     });
-    const extAccept = await request(app).post('/api/transactions/extend-debt').send({
+    const extAccept = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${credToken}`).send({
       transactionId: txId,
       requestedBy: uCreditor,
       counterpartyUsername: uDebtor,
@@ -197,7 +220,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     expect(extAccept.status).toBe(200);
 
-    const debtPoll2 = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const debtPoll2 = await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`);
     const extAccNotif = debtPoll2.body.notifications.find(
       (n: any) => n.transactionId === txId && n.type === 'DEBT_EXTENSION_ACCEPTED'
     );
@@ -220,7 +243,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
 
   test('3. Waiver/Reduction on debt & dated income: enforces >$0.05 USD or Full Zero-Out and notifies debtor/payer with DEBT_REDUCED', async () => {
     const txId = `tx_waiver_rules_${ts}`;
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -239,7 +262,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const conf2 = await request(app).post('/api/transactions/respond-online').send({
+    const conf2 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -248,7 +271,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(conf2.status).toBe(200);
 
     // Reject partial reduction that reduces by exactly $0.05 USD (must be strictly > $0.05)
-    const badReduceExact = await request(app).post('/api/transactions/partial-repayment').send({
+    const badReduceExact = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${credToken}`).send({
       debtTransactionId: txId,
       payerUsername: uCreditor,
       recipientUsername: uDebtor,
@@ -261,7 +284,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(badReduceExact.status).toBe(400);
 
     // Reject partial reduction leaving exactly $0.05 USD remaining
-    const badRemExact = await request(app).post('/api/transactions/partial-repayment').send({
+    const badRemExact = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${credToken}`).send({
       debtTransactionId: txId,
       payerUsername: uCreditor,
       recipientUsername: uDebtor,
@@ -274,7 +297,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(badRemExact.status).toBe(400);
 
     // Valid partial reduction: 10 USD -> 4 USD (waive 6 USD)
-    const okPartial = await request(app).post('/api/transactions/partial-repayment').send({
+    const okPartial = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${credToken}`).send({
       debtTransactionId: txId,
       payerUsername: uCreditor,
       recipientUsername: uDebtor,
@@ -288,8 +311,8 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(okPartial.body.remainingAmount).toBe(4);
 
     // Debtor receives DEBT_REDUCED notification; Creditor does NOT; and isSettlementNotification does NOT strip it
-    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
-    const credNotifs = await request(app).get(`/api/notifications?username=${uCreditor}`);
+    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`);
+    const credNotifs = await request(app).get(`/api/notifications?username=${uCreditor}`).set('Authorization', `Bearer ${credToken}`);
     const redNotif = debtNotifs.body.notifications.find(
       (n: any) => n.transactionId === txId && n.type === 'DEBT_REDUCED'
     );
@@ -302,7 +325,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     // Dated income ("عائد بأجل") zero-out waiver
     const incTxId = `tx_dated_inc_waiver_${ts}`;
     const dueInc = new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString();
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -324,7 +347,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const conf3 = await request(app).post('/api/transactions/respond-online').send({
+    const conf3 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: incTxId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -332,7 +355,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     expect(conf3.status).toBe(200);
 
-    const fullWaiveInc = await request(app).post('/api/transactions/partial-repayment').send({
+    const fullWaiveInc = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${credToken}`).send({
       debtTransactionId: incTxId,
       payerUsername: uCreditor,
       recipientUsername: uDebtor,
@@ -346,7 +369,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(fullWaiveInc.body.remainingAmount).toBe(0);
     expect(fullWaiveInc.body.isSettled).toBe(true);
 
-    const debtIncNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const debtIncNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`);
     const incRedNotif = debtIncNotifs.body.notifications.find(
       (n: any) => n.transactionId === incTxId && n.type === 'DEBT_REDUCED'
     );
@@ -357,7 +380,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
 
   test('4. Negotiate decrease with requireApproval=true sends PENDING request + unified notification instead of applying immediately', async () => {
     const txId = `tx_neg_req_${ts}`;
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -376,7 +399,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const conf4 = await request(app).post('/api/transactions/respond-online').send({
+    const conf4 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -384,7 +407,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     expect(conf4.status).toBe(200);
 
-    const negRes = await request(app).post('/api/transactions/modify-debt').send({
+    const negRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${credToken}`).send({
       transactionId: txId,
       actorUsername: uCreditor,
       counterpartyUsername: uDebtor,
@@ -399,7 +422,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(negRes.body.appliedImmediately).toBe(false);
     expect(negRes.body.requiresApproval).toBe(true);
 
-    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
+    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`);
     const modNotif = debtNotifs.body.notifications.find(
       (n: any) => n.transactionId === txId && n.type === 'DEBT_MODIFICATION_REQUESTED'
     );
@@ -410,7 +433,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
 
   test('5. Manual Reminder notification uses exact requested Arabic copy and goes only to debtor', async () => {
     const txId = `tx_rem_copy_${ts}`;
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -429,7 +452,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const conf5 = await request(app).post('/api/transactions/respond-online').send({
+    const conf5 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -439,6 +462,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
 
     const remRes = await request(app)
       .post('/api/transactions/send-debt-reminder')
+      .set('Authorization', `Bearer ${credToken}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         transactionId: txId,
@@ -449,8 +473,8 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       });
     expect(remRes.status).toBe(200);
 
-    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`);
-    const credNotifs = await request(app).get(`/api/notifications?username=${uCreditor}`);
+    const debtNotifs = await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`);
+    const credNotifs = await request(app).get(`/api/notifications?username=${uCreditor}`).set('Authorization', `Bearer ${credToken}`);
     const remNotif = debtNotifs.body.notifications.find(
       (n: any) => n.transactionId === txId && n.type === 'DEBT_REMINDER_RECEIVED'
     );
@@ -512,7 +536,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     const due3 = new Date(Date.now() + 12 * 24 * 3600 * 1000).toISOString();
     const due4 = new Date(Date.now() + 16 * 24 * 3600 * 1000).toISOString();
 
-    await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -532,7 +556,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const conf7 = await request(app).post('/api/transactions/respond-online').send({
+    const conf7 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -541,7 +565,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(conf7.status).toBe(200);
 
     // 1) DIRECT_EXTEND by creditor (even if counterpartyUsername is erroneously set to uCreditor, fallback sends only to uDebtor)
-    const dirRes = await request(app).post('/api/transactions/extend-debt').send({
+    const dirRes = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${credToken}`).send({
       transactionId: txId,
       requestedBy: uCreditor,
       counterpartyUsername: uCreditor,
@@ -550,17 +574,17 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     expect(dirRes.status).toBe(200);
 
-    let credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+    let credN = (await request(app).get(`/api/notifications?username=${uCreditor}`).set('Authorization', `Bearer ${credToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
-    let debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+    let debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
     expect(credN.some((n: any) => n.type === 'DEBT_EXTENDED')).toBe(false);
     expect(debtN.some((n: any) => n.type === 'DEBT_EXTENDED')).toBe(true);
 
     // 2) REQUEST by debtor -> goes ONLY to creditor
-    const reqRes = await request(app).post('/api/transactions/extend-debt').send({
+    const reqRes = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       requestedBy: uDebtor,
       actionType: 'REQUEST',
@@ -568,50 +592,50 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     expect(reqRes.status).toBe(200);
 
-    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`).set('Authorization', `Bearer ${credToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
-    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
     expect(credN.some((n: any) => n.type === 'DEBT_EXTENSION_REQUESTED')).toBe(true);
     expect(debtN.some((n: any) => n.type === 'DEBT_EXTENSION_REQUESTED')).toBe(false);
 
     // 3) REJECT by creditor -> goes ONLY to debtor
-    const rejRes = await request(app).post('/api/transactions/extend-debt').send({
+    const rejRes = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${credToken}`).send({
       transactionId: txId,
       requestedBy: uCreditor,
       actionType: 'REJECT',
     });
     expect(rejRes.status).toBe(200);
 
-    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`).set('Authorization', `Bearer ${credToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
-    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
     expect(credN.some((n: any) => n.type === 'DEBT_EXTENSION_REJECTED')).toBe(false);
     expect(debtN.some((n: any) => n.type === 'DEBT_EXTENSION_REJECTED')).toBe(true);
 
     // 4) REQUEST + ACCEPT by creditor -> ACCEPT goes ONLY to debtor
-    await request(app).post('/api/transactions/extend-debt').send({
+    await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: txId,
       requestedBy: uDebtor,
       actionType: 'REQUEST',
       newDueDate: due4,
     });
-    const accRes = await request(app).post('/api/transactions/extend-debt').send({
+    const accRes = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${credToken}`).send({
       transactionId: txId,
       requestedBy: uCreditor,
       actionType: 'ACCEPT',
     });
     expect(accRes.status).toBe(200);
 
-    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`)).body.notifications.filter(
+    credN = (await request(app).get(`/api/notifications?username=${uCreditor}`).set('Authorization', `Bearer ${credToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
-    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`)).body.notifications.filter(
+    debtN = (await request(app).get(`/api/notifications?username=${uDebtor}`).set('Authorization', `Bearer ${debtToken}`)).body.notifications.filter(
       (n: any) => n.transactionId === txId
     );
     expect(credN.some((n: any) => n.type === 'DEBT_EXTENSION_ACCEPTED')).toBe(false);
@@ -622,7 +646,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     const test8Ip = { 'x-forwarded-for': '198.51.100.88' };
     // Part A: REJECTED transaction cannot be modified at all
     const rejTxId = `tx_rej_mod_block_${ts}`;
-    await request(app).post('/api/transactions/create-online').set(test8Ip).set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set(test8Ip).set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -641,7 +665,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
         status: 'PENDING_APPROVAL',
       },
     });
-    const rejSetup = await request(app).post('/api/transactions/respond-online').set(test8Ip).send({
+    const rejSetup = await request(app).post('/api/transactions/respond-online').set(test8Ip).set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: rejTxId,
       responderUsername: uDebtor,
       senderUsername: uCreditor,
@@ -649,7 +673,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       reason: 'Rejected in test',
     });
     expect(rejSetup.status).toBe(200);
-    const modRejTx = await request(app).post('/api/transactions/modify-debt').set(test8Ip).send({
+    const modRejTx = await request(app).post('/api/transactions/modify-debt').set(test8Ip).set('Authorization', `Bearer ${credToken}`).send({
       transactionId: rejTxId,
       actorUsername: uCreditor,
       counterpartyUsername: uDebtor,
@@ -661,7 +685,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
 
     // Part B: PENDING_APPROVAL transaction never modifies amount immediately (even creditor decrease without requireApproval flag)
     const pendTxId = `tx_pend_bilateral_${ts}`;
-    await request(app).post('/api/transactions/create-online').set(test8Ip).set('x-bypass-cooldown', 'true').send({
+    await request(app).post('/api/transactions/create-online').set(test8Ip).set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
       senderUserId: credUser.id,
       senderUsername: uCreditor,
       senderName: credUser.name,
@@ -681,7 +705,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       },
     });
 
-    const propPend = await request(app).post('/api/transactions/modify-debt').set(test8Ip).send({
+    const propPend = await request(app).post('/api/transactions/modify-debt').set(test8Ip).set('Authorization', `Bearer ${credToken}`).send({
       transactionId: pendTxId,
       actorUsername: uCreditor,
       counterpartyUsername: uDebtor,
@@ -694,17 +718,17 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(propPend.body.requiresApproval).toBe(true);
 
     // Before approval: BOTH parties still see 150 USD
-    const credBefore = (await request(app).get(`/api/sync/pull?userId=${credUser.id}&mode=ONLINE`)).body.transactions.find(
+    const credBefore = (await request(app).get(`/api/sync/pull?userId=${credUser.id}&mode=ONLINE`).set('Authorization', `Bearer ${credToken}`)).body.transactions.find(
       (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
     );
-    const debtBefore = (await request(app).get(`/api/sync/pull?userId=${debtUser.id}&mode=ONLINE`)).body.transactions.find(
+    const debtBefore = (await request(app).get(`/api/sync/pull?userId=${debtUser.id}&mode=ONLINE`).set('Authorization', `Bearer ${debtToken}`)).body.transactions.find(
       (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
     );
     expect(credBefore.originalAmount).toBe(150);
     expect(debtBefore.originalAmount).toBe(150);
 
     // Upon ACCEPT: BOTH parties update to 120 USD and CONFIRMED
-    const accPend = await request(app).post('/api/transactions/modify-debt').set(test8Ip).send({
+    const accPend = await request(app).post('/api/transactions/modify-debt').set(test8Ip).set('Authorization', `Bearer ${debtToken}`).send({
       transactionId: pendTxId,
       actorUsername: uDebtor,
       counterpartyUsername: uCreditor,
@@ -712,10 +736,10 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     });
     expect(accPend.status).toBe(200);
 
-    const credAfter = (await request(app).get(`/api/sync/pull?userId=${credUser.id}&mode=ONLINE`)).body.transactions.find(
+    const credAfter = (await request(app).get(`/api/sync/pull?userId=${credUser.id}&mode=ONLINE`).set('Authorization', `Bearer ${credToken}`)).body.transactions.find(
       (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
     );
-    const debtAfter = (await request(app).get(`/api/sync/pull?userId=${debtUser.id}&mode=ONLINE`)).body.transactions.find(
+    const debtAfter = (await request(app).get(`/api/sync/pull?userId=${debtUser.id}&mode=ONLINE`).set('Authorization', `Bearer ${debtToken}`)).body.transactions.find(
       (t: any) => t.id === pendTxId || t.originalTxId === pendTxId
     );
     expect(credAfter.status).toBe('CONFIRMED');

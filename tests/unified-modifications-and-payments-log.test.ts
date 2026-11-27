@@ -78,25 +78,15 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
   test('1. Direct Cashflow edit records DIRECT_EDIT (APPLIED_DIRECTLY) in amountModificationHistory without consuming 24h negotiation quota', async () => {
     const txId = `tx_direct_cf_${ts}`;
-    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokenA}`).send({
+    const seedRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokenA}`).send({
       userId: userAId,
       accountId: userAId,
       mode: 'ONLINE',
-      walletCash: 500,
+      walletCash: 450,
       walletCurrency: 'USD',
       contacts: [],
-      transactions: [],
-    });
-    const createRes = await request(app)
-      .post('/api/transactions/create-online')
-      .set('Authorization', `Bearer ${tokenA}`)
-      .set('x-bypass-cooldown', 'true')
-      .send({
-        senderUserId: userAId,
-        senderUsername: userA,
-        senderName: 'ModLog User A',
-        targetUsername: 'Grocery Store',
-        transaction: {
+      transactions: [
+        {
           id: txId,
           contactName: 'Grocery Store',
           signedAmount: -50,
@@ -111,8 +101,9 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
           mode: 'ONLINE',
           status: 'CONFIRMED',
         },
-      });
-    expect(createRes.status).toBe(200);
+      ],
+    });
+    expect(seedRes.status).toBe(200);
 
     const editRes = await request(app)
       .post('/api/transactions/edit-direct')
@@ -359,9 +350,10 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step F: Partial repayment (40 USD) then full remaining settlement (60 USD)
     const pay1Res = await request(app)
       .post('/api/transactions/partial-repayment')
-      .set('Authorization', `Bearer ${tokenB}`)
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         debtTransactionId: txId,
+        actorUsername: userA,
         payerUsername: userB,
         recipientUsername: userA,
         paymentAmount: 40,
@@ -373,9 +365,10 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const pay2Res = await request(app)
       .post('/api/transactions/partial-repayment')
-      .set('Authorization', `Bearer ${tokenB}`)
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         debtTransactionId: txId,
+        actorUsername: userA,
         payerUsername: userB,
         recipientUsername: userA,
         paymentAmount: 60,

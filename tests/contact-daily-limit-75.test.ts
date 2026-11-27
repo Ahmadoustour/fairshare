@@ -97,6 +97,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
       });
     expect([200, 201]).toContain(reg.status);
     const uid = reg.body.user.id;
+    const tok = reg.body.token as string;
 
     // Create 75 local contacts across incremental backups
     const first74: any[] = [];
@@ -118,7 +119,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
 
     const rBatch74 = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tok}`)
       .send({
         userId: uid,
         accountId: 'acc_current',
@@ -146,7 +147,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     };
     const r75 = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tok}`)
       .send({
         userId: uid,
         accountId: 'acc_current',
@@ -173,7 +174,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     };
     const r76 = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tok}`)
       .send({
         userId: uid,
         accountId: 'acc_current',
@@ -189,7 +190,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(r76.body.message).toBeUndefined();
 
     // Verify 76th was NOT persisted & server holds exactly 75
-    const restoreRes = await request(app).post('/api/sync/restore').send({
+    const restoreRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: 'acc_current',
       mode: 'ONLINE',
@@ -199,7 +200,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect((restoreRes.body.contacts || []).some((c: any) => c.id === c76.id)).toBe(false);
 
     // Verify ZERO notifications were emitted to the user
-    const pollRes = await request(app).get(`/api/notifications/poll?userId=${uid}&username=${username}`);
+    const pollRes = await request(app).get(`/api/notifications/poll?userId=${uid}&username=${username}`).set('Authorization', `Bearer ${tok}`);
     expect(pollRes.status).toBe(200);
     expect((pollRes.body.notifications || []).length).toBe(0);
   });
@@ -222,6 +223,8 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect([200, 201]).toContain(regB.status);
     const uidA = regA.body.user.id;
     const uidB = regB.body.user.id;
+    const tokA = regA.body.token as string;
+    const tokB = regB.body.token as string;
 
     // Seed 75 local contacts for User A
     const batch75 = Array.from({ length: 75 }, (_, idx) => ({
@@ -240,7 +243,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
 
     const seedRes = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tokA}`)
       .send({ userId: uidA, accountId: 'acc_current', mode: 'ONLINE', contacts: batch75, transactions: [], walletCash: 0 });
     expect(seedRes.status).toBe(200);
 
@@ -250,14 +253,14 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     );
     const editRes = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tokA}`)
       .send({ userId: uidA, accountId: 'acc_current', mode: 'ONLINE', contacts: editedBatch, transactions: [], walletCash: 0 });
     expect(editRes.status).toBe(200);
 
     // User B is completely independent and unaffected by User A's 75/75
     const userBCreate = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tokB}`)
       .send({
         userId: uidB,
         accountId: 'acc_current',
@@ -278,7 +281,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     // Delete ALL 75 contacts for User A
     const delAllRes = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tokA}`)
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -294,7 +297,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     const backdatedIso = new Date(baseNow - 72 * 60 * 60 * 1000).toISOString();
     const afterDelBlocked = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tokA}`)
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -315,13 +318,23 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(afterDelBlocked.body.contactQuotaExceeded).toBe(true);
     expect(afterDelBlocked.body.error).toBeUndefined();
 
-    // Switching to sub-account also shares User A's 75/24h quota -> still blocked
-    const subAccountBlocked = await request(app)
-      .post('/api/sync/backup')
-      
+    // Register sub-account under User A's accounts list, then verify it shares User A's 75/24h quota -> still blocked
+    const syncSubAccRes = await request(app)
+      .post('/api/sync/accounts')
+      .set('Authorization', `Bearer ${tokA}`)
       .send({
         userId: uidA,
-        accountId: `acc_sub_${ts}`,
+        accounts: [{ id: `acc_sub_${ts}`, name: 'Sub Account', username: `subacc_${ts}`, mode: 'ONLINE' }],
+      });
+    expect(syncSubAccRes.status).toBe(200);
+    const serverSubAccId = syncSubAccRes.body.accounts?.[0]?.id;
+    expect(serverSubAccId).toBeTruthy();
+    const subAccountBlocked = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${tokA}`)
+      .send({
+        userId: uidA,
+        accountId: serverSubAccId,
         mode: 'ONLINE',
         contacts: [{
           id: `c-online-local-sub-${ts}`,
@@ -339,7 +352,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     // /api/sync/backup-merge also enforces the same silent 75/24h limit
     const mergeBlocked = await request(app)
       .post('/api/sync/backup-merge')
-      
+      .set('Authorization', `Bearer ${tokA}`)
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -362,7 +375,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     baseNow += 24 * 60 * 60 * 1000 + 10000;
     const unlockedRes = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tokA}`)
       .send({
         userId: uidA,
         accountId: 'acc_current',
@@ -395,9 +408,11 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     });
     const uid1 = r1.body.user.id;
     const uid2 = r2.body.user.id;
-    for (const [uid, em] of [[uid1, `${u1}@example.com`], [uid2, `${u2}@example.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    const tok1 = r1.body.token as string;
+    const tok2 = r2.body.token as string;
+    for (const [uid, em, tok] of [[uid1, `${u1}@example.com`, tok1], [uid2, `${u2}@example.com`, tok2]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
 
     // User 1 hits 75/75 local contacts
@@ -411,12 +426,12 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     }));
     const s75 = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tok1}`)
       .send({ userId: uid1, accountId: 'acc_current', mode: 'ONLINE', contacts: locals75, transactions: [], walletCash: 0 });
     expect(s75.status).toBe(200);
 
     // Accepting a Friend still works normally even when user has 75 local contacts
-    const fr = await request(app).post('/api/friends/send-request').send({
+    const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok2}`).send({
       senderUsername: u2,
       senderName: 'Friend Iso B',
       targetUsername: u1,
@@ -425,7 +440,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     const reqId = fr.body?.request?.id;
     expect(reqId).toBeTruthy();
 
-    const acc = await request(app).post('/api/friends/respond').send({
+    const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok1}`).send({
       requestId: reqId,
       username: u1,
       action: 'ACCEPT',
@@ -433,7 +448,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(acc.status).toBe(200);
 
     // Syncing with Friend contact included in backup at 75/75 local contacts still succeeds (Friend is NOT local contact)
-    const restoreAfterFriend = await request(app).post('/api/sync/restore').send({
+    const restoreAfterFriend = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok1}`).send({
       userId: uid1,
       accountId: 'acc_current',
       mode: 'ONLINE',
@@ -444,7 +459,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
 
     const backupWithFriend = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tok1}`)
       .send({
         userId: uid1,
         accountId: 'acc_current',
@@ -458,7 +473,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     // Meanwhile 76th local contact is still blocked silently
     const local76Blocked = await request(app)
       .post('/api/sync/backup')
-      
+      .set('Authorization', `Bearer ${tok1}`)
       .send({
         userId: uid1,
         accountId: 'acc_current',
@@ -557,6 +572,8 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     });
     const uidA = regA.body.user.id;
     const uidB = regB.body.user.id;
+    const tokA = regA.body.token as string;
+    const tokB = regB.body.token as string;
 
     // Fill User A to 75/75
     const locals75 = Array.from({ length: 75 }, (_, i) => ({
@@ -567,13 +584,13 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
       isFriend: false,
       mode: 'ONLINE',
     }));
-    const r75 = await request(app).post('/api/sync/backup').send({
+    const r75 = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokA}`).send({
       userId: uidA, accountId: 'acc_current', mode: 'ONLINE', contacts: locals75, transactions: [], walletCash: 0,
     });
     expect(r75.status).toBe(200);
 
     // Bypass attempt 1: custom untyped ID without c-online-local- or isOnlineLocal
-    const customBypass = await request(app).post('/api/sync/backup').send({
+    const customBypass = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokA}`).send({
       userId: uidA,
       accountId: 'acc_current',
       mode: 'ONLINE',
@@ -586,7 +603,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(customBypass.body.error).toBeUndefined();
 
     // Bypass attempt 2: forged isFriend:true without an accepted friendship in friend_requests
-    const forgedFriendBypass = await request(app).post('/api/sync/backup').send({
+    const forgedFriendBypass = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokA}`).send({
       userId: uidA,
       accountId: 'acc_current',
       mode: 'ONLINE',
@@ -602,7 +619,7 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
     expect(forgedFriendBypass.body.error).toBeUndefined();
 
     // Bypass attempt 3: backup-merge with isOnline: false must NOT slip a 76th contact into storage
-    const offlineFlagMerge = await request(app).post('/api/sync/backup-merge').send({
+    const offlineFlagMerge = await request(app).post('/api/sync/backup-merge').set('Authorization', `Bearer ${tokA}`).send({
       userId: uidA,
       accountId: 'acc_current',
       mode: 'ONLINE',
@@ -610,16 +627,16 @@ describe('Silent Daily Limit of 75 Newly Created Local Contacts (Zero Notificati
       transactions: [],
     });
     expect(offlineFlagMerge.status).toBe(200);
-    const restoreAfterOfflineFlag = await request(app).post('/api/sync/restore').send({
+    const restoreAfterOfflineFlag = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({
       userId: uidA, accountId: 'acc_current', mode: 'ONLINE',
     });
     expect((restoreAfterOfflineFlag.body.contacts || []).length).toBe(75);
     expect((restoreAfterOfflineFlag.body.contacts || []).some((c: any) => c.name === 'StealthOfflineMerge')).toBe(false);
 
     // Per-account export cooldown check: User A exporting does NOT block User B (even in NODE_ENV !== test behavior)
-    const expA = await request(app).post('/api/export-backup').send({ userId: uidA });
+    const expA = await request(app).post('/api/export-backup').set('Authorization', `Bearer ${tokA}`).send({ userId: uidA });
     expect(expA.status).toBe(200);
-    const expB = await request(app).post('/api/export-backup').send({ userId: uidB });
+    const expB = await request(app).post('/api/export-backup').set('Authorization', `Bearer ${tokB}`).send({ userId: uidB });
     expect(expB.status).toBe(200);
   });
 

@@ -569,7 +569,7 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
   });
 
   it('7. Server /api/sync/restore preserves archived Friend in FRIENDS archive while keeping same-named Local Contact & txs active in CONTACTS', async () => {
-    const archUname = `arch_srv_iso_${Date.now()}`;
+    const archUname = `arch_iso_${String(Date.now()).slice(-8)}`;
     const regArch = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
       name: 'Arch Iso Tester',
       username: archUname,

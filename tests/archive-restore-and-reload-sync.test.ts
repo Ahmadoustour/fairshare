@@ -21,6 +21,21 @@ if (typeof (global as any).localStorage === 'undefined') {
   };
 }
 
+async function quickTestUser(prefix: string) {
+  const uniq = `${prefix}_${String(Date.now()).slice(-7)}_${Math.random().toString(36).slice(2, 5)}`.slice(0, 24);
+  const regRes = await request(app)
+    .post('/api/auth/register-init')
+    .set('x-fairshare-test', 'true')
+    .send({
+      name: `User ${uniq}`,
+      username: uniq,
+      email: `${uniq}@gmail.com`,
+      password: 'Password123!',
+    });
+  expect([200, 201]).toContain(regRes.status);
+  return { ...regRes.body.user, token: regRes.body.token as string };
+}
+
 async function registerTestUser(username: string, name: string) {
   const chRes = await request(app).get('/api/auth/bot-challenge');
   expect(chRes.status).toBe(200);
@@ -43,24 +58,28 @@ async function registerTestUser(username: string, name: string) {
   });
   expect([200, 201]).toContain(regRes.status);
   const createdUser = regRes.body.user;
+  const token = regRes.body.token as string;
   const otpRes = await request(app)
     .post('/api/auth/send-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
     .set('x-bypass-cooldown', 'true')
     .send({ userId: createdUser.id, email: createdUser.email, username: createdUser.username });
   expect(otpRes.status).toBe(200);
   const confirmRes = await request(app)
     .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
     .send({ userId: createdUser.id, email: createdUser.email, otp: otpRes.body.code });
   expect(confirmRes.status).toBe(200);
-  return createdUser;
+  return { ...createdUser, token };
 }
 
 async function becomeMutualFriends(
-  sender: { username: string; id: string; name: string },
-  target: { username: string; id: string; name: string }
+  sender: { username: string; id: string; name: string; token: string },
+  target: { username: string; id: string; name: string; token: string }
 ) {
   const sendRes = await request(app)
     .post('/api/friends/send-request')
+    .set('Authorization', `Bearer ${sender.token}`)
     .send({
       senderUsername: sender.username,
       senderId: sender.id,
@@ -68,20 +87,23 @@ async function becomeMutualFriends(
       targetUsername: target.username,
     });
   expect(sendRes.status).toBe(200);
-  const listRes = await request(app).get(
-    `/api/friends/requests?username=${encodeURIComponent(target.username)}&userId=${encodeURIComponent(target.id)}`
-  );
+  const listRes = await request(app)
+    .get(`/api/friends/requests?username=${encodeURIComponent(target.username)}&userId=${encodeURIComponent(target.id)}`)
+    .set('Authorization', `Bearer ${target.token}`);
   expect(listRes.status).toBe(200);
   const pendingReq = (listRes.body.incoming || []).find(
     (r: any) => String(r.senderUsername || '').toLowerCase() === sender.username.toLowerCase() && r.status === 'PENDING'
   );
   expect(pendingReq).toBeDefined();
-  const acceptRes = await request(app).post('/api/friends/respond').send({
-    requestId: pendingReq.id,
-    action: 'ACCEPT',
-    username: target.username,
-    userId: target.id,
-  });
+  const acceptRes = await request(app)
+    .post('/api/friends/respond')
+    .set('Authorization', `Bearer ${target.token}`)
+    .send({
+      requestId: pendingReq.id,
+      action: 'ACCEPT',
+      username: target.username,
+      userId: target.id,
+    });
   expect(acceptRes.status).toBe(200);
 }
 
@@ -217,7 +239,11 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       };
 
       // Seed both a legacy username-prefixed ledger (simulating old stale ledger key) and primary userId ledger with archived contacts
-      const legacyBackup = await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${userObj.token}`).send({
+        userId,
+        accounts: [{ id: 'acc_legacy_alt', name: 'Legacy Alt', username: `${username}_alt`, mode: 'ONLINE' }],
+      });
+      const legacyBackup = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${userObj.token}`).send({
         userId: username,
         accountId: 'acc_legacy_alt',
         mode: 'ONLINE',
@@ -227,7 +253,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       });
       expect(legacyBackup.status).toBe(200);
 
-      const primaryArchBackup = await request(app).post('/api/sync/backup').send({
+      const primaryArchBackup = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${userObj.token}`).send({
         userId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -261,7 +287,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
         return next;
       };
 
-      const restoreBackup = await request(app).post('/api/sync/backup').send({
+      const restoreBackup = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${userObj.token}`).send({
         userId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -272,7 +298,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       expect(restoreBackup.status).toBe(200);
 
       // Simulate browser reload -> /api/sync/restore
-      const reloadRes = await request(app).post('/api/sync/restore').send({
+      const reloadRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${userObj.token}`).send({
         userId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -298,7 +324,8 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
     });
 
     it('Settled transaction restored from archive without newer client date still unarchives cleanly on /api/sync/backup', async () => {
-      const userId = `u_settled_unarch_${Date.now()}`;
+      const qUser = await quickTestUser('su');
+      const userId = qUser.id;
       const tOld = new Date(Date.now() - 120000).toISOString();
       const tArch = new Date(Date.now() - 60000).toISOString();
       const tRestore = new Date().toISOString();
@@ -336,7 +363,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
         mode: 'ONLINE',
       };
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${qUser.token}`).send({
         userId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -361,7 +388,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       };
       delete restoredTx.archivedAt;
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${qUser.token}`).send({
         userId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -370,7 +397,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
         walletCash: 0,
       });
 
-      const restoreRes = await request(app).post('/api/sync/restore').send({
+      const restoreRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${qUser.token}`).send({
         userId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -569,8 +596,9 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       const sId = sObj.id;
       const tId = tObj.id;
 
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${sObj.token}`).send({ userId: sId, walletCash: 200, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       const txId = `tx-cancel-order-${ts}`;
-      const createRes = await request(app).post('/api/transactions/create-online').send({
+      const createRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${sObj.token}`).send({
         senderUserId: sId,
         senderUsername: sUser,
         targetUsername: tUser,
@@ -594,7 +622,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       expect(createRes.status).toBe(200);
 
       // Fixed order in App.tsx: CANCEL responds FIRST, THEN backup runs
-      const cancelRes = await request(app).post('/api/transactions/respond-online').send({
+      const cancelRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${sObj.token}`).send({
         responderUsername: sUser,
         senderUsername: sUser,
         actionType: 'CANCEL',
@@ -605,7 +633,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       });
       expect(cancelRes.status).toBe(200);
 
-      const backupAfterCancel = await request(app).post('/api/sync/backup').send({
+      const backupAfterCancel = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${sObj.token}`).send({
         userId: sId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -616,7 +644,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       });
       expect(backupAfterCancel.status).toBe(200);
 
-      const targetRestore = await request(app).post('/api/sync/restore').send({
+      const targetRestore = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tObj.token}`).send({
         userId: tId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -629,7 +657,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       expect(peerCopy.status).toBe('REJECTED');
       expect(peerCopy.canceledBy).toBe(sUser);
 
-      const senderRestore = await request(app).post('/api/sync/restore').send({
+      const senderRestore = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${sObj.token}`).send({
         userId: sId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -639,7 +667,8 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
     });
 
     it('Coalescing backup queue sends latest contact/tx snapshot and unions deleted IDs across rapid consecutive mutations', async () => {
-      const testUserId = `user_coalesce_${Date.now()}`;
+      const qUser = await quickTestUser('coal');
+      const testUserId = qUser.id;
       const originalFetch = (global as any).fetch;
       const postedBodies: any[] = [];
 
@@ -647,7 +676,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
         const body = JSON.parse(init.body);
         postedBodies.push(body);
         await new Promise((r) => setTimeout(r, 25));
-        const res = await request(app).post('/api/sync/backup').send(body);
+        const res = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${qUser.token}`).send(body);
         return {
           json: async () => res.body,
         };
@@ -767,7 +796,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       };
 
       // Seed archived former-friend state on server
-      const seedRes = await request(app).post('/api/sync/backup').send({
+      const seedRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${meObj.token}`).send({
         userId: myId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -789,7 +818,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
         formerFriendPeerUserId: undefined,
         isImmutable: undefined,
       };
-      const backupRes = await request(app).post('/api/sync/backup').send({
+      const backupRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${meObj.token}`).send({
         userId: myId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -799,7 +828,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       });
       expect(backupRes.status).toBe(200);
 
-      const reloadRes = await request(app).post('/api/sync/restore').send({
+      const reloadRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${meObj.token}`).send({
         userId: myId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -815,7 +844,8 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
 
   describe('5. End-to-End Reload Matrix Across All 6 Operations & Unload Flush', () => {
     it('5.1 Rapidly restoring 3 archived contacts then calling flushPendingBackupsOnUnload (browser reload before queue drains) keeps all 3 unarchived on reload', async () => {
-      const testUserId = `u_rapid_3_unarch_${Date.now()}`;
+      const qUser = await quickTestUser('rap3');
+      const testUserId = qUser.id;
       const t0 = new Date(Date.now() - 60000).toISOString();
       const tArch = new Date(Date.now() - 30000).toISOString();
       const tUnarch = new Date().toISOString();
@@ -840,7 +870,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       const c3 = mkArchived(3);
 
       // Seed archived state on server
-      const seedRes = await request(app).post('/api/sync/backup').send({
+      const seedRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${qUser.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -863,7 +893,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
           if (callNum === 1) {
             await firstFetchGate;
           }
-          const res = await request(app).post('/api/sync/backup').send(body);
+          const res = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${qUser.token}`).send(body);
           return { json: async () => res.body };
         })();
         pendingNetworkCalls.push(p);
@@ -908,7 +938,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
         releaseFirstFetch();
         await Promise.all(pendingNetworkCalls);
 
-        const reloadRes = await request(app).post('/api/sync/restore').send({
+        const reloadRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${qUser.token}`).send({
           userId: testUserId,
           accountId: 'acc_current',
           mode: 'ONLINE',
@@ -1025,7 +1055,12 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       };
 
       // Seed initial ledger with direct tx to delete + archived friend2 + friend1 + localToDelete + localActive
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${me.token}`).send({
+        userId: me.id,
+        walletCash: 100,
+        mode: 'ONLINE',
+      });
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${me.token}`).send({
         userId: me.id,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -1035,7 +1070,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       });
 
       // Op 1: Unfriend peer1 via API
-      const unfriendRes = await request(app).post('/api/friends/remove').send({
+      const unfriendRes = await request(app).post('/api/friends/remove').set('Authorization', `Bearer ${me.token}`).send({
         userId: me.id,
         username: meUser,
         friendUsername: peer1User,
@@ -1045,7 +1080,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       expect(unfriendRes.status).toBe(200);
 
       // Op 5: Delete direct transaction on localActive (let server compute walletCash)
-      const delTxRes = await request(app).post('/api/transactions/delete-direct').send({
+      const delTxRes = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${me.token}`).send({
         userId: me.id,
         accountId: 'acc_current',
         transactionId: txDirectToDelete.id,
@@ -1063,7 +1098,7 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
       };
       delete restoredFriend2.archivedAt;
 
-      const finalBackup = await request(app).post('/api/sync/backup').send({
+      const finalBackup = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${me.token}`).send({
         userId: me.id,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -1074,9 +1109,14 @@ describe('Archive Restore, Reload Durability & Sync Race Prevention', () => {
         deletedTransactionIds: [txDirectToDelete.id],
       });
       expect(finalBackup.status).toBe(200);
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${me.token}`).send({
+        userId: me.id,
+        walletCash: 65,
+        mode: 'ONLINE',
+      });
 
       // Simulate Reload -> /api/sync/restore + client mergeServerAndLocalContacts
-      const reloadRes = await request(app).post('/api/sync/restore').send({
+      const reloadRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${me.token}`).send({
         userId: me.id,
         accountId: 'acc_current',
         mode: 'ONLINE',

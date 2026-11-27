@@ -116,12 +116,42 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
   });
 
   it('4. Bilateral netting endpoint validates existence of mutual opposing debts', async () => {
+    const uniq = `${String(Date.now()).slice(-7)}_${Math.random().toString(36).slice(2, 6)}`;
+    const netX = `net_x_${uniq}`;
+    const netY = `net_y_${uniq}`;
+    const regX = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Net X', username: netX, email: `${netX}@fairshare-test.org`, password: 'Password123!',
+    });
+    const regY = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Net Y', username: netY, email: `${netY}@fairshare-test.org`, password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regX.status);
+    expect([200, 201]).toContain(regY.status);
+    const tokX = regX.body.token as string;
+    const tokY = regY.body.token as string;
+    for (const [uid, em, tok] of [
+      [regX.body.user.id, `${netX}@fairshare-test.org`, tokX],
+      [regY.body.user.id, `${netY}@fairshare-test.org`, tokY],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+    }
+    const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokX}`).send({
+      senderUserId: regX.body.user.id, senderUsername: netX, targetUsername: netY,
+    });
+    if (fr.body?.request?.id) {
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokY}`).send({
+        requestId: fr.body.request.id, username: netY, action: 'ACCEPT',
+      });
+    }
+
     // When no mutual opposing debts exist between users, endpoint accurately returns 400 with informative message
     const res = await request(app)
       .post('/api/debts/netting')
+      .set('Authorization', `Bearer ${tokX}`)
       .send({
-        userA: 'user_x',
-        userB: 'user_y',
+        userA: netX,
+        userB: netY,
         currency: 'USD',
       });
 
@@ -147,30 +177,72 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const uidColA = regColA.body.user.id;
     const uidColB = regColB.body.user.id;
-    for (const [uid, em] of [
-      [uidColA, `${colA}@fairshare-test.org`],
-      [uidColB, `${colB}@fairshare-test.org`],
+    const tokColA = regColA.body.token as string;
+    const tokColB = regColB.body.token as string;
+    for (const [uid, em, tok] of [
+      [uidColA, `${colA}@fairshare-test.org`, tokColA],
+      [uidColB, `${colB}@fairshare-test.org`, tokColB],
     ]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
       expect(otpRes.status).toBe(200);
-      const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
       expect(verRes.status).toBe(200);
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
     }
-    const frCol = await request(app).post('/api/friends/send-request').send({
+    const frCol = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokColA}`).send({
       senderUserId: uidColA, senderUsername: colA, senderName: 'User Col A', targetUsername: colB,
     });
     expect(frCol.status).toBe(200);
     expect(frCol.body.fakeSuccess).toBeFalsy();
     if (!frCol.body?.autoAccepted) {
       expect(frCol.body?.request?.id).toBeTruthy();
-      const accCol = await request(app).post('/api/friends/respond').send({
+      const accCol = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokColB}`).send({
         requestId: frCol.body.request.id, username: colB, action: 'ACCEPT',
       });
       expect(accCol.status).toBe(200);
     }
 
+    // Create & confirm parent debt so settlement has a valid debtTransactionId
+    const parentDebtId = `tx-col-debt-${uniq}`;
+    const debtCreate = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokColB}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidColB,
+        senderUsername: colB,
+        senderName: 'User Col B',
+        targetUsername: colA,
+        transaction: {
+          id: parentDebtId,
+          contactName: `@${colA}`,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(debtCreate.status).toBe(200);
+    const debtConf = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokColA}`)
+      .send({
+        responderUsername: colA,
+        senderUsername: colB,
+        actionType: 'CONFIRM',
+        transactionId: parentDebtId,
+        amount: 100,
+        currency: 'USD',
+      });
+    expect(debtConf.status).toBe(200);
+
     const tx1 = {
       id: `tx-settle-test-1-${uniq}`,
+      debtTransactionId: parentDebtId,
       subType: 'SETTLEMENT',
       mode: 'ONLINE',
       signedAmount: -50,
@@ -183,6 +255,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const res1 = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokColA}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: uidColA,
@@ -198,6 +271,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     // 2nd settlement request between the same peers MUST unconditionally be blocked with 409 Conflict
     const tx2 = {
       id: `tx-settle-test-2-${uniq}`,
+      debtTransactionId: parentDebtId,
       subType: 'SETTLEMENT',
       mode: 'ONLINE',
       signedAmount: -30,
@@ -210,6 +284,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const res2 = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokColB}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: uidColB,
@@ -242,26 +317,69 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     const uidA = regA.body.user.id;
     const uidB = regB.body.user.id;
     const uidC = regC.body.user.id;
-    for (const [uid, em] of [
-      [uidA, `${friendA}@example.com`],
-      [uidB, `${friendB}@example.com`],
-      [uidC, `${friendC}@example.com`],
+    const tokA = regA.body.token as string;
+    const tokB = regB.body.token as string;
+    const tokC = regC.body.token as string;
+    for (const [uid, em, tok] of [
+      [uidA, `${friendA}@example.com`, tokA],
+      [uidB, `${friendB}@example.com`, tokB],
+      [uidC, `${friendC}@example.com`, tokC],
     ]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
     }
-    const frAB = await request(app).post('/api/friends/send-request').send({ senderUserId: uidA, senderUsername: friendA, targetUsername: friendB });
+    const frAB = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({ senderUserId: uidA, senderUsername: friendA, targetUsername: friendB });
     if (frAB.body?.request?.id) {
-      await request(app).post('/api/friends/respond').send({ requestId: frAB.body.request.id, username: friendB, action: 'ACCEPT' });
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokB}`).send({ requestId: frAB.body.request.id, username: friendB, action: 'ACCEPT' });
     }
-    const frAC = await request(app).post('/api/friends/send-request').send({ senderUserId: uidC, senderUsername: friendC, targetUsername: friendA });
+    const frAC = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokC}`).send({ senderUserId: uidC, senderUsername: friendC, targetUsername: friendA });
     if (frAC.body?.request?.id) {
-      await request(app).post('/api/friends/respond').send({ requestId: frAC.body.request.id, username: friendA, action: 'ACCEPT' });
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokA}`).send({ requestId: frAC.body.request.id, username: friendA, action: 'ACCEPT' });
     }
+
+    // Create & confirm parent debt from B to A ($75 lent by B)
+    const parentDebtBlkId = `tx-blk-debt-${uniq}`;
+    const blkDebtCreate = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokB}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidB,
+        senderUsername: friendB,
+        senderName: 'Friend B',
+        targetUsername: friendA,
+        transaction: {
+          id: parentDebtBlkId,
+          contactName: `@${friendA}`,
+          signedAmount: -75,
+          originalAmount: 75,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(blkDebtCreate.status).toBe(200);
+    const blkDebtConf = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokA}`)
+      .send({
+        responderUsername: friendA,
+        senderUsername: friendB,
+        actionType: 'CONFIRM',
+        transactionId: parentDebtBlkId,
+        amount: 75,
+        currency: 'USD',
+      });
+    expect(blkDebtConf.status).toBe(200);
 
     // 1. Friend A sends a settlement request to Friend B
     const settleTx = {
       id: `tx-settle-blk-${uniq}`,
+      debtTransactionId: parentDebtBlkId,
       subType: 'SETTLEMENT',
       signedAmount: -75,
       originalAmount: 75,
@@ -274,6 +392,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const resSettle = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokA}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: uidA,
@@ -300,6 +419,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const resNewDebt = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokB}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: uidB,
@@ -327,6 +447,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const resThirdParty = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokC}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: uidC,
@@ -359,19 +480,26 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     });
     expect([200, 201]).toContain(regX.status);
     expect([200, 201]).toContain(regY.status);
-    for (const [uid, em] of [[regX.body.user.id, `${userX}@example.com`], [regY.body.user.id, `${userY}@example.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    const tokX = regX.body.token as string;
+    const tokY = regY.body.token as string;
+    for (const [uid, em, tok] of [
+      [regX.body.user.id, `${userX}@example.com`, tokX],
+      [regY.body.user.id, `${userY}@example.com`, tokY],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
     }
-    const frXY = await request(app).post('/api/friends/send-request').send({ senderUserId: regX.body.user.id, senderUsername: userX, targetUsername: userY });
+    const frXY = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokX}`).send({ senderUserId: regX.body.user.id, senderUsername: userX, targetUsername: userY });
     if (frXY.body?.request?.id) {
-      await request(app).post('/api/friends/respond').send({ requestId: frXY.body.request.id, username: userY, action: 'ACCEPT' });
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokY}`).send({ requestId: frXY.body.request.id, username: userY, action: 'ACCEPT' });
     }
 
     // Create & confirm original debt from X to Y ($100 lent by X)
     const debtId = `tx_debt_orig_${uniq}`;
     const debtCreateRes = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokX}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: regX.body.user.id,
@@ -395,6 +523,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const debtConfirmRes = await request(app)
       .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokY}`)
       .send({
         responderUsername: userY,
         senderUsername: userX,
@@ -409,6 +538,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     const settleReqId1 = `tx-settle-rej-${uniq}`;
     const createSettle1 = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokY}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: regY.body.user.id,
@@ -432,6 +562,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const rejectRes = await request(app)
       .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokX}`)
       .send({
         responderUsername: userX,
         senderUsername: userY,
@@ -447,6 +578,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     const settleReqId2 = `tx-settle-acc-${uniq}`;
     const createSettle2 = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokY}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: regY.body.user.id,
@@ -470,6 +602,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const confirmSettleRes = await request(app)
       .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokX}`)
       .send({
         responderUsername: userX,
         senderUsername: userY,
@@ -483,6 +616,7 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
 
     const restoreX = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokX}`)
       .send({ userId: regX.body.user.id, mode: 'ONLINE' });
     expect(restoreX.status).toBe(200);
     const settledDebt = (restoreX.body.transactions || []).find((t: any) => t.id === debtId || t.originalTxId === debtId);

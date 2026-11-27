@@ -1649,6 +1649,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 ? [250000, 500000, 1000000, 2000000, 5000000]
                 : txCurrency === 'IQD'
                 ? [5000, 10000, 25000, 50000, 100000]
+                : txCurrency === 'JPY'
+                ? [1000, 2000, 5000, 10000, 50000]
+                : txCurrency === 'IRR'
+                ? [100000, 250000, 500000, 1000000, 5000000]
                 : [10, 20, 50, 100, 500]
               ).map((val) => (
                 <button

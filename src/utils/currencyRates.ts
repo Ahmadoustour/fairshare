@@ -336,11 +336,8 @@ export function convertToBase(amountInSource: number, sourceCurrency: CurrencyCo
   const rate = getExchangeRateFromUSD(sourceCurrency);
   if (rate <= 0) return amountInSource;
   const rawUsd = amountInSource / rate;
-  const rounded2 = Math.round(rawUsd * 100) / 100;
-  if (rawUsd !== 0 && rounded2 === 0) {
-    return Math.round(rawUsd * 1e6) / 1e6;
-  }
-  return rounded2;
+  if (!Number.isFinite(rawUsd) || rawUsd === 0) return 0;
+  return Math.round(rawUsd * 1e6) / 1e6;
 }
 
 /**

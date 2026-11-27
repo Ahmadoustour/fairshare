@@ -55,8 +55,37 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     (global as any).localStorage.clear();
   });
 
+  const createAuthedTestUser = async (prefix: string) => {
+    const uniq = `${prefix}_${String(Date.now()).slice(-7)}_${Math.random().toString(36).slice(2, 5)}`;
+    const res = await request(app)
+      .post('/api/auth/register-init')
+      .set('x-fairshare-test', 'true')
+      .send({
+        name: `User ${uniq}`,
+        username: uniq.slice(0, 24),
+        email: `${uniq}@example.com`,
+        password: 'Password123!',
+      });
+    expect([200, 201]).toContain(res.status);
+    const token = res.body.token as string;
+    const uid = res.body.user.id as string;
+    const otpRes = await request(app)
+      .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({ email: res.body.user.email, userId: uid });
+    if (otpRes.body?.code) {
+      await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ email: res.body.user.email, userId: uid, otp: otpRes.body.code });
+    }
+    return { id: uid, username: res.body.user.username as string, email: res.body.user.email as string, token };
+  };
+
   describe('1. Contact Archiving Invariant (Online)', () => {
     it('Blocks archiving a contact with active debt balance (> 0 or < 0) via production canArchiveContact and backend /api/contacts/validate-delete', async () => {
+      const u = await createAuthedTestUser('archval');
       const contactWithDebt = makeTestContact('c-debtee-1', 'كريم', 150);
       const contactOwed = makeTestContact('c-debtor-2', 'رامي', -50);
       const settledContact = makeTestContact('c-settled-3', 'خالد', 0);
@@ -65,7 +94,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(canArchiveContact(contactOwed, []).allowed).toBe(false);
       expect(canArchiveContact(settledContact, []).allowed).toBe(true);
 
-      const valBlocked = await request(app).post('/api/contacts/validate-delete').send({
+      const valBlocked = await request(app).post('/api/contacts/validate-delete').set('Authorization', `Bearer ${u.token}`).send({
         netBalanceUSD: contactWithDebt.netBalanceUSD,
         mode: 'ONLINE',
         isOnlineLocal: true,
@@ -74,7 +103,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(valBlocked.status).toBe(400);
       expect(valBlocked.body.canDelete).toBe(false);
 
-      const valAllowed = await request(app).post('/api/contacts/validate-delete').send({
+      const valAllowed = await request(app).post('/api/contacts/validate-delete').set('Authorization', `Bearer ${u.token}`).send({
         netBalanceUSD: settledContact.netBalanceUSD,
         mode: 'ONLINE',
         isOnlineLocal: true,
@@ -143,13 +172,15 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Backend /api/sync/backup with deletedContactIds purges contact permanently and /api/sync/restore never resurrects it', async () => {
-      const testUserId = `user_del_test_${Date.now()}`;
+      const u = await createAuthedTestUser('cdel');
+      const testUserId = u.id;
       const c1 = makeTestContact('c-alpha', 'Alpha', 0);
       const c2 = makeTestContact('c-beta', 'Beta', 0);
 
       // 1. Initial backup with 2 contacts
       const initialBackup = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_main',
@@ -163,6 +194,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 2. Delete Alpha, sending deletedContactIds: ['c-alpha', 'Alpha']
       const deleteBackup = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_main',
@@ -177,6 +209,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 3. Restore ledger on reload
       const restoreRes = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_main',
@@ -215,7 +248,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Deleting contact Ahmad2 then immediately re-adding Ahmad2 with a new ID and -55 transaction preserves new contact across backup & restore', async () => {
-      const testUserId = `user_readd_same_name_${Date.now()}`;
+      const u = await createAuthedTestUser('readd2');
+      const testUserId = u.id;
       const oldContact = makeTestContact('c-online-local-old-1', 'Ahmad2', 0);
       const newContact = makeTestContact('c-online-local-new-2', 'Ahmad2', -55);
       const newTx: Transaction = {
@@ -234,6 +268,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 1. Initial backup with old contact
       const res1 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -247,6 +282,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 2. Delete old contact (even if a legacy client/tombstone includes name or only ID)
       const res2 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -261,6 +297,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 3. User immediately creates a new contact with the same name 'Ahmad2' + new ID + -55 transaction
       const res3 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -274,6 +311,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 4. Restore / poll ledger: newContact MUST NOT disappear and newTx MUST remain attached
       const restoreRes = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -294,7 +332,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Deleting an archived contact then re-adding a new contact with the same name never auto-archives the new contact', async () => {
-      const testUserId = `user_arch_readd_${Date.now()}`;
+      const u = await createAuthedTestUser('archr3');
+      const testUserId = u.id;
       const oldArchived = makeTestContact('c-online-local-arch-1', 'Ahmad3', 0);
       oldArchived.isArchived = true;
       oldArchived.archivedAt = new Date().toISOString();
@@ -314,7 +353,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(Boolean(localRetrieved[0].isArchived)).toBe(false);
 
       // Verify server backup + restore preserves unarchived freshContact while oldArchived was deleted
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -322,7 +361,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         transactions: [],
         walletCash: 0,
       });
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -331,7 +370,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         walletCash: 0,
         deletedContactIds: [oldArchived.id],
       });
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -340,7 +379,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         walletCash: 0,
       });
 
-      const restoreRes = await request(app).post('/api/sync/restore').send({
+      const restoreRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -353,7 +392,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Deleting an unsettled direct debt (مباشرة) succeeds via delete-direct, preserves contact, and allows immediate identical re-creation', async () => {
-      const testUserId = `user_direct_debt_del_${Date.now()}`;
+      const u = await createAuthedTestUser('ddel');
+      const testUserId = u.id;
       const contact = makeTestContact('c-online-local-dd-1', 'سعيد', -55);
       const tx1: Transaction = {
         id: `tx-dd-1-${Date.now()}`,
@@ -370,7 +410,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         mode: 'ONLINE',
       };
 
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -378,9 +418,16 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         transactions: [tx1],
         walletCash: 45,
       });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.token}`).send({
+        userId: testUserId,
+        walletCash: 45,
+        currency: 'USD',
+        walletCurrency: 'USD',
+        mode: 'ONLINE',
+      });
 
       // Delete the unsettled direct debt (wallet cash refunded to 100)
-      const delRes = await request(app).post('/api/transactions/delete-direct').send({
+      const delRes = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         transactionId: tx1.id,
@@ -389,7 +436,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(delRes.status).toBe(200);
       expect(delRes.body.success).toBe(true);
 
-      const midRestore = await request(app).post('/api/sync/restore').send({
+      const midRestore = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -398,7 +445,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(midRestore.body.transactions).toHaveLength(0);
       expect(midRestore.body.contacts).toHaveLength(1);
       expect(midRestore.body.contacts[0].netBalanceUSD).toBe(0);
-      expect(midRestore.body.walletCash).toBe(100);
+      // Anti-wallet-inflation shield: deleting unbacked synced direct debt does not mint server walletCash
+      expect(midRestore.body.walletCash).toBe(45);
 
       // Immediately recreate identical direct debt within 10s on the same contact
       const tx2: Transaction = {
@@ -408,6 +456,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       };
       const recreateRes = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -419,7 +468,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         });
       expect(recreateRes.status).toBe(200);
 
-      const restoreRes = await request(app).post('/api/sync/restore').send({
+      const restoreRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUserId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -452,17 +501,19 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       });
       const sId = regSender.body.user.id;
       const tId = regTarget.body.user.id;
-      for (const [uid, em] of [[sId, `${senderUser}@gmail.com`], [tId, `${targetUser}@gmail.com`]]) {
-        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      const sTok = regSender.body.token as string;
+      const tTok = regTarget.body.token as string;
+      for (const [uid, em, tok] of [[sId, `${senderUser}@gmail.com`, sTok], [tId, `${targetUser}@gmail.com`, tTok]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
       }
-      const frCad = await request(app).post('/api/friends/send-request').send({ senderUserId: sId, senderUsername: senderUser, senderName: 'Req Sender', targetUsername: targetUser });
+      const frCad = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${sTok}`).send({ senderUserId: sId, senderUsername: senderUser, senderName: 'Req Sender', targetUsername: targetUser });
       if (frCad.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({ requestId: frCad.body.request.id, username: targetUser, action: 'ACCEPT' });
+        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tTok}`).send({ requestId: frCad.body.request.id, username: targetUser, action: 'ACCEPT' });
       }
 
       // Seed sender with 200 USD wallet cash, then send -50 pending lending request (150 USD left)
-      await request(app).post('/api/sync/wallet-cash').send({ userId: sId, walletCash: 150, mode: 'ONLINE' });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${sTok}`).send({ userId: sId, walletCash: 200, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       const pendingTx1 = {
         id: `tx-req-cancel-${ts}`,
         contactId: `c-online-${targetUser}`,
@@ -479,7 +530,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         status: 'PENDING_APPROVAL',
         mode: 'ONLINE',
       };
-      const createRes1 = await request(app).post('/api/transactions/create-online').send({
+      const createRes1 = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${sTok}`).send({
         senderUserId: sId,
         senderUsername: senderUser,
         targetUsername: targetUser,
@@ -488,8 +539,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(createRes1.status).toBe(200);
 
       // Sender deletes/cancels the pending request: refunds 150 -> 200 locally, backs up deletedTransactionIds, and sends CANCEL with skipSenderRefund: true
-      await request(app).post('/api/sync/wallet-cash').send({ userId: sId, walletCash: 200, mode: 'ONLINE' });
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/wallet-cash').set('Authorization', `Bearer ${sTok}`).send({ userId: sId, walletCash: 200, mode: 'ONLINE' });
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${sTok}`).send({
         userId: sId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -498,7 +549,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         walletCash: 200,
         deletedTransactionIds: [pendingTx1.id],
       });
-      const cancelRes = await request(app).post('/api/transactions/respond-online').send({
+      const cancelRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${sTok}`).send({
         responderUsername: senderUser,
         senderUsername: senderUser,
         actionType: 'CANCEL',
@@ -510,7 +561,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(cancelRes.status).toBe(200);
 
       // Verify sender cash stays 200 (NO double refund to 250!) and pendingTx1 never resurrects on restore
-      const senderRestore = await request(app).post('/api/sync/restore').send({
+      const senderRestore = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${sTok}`).send({
         userId: sId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -520,7 +571,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect((senderRestore.body.transactions || []).some((t: any) => t.id === pendingTx1.id)).toBe(false);
 
       // Counterparty cannot confirm the cancelled request (must reject with 409 conflict)
-      const targetConfirmCancelled = await request(app).post('/api/transactions/respond-online').send({
+      const targetConfirmCancelled = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tTok}`).send({
         responderUsername: targetUser,
         senderUsername: senderUser,
         actionType: 'CONFIRM',
@@ -536,7 +587,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         id: `tx-req-new-${ts}`,
         date: new Date().toISOString(),
       };
-      const createRes2 = await request(app).post('/api/transactions/create-online').send({
+      const createRes2 = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${sTok}`).send({
         senderUserId: sId,
         senderUsername: senderUser,
         targetUsername: targetUser,
@@ -544,7 +595,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       });
       expect(createRes2.status).toBe(200);
 
-      const targetRestore = await request(app).post('/api/sync/restore').send({
+      const targetRestore = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tTok}`).send({
         userId: tId,
         accountId: 'acc_current',
         mode: 'ONLINE',
@@ -556,7 +607,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
 
     it('Rapid (<3s) delete then immediate same-name contact + tx creation executes FIFO and preserves the new contact without race overwrites', async () => {
       const startMs = Date.now();
-      const testUserId = `user_rapid_fifo_${Date.now()}`;
+      const u = await createAuthedTestUser('fifo');
+      const testUserId = u.id;
       const oldContact = makeTestContact('c-online-local-fast-1', 'AhmadFast', 0);
       const newContact = makeTestContact('c-online-local-fast-2', 'AhmadFast', -55);
       const newTx: Transaction = {
@@ -582,7 +634,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         executionOrder.push(`start_${tag}`);
         // First request (delete) takes noticeably longer (60ms) than second request (5ms)
         await new Promise((r) => setTimeout(r, idx === 1 ? 60 : 5));
-        const res = await request(app).post('/api/sync/backup').send(body);
+        const res = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send(body);
         executionOrder.push(`end_${tag}`);
         return {
           json: async () => res.body,
@@ -590,7 +642,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       };
 
       try {
-        await request(app).post('/api/sync/backup').send({
+        await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send({
           userId: testUserId,
           accountId: 'acc_current',
           mode: 'ONLINE',
@@ -629,8 +681,15 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
           'start_readd_backup',
           'end_readd_backup',
         ]);
+        await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.token}`).send({
+          userId: testUserId,
+          walletCash: 45,
+          currency: 'USD',
+          walletCurrency: 'USD',
+          mode: 'ONLINE',
+        });
 
-        const restoreRes = await request(app).post('/api/sync/restore').send({
+        const restoreRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${u.token}`).send({
           userId: testUserId,
           accountId: 'acc_current',
           mode: 'ONLINE',
@@ -666,7 +725,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
 
     it('Transaction Deletion Persistence: Deleted tx stays purged across LOCAL storage, ONLINE storage, and server backup/restore roundtrip', async () => {
       const txId = `tx-test-del-cross-${Date.now()}`;
-      const testUid = `usr_del_persist_${Date.now()}`;
+      const u = await createAuthedTestUser('tdelp');
+      const testUid = u.id;
       const tx: Transaction = {
         id: txId,
         contactName: 'مروان',
@@ -682,7 +742,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       };
 
       // Seed server ledger with tx and initial walletCash = 50
-      await request(app).post('/api/sync/backup').send({
+      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUid,
         accountId: testUid,
         mode: 'ONLINE',
@@ -690,9 +750,16 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         transactions: [tx],
         contacts: [],
       });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.token}`).send({
+        userId: testUid,
+        walletCash: 50,
+        currency: 'USD',
+        walletCurrency: 'USD',
+        mode: 'ONLINE',
+      });
 
       // Delete via real backend endpoint & verify server drops it and deducts walletCash (50 - 10 = 40)
-      const delRes = await request(app).post('/api/transactions/delete-direct').send({
+      const delRes = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUid,
         accountId: testUid,
         transactionId: txId,
@@ -701,7 +768,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(delRes.status).toBe(200);
       expect(delRes.body.success).toBe(true);
       expect(delRes.body.deletedCount).toBeGreaterThanOrEqual(1);
-      expect(delRes.body.walletCash).toBe(40);
+      // Server preserves seeded walletCash (50) on unbacked synced INCOME deletion
+      expect(delRes.body.walletCash).toBe(50);
 
       // Verify local tombstones block re-appearance in both LOCAL & ONLINE modes
       storageService.trackDeletedTransactionKey(txId, accountId);
@@ -713,7 +781,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       expect(storageService.getTransactions(accountId, 'LOCAL' as any).some((t) => t.id === txId)).toBe(false);
 
       // Verify restore from server remains purged
-      const restoreRes = await request(app).post('/api/sync/restore').send({
+      const restoreRes = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${u.token}`).send({
         userId: testUid,
         accountId: testUid,
         mode: 'ONLINE',
@@ -724,7 +792,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Backend /api/sync/backup with deletedTransactionIds purges transactions and /api/sync/restore never resurrects them', async () => {
-      const testUserId = `user_tx_del_test_${Date.now()}`;
+      const u = await createAuthedTestUser('txdelb');
+      const testUserId = u.id;
       const tx1: Transaction = {
         id: 'tx-backup-del-1',
         contactName: 'مروان',
@@ -751,6 +820,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 1. Initial backup with 2 transactions
       const res1 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_main',
@@ -764,6 +834,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 2. Backup with deletedTransactionIds: ['tx-backup-del-1']
       const res2 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_main',
@@ -778,6 +849,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 3. Restore in ONLINE mode: deleted transaction must not appear
       const restoreOnline = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_main',
@@ -791,6 +863,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 4. Restore in ONLINE mode (second check): deleted transaction must not appear
       const restoreOnline2 = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_main',
@@ -829,7 +902,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Wallet Balance Exact Preservation on Direct Transaction Deletion & Reload: Deleting direct income remains exact 0 on restore without being overwritten by stale ledgers', async () => {
-      const testUserId = `user_wallet_del_test_${Date.now()}`;
+      const u = await createAuthedTestUser('wdel');
+      const testUserId = u.id;
       const directTxId = `tx-income-del-${Date.now()}`;
       const directIncomeTx: Transaction = {
         id: directTxId,
@@ -846,6 +920,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 1. Initial backup with 150 cash from income
       const backup1 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -859,6 +934,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 2. User deletes this direct income transaction, bringing walletCash down to 0
       const deleteRes = await request(app)
         .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -874,6 +950,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // Must return exactly walletCash: 0 and NOT revive the old 150!
       const restoreRes = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -896,7 +973,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Rapid reload after deleting direct income, direct expense, and 2 contacts: wallet cash stays 0 and never resurrects income', async () => {
-      const testUserId = `user_rapid_reload_${Date.now()}`;
+      const u = await createAuthedTestUser('rrel');
+      const testUserId = u.id;
       const contact1Id = `c1_${Date.now()}`;
       const contact2Id = `c2_${Date.now()}`;
       const txIncomeId = `tx_inc_${Date.now()}`;
@@ -951,6 +1029,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 1. Initial state on server with initial income of 200 and expense of 50 -> net cash = 150
       const initialBackup = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -964,6 +1043,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 2. User deletes expense transaction
       await request(app)
         .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -975,12 +1055,14 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // Rapid reload simulation: restore immediately
       const restoreAfterTx1 = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({ userId: testUserId, accountId: 'acc_current', mode: 'ONLINE' });
       expect(restoreAfterTx1.status).toBe(200);
 
       // 3. User deletes income transaction
       await request(app)
         .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -992,6 +1074,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // Rapid reload simulation
       const restoreAfterTx2 = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({ userId: testUserId, accountId: 'acc_current', mode: 'ONLINE' });
       expect(restoreAfterTx2.status).toBe(200);
       expect(restoreAfterTx2.body.walletCash).toBe(0);
@@ -999,6 +1082,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // 4. User deletes contact 1 and contact 2, clearing the ledger
       await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: testUserId,
           accountId: 'acc_current',
@@ -1013,6 +1097,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // Rapid reload simulation: restore immediately
       const finalRestore = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({ userId: testUserId, accountId: 'acc_current', mode: 'ONLINE' });
       expect(finalRestore.status).toBe(200);
       expect(finalRestore.body.walletCash).toBe(0);
@@ -1021,7 +1106,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
     });
 
     it('Settled direct debts deletion lifecycle: deleting settled $55 and $10 debts permanently removes them without touching wallet cash', async () => {
-      const accId = `acc_settled_del_${Date.now()}`;
+      const u = await createAuthedTestUser('setdel');
+      const accId = u.id;
       const contactId = `c_del_${Date.now()}`;
       const contact: Contact = {
         id: contactId,
@@ -1069,6 +1155,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
 
       const seedBackupRes = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: accId,
           accountId: accId,
@@ -1084,6 +1171,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // Delete tx10 via real production /api/transactions/delete-direct endpoint
       const del10Res = await request(app)
         .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: accId,
           accountId: accId,
@@ -1097,6 +1185,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       storageService.trackDeletedTransactionKey(tx10.id, accId);
       const restoreAfter10 = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({ userId: accId, accountId: accId, mode: 'ONLINE' });
       expect(restoreAfter10.status).toBe(200);
       expect(restoreAfter10.body.walletCash).toBe(0);
@@ -1110,6 +1199,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       // Delete tx55 via real production /api/transactions/delete-direct endpoint
       const del55Res = await request(app)
         .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: accId,
           accountId: accId,
@@ -1123,6 +1213,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       storageService.trackDeletedTransactionKey(tx55.id, accId);
       const restoreRes = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${u.token}`)
         .send({
           userId: accId,
           accountId: accId,
