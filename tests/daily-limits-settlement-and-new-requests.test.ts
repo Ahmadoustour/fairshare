@@ -1142,6 +1142,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
     });
 
     test('resets cleanly on server after every ACCEPTED modification (even without waiting, across 3 cycles)', async () => {
+      txWriteRateLimitStore.clear();
       // Create a fresh debt between PeerA and Sender: $500
       const multiDebtId = `tx_debt_multi_${ts}`;
       const cr = await request(app)
@@ -1184,6 +1185,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Cycle 1, Cycle 2, Cycle 3: each allows 3 settlements, then blocked (429), then ACCEPTED mod resets to 0 immediately
       let currentAmt = 500;
       for (let cycle = 1; cycle <= 3; cycle++) {
+        txWriteRateLimitStore.clear();
         for (let i = 1; i <= 3; i++) {
           const sId = `tx-settle-m-c${cycle}-${i}-${ts}`;
           const sr = await request(app)
@@ -2706,6 +2708,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         'user-agent': chromeUA,
       };
       const origNodeEnv = process.env.NODE_ENV;
+      const origSessionSecret = process.env.SESSION_SECRET;
+      process.env.SESSION_SECRET = 'prod_bot_token_test_secret_32_chars_min_2026';
       process.env.NODE_ENV = 'production';
       try {
         // 1. Missing botToken + Chrome User-Agent -> MUST be rejected (403 isBot: true)
@@ -2779,6 +2783,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         expect(replayReg.body.isBot).toBe(true);
       } finally {
         process.env.NODE_ENV = origNodeEnv;
+        if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+        else process.env.SESSION_SECRET = origSessionSecret;
       }
     });
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { jest } from '@jest/globals';
 import nodemailer from 'nodemailer';
 import rawRequest from 'supertest';
 import { app, buildLoginSecurityAlertEmailContent } from '../api/index.ts';

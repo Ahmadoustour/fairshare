@@ -480,18 +480,22 @@ export async function saveOtpToCloudflare(
 
 export async function getOtpFromCloudflare(
   identifier: string
-): Promise<{ otp: string; type: string; email?: string; userId?: string; expiresAt?: number; failedAttempts?: number } | null> {
+): Promise<{ otp: string; type: string; email?: string; userId?: string; expiresAt: number; failedAttempts: number } | null> {
   if (!isCloudflareConfigured() || !identifier) return null;
   const cleanKey = `fairshare_otp_${encodeURIComponent(identifier.trim().toLowerCase())}`;
   const data = await getCloudflareKV<any>(cleanKey);
   if (!data) return null;
-  const exp = Number(data.expiresAt || 0);
-  const att = Number(data.failedAttempts || 0);
-  if (!exp || Date.now() > exp || att >= 5) {
+  const expiresAt = Number(data.expiresAt || 0);
+  const failedAttempts = Number(data.failedAttempts || 0);
+  if (!expiresAt || Date.now() > expiresAt || failedAttempts >= 5) {
     deleteCloudflareKV(cleanKey).catch(() => {});
     return null;
   }
-  return data;
+  return {
+    ...data,
+    expiresAt,
+    failedAttempts,
+  };
 }
 
 export async function deleteOtpFromCloudflare(identifier: string): Promise<boolean> {
@@ -2527,14 +2531,16 @@ function validateDirectTxPayloadMetrics(
     }
   }
   const isDirectNonSettlement = isDirectTxServer(tx) && !isServerSettlementTx(tx);
+  const txOrigCurrForMin = String(tx.originalCurrency || tx.currency || 'USD').trim().toUpperCase();
+  const minDirectOrig = ['LBP', 'IRR', 'JPY', 'IQD'].includes(txOrigCurrForMin) ? 1 : 0.05;
   if (tx.originalAmount !== undefined && tx.originalAmount !== null) {
     const oa = Number(tx.originalAmount);
-    if (!Number.isFinite(oa) || oa < 0 || oa > MAX_SAFE_FINANCIAL_AMOUNT || (isDirectNonSettlement && oa < 0.05)) {
+    if (!Number.isFinite(oa) || oa < 0 || oa > MAX_SAFE_FINANCIAL_AMOUNT || (isDirectNonSettlement && oa < minDirectOrig)) {
       return {
         valid: false,
         invalidAmount: true,
-        error: isDirectNonSettlement && oa >= 0 && oa < 0.05
-          ? 'لا يمكن تسجيل معاملة بمبلغ أقل من 0.05 بأي عملة'
+        error: isDirectNonSettlement && oa >= 0 && oa < minDirectOrig
+          ? `لا يمكن تسجيل معاملة بمبلغ أقل من ${minDirectOrig} بعملة ${txOrigCurrForMin}`
           : 'قيمة المعاملة غير صالحة أو تتجاوز الحد المسموح به',
       };
     }
@@ -21354,12 +21360,17 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
-    // Protection 2b: Minimum Amount Shield (Min 0.05 in any currency)
-    if (origAmt < 0.05 || (!transaction.isDirectCashflow && (!hasExplicitOrig || preCreateCurr === 'USD') && Math.abs(signedAmt) < 0.05)) {
+    const isPreZeroDecimal = ['LBP', 'IRR', 'JPY', 'IQD'].includes(preCreateCurr);
+    const minOrigThreshold = isPreZeroDecimal ? 1 : 0.05;
+
+    // Protection 2b: Minimum Amount Shield (Min 0.05 in decimal currencies, 1 in zero-decimal currencies)
+    if (origAmt < minOrigThreshold || (!transaction.isDirectCashflow && (!hasExplicitOrig || preCreateCurr === 'USD') && Math.abs(signedAmt) < 0.05)) {
       return res.status(400).json({
         success: false,
         belowMinimumAmount: true,
-        error: 'لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من 0.05 بأي عملة (Minimum 0.05 Required)',
+        error: isPreZeroDecimal
+          ? `لا يمكن تسجيل معاملة بعملة ${preCreateCurr} بمبلغ أقل من 1 (Minimum 1 Required)`
+          : 'لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من 0.05 بأي عملة (Minimum 0.05 Required)',
       });
     }
 
@@ -21403,7 +21414,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const normalizedOrig = isZeroDecimal ? Math.round(origAmt) : Math.round(origAmt * 100) / 100;
     const roundedSigned2 = Math.round(signedAmt * 100) / 100;
     const normalizedSigned =
-      signedAmt !== 0 && roundedSigned2 === 0 ? Math.round(signedAmt * 1e6) / 1e6 : roundedSigned2;
+      normalizedCreateCurr !== 'USD'
+        ? Math.round(signedAmt * 1e6) / 1e6
+        : (signedAmt !== 0 && roundedSigned2 === 0 ? Math.round(signedAmt * 1e6) / 1e6 : roundedSigned2);
     transaction.originalAmount = normalizedOrig;
     transaction.signedAmount = normalizedSigned;
 

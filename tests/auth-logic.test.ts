@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import request from 'supertest';
+import rawRequest from 'supertest';
 import { app } from '../api/index.ts';
 import {
   parseSignedAmount,
@@ -54,6 +54,142 @@ function computeTestTotpCode(secretBase32: string, stepOffset = 0): string {
 
 const targetUrl = process.env.TEST_TARGET_URL?.trim();
 const server = targetUrl ? targetUrl.replace(/\/$/, '') : app;
+
+const autoAuthTokens = new Map<string, string>();
+let lastAutoAuthToken: string | undefined;
+
+function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '') {
+  if (!token || typeof token !== 'string') return;
+  lastAutoAuthToken = token;
+  const dev = String(deviceId || '').trim().toLowerCase();
+  for (const c of [user?.id, user?.username, user?.email, ...extraKeys]) {
+    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
+    if (!k) continue;
+    if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
+    autoAuthTokens.set(k, token);
+  }
+}
+
+function resolveAutoAuthToken(url: string, body: any, deviceId = ''): string | undefined {
+  if (url.includes('/auth/validate-session')) {
+    return typeof body?.token === 'string' && body.token.trim() ? body.token.trim() : undefined;
+  }
+  const candidates: any[] = [];
+  if (url.includes('/friends/respond')) {
+    candidates.push(body?.userId, body?.username);
+  } else if (url.includes('/friends/send-request')) {
+    candidates.push(body?.senderUserId, body?.senderUsername);
+  } else if (url.includes('/transactions/respond-online')) {
+    candidates.push(body?.responderUserId, body?.responderUsername);
+  } else if (url.includes('/transactions/modify-debt')) {
+    candidates.push(body?.actorUserId, body?.actorUsername);
+  } else if (url.includes('/transactions/extend-debt')) {
+    candidates.push(body?.requestedBy, body?.actorUsername, body?.username);
+  } else if (url.includes('/transactions/partial-repayment')) {
+    candidates.push(body?.actorUsername, body?.payerUsername, body?.recipientUsername);
+  } else if (url.includes('/transactions/settle-multi-debt') || url.includes('/ledger/settle')) {
+    candidates.push(body?.actorUsername, body?.payerUsername, body?.userId, body?.username);
+  } else if (url.includes('/transactions/edit-pending')) {
+    candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
+  } else if (url.includes('/transactions/create-online') || url.includes('/send-debt-reminder')) {
+    candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername);
+  } else {
+    candidates.push(
+      body?.userId,
+      body?.senderUserId,
+      body?.username,
+      body?.senderUsername,
+      body?.email,
+      body?.currentEmail,
+      body?.identifier,
+      body?.accountId
+    );
+  }
+  const qIdx = url.indexOf('?');
+  if (qIdx !== -1) {
+    const sp = new URLSearchParams(url.slice(qIdx + 1));
+    candidates.push(sp.get('userId'), sp.get('username'), sp.get('email'), sp.get('currentUsername'));
+  }
+  const dev = String(deviceId || '').trim().toLowerCase();
+  for (const c of candidates) {
+    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
+    if (!k) continue;
+    if (dev && autoAuthTokens.has(`${k}::${dev}`)) return autoAuthTokens.get(`${k}::${dev}`);
+    if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
+  }
+  if (url.includes('/api/users/search') || url.includes('/api/users/list')) {
+    return lastAutoAuthToken;
+  }
+  return undefined;
+}
+
+function request(target: any) {
+  const client = rawRequest(target);
+  const wrapMethod = (m: 'get' | 'post' | 'put' | 'patch' | 'delete') => (url: string) => {
+    const t = client[m](url);
+    let hasExplicitAuth = false;
+    let sentBody: any = null;
+    let devId = '';
+    let attachedTok: string | undefined;
+    const origSet = t.set.bind(t);
+    const origSend = t.send.bind(t);
+    const origThen = t.then.bind(t);
+    t.set = ((field: any, val?: any) => {
+      if (typeof field === 'string') {
+        const low = field.toLowerCase();
+        if (low === 'authorization') hasExplicitAuth = true;
+        if (low === 'x-device-id') devId = String(val || '');
+      } else if (field && typeof field === 'object') {
+        for (const [fk, fv] of Object.entries(field)) {
+          const low = fk.toLowerCase();
+          if (low === 'authorization') hasExplicitAuth = true;
+          if (low === 'x-device-id') devId = String(fv || '');
+        }
+      }
+      return origSet(field, val);
+    }) as any;
+    t.send = ((data?: any) => {
+      sentBody = data;
+      return origSend(data);
+    }) as any;
+    t.then = ((onFulfilled?: any, onRejected?: any) => {
+      if (!hasExplicitAuth) {
+        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|resolve-identifier|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/)/.test(url);
+        if (!isPublic) {
+          attachedTok = resolveAutoAuthToken(url, sentBody, devId);
+          if (attachedTok) origSet('Authorization', `Bearer ${attachedTok}`);
+        }
+      }
+      return origThen(async (res: any) => {
+        if (res?.body?.token) {
+          saveAutoAuthToken(
+            res.body.user,
+            res.body.token,
+            [sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier],
+            devId
+          );
+        } else if (url.includes('/auth/verify-email-change') && res?.status === 200 && res?.body?.user && attachedTok) {
+          saveAutoAuthToken(res.body.user, attachedTok, [sentBody?.newEmail, sentBody?.email], devId);
+        } else if (url.includes('/sync/accounts') && res?.status === 200 && Array.isArray(sentBody?.accounts) && attachedTok) {
+          for (const acc of sentBody.accounts) {
+            if (acc && typeof acc === 'object') {
+              saveAutoAuthToken(acc, attachedTok, [], devId);
+            }
+          }
+        }
+        return onFulfilled ? onFulfilled(res) : res;
+      }, onRejected);
+    }) as any;
+    return t;
+  };
+  return {
+    get: wrapMethod('get'),
+    post: wrapMethod('post'),
+    put: wrapMethod('put'),
+    patch: wrapMethod('patch'),
+    delete: wrapMethod('delete'),
+  };
+}
 
 if (typeof (global as any).localStorage === 'undefined') {
   const store: Record<string, string> = {};

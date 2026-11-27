@@ -1633,8 +1633,9 @@ export const storageService = {
       const rawSettings = safeProtectedGet(STORAGE_KEYS.SETTINGS);
       if (rawSettings) {
         const s = JSON.parse(rawSettings);
-        if (s.currentWalletCashUSD !== cash) {
+        if (s.currentWalletCashUSD !== cash || s.currentWalletCash !== cash) {
           s.currentWalletCashUSD = cash;
+          s.currentWalletCash = cash;
           safeProtectedSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
         }
       }

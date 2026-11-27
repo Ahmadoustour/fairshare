@@ -119,11 +119,13 @@ export async function performWebAuthnAssertion(
     return false;
   }
   try {
+    const hostname = window.location.hostname;
+    const isValidRpDomain = Boolean(hostname && !/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname) && !hostname.includes(':'));
     const publicKeyOptions: PublicKeyCredentialRequestOptions = {
       challenge: new Uint8Array(challengeBytes),
       timeout: 30000,
       userVerification: 'required',
-      rpId: window.location.hostname,
+      ...(isValidRpDomain ? { rpId: hostname } : {}),
       ...(allowedRawIdB64Url
         ? {
             allowCredentials: [
@@ -268,12 +270,14 @@ export async function registerBiometricCredential(userId: string): Promise<{
       const enrollChallenge = new Uint8Array(32);
       getRand(enrollChallenge);
       const userHandleBytes = new TextEncoder().encode(cleanId).slice(0, 64);
+      const hostname = window.location.hostname;
+      const isValidRpDomain = Boolean(hostname && !/^(\d{1,3}\.){3}\d{1,3}$/.test(hostname) && !hostname.includes(':'));
       const createdCred = (await navigator.credentials.create({
         publicKey: {
           challenge: enrollChallenge,
           rp: {
             name: 'FairShare',
-            id: window.location.hostname,
+            ...(isValidRpDomain ? { id: hostname } : {}),
           },
           user: {
             id: userHandleBytes,
