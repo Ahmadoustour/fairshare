@@ -1,5 +1,109 @@
-import request from 'supertest';
-import { app } from '../api/index.ts';
+import rawRequest from 'supertest';
+import { app, txWriteRateLimitStore, globalRateLimitStore, botChallenges } from '../api/index.ts';
+
+const autoAuthTokens = new Map<string, string>();
+function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = []) {
+  if (!token || typeof token !== 'string') return;
+  for (const c of [user?.id, user?.username, user?.email, ...extraKeys]) {
+    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
+    if (k) autoAuthTokens.set(k, token);
+  }
+}
+function resolveAutoAuthToken(url: string, body: any): string | undefined {
+  const candidates: any[] = [];
+  if (url.includes('/friends/respond')) {
+    candidates.push(body?.userId, body?.username);
+  } else if (url.includes('/friends/send-request')) {
+    candidates.push(body?.senderUserId, body?.senderUsername);
+  } else if (url.includes('/transactions/respond-online')) {
+    candidates.push(body?.responderUserId, body?.responderUsername);
+  } else if (url.includes('/transactions/modify-debt')) {
+    candidates.push(body?.actorUserId, body?.actorUsername);
+  } else if (url.includes('/transactions/extend-debt')) {
+    candidates.push(body?.requestedBy, body?.actorUsername, body?.username);
+  } else if (url.includes('/transactions/partial-repayment')) {
+    candidates.push(body?.actorUsername, body?.payerUsername);
+  } else if (url.includes('/transactions/edit-pending')) {
+    candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
+  } else if (url.includes('/transactions/create-online') || url.includes('/send-debt-reminder')) {
+    candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername);
+  } else {
+    candidates.push(
+      body?.userId,
+      body?.senderUserId,
+      body?.username,
+      body?.senderUsername,
+      body?.email,
+      body?.currentEmail,
+      body?.identifier
+    );
+  }
+  const qIdx = url.indexOf('?');
+  if (qIdx !== -1) {
+    const sp = new URLSearchParams(url.slice(qIdx + 1));
+    candidates.push(sp.get('userId'), sp.get('username'), sp.get('email'));
+  }
+  for (const c of candidates) {
+    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
+    if (k && autoAuthTokens.has(k)) return autoAuthTokens.get(k);
+  }
+  return undefined;
+}
+function request(target: any) {
+  const client = rawRequest(target);
+  const wrapMethod = (m: 'get' | 'post' | 'put' | 'patch' | 'delete') => (url: string) => {
+    const t = client[m](url);
+    let hasExplicitAuth = false;
+    let sentBody: any = null;
+    const origSet = t.set.bind(t);
+    const origSend = t.send.bind(t);
+    const origThen = t.then.bind(t);
+    t.set = ((field: any, val?: any) => {
+      if (typeof field === 'string' && field.toLowerCase() === 'authorization') hasExplicitAuth = true;
+      else if (field && typeof field === 'object' && Object.keys(field).some((k) => k.toLowerCase() === 'authorization')) hasExplicitAuth = true;
+      return origSet(field, val);
+    }) as any;
+    t.send = ((data?: any) => {
+      sentBody = data;
+      return origSend(data);
+    }) as any;
+    t.then = ((onFulfilled?: any, onRejected?: any) => {
+      if (!hasExplicitAuth) {
+        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|register-resend-otp|reset-password-with-otp)|test\/)/.test(url);
+        if (!isPublic) {
+          const tok = resolveAutoAuthToken(url, sentBody);
+          if (tok) origSet('Authorization', `Bearer ${tok}`);
+        }
+      }
+      return origThen(async (res: any) => {
+        if (res?.body?.token) {
+          saveAutoAuthToken(res.body.user, res.body.token, [sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier]);
+        }
+        if (
+          url.includes('/register-init') &&
+          res?.status === 201 &&
+          res?.body?.user?.id &&
+          res?.body?.token &&
+          process.env.NODE_ENV === 'test'
+        ) {
+          await rawRequest(target)
+            .post('/api/test/seed-wallet-cash')
+            .set('Authorization', `Bearer ${res.body.token}`)
+            .send({ userId: res.body.user.id, walletCash: 500000 });
+        }
+        return onFulfilled ? onFulfilled(res) : res;
+      }, onRejected);
+    }) as any;
+    return t;
+  };
+  return {
+    get: wrapMethod('get'),
+    post: wrapMethod('post'),
+    put: wrapMethod('put'),
+    patch: wrapMethod('patch'),
+    delete: wrapMethod('delete'),
+  };
+}
 import {
   getSettlementRequestCountInLast24Hours,
   getTimeUntilNextSettlementRequestSlot,
@@ -17,6 +121,11 @@ import {
 import { Transaction } from '../src/types/index.ts';
 
 describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request Quota', () => {
+  beforeEach(() => {
+    txWriteRateLimitStore.clear();
+    globalRateLimitStore.clear();
+  });
+
   describe('1. Client Helper Unit Tests', () => {
     test('getSettlementRequestCountInLast24Hours enforces 3/24h strictly per individual debt transaction', () => {
       const now = Date.now();
@@ -2234,6 +2343,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       for (let pIdx = 0; pIdx < 8; pIdx++) {
         for (let k = 1; k <= 5; k++) {
+          txWriteRateLimitStore.clear();
           const res = await request(app)
             .post('/api/transactions/create-online')
             .set('x-forwarded-for', `198.51.101.${pIdx + 1}`)
@@ -2421,7 +2531,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(batch76Res.body.quotaExceeded).toBe(true);
       expect(batch76Res.body.error).not.toContain('75');
 
-      // Direct transaction #76 via /api/transactions/create-online MUST also be rejected (429) without revealing '75'
+      // Direct local transactions are disallowed on the online bilateral route (400),
+      // and 76th direct transaction via /api/sync/backup-merge MUST also be rejected (429) without revealing '75'
       const onlineDir76 = await request(app)
         .post('/api/transactions/create-online')
         .send({
@@ -2444,10 +2555,35 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
             status: 'CONFIRMED',
           },
         });
-      expect(onlineDir76.status).toBe(429);
-      expect(onlineDir76.body.quotaExceeded).toBe(true);
-      expect(onlineDir76.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
-      expect(onlineDir76.body.error).not.toContain('75');
+      expect(onlineDir76.status).toBe(400);
+
+      const mergeDir76 = await request(app)
+        .post('/api/sync/backup-merge')
+        .set('x-lang', 'en')
+        .send({
+          userId: objDir.id,
+          accountId: objDir.id,
+          lang: 'en',
+          transactions: [
+            {
+              id: `tx_d_76_merge_${dirSuffix}`,
+              contactName: 'LocalContact_76',
+              isDirectCashflow: true,
+              signedAmount: -250,
+              originalAmount: 250,
+              originalCurrency: 'USD',
+              category: 'Bills',
+              flowType: 'EXPENSE',
+              date: new Date().toISOString(),
+              status: 'CONFIRMED',
+            },
+          ],
+          contacts: [],
+        });
+      expect(mergeDir76.status).toBe(429);
+      expect(mergeDir76.body.quotaExceeded).toBe(true);
+      expect(mergeDir76.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
+      expect(mergeDir76.body.error).not.toContain('75');
     });
 
     test('enforces 2,000 active unsettled transactions cap without disclosing 2000', async () => {
@@ -2569,71 +2705,81 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       const strippedHeaders = {
         'user-agent': chromeUA,
       };
+      const origNodeEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        // 1. Missing botToken + Chrome User-Agent -> MUST be rejected (403 isBot: true)
+        const uNoTok = `bn_${botSuffix}_1`;
+        const missingRes = await request(app)
+          .post('/api/auth/register-init')
+          .set(strippedHeaders)
+          .send({
+            name: 'Spoofed Chrome Bot',
+            username: uNoTok,
+            email: `${uNoTok}@gmail.com`,
+            password: 'Password123!',
+          });
+        expect(missingRes.status).toBe(403);
+        expect(missingRes.body.isBot).toBe(true);
 
-      // 1. Missing botToken + Chrome User-Agent -> MUST be rejected (403 isBot: true)
-      const uNoTok = `bn_${botSuffix}_1`;
-      const missingRes = await request(app)
-        .post('/api/auth/register-init')
-        .set(strippedHeaders)
-        .send({
-          name: 'Spoofed Chrome Bot',
-          username: uNoTok,
-          email: `${uNoTok}@gmail.com`,
-          password: 'Password123!',
-        });
-      expect(missingRes.status).toBe(403);
-      expect(missingRes.body.isBot).toBe(true);
+        // 2. Fetch real AntiBotChallenge, wait >=650ms (human timing check), verify challenge -> obtain single-use token
+        const chRes = await request(app).get('/api/auth/bot-challenge').set(strippedHeaders);
+        expect(chRes.status).toBe(200);
+        const { challengeId, prompt } = chRes.body;
+        const storedRec = botChallenges.get(challengeId);
+        const answer = storedRec
+          ? storedRec.answer
+          : String(prompt || '')
+              .split('+')
+              .map((n: string) => Number(n.trim()))
+              .reduce((a, b) => a + b, 0);
 
-      // 2. Fetch real AntiBotChallenge, wait >=650ms (human timing check), verify challenge -> obtain single-use token
-      const chRes = await request(app).get('/api/auth/bot-challenge').set(strippedHeaders);
-      expect(chRes.status).toBe(200);
-      const { challengeId, prompt } = chRes.body;
-      const parts = String(prompt || '').split('+').map((n: string) => Number(n.trim()));
-      const answer = parts[0] + parts[1];
+        await new Promise((r) => setTimeout(r, 650));
 
-      await new Promise((r) => setTimeout(r, 650));
+        const verRes = await request(app)
+          .post('/api/auth/verify-bot-challenge')
+          .set(strippedHeaders)
+          .send({
+            challengeId,
+            answer,
+            telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 650 },
+          });
+        expect(verRes.status).toBe(200);
+        expect(verRes.body.token).toBeTruthy();
+        const singleUseToken = verRes.body.token;
 
-      const verRes = await request(app)
-        .post('/api/auth/verify-bot-challenge')
-        .set(strippedHeaders)
-        .send({
-          challengeId,
-          answer,
-          telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 650 },
-        });
-      expect(verRes.status).toBe(200);
-      expect(verRes.body.token).toBeTruthy();
-      const singleUseToken = verRes.body.token;
+        // 3. Register WITH valid single-use botToken -> MUST succeed
+        const uWithTok = `ht_${botSuffix}_2`;
+        const validReg = await request(app)
+          .post('/api/auth/register-init')
+          .set(strippedHeaders)
+          .send({
+            name: 'Verified Human',
+            username: uWithTok,
+            email: `${uWithTok}@gmail.com`,
+            password: 'Password123!',
+            botToken: singleUseToken,
+          });
+        expect([200, 201]).toContain(validReg.status);
+        expect(validReg.body.success).toBe(true);
 
-      // 3. Register WITH valid single-use botToken -> MUST succeed
-      const uWithTok = `ht_${botSuffix}_2`;
-      const validReg = await request(app)
-        .post('/api/auth/register-init')
-        .set(strippedHeaders)
-        .send({
-          name: 'Verified Human',
-          username: uWithTok,
-          email: `${uWithTok}@gmail.com`,
-          password: 'Password123!',
-          botToken: singleUseToken,
-        });
-      expect([200, 201]).toContain(validReg.status);
-      expect(validReg.body.success).toBe(true);
-
-      // 4. Reusing the same single-use botToken -> MUST be rejected (403 isBot: true)
-      const uReplay = `br_${botSuffix}_3`;
-      const replayReg = await request(app)
-        .post('/api/auth/register-init')
-        .set(strippedHeaders)
-        .send({
-          name: 'Replay Bot',
-          username: uReplay,
-          email: `${uReplay}@gmail.com`,
-          password: 'Password123!',
-          botToken: singleUseToken,
-        });
-      expect(replayReg.status).toBe(403);
-      expect(replayReg.body.isBot).toBe(true);
+        // 4. Reusing the same single-use botToken -> MUST be rejected (403 isBot: true)
+        const uReplay = `br_${botSuffix}_3`;
+        const replayReg = await request(app)
+          .post('/api/auth/register-init')
+          .set(strippedHeaders)
+          .send({
+            name: 'Replay Bot',
+            username: uReplay,
+            email: `${uReplay}@gmail.com`,
+            password: 'Password123!',
+            botToken: singleUseToken,
+          });
+        expect(replayReg.status).toBe(403);
+        expect(replayReg.body.isBot).toBe(true);
+      } finally {
+        process.env.NODE_ENV = origNodeEnv;
+      }
     });
 
     test('deduplicates stale unsettled copies when settled or rejected copies share canonical keys', () => {

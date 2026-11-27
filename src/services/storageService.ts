@@ -84,6 +84,7 @@ export interface AppSettings {
   secondaryCurrency?: CurrencyCode; // Smart secondary currency to compare in wallet card!
   language: Language;
   currentWalletCashUSD: number; // Exact current physical cash in hand (defaults to 0)
+  currentWalletCash?: number; // Non-USD-specific alias kept in sync for backward compatibility
   hasManualBaseCash?: boolean; // Set to true when user explicitly sets base cash manually
   hapticsEnabled: boolean;
   theme: 'dark' | 'light';
@@ -1673,15 +1674,20 @@ export const storageService = {
       }
     }
 
-    parsed.currentWalletCashUSD = this.getWalletCash(effectiveAccId, 'ONLINE');
+    const resolvedCash = this.getWalletCash(effectiveAccId, 'ONLINE');
+    parsed.currentWalletCashUSD = resolvedCash;
+    parsed.currentWalletCash = resolvedCash;
     return parsed;
   },
 
   saveSettings(settings: AppSettings, accountId?: string, _mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const effectiveAccId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    if (typeof settings.currentWalletCashUSD === 'number') {
-      this.saveWalletCash(settings.currentWalletCashUSD, effectiveAccId, 'ONLINE');
+    const cashToSave = typeof settings.currentWalletCashUSD === 'number'
+      ? settings.currentWalletCashUSD
+      : settings.currentWalletCash;
+    if (typeof cashToSave === 'number') {
+      this.saveWalletCash(cashToSave, effectiveAccId, 'ONLINE');
     }
     let sanitizedSettings = settings;
     if (settings.security) {

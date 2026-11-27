@@ -430,17 +430,28 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(unfriendWhileDebtActive.body.success).toBe(false);
 
       // Also test multi-sub-account check: give B a balance in secondary account (even if main wasn't blocked, test sub-account isolation)
-      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokFor(uB)}`).send({
+      const uBSubSync = await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${tokFor(uB)}`).set('x-bypass-cooldown', 'true').send({
         userId: uB.id,
-        accountId: `${uB.id}_sub_work`,
-        username: uB.username,
-        mode: 'ONLINE',
-        walletCash: 200,
-        currency: 'USD',
-        walletCurrency: 'USD',
-        contacts: [],
-        transactions: [
-          {
+        accounts: [
+          { id: uB.id, username: uB.username, email: uB.email, name: uB.name, mode: 'ONLINE' },
+          { id: `${uB.id}_sub_work`, username: `${uB.username}_sub`, email: `${uB.username}_sub@gmail.com`, name: 'Work Sub', parentUserId: uB.id, isSubAccount: true, mode: 'ONLINE' },
+        ],
+      });
+      expect(uBSubSync.status).toBe(200);
+      const uBSubAccId = String((uBSubSync.body.accounts || []).find((a: any) => a.username === `${uB.username}_sub`)?.id || '');
+      expect(uBSubAccId).toBeTruthy();
+
+      await seedTestWallet(uB, 200, 'USD', uBSubAccId);
+      const subCreateRes = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokFor(uB)}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: uB.id,
+          accountId: uBSubAccId,
+          senderUsername: uB.username,
+          targetUsername: uA.username,
+          transaction: {
             id: `tx_sub_cash_${ts}`,
             senderUsername: uB.username,
             targetUsername: uA.username,
@@ -448,16 +459,28 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             originalAmount: 40,
             signedAmount: 40,
             originalCurrency: 'USD',
-            isDirectCashflow: true,
+            flowType: 'INCOME',
+            isDirectCashflow: false,
             isRequestCashflow: true,
+            requestCashflowKind: 'INCOME',
             dueDate: dueFuture,
             settled: false,
-            status: 'CONFIRMED',
+            status: 'PENDING_APPROVAL',
             mode: 'ONLINE',
             date: new Date().toISOString(),
           },
-        ],
-      });
+        });
+      expect(subCreateRes.status).toBe(200);
+      const subConfirmRes = await request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${tokFor(uA)}`)
+        .send({
+          transactionId: `tx_sub_cash_${ts}`,
+          senderUsername: uB.username,
+          responderUsername: uA.username,
+          actionType: 'CONFIRM',
+        });
+      expect(subConfirmRes.status).toBe(200);
 
       // Settle main EUR debt completely via full repayment (creditor token + actorUsername)
       const settleRes = await request(app)
@@ -483,35 +506,21 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(unfriendBlockedBySubAccount.status).toBe(400);
       expect(unfriendBlockedBySubAccount.body.success).toBe(false);
 
-      // Mark secondary sub-account dated cashflow settled = true
-      await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokFor(uB)}`).send({
-        userId: uB.id,
-        accountId: `${uB.id}_sub_work`,
-        username: uB.username,
-        mode: 'ONLINE',
-        walletCash: 240,
-        currency: 'USD',
-        walletCurrency: 'USD',
-        contacts: [],
-        transactions: [
-          {
-            id: `tx_sub_cash_${ts}`,
-            senderUsername: uB.username,
-            targetUsername: uA.username,
-            contactName: `@${uA.username}`,
-            originalAmount: 40,
-            signedAmount: 40,
-            originalCurrency: 'USD',
-            isDirectCashflow: true,
-            isRequestCashflow: true,
-            dueDate: dueFuture,
-            settled: true,
-            status: 'CONFIRMED',
-            mode: 'ONLINE',
-            date: new Date().toISOString(),
-          },
-        ],
-      });
+      // Mark secondary sub-account dated cashflow settled via server partial-repayment endpoint
+      const settleSubRes = await request(app)
+        .post('/api/transactions/partial-repayment')
+        .set('Authorization', `Bearer ${tokFor(uB)}`)
+        .send({
+          debtTransactionId: `tx_sub_cash_${ts}`,
+          actorUsername: uB.username,
+          payerUsername: uA.username,
+          recipientUsername: uB.username,
+          paymentAmount: 40,
+          currency: 'USD',
+          paymentCurrency: 'USD',
+        });
+      expect(settleSubRes.status).toBe(200);
+      expect(settleSubRes.body.isSettled).toBe(true);
 
       // Check A's quota BEFORE unfriend & record wallet before unfriend
       const statusBefore = await request(app).get(`/api/friends/status?username=${uA.username}&userId=${uA.id}`).set('Authorization', `Bearer ${tokFor(uA)}`);
@@ -1480,7 +1489,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
           date: new Date().toISOString(),
         },
       });
-      expect(cModRes.status).toBe(201);
+      expect(cModRes.status).toBe(200);
       await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokFor(uB)}`).send({
         transactionId: txModBlockId,
         senderUsername: uA.username,
@@ -1505,7 +1514,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
           date: new Date().toISOString(),
         },
       });
-      expect(cLbpRes.status).toBe(201);
+      expect(cLbpRes.status).toBe(200);
       await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokFor(uB)}`).send({
         transactionId: txLbpBlockId,
         senderUsername: uA.username,
@@ -1516,6 +1525,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       const modReqRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokFor(uA)}`).send({
         transactionId: txModBlockId,
         actorUsername: uA.username,
+        actionType: 'PROPOSE_OR_APPLY',
         newAmount: 60,
         currency: 'USD',
         reason: 'Pending mod check',
@@ -1550,7 +1560,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
           date: new Date().toISOString(),
         },
       });
-      expect(settleClaimRes.status).toBe(201);
+      expect(settleClaimRes.status).toBe(200);
 
       const ufBlockedMulti = await request(app)
         .post('/api/friends/remove')
@@ -1608,16 +1618,20 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         paymentCurrency: 'LBP',
       });
 
-      await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${tokFor(uA)}`).send({
+      const actorSubSync = await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${tokFor(uA)}`).set('x-bypass-cooldown', 'true').send({
         userId: uA.id,
         accounts: [
-          { id: uA.id, username: uA.username, name: uA.name, mode: 'ONLINE' },
-          { id: `${uA.id}_sub_actor`, username: uA.username, name: 'Sub Actor', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
+          { id: uA.id, username: uA.username, email: uA.email, name: uA.name, mode: 'ONLINE' },
+          { id: `${uA.id}_sub_actor`, username: `${uA.username}_sub`, email: `${uA.username}_sub@gmail.com`, name: 'Sub Actor', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
         ],
       });
+      expect(actorSubSync.status).toBe(200);
+      const actorSubAccId = String((actorSubSync.body.accounts || []).find((a: any) => a.username === `${uA.username}_sub`)?.id || '');
+      expect(actorSubAccId).toBeTruthy();
+
       await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokFor(uA)}`).send({
         userId: uA.id,
-        accountId: `${uA.id}_sub_actor`,
+        accountId: actorSubAccId,
         username: uA.username,
         mode: 'ONLINE',
         contacts: [],
@@ -1648,7 +1662,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Clear actor's sub-account pending debt cleanly
       await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokFor(uA)}`).send({
         userId: uA.id,
-        accountId: `${uA.id}_sub_actor`,
+        accountId: actorSubAccId,
         username: uA.username,
         mode: 'ONLINE',
         contacts: [],
@@ -1753,14 +1767,17 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Multi-currency debts + pending mod in secondary sub-account of victim (created via real flows)
       await seedTestWallet(victim, 2000);
       await seedTestWallet(peer, 2000);
-      await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${token1}`).send({
+      const victimSubSync = await request(app).post('/api/sync/accounts').set('Authorization', `Bearer ${token1}`).set('x-bypass-cooldown', 'true').send({
         userId: victim.id,
         accounts: [
-          { id: victim.id, username: victim.username, name: victim.name, mode: 'ONLINE' },
-          { id: `${victim.id}_sub_edge`, username: victim.username, name: 'Sub Edge', parentUserId: victim.id, isSubAccount: true, mode: 'ONLINE' },
+          { id: victim.id, username: victim.username, email: victim.email, name: victim.name, mode: 'ONLINE' },
+          { id: `${victim.id}_sub_edge`, username: `${victim.username}_sub`, email: `${victim.username}_sub@gmail.com`, name: 'Sub Edge', parentUserId: victim.id, isSubAccount: true, mode: 'ONLINE' },
         ],
       });
-      await seedTestWallet(victim, 2000, 'USD', `${victim.id}_sub_edge`);
+      expect(victimSubSync.status).toBe(200);
+      const victimSubAccId = String((victimSubSync.body.accounts || []).find((a: any) => a.username === `${victim.username}_sub`)?.id || '');
+      expect(victimSubAccId).toBeTruthy();
+      await seedTestWallet(victim, 2000, 'USD', victimSubAccId);
 
       const dueFuture = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
       const txSubEurId = `tx_sub_eur_${ts}`;
@@ -1774,12 +1791,12 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       ]) {
         const cr = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${token1}`).set('x-bypass-cooldown', 'true').send({
           senderUserId: victim.id,
-          accountId: `${victim.id}_sub_edge`,
+          accountId: victimSubAccId,
           senderUsername: victim.username,
           targetUsername: peer.username,
           transaction: {
             id: item.id,
-            accountId: `${victim.id}_sub_edge`,
+            accountId: victimSubAccId,
             senderUsername: victim.username,
             targetUsername: peer.username,
             contactName: `@${peer.username}`,
@@ -1790,7 +1807,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             date: new Date().toISOString(),
           },
         });
-        expect(cr.status).toBe(201);
+        expect(cr.status).toBe(200);
         await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokFor(peer)}`).send({
           transactionId: item.id,
           senderUsername: victim.username,
@@ -1798,12 +1815,14 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
           actionType: 'ACCEPT',
         });
       }
-      await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${token1}`).send({
+      const modSubRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${token1}`).send({
         transactionId: txSubEurId,
         actorUsername: victim.username,
+        actionType: 'PROPOSE_OR_APPLY',
         newAmount: 55,
         currency: 'EUR',
       });
+      expect(modSubRes.status).toBe(200);
 
       const pfMulti = await request(app)
         .post('/api/auth/delete-account/preflight')
@@ -1850,6 +1869,21 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         actorUsername: peer.username,
         actionType: 'REJECT',
       });
+      // Trigger a real counterparty DEBT_REMINDER_RECEIVED notification while txSubUsdId is open & confirmed
+      const remSeedRes = await request(app)
+        .post('/api/transactions/send-debt-reminder')
+        .set('Authorization', `Bearer ${token1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          transactionId: txSubUsdId,
+          senderUsername: victim.username,
+          targetUsername: peer.username,
+          amount: 15,
+          currency: 'USD',
+        });
+      expect(remSeedRes.status).toBe(200);
+      expect(remSeedRes.body.success).toBe(true);
+
       for (const settleItem of [
         { id: txSubEurId, amt: 40, curr: 'EUR' },
         { id: txSubUsdId, amt: 15, curr: 'USD' },
@@ -1866,20 +1900,6 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         });
         expect(repR.status).toBe(200);
       }
-
-      // Trigger a real counterparty DEBT_REMINDER_RECEIVED notification mentioning @victim in message + meta.counterUsername
-      const remSeedRes = await request(app)
-        .post('/api/transactions/send-debt-reminder')
-        .set('Authorization', `Bearer ${token1}`)
-        .set('x-bypass-cooldown', 'true')
-        .send({
-          senderUsername: victim.username,
-          targetUsername: peer.username,
-          amount: 100,
-          currency: 'USD',
-        });
-      expect(remSeedRes.status).toBe(200);
-      expect(remSeedRes.body.success).toBe(true);
 
       const peerNotifsBefore = await request(app).get(`/api/notifications?username=${peer.username}&userId=${peer.id}`).set('Authorization', `Bearer ${tokFor(peer)}`);
       expect(peerNotifsBefore.status).toBe(200);
@@ -1979,7 +1999,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Inject rich historical settled record directly into peer's loaded server ledger entry so scrubDeletedPeerData tests all history fields without weakening /api/sync/backup
       const peerLedgerMap = getLedgers();
       const peerLedgerKey = Object.keys(peerLedgerMap).find(
-        (k) => k === `${peer.id}_${peer.id}_ONLINE` || (peerLedgerMap[k]?.ownerUserId === peer.id && k.endsWith('_ONLINE'))
+        (k) => k === `${peer.id}_${peer.id}_ONLINE` || (peerLedgerMap[k]?.userId === peer.id && k.endsWith('_ONLINE'))
       );
       expect(peerLedgerKey).toBeDefined();
       peerLedgerMap[peerLedgerKey!].transactions.push(peerRichSettledTx);
@@ -2101,7 +2121,15 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         });
       expect(expiredDelRes.status).toBe(400);
       expect(expiredDelRes.body.otpExpired).toBe(true);
-      pendingEntry!.expiresAt = origExp;
+
+      // Request a fresh valid OTP since expired check cleared the expired pending record
+      const otpFresh3Res = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${token1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: victim.id, password: victimPass });
+      expect(otpFresh3Res.status).toBe(200);
+      const validOtp3 = otpFresh3Res.body.code as string;
 
       // Concurrency lock test: activeAccountDeletionLocks -> 409 on delete-account & 403 on create-online
       activeAccountDeletionLocks.add(victim.id.toLowerCase());
@@ -2114,7 +2142,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             email: victim.email,
             username: victim.username,
             password: victimPass,
-            otp: validOtp2,
+            otp: validOtp3,
             secureDelete: true,
           });
         expect(lockDelRes.status).toBe(409);
@@ -2155,7 +2183,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             email: victim.email,
             username: victim.username,
             password: victimPass,
-            otp: validOtp2,
+            otp: validOtp3,
             secureDelete: true,
           }),
         request(app)
@@ -2166,7 +2194,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
             email: victim.email,
             username: victim.username,
             password: victimPass,
-            otp: validOtp2,
+            otp: validOtp3,
             secureDelete: true,
           }),
       ]);
@@ -3294,7 +3322,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokFor(uHost)}`).send({ userId: uHost.id, accountId: uHost.id, username: uHost.username, mode: 'ONLINE' });
       const hostLedgersMap = getLedgers();
       const hostLedgerKey = Object.keys(hostLedgersMap).find(
-        (k) => k === `${uHost.id}_${uHost.id}_ONLINE` || (hostLedgersMap[k]?.ownerUserId === uHost.id && k.endsWith('_ONLINE'))
+        (k) => k === `${uHost.id}_${uHost.id}_ONLINE` || (hostLedgersMap[k]?.userId === uHost.id && k.endsWith('_ONLINE'))
       );
       expect(hostLedgerKey).toBeDefined();
       hostLedgersMap[hostLedgerKey!].transactions.push({
@@ -3437,8 +3465,8 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       const activeFriendCard = (afterRefriend.body.contacts || []).find(
         (c: any) => isFriendContact(c) && String(c.userId || '').toLowerCase() === peer.id.toLowerCase()
       );
-      const oldTxServer = (afterRefriend.body.transactions || []).find((t: any) => t.id === oldTxId);
-      const newTxServer = (afterRefriend.body.transactions || []).find((t: any) => t.id === newTxId);
+      const oldTxServer = (afterRefriend.body.transactions || []).find((t: any) => t.id === oldTxId || t.originalTxId === oldTxId);
+      const newTxServer = (afterRefriend.body.transactions || []).find((t: any) => t.id === newTxId || t.originalTxId === newTxId);
       expect(activeFriendCard).toBeDefined();
       expect(oldTxServer.isFormerFriendTx).toBe(true);
       expect(oldTxServer.isArchived).toBe(true);
@@ -3489,8 +3517,8 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(restoredPeerCards).toHaveLength(1);
       expect(restoredPeerCards[0].isArchived).toBe(true);
 
-      const restoredOld = (afterArchiveRestore.body.transactions || []).find((t: any) => t.id === oldTxId);
-      const restoredNew = (afterArchiveRestore.body.transactions || []).find((t: any) => t.id === newTxId);
+      const restoredOld = (afterArchiveRestore.body.transactions || []).find((t: any) => t.id === oldTxId || t.originalTxId === oldTxId);
+      const restoredNew = (afterArchiveRestore.body.transactions || []).find((t: any) => t.id === newTxId || t.originalTxId === newTxId);
       expect(restoredOld).toBeDefined();
       expect(restoredNew).toBeDefined();
       expect(restoredOld.contactId).toBe(restoredPeerCards[0].id);

@@ -4952,7 +4952,7 @@ function resolveUserAllLedgerIdentifiersServer(
     const kLow = k.toLowerCase();
     if (!kLow.endsWith('_online') && kLow !== primaryId) continue;
     const allKeys = new Set<string>([...ownerIds, ...ownerUsernames]);
-    if (doesLedgerKeyBelongToKeys(k, entry, allKeys)) {
+    if (doesLedgerKeyBelongToKeys(k, entry, allKeys, { includeSubAccounts: true })) {
       ledgerKeys.add(k);
     }
   }
@@ -17074,7 +17074,6 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(resolvedArch.isArchived ? {} : { archivedAt: undefined }),
             ...(clientMergedFormerFriend
               ? {
-                  isFormerFriendTx: false,
                   contactId: clientCardMatchesFormerUid ? clientTx.contactId : serverMatch.contactId,
                 }
               : {}),
@@ -17111,6 +17110,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           if (serverMatch.pendingSettlement === undefined) delete mergedPeerSafe.pendingSettlement;
           if (serverMatch.pendingExtension === undefined) delete mergedPeerSafe.pendingExtension;
           if (clientMergedFormerFriend) {
+            delete mergedPeerSafe.isFormerFriendTx;
+            delete mergedPeerSafe.formerFriendUsername;
             delete mergedPeerSafe.formerFriendPeerUserId;
           }
           if (!resolvedArch.isArchived) delete mergedPeerSafe.archivedAt;
@@ -24505,9 +24506,21 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
     }
 
     if (!isMutualFriendRem || isExplicitlyUnfriendedRem) {
+      let hasImmutableTargetTx = isExplicitlyUnfriendedRem && Boolean(cleanTxId);
+      if (!hasImmutableTargetTx && cleanTxId) {
+        for (const entry of Object.values(scopedLedgers)) {
+          if (!Array.isArray(entry?.transactions)) continue;
+          const m = entry.transactions.find((tx: any) => tx && (tx.id === cleanTxId || tx.originalTxId === cleanTxId));
+          if (m && isServerImmutableHistoryTx(m)) {
+            hasImmutableTargetTx = true;
+            break;
+          }
+        }
+      }
       return res.status(403).json({
         success: false,
         notFriends: true,
+        ...(hasImmutableTargetTx ? { immutableError: true } : {}),
         error: isAr
           ? 'لا يمكن إرسال تذكير سداد إلا لصديق حالي موثق ومرتبط بمعاملة دين قائمة'
           : 'Debt reminders can only be sent to verified current friends with an open debt',
@@ -24542,7 +24555,12 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
         if (isSenderLedger && !senderPerspectiveCopy) {
           senderPerspectiveCopy = tx;
         }
-        if (!matchedTargetTx || tx.settled || tx.status === 'REJECTED') {
+        if (
+          !matchedTargetTx ||
+          tx.settled ||
+          tx.status === 'REJECTED' ||
+          (String(matchedTargetTx.id || '').startsWith('tx_mirror_') && !String(tx.id || '').startsWith('tx_mirror_'))
+        ) {
           matchedTargetTx = tx;
         }
         if ((tx.reminderCount || 0) > maxReminderCount) {
@@ -24595,15 +24613,17 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
       const txS = sanitizeUsername(authRemTx.senderUsername);
       const txOrigIsSender = txS === cleanSender;
       const flowR = String(authRemTx.flowType || '').toUpperCase();
+      const isMirrorRem = String(authRemTx.id || '').startsWith('tx_mirror_');
+      const senderSignedRem = isMirrorRem ? -(Number(authRemTx.signedAmount || 0)) : Number(authRemTx.signedAmount || 0);
       if (isDatedReqRem) {
-        const origIncome = flowR === 'INCOME' || (!flowR && (authRemTx.signedAmount || 0) > 0);
+        const origIncome = flowR === 'INCOME' || (!flowR && senderSignedRem > 0);
         senderIsCreditor = txOrigIsSender ? origIncome : !origIncome;
       } else if (flowR === 'YOU_GAVE_THEM' || flowR === 'YOU_PAID_THEM' || flowR.includes('GAVE_THEM') || flowR.includes('LENT')) {
         senderIsCreditor = txOrigIsSender;
       } else if (flowR === 'THEY_GAVE_YOU' || flowR.includes('THEY_GAVE')) {
         senderIsCreditor = !txOrigIsSender;
       } else {
-        senderIsCreditor = txOrigIsSender ? ((authRemTx.signedAmount || 0) < 0) : ((authRemTx.signedAmount || 0) > 0);
+        senderIsCreditor = txOrigIsSender ? (senderSignedRem < 0) : (senderSignedRem > 0);
       }
     }
     if (!senderIsCreditor) {
@@ -27541,7 +27561,11 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         const remA = a.remainingAmount !== undefined ? Number(a.remainingAmount) : (Number(a.originalAmount) || Math.abs(Number(a.signedAmount) || 0));
         const remB = b.remainingAmount !== undefined ? Number(b.remainingAmount) : (Number(b.originalAmount) || Math.abs(Number(b.signedAmount) || 0));
         if (remA !== remB) return remA - remB;
-        return (new Date(b.updatedAt || 0).getTime() || 0) - (new Date(a.updatedAt || 0).getTime() || 0);
+        const timeDiff = (new Date(b.updatedAt || 0).getTime() || 0) - (new Date(a.updatedAt || 0).getTime() || 0);
+        if (timeDiff !== 0) return timeDiff;
+        const aMirror = String(a.id || '').startsWith('tx_mirror_') ? 1 : 0;
+        const bMirror = String(b.id || '').startsWith('tx_mirror_') ? 1 : 0;
+        return aMirror - bMirror;
       });
       debtTx = matchingTxs[0];
     }
@@ -27593,15 +27617,17 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
           const txS = sanitizeUsername(debtTx.senderUsername);
           const actorIsSenderPr = txS ? await canActForUser(auth.authUser, txS) : false;
           const flow = String(debtTx.flowType || '').toUpperCase();
+          const isMirrorPr = String(debtTx.id || '').startsWith('tx_mirror_');
+          const senderSignedPr = isMirrorPr ? -(Number(debtTx.signedAmount || 0)) : Number(debtTx.signedAmount || 0);
           if (isDatedReq) {
-            const senderIsIncome = flow === 'INCOME' || (!flow && (debtTx.signedAmount || 0) > 0);
+            const senderIsIncome = flow === 'INCOME' || (!flow && senderSignedPr > 0);
             isCreditorActor = actorIsSenderPr ? senderIsIncome : !senderIsIncome;
           } else if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
             isCreditorActor = actorIsSenderPr;
           } else if (flow === 'THEY_GAVE_YOU' || flow.includes('THEY_GAVE')) {
             isCreditorActor = !actorIsSenderPr;
           } else {
-            isCreditorActor = actorIsSenderPr ? ((debtTx.signedAmount || 0) < 0) : ((debtTx.signedAmount || 0) > 0);
+            isCreditorActor = actorIsSenderPr ? (senderSignedPr < 0) : (senderSignedPr > 0);
           }
         }
         const isCreditorApprovedPr = Boolean(
@@ -27872,15 +27898,17 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         if (txS || txT) {
           const isDatedReqPr = Boolean(debtTx.isRequestCashflow && debtTx.dueDate);
           const flowPr = String(debtTx.flowType || '').toUpperCase();
+          const isMirrorPrDebtor = String(debtTx.id || '').startsWith('tx_mirror_');
+          const senderSignedPrDebtor = isMirrorPrDebtor ? -(Number(debtTx.signedAmount || 0)) : Number(debtTx.signedAmount || 0);
           let senderIsCreditor = false;
           if (isDatedReqPr) {
-            senderIsCreditor = flowPr === 'INCOME' || (!flowPr && (debtTx.signedAmount || 0) > 0);
+            senderIsCreditor = flowPr === 'INCOME' || (!flowPr && senderSignedPrDebtor > 0);
           } else if (flowPr === 'YOU_GAVE_THEM' || flowPr === 'YOU_PAID_THEM' || flowPr.includes('GAVE_THEM') || flowPr.includes('LENT')) {
             senderIsCreditor = true;
           } else if (flowPr === 'THEY_GAVE_YOU' || flowPr.includes('THEY_GAVE')) {
             senderIsCreditor = false;
           } else {
-            senderIsCreditor = (debtTx.signedAmount || 0) < 0;
+            senderIsCreditor = senderSignedPrDebtor < 0;
           }
           authDebtorUsername = senderIsCreditor ? txT : txS;
         }

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import request from 'supertest';
+import nodemailer from 'nodemailer';
+import rawRequest from 'supertest';
 import { app, buildLoginSecurityAlertEmailContent } from '../api/index.ts';
 import {
   pruneExpiredPendingRequests,
@@ -9,6 +10,126 @@ import {
   calculateContactDebtMetrics,
 } from '../src/utils/debtMatching.ts';
 import { notificationService } from '../src/services/notificationService.ts';
+
+const autoAuthTokens = new Map<string, string>();
+function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '') {
+  if (!token || typeof token !== 'string') return;
+  const dev = String(deviceId || '').trim().toLowerCase();
+  for (const c of [user?.id, user?.username, user?.email, ...extraKeys]) {
+    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
+    if (!k) continue;
+    if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
+    autoAuthTokens.set(k, token);
+  }
+}
+function resolveAutoAuthToken(url: string, body: any, deviceId = ''): string | undefined {
+  const candidates: any[] = [];
+  if (url.includes('/friends/respond')) {
+    candidates.push(body?.userId, body?.username);
+  } else if (url.includes('/friends/send-request')) {
+    candidates.push(body?.senderUserId, body?.senderUsername);
+  } else if (url.includes('/transactions/respond-online')) {
+    candidates.push(body?.responderUserId, body?.responderUsername);
+  } else if (url.includes('/transactions/modify-debt')) {
+    candidates.push(body?.actorUserId, body?.actorUsername);
+  } else if (url.includes('/transactions/extend-debt')) {
+    candidates.push(body?.requestedBy, body?.actorUsername, body?.username);
+  } else if (url.includes('/transactions/partial-repayment')) {
+    candidates.push(body?.actorUsername, body?.payerUsername);
+  } else if (url.includes('/transactions/edit-pending')) {
+    candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
+  } else if (url.includes('/transactions/create-online') || url.includes('/send-debt-reminder')) {
+    candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername);
+  } else {
+    candidates.push(
+      body?.userId,
+      body?.senderUserId,
+      body?.username,
+      body?.senderUsername,
+      body?.email,
+      body?.currentEmail,
+      body?.identifier
+    );
+  }
+  const qIdx = url.indexOf('?');
+  if (qIdx !== -1) {
+    const sp = new URLSearchParams(url.slice(qIdx + 1));
+    candidates.push(sp.get('userId'), sp.get('username'), sp.get('email'));
+  }
+  const dev = String(deviceId || '').trim().toLowerCase();
+  for (const c of candidates) {
+    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
+    if (!k) continue;
+    if (dev && autoAuthTokens.has(`${k}::${dev}`)) return autoAuthTokens.get(`${k}::${dev}`);
+    if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
+  }
+  return undefined;
+}
+function request(target: any) {
+  const client = rawRequest(target);
+  const wrapMethod = (m: 'get' | 'post' | 'put' | 'patch' | 'delete') => (url: string) => {
+    const t = client[m](url);
+    let hasExplicitAuth = false;
+    let sentBody: any = null;
+    let devId = '';
+    const origSet = t.set.bind(t);
+    const origSend = t.send.bind(t);
+    const origThen = t.then.bind(t);
+    t.set = ((field: any, val?: any) => {
+      if (typeof field === 'string') {
+        const low = field.toLowerCase();
+        if (low === 'authorization') hasExplicitAuth = true;
+        if (low === 'x-device-id') devId = String(val || '');
+      } else if (field && typeof field === 'object') {
+        for (const [fk, fv] of Object.entries(field)) {
+          const low = fk.toLowerCase();
+          if (low === 'authorization') hasExplicitAuth = true;
+          if (low === 'x-device-id') devId = String(fv || '');
+        }
+      }
+      return origSet(field, val);
+    }) as any;
+    t.send = ((data?: any) => {
+      sentBody = data;
+      return origSend(data);
+    }) as any;
+    t.then = ((onFulfilled?: any, onRejected?: any) => {
+      if (!hasExplicitAuth) {
+        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|register-resend-otp|reset-password-with-otp)|test\/)/.test(url);
+        if (!isPublic) {
+          const tok = resolveAutoAuthToken(url, sentBody, devId);
+          if (tok) origSet('Authorization', `Bearer ${tok}`);
+        }
+      }
+      return origThen(async (res: any) => {
+        if (res?.body?.token) {
+          saveAutoAuthToken(res.body.user, res.body.token, [sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier], devId);
+        }
+        if (
+          url.includes('/register-init') &&
+          res?.status === 201 &&
+          res?.body?.user?.id &&
+          res?.body?.token &&
+          process.env.NODE_ENV === 'test'
+        ) {
+          await rawRequest(target)
+            .post('/api/test/seed-wallet-cash')
+            .set('Authorization', `Bearer ${res.body.token}`)
+            .send({ userId: res.body.user.id, walletCash: 500000 });
+        }
+        return onFulfilled ? onFulfilled(res) : res;
+      }, onRejected);
+    }) as any;
+    return t;
+  };
+  return {
+    get: wrapMethod('get'),
+    post: wrapMethod('post'),
+    put: wrapMethod('put'),
+    patch: wrapMethod('patch'),
+    delete: wrapMethod('delete'),
+  };
+}
 
 async function fetchTestOtp(email: string, directCode?: string): Promise<string> {
   if (directCode && /^\d{6}$/.test(String(directCode))) {
@@ -175,6 +296,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         currentEmail: dottedEmail,
         newEmail,
         username,
+        currentPassword: 'CrossOtp#2026!',
         isUnverified: true,
       });
       expect(emailChgBeforeConfirm.body.success).toBe(false);
@@ -351,148 +473,179 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
     });
 
     it('2.2: Same IP + DIFFERENT browser triggers strict 1/48h limit, and Same Browser + DIFFERENT IP also triggers 1/48h limit', async () => {
-      const ts = baseNow;
-      const sharedIp = '203.0.113.77';
+      const origTrustProxy = process.env.TRUST_PROXY;
+      process.env.TRUST_PROXY = 'true';
+      try {
+        const ts = baseNow;
+        const sharedIp = '203.0.113.10';
 
-      // Case A: Same IP, Different Browser (Chrome -> Safari)
-      const emailA = `pw_diffbr_${ts}@gmail.com`;
-      const userA = `pw_diffbr_${ts}`;
-      const regA = await request(app)
-        .post('/api/auth/register-init')
-        .set('x-fairshare-test', 'true')
-        .set('x-forwarded-for', sharedIp)
-        .set('user-agent', originUa)
-        .set('x-device-id', 'dev_same_ip')
-        .send({ name: 'Diff Browser User', username: userA, email: emailA, password: 'DiffBr#0001!' });
-      const uidA = regA.body.user.id;
+        // Case A: Same IP, Different Browser (Chrome -> Safari)
+        const emailA = `pw_diffbr_${ts}@gmail.com`;
+        const userA = `pw_diffbr_${ts}`;
+        const regA = await request(app)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .set('x-forwarded-for', sharedIp)
+          .set('user-agent', originUa)
+          .set('x-device-id', 'dev_same_ip')
+          .send({ name: 'Diff Browser User', username: userA, email: emailA, password: 'DiffBr#0001!' });
+        const uidA = regA.body.user.id;
 
-      // Sign in on SAME IP & SAME deviceId, but DIFFERENT browser (Safari)
-      const loginSafari = await request(app)
-        .post('/api/auth/login')
-        .set('x-forwarded-for', sharedIp)
-        .set('user-agent', safariUa)
-        .set('x-device-id', 'dev_same_ip')
-        .send({ identifier: userA, password: 'DiffBr#0001!' });
-      expect(loginSafari.status).toBe(200);
+        // Sign in on SAME IP & SAME deviceId, but DIFFERENT browser (Safari)
+        const loginSafari = await request(app)
+          .post('/api/auth/login')
+          .set('x-forwarded-for', sharedIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'dev_same_ip')
+          .send({ identifier: userA, password: 'DiffBr#0001!' });
+        expect(loginSafari.status).toBe(200);
 
-      // 1st password change from Safari succeeds (200), 2nd within 48h MUST be blocked (429)
-      const br1 = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', sharedIp)
-        .set('user-agent', safariUa)
-        .set('x-device-id', 'dev_same_ip')
-        .send({ userId: uidA, oldPassword: 'DiffBr#0001!', newPassword: 'DiffBr#0002!', confirmPassword: 'DiffBr#0002!' });
-      expect(br1.status).toBe(200);
+        // 1st password change from Safari succeeds (200), 2nd within 48h MUST be blocked (429)
+        const br1 = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', sharedIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'dev_same_ip')
+          .send({ userId: uidA, oldPassword: 'DiffBr#0001!', newPassword: 'DiffBr#0002!', confirmPassword: 'DiffBr#0002!' });
+        expect(br1.status).toBe(200);
 
-      const br2 = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', sharedIp)
-        .set('user-agent', safariUa)
-        .set('x-device-id', 'dev_same_ip')
-        .send({ userId: uidA, oldPassword: 'DiffBr#0002!', newPassword: 'DiffBr#0003!', confirmPassword: 'DiffBr#0003!' });
-      expect(br2.status).toBe(429);
-      expect(br2.body.newDevicePasswordLimitExceeded).toBe(true);
+        const br2 = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', sharedIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'dev_same_ip')
+          .send({ userId: uidA, oldPassword: 'DiffBr#0002!', newPassword: 'DiffBr#0003!', confirmPassword: 'DiffBr#0003!' });
+        expect(br2.status).toBe(429);
+        expect(br2.body.newDevicePasswordLimitExceeded).toBe(true);
 
-      // Case B: Same Browser (Chrome), Different IP
-      const emailB = `pw_diffip_${ts}@gmail.com`;
-      const userB = `pw_diffip_${ts}`;
-      const regB = await request(app)
-        .post('/api/auth/register-init')
-        .set('x-fairshare-test', 'true')
-        .set('x-forwarded-for', '198.51.100.10')
-        .set('user-agent', originUa)
-        .set('x-device-id', 'dev_chrome_orig')
-        .send({ name: 'Diff IP User', username: userB, email: emailB, password: 'DiffIp#0001!' });
-      const uidB = regB.body.user.id;
+        // Case B: Same Browser (Chrome), Different IP
+        const emailB = `pw_diffip_${ts}@gmail.com`;
+        const userB = `pw_diffip_${ts}`;
+        const regB = await request(app)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .set('x-forwarded-for', '198.51.100.10')
+          .set('user-agent', originUa)
+          .set('x-device-id', 'dev_chrome_orig')
+          .send({ name: 'Diff IP User', username: userB, email: emailB, password: 'DiffIp#0001!' });
+        const uidB = regB.body.user.id;
 
-      // Sign in on SAME browser (Chrome) from a NEW IP
-      const loginNewIp = await request(app)
-        .post('/api/auth/login')
-        .set('x-forwarded-for', '198.51.100.99')
-        .set('user-agent', originUa)
-        .set('x-device-id', 'dev_chrome_orig')
-        .send({ identifier: userB, password: 'DiffIp#0001!' });
-      expect(loginNewIp.status).toBe(200);
+        // Sign in on SAME browser (Chrome) from a NEW IP
+        const loginNewIp = await request(app)
+          .post('/api/auth/login')
+          .set('x-forwarded-for', '198.51.100.99')
+          .set('user-agent', originUa)
+          .set('x-device-id', 'dev_chrome_orig')
+          .send({ identifier: userB, password: 'DiffIp#0001!' });
+        expect(loginNewIp.status).toBe(200);
 
-      const ip1 = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', '198.51.100.99')
-        .set('user-agent', originUa)
-        .set('x-device-id', 'dev_chrome_orig')
-        .send({ userId: uidB, oldPassword: 'DiffIp#0001!', newPassword: 'DiffIp#0002!', confirmPassword: 'DiffIp#0002!' });
-      expect(ip1.status).toBe(200);
+        const ip1 = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', '198.51.100.99')
+          .set('user-agent', originUa)
+          .set('x-device-id', 'dev_chrome_orig')
+          .send({ userId: uidB, oldPassword: 'DiffIp#0001!', newPassword: 'DiffIp#0002!', confirmPassword: 'DiffIp#0002!' });
+        expect(ip1.status).toBe(200);
 
-      const ip2 = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', '198.51.100.99')
-        .set('user-agent', originUa)
-        .set('x-device-id', 'dev_chrome_orig')
-        .send({ userId: uidB, oldPassword: 'DiffIp#0002!', newPassword: 'DiffIp#0003!', confirmPassword: 'DiffIp#0003!' });
-      expect(ip2.status).toBe(429);
-      expect(ip2.body.newDevicePasswordLimitExceeded).toBe(true);
+        const ip2 = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', '198.51.100.99')
+          .set('user-agent', originUa)
+          .set('x-device-id', 'dev_chrome_orig')
+          .send({ userId: uidB, oldPassword: 'DiffIp#0002!', newPassword: 'DiffIp#0003!', confirmPassword: 'DiffIp#0003!' });
+        expect(ip2.status).toBe(429);
+        expect(ip2.body.newDevicePasswordLimitExceeded).toBe(true);
+      } finally {
+        if (origTrustProxy === undefined) delete process.env.TRUST_PROXY;
+        else process.env.TRUST_PROXY = origTrustProxy;
+      }
     });
 
     it('2.3: Origin device remains independent when new browser hits 48h lock, and 48h lock expires cleanly after 48h + 10s', async () => {
-      const ts = baseNow;
-      const email = `pw_48h_${ts}@gmail.com`;
-      const username = `pw_48h_${ts}`;
-      const origIp = '203.0.113.20';
-      const newIp = '198.51.100.40';
+      const origTrustProxy = process.env.TRUST_PROXY;
+      process.env.TRUST_PROXY = 'true';
+      try {
+        const ts = baseNow;
+        const email = `pw_48h_${ts}@gmail.com`;
+        const username = `pw_48h_${ts}`;
+        const origIp = '203.0.113.20';
+        const newIp = '198.51.100.40';
 
-      const reg = await request(app)
-        .post('/api/auth/register-init')
-        .set('x-fairshare-test', 'true')
-        .set('x-forwarded-for', origIp)
-        .set('user-agent', originUa)
-        .set('x-device-id', 'orig_lock_dev')
-        .send({ name: '48h Expiry User', username, email, password: 'Lock48h#0001!' });
-      const uid = reg.body.user.id;
+        const reg = await request(app)
+          .post('/api/auth/register-init')
+          .set('x-fairshare-test', 'true')
+          .set('x-forwarded-for', origIp)
+          .set('user-agent', originUa)
+          .set('x-device-id', 'orig_lock_dev')
+          .send({ name: '48h Expiry User', username, email, password: 'Lock48h#0001!' });
+        const uid = reg.body.user.id;
 
-      // Sign in from new browser/IP and make the 1 allowed password change
-      await request(app)
-        .post('/api/auth/login')
-        .set('x-forwarded-for', newIp)
-        .set('user-agent', safariUa)
-        .set('x-device-id', 'new_lock_dev')
-        .send({ identifier: username, password: 'Lock48h#0001!' });
+        // Sign in from new browser/IP and make the 1 allowed password change
+        await request(app)
+          .post('/api/auth/login')
+          .set('x-forwarded-for', newIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'new_lock_dev')
+          .send({ identifier: username, password: 'Lock48h#0001!' });
 
-      const newDev1 = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', newIp)
-        .set('user-agent', safariUa)
-        .set('x-device-id', 'new_lock_dev')
-        .send({ userId: uid, oldPassword: 'Lock48h#0001!', newPassword: 'Lock48h#0002!', confirmPassword: 'Lock48h#0002!' });
-      expect(newDev1.status).toBe(200);
+        const newDev1 = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', newIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'new_lock_dev')
+          .send({ userId: uid, oldPassword: 'Lock48h#0001!', newPassword: 'Lock48h#0002!', confirmPassword: 'Lock48h#0002!' });
+        expect(newDev1.status).toBe(200);
 
-      // Still blocked on new device after 47h 50m
-      baseNow += (47 * 60 + 50) * 60 * 1000;
-      const stillBlockedAt47h50m = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', newIp)
-        .set('user-agent', safariUa)
-        .set('x-device-id', 'new_lock_dev')
-        .send({ userId: uid, oldPassword: 'Lock48h#0002!', newPassword: 'Lock48h#0003!', confirmPassword: 'Lock48h#0003!' });
-      expect(stillBlockedAt47h50m.status).toBe(429);
-      expect(stillBlockedAt47h50m.body.newDevicePasswordLimitExceeded).toBe(true);
+        // Still blocked on new device after 47h 50m
+        baseNow += (47 * 60 + 50) * 60 * 1000;
+        const stillBlockedAt47h50m = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', newIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'new_lock_dev')
+          .send({ userId: uid, oldPassword: 'Lock48h#0002!', newPassword: 'Lock48h#0003!', confirmPassword: 'Lock48h#0003!' });
+        expect(stillBlockedAt47h50m.status).toBe(429);
+        expect(stillBlockedAt47h50m.body.newDevicePasswordLimitExceeded).toBe(true);
 
-      // Meanwhile, legitimate owner on Origin Device IS allowed to change password to reclaim account!
-      const ownerReclaim = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', origIp)
-        .set('user-agent', originUa)
-        .set('x-device-id', 'orig_lock_dev')
-        .send({ userId: uid, oldPassword: 'Lock48h#0002!', newPassword: 'Lock48h#0003!', confirmPassword: 'Lock48h#0003!' });
-      expect(ownerReclaim.status).toBe(200);
+        // Password change rotates all sessions; re-authenticate on Origin Device before reclaiming
+        const origRelogin = await request(app)
+          .post('/api/auth/login')
+          .set('x-forwarded-for', origIp)
+          .set('user-agent', originUa)
+          .set('x-device-id', 'orig_lock_dev')
+          .send({ identifier: username, password: 'Lock48h#0002!' });
+        expect(origRelogin.status).toBe(200);
 
-      // Advance remaining +15 minutes (now > 48 hours since login & 1st change) -> New browser is now >48h old & unlocked!
-      baseNow += 15 * 60 * 1000;
-      const after48h = await request(app)
-        .post('/api/auth/change-password')
-        .set('x-forwarded-for', newIp)
-        .set('user-agent', safariUa)
-        .set('x-device-id', 'new_lock_dev')
-        .send({ userId: uid, oldPassword: 'Lock48h#0003!', newPassword: 'Lock48h#0004!', confirmPassword: 'Lock48h#0004!' });
-      expect(after48h.status).toBe(200);
+        // Meanwhile, legitimate owner on Origin Device IS allowed to change password to reclaim account!
+        const ownerReclaim = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', origIp)
+          .set('user-agent', originUa)
+          .set('x-device-id', 'orig_lock_dev')
+          .send({ userId: uid, oldPassword: 'Lock48h#0002!', newPassword: 'Lock48h#0003!', confirmPassword: 'Lock48h#0003!' });
+        expect(ownerReclaim.status).toBe(200);
+
+        // Advance remaining +15 minutes (now > 48 hours since login & 1st change) -> New browser is now >48h old & unlocked!
+        baseNow += 15 * 60 * 1000;
+        const newDevRelogin = await request(app)
+          .post('/api/auth/login')
+          .set('x-forwarded-for', newIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'new_lock_dev')
+          .send({ identifier: username, password: 'Lock48h#0003!' });
+        expect(newDevRelogin.status).toBe(200);
+
+        const after48h = await request(app)
+          .post('/api/auth/change-password')
+          .set('x-forwarded-for', newIp)
+          .set('user-agent', safariUa)
+          .set('x-device-id', 'new_lock_dev')
+          .send({ userId: uid, oldPassword: 'Lock48h#0003!', newPassword: 'Lock48h#0004!', confirmPassword: 'Lock48h#0004!' });
+        expect(after48h.status).toBe(200);
+      } finally {
+        if (origTrustProxy === undefined) delete process.env.TRUST_PROXY;
+        else process.env.TRUST_PROXY = origTrustProxy;
+      }
     });
   });
 
@@ -1071,6 +1224,11 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const sfx = String(baseNow).slice(-9);
       const origNodeEnv = process.env.NODE_ENV;
       const origSecret = process.env.LIVE_TEST_BOT_SECRET;
+      const origSessionSecret = process.env.SESSION_SECRET;
+      const origSmtpUser = process.env.SMTP_USER;
+      const origSmtpPass = process.env.SMTP_PASS;
+      process.env.SESSION_SECRET = 'prod_hardening_test_secret_32_chars_min_2026';
+
       const prodEmail = `phard_${sfx}@example.com`;
       const prodUser = `phard_${sfx}`;
 
@@ -1082,9 +1240,14 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect([200, 201]).toContain(reg.status);
       const uid = reg.body.user.id;
 
+      const transportSpy = jest.spyOn(nodemailer, 'createTransport').mockReturnValue({
+        sendMail: async () => ({ messageId: 'prod-hardening-mock' }),
+      } as any);
       try {
         process.env.NODE_ENV = 'production';
         process.env.LIVE_TEST_BOT_SECRET = 'top-secret-ci-token-2026';
+        process.env.SMTP_USER = 'prod-test@example.com';
+        process.env.SMTP_PASS = 'prod-test-pass';
 
         // 1) Spoofed headers CANNOT bypass OTP 60s cooldown in production
         const otp1 = await request(app)
@@ -1120,13 +1283,19 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .send({ userId: uid });
         expect(exp2Spoofed.status).toBe(429);
 
-        // Valid LIVE_TEST_BOT_SECRET + x-live-test-secret IS accepted for authorized CI runners
-        const expAuthorized = await request(app)
+        // Production blocks bypass secrets too until 15s cooldown elapses, then allows export
+        const expBlockedProd = await request(app)
           .post('/api/export-backup')
           .set('x-bypass-cooldown', 'true')
           .set('x-live-test-secret', 'top-secret-ci-token-2026')
           .send({ userId: uid });
-        expect(expAuthorized.status).toBe(200);
+        expect(expBlockedProd.status).toBe(429);
+
+        baseNow += 16 * 1000;
+        const expAfterCooldown = await request(app)
+          .post('/api/export-backup')
+          .send({ userId: uid });
+        expect(expAfterCooldown.status).toBe(200);
 
         // 3) Production enforces 5 sub-accounts/24h on /api/sync/accounts by default
         const subAccounts = Array.from({ length: 6 }, (_, i) => ({
@@ -1142,12 +1311,19 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .send({ userId: uid, accounts: subAccounts });
         expect(subBlocked.status).toBe(429);
       } finally {
+        transportSpy.mockRestore();
         process.env.NODE_ENV = origNodeEnv;
         if (origSecret === undefined) {
           delete process.env.LIVE_TEST_BOT_SECRET;
         } else {
           process.env.LIVE_TEST_BOT_SECRET = origSecret;
         }
+        if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;
+        else process.env.SESSION_SECRET = origSessionSecret;
+        if (origSmtpUser === undefined) delete process.env.SMTP_USER;
+        else process.env.SMTP_USER = origSmtpUser;
+        if (origSmtpPass === undefined) delete process.env.SMTP_PASS;
+        else process.env.SMTP_PASS = origSmtpPass;
       }
     });
 

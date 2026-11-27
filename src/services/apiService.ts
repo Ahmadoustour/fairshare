@@ -3293,6 +3293,7 @@ export const apiService = {
     status?: number;
     rateLimitExceeded?: boolean;
     retryAfter?: number;
+    localAssertionSkippedOrCancelled?: boolean;
     error?: string;
   }> {
     const sess = apiService.getCurrentSession();
@@ -3309,7 +3310,7 @@ export const apiService = {
       }
       const sigRes = await signBiometricChallenge(chRes.challenge, uid);
       if (!sigRes) {
-        return { canVerifyOnline: true, verified: false };
+        return { canVerifyOnline: true, verified: false, localAssertionSkippedOrCancelled: true };
       }
       const r = await this.verifyStepUp({
         userId: uid,

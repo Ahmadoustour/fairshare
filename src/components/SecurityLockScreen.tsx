@@ -346,6 +346,9 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
             );
             return;
           }
+          if (srvRes.localAssertionSkippedOrCancelled) {
+            return;
+          }
           if (srvRes.status === 401 || srvRes.status === 403 || sess?.user?.biometricsEnabled) {
             recordFailedAttempt();
             setIsError(true);
