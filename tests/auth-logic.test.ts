@@ -56,21 +56,103 @@ const targetUrl = process.env.TEST_TARGET_URL?.trim();
 const server = targetUrl ? targetUrl.replace(/\/$/, '') : app;
 
 const autoAuthTokens = new Map<string, string>();
+const autoPasswords = new Map<string, string>();
+const idAliasMap = new Map<string, string>();
+const syntheticOwners = new Map<string, Promise<{ id: string; token: string }>>();
 let lastAutoAuthToken: string | undefined;
+let synOwnerSeq = 1;
 
-function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '') {
+function normAuthKey(v: any): string {
+  return String(v || '').trim().toLowerCase().replace(/^@+/, '');
+}
+
+function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '', preserveExisting = false) {
   if (!token || typeof token !== 'string') return;
   lastAutoAuthToken = token;
   const dev = String(deviceId || '').trim().toLowerCase();
   for (const c of [user?.id, user?.username, user?.email, ...extraKeys]) {
-    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
+    const k = normAuthKey(c);
     if (!k) continue;
-    if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
-    autoAuthTokens.set(k, token);
+    if (preserveExisting) {
+      if (dev && !autoAuthTokens.has(`${k}::${dev}`)) autoAuthTokens.set(`${k}::${dev}`, token);
+      if (!autoAuthTokens.has(k)) autoAuthTokens.set(k, token);
+    } else {
+      if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
+      autoAuthTokens.set(k, token);
+    }
   }
 }
 
-function resolveAutoAuthToken(url: string, body: any, deviceId = ''): string | undefined {
+function saveAutoPassword(keys: any[], pwd?: any) {
+  if (typeof pwd !== 'string' || !pwd) return;
+  for (const c of keys) {
+    const k = normAuthKey(c);
+    if (k) autoPasswords.set(k, pwd);
+  }
+}
+
+function resolveAutoPassword(keys: any[]): string | undefined {
+  for (const c of keys) {
+    const k = normAuthKey(c);
+    if (k && autoPasswords.has(k)) return autoPasswords.get(k);
+  }
+  return undefined;
+}
+
+function mapAliasId(rawId: any): any {
+  if (typeof rawId !== 'string' || !rawId.trim()) return rawId;
+  const k = rawId.trim().toLowerCase();
+  return idAliasMap.get(k) || rawId;
+}
+
+async function ensureSyntheticOwner(target: any, rawOwnerId: string, devId = ''): Promise<{ id: string; token: string } | null> {
+  const clean = rawOwnerId.trim();
+  const key = clean.toLowerCase();
+  if (!clean) return null;
+  if (idAliasMap.has(key)) {
+    const realId = idAliasMap.get(key)!;
+    const tok = autoAuthTokens.get(realId.toLowerCase()) || autoAuthTokens.get(key);
+    if (tok) return { id: realId, token: tok };
+  }
+  if (!/^(?:owner|b2_owner|another_owner|attacker|usr_owner|par|parent)/i.test(clean)) {
+    return null;
+  }
+  let p = syntheticOwners.get(key);
+  if (!p) {
+    p = (async () => {
+      const seq = synOwnerSeq++;
+      const slug = `${Date.now().toString(36)}_${seq}`;
+      const regBody = {
+        name: `Syn Owner ${seq}`,
+        username: `synown_${slug}`,
+        email: `synown_${slug}@example.com`,
+        password: 'SynOwner#Pass2026!',
+      };
+      const req = rawRequest(target)
+        .post('/api/auth/register-init')
+        .set('x-forwarded-for', `198.51.${120 + Math.floor(seq / 200)}.${(seq % 200) + 1}`);
+      if (devId) req.set('x-device-id', devId);
+      const res = await req.send(regBody);
+      if (res?.status >= 200 && res?.status < 300 && res?.body?.user?.id && res?.body?.token) {
+        const realId = String(res.body.user.id);
+        idAliasMap.set(key, realId);
+        saveAutoAuthToken(res.body.user, res.body.token, [clean], devId);
+        saveAutoPassword([realId, clean, regBody.username, regBody.email], regBody.password);
+        return { id: realId, token: res.body.token };
+      }
+      throw new Error(`Failed synthetic owner reg (${res?.status}): ${JSON.stringify(res?.body)}`);
+    })();
+    syntheticOwners.set(key, p);
+  }
+  try {
+    return await p;
+  } catch {
+    syntheticOwners.delete(key);
+    return null;
+  }
+}
+
+function resolveAutoAuthToken(url: string, body: any, deviceId = '', queryObj: any = null): string | undefined {
   if (url.includes('/auth/validate-session')) {
     return typeof body?.token === 'string' && body.token.trim() ? body.token.trim() : undefined;
   }
@@ -105,6 +187,9 @@ function resolveAutoAuthToken(url: string, body: any, deviceId = ''): string | u
       body?.accountId
     );
   }
+  if (queryObj && typeof queryObj === 'object') {
+    candidates.push(queryObj.userId, queryObj.username, queryObj.email, queryObj.currentUsername);
+  }
   const qIdx = url.indexOf('?');
   if (qIdx !== -1) {
     const sp = new URLSearchParams(url.slice(qIdx + 1));
@@ -112,10 +197,13 @@ function resolveAutoAuthToken(url: string, body: any, deviceId = ''): string | u
   }
   const dev = String(deviceId || '').trim().toLowerCase();
   for (const c of candidates) {
-    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
-    if (!k) continue;
-    if (dev && autoAuthTokens.has(`${k}::${dev}`)) return autoAuthTokens.get(`${k}::${dev}`);
-    if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
+    const rawK = normAuthKey(c);
+    if (!rawK) continue;
+    const mappedK = idAliasMap.get(rawK) ? normAuthKey(idAliasMap.get(rawK)) : rawK;
+    for (const k of [mappedK, rawK]) {
+      if (dev && autoAuthTokens.has(`${k}::${dev}`)) return autoAuthTokens.get(`${k}::${dev}`);
+      if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
+    }
   }
   if (url.includes('/api/users/search') || url.includes('/api/users/list')) {
     return lastAutoAuthToken;
@@ -129,10 +217,12 @@ function request(target: any) {
     const t = client[m](url);
     let hasExplicitAuth = false;
     let sentBody: any = null;
+    let sentQuery: any = null;
     let devId = '';
     let attachedTok: string | undefined;
     const origSet = t.set.bind(t);
     const origSend = t.send.bind(t);
+    const origQuery = t.query.bind(t);
     const origThen = t.then.bind(t);
     t.set = ((field: any, val?: any) => {
       if (typeof field === 'string') {
@@ -152,33 +242,110 @@ function request(target: any) {
       sentBody = data;
       return origSend(data);
     }) as any;
-    t.then = ((onFulfilled?: any, onRejected?: any) => {
-      if (!hasExplicitAuth) {
-        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|resolve-identifier|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/)/.test(url);
-        if (!isPublic) {
-          attachedTok = resolveAutoAuthToken(url, sentBody, devId);
-          if (attachedTok) origSet('Authorization', `Bearer ${attachedTok}`);
-        }
+    t.query = ((q?: any) => {
+      if (q && typeof q === 'object') {
+        sentQuery = { ...(sentQuery || {}), ...q };
       }
-      return origThen(async (res: any) => {
-        if (res?.body?.token) {
-          saveAutoAuthToken(
-            res.body.user,
-            res.body.token,
-            [sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier],
-            devId
-          );
-        } else if (url.includes('/auth/verify-email-change') && res?.status === 200 && res?.body?.user && attachedTok) {
-          saveAutoAuthToken(res.body.user, attachedTok, [sentBody?.newEmail, sentBody?.email], devId);
-        } else if (url.includes('/sync/accounts') && res?.status === 200 && Array.isArray(sentBody?.accounts) && attachedTok) {
-          for (const acc of sentBody.accounts) {
-            if (acc && typeof acc === 'object') {
-              saveAutoAuthToken(acc, attachedTok, [], devId);
+      return origQuery(q);
+    }) as any;
+    t.then = ((onFulfilled?: any, onRejected?: any) => {
+      const prep = async () => {
+        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/)/.test(url);
+
+        if (!isPublic && sentBody && typeof sentBody === 'object') {
+          if (typeof sentBody.userId === 'string') sentBody.userId = mapAliasId(sentBody.userId);
+          if (typeof sentBody.senderUserId === 'string') sentBody.senderUserId = mapAliasId(sentBody.senderUserId);
+          if (typeof sentBody.responderUserId === 'string') sentBody.responderUserId = mapAliasId(sentBody.responderUserId);
+          if (typeof sentBody.actorUserId === 'string') sentBody.actorUserId = mapAliasId(sentBody.actorUserId);
+          if (Array.isArray(sentBody.accounts)) {
+            for (const acc of sentBody.accounts) {
+              if (acc && typeof acc === 'object' && typeof acc.id === 'string') {
+                acc.id = mapAliasId(acc.id);
+              }
             }
           }
+          if (
+            (url.includes('/sync/accounts') || url.includes('/sync/get-accounts')) &&
+            !hasExplicitAuth &&
+            typeof sentBody.userId === 'string' &&
+            !resolveAutoAuthToken(url, sentBody, devId, sentQuery)
+          ) {
+            const syn = await ensureSyntheticOwner(target, sentBody.userId, devId);
+            if (syn) sentBody.userId = syn.id;
+          }
+          if (
+            url.includes('/auth/send-email-change-otp') &&
+            sentBody.currentPassword === undefined &&
+            sentBody.password === undefined
+          ) {
+            const storedPwd = resolveAutoPassword([sentBody.userId, sentBody.username, sentBody.currentEmail, sentBody.email]);
+            if (storedPwd) sentBody.currentPassword = storedPwd;
+          }
+          origSend(sentBody);
         }
-        return onFulfilled ? onFulfilled(res) : res;
-      }, onRejected);
+        if (!isPublic && sentQuery && typeof sentQuery === 'object' && typeof sentQuery.userId === 'string') {
+          const mappedQ = mapAliasId(sentQuery.userId);
+          if (mappedQ !== sentQuery.userId) {
+            sentQuery.userId = mappedQ;
+            origQuery({ userId: mappedQ });
+          }
+        }
+        if (!hasExplicitAuth && !isPublic) {
+          attachedTok = resolveAutoAuthToken(url, sentBody, devId, sentQuery);
+          if (attachedTok) origSet('Authorization', `Bearer ${attachedTok}`);
+        }
+      };
+
+      return prep().then(() =>
+        origThen(async (res: any) => {
+          if (res?.body?.token) {
+            saveAutoAuthToken(
+              res.body.user,
+              res.body.token,
+              [sentBody?.id, sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier],
+              devId
+            );
+            if (sentBody?.id && res?.body?.user?.id && String(sentBody.id) !== String(res.body.user.id)) {
+              idAliasMap.set(String(sentBody.id).trim().toLowerCase(), String(res.body.user.id));
+            }
+            if (sentBody?.password && res?.status >= 200 && res?.status < 300) {
+              saveAutoPassword(
+                [res.body.user?.id, res.body.user?.username, res.body.user?.email, sentBody.id, sentBody.username, sentBody.email],
+                sentBody.password
+              );
+            }
+          } else if (url.includes('/auth/verify-email-change') && res?.status === 200 && res?.body?.user && attachedTok) {
+            saveAutoAuthToken(res.body.user, attachedTok, [sentBody?.newEmail, sentBody?.email], devId);
+            const oldPwd = resolveAutoPassword([res.body.user?.id, res.body.user?.username, sentBody?.currentEmail]);
+            if (oldPwd) saveAutoPassword([res.body.user?.id, res.body.user?.username, res.body.user?.email, sentBody?.newEmail], oldPwd);
+          } else if ((url.includes('/auth/change-password') || url.includes('/auth/reset-password-with-otp')) && res?.status === 200 && sentBody?.newPassword) {
+            saveAutoPassword([sentBody.userId, sentBody.username, sentBody.email], sentBody.newPassword);
+          } else if (url.includes('/sync/accounts') && res?.status === 200 && Array.isArray(sentBody?.accounts)) {
+            const resAccounts = Array.isArray(res?.body?.accounts) ? res.body.accounts : [];
+            const ownerTok = attachedTok || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
+            for (const acc of sentBody.accounts) {
+              if (!acc || typeof acc !== 'object') continue;
+              const matched = resAccounts.find(
+                (ra: any) =>
+                  ra &&
+                  ((acc.username && ra.username && normAuthKey(ra.username) === normAuthKey(acc.username)) ||
+                    (acc.email && ra.email && normAuthKey(ra.email) === normAuthKey(acc.email)) ||
+                    (acc.id && ra.id && normAuthKey(ra.id) === normAuthKey(acc.id)))
+              );
+              if (acc.id && matched?.id && String(acc.id) !== String(matched.id)) {
+                idAliasMap.set(String(acc.id).trim().toLowerCase(), String(matched.id));
+              }
+              if (ownerTok) {
+                saveAutoAuthToken(matched || acc, ownerTok, [acc.id, acc.username, acc.email], devId, true);
+              }
+              if (acc.password || acc.passwordHash) {
+                saveAutoPassword([matched?.id, matched?.username, matched?.email, acc.id, acc.username, acc.email], acc.password || acc.passwordHash);
+              }
+            }
+          }
+          return onFulfilled ? onFulfilled(res) : res;
+        }, onRejected)
+      );
     }) as any;
     return t;
   };
@@ -428,8 +595,21 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('strictly rejects duplicate registration via /api/auth/register endpoint and never creates user session', async () => {
-      const aliasRes = await request(server)
+      const legacyRes = await request(server)
         .post('/api/auth/register')
+        .send({
+          username: testUserA.username,
+          email: testUserA.email,
+          password: testUserA.password,
+          name: testUserA.name,
+        });
+      expect(legacyRes.status).toBe(403);
+      expect(legacyRes.body.success).toBe(false);
+      expect(legacyRes.body.user).toBeUndefined();
+      expect(legacyRes.body.token).toBeUndefined();
+
+      const aliasRes = await request(server)
+        .post('/api/auth/register-init')
         .send({
           username: testUserA.username,
           email: testUserA.email,
@@ -607,13 +787,21 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
   describe('2. Rate Limiting (60-second cooldown bypass protection)', () => {
     it('blocks immediate second request to send-verification-otp within cooldown window', async () => {
       const targetEmail = `rate_target_${timestamp}@example.com`;
+      const regRate = await request(server).post('/api/auth/register-init').send({
+        username: `userrate_${timestamp}`,
+        email: targetEmail,
+        password: 'Password123!',
+        name: 'Rate Target User',
+      });
+      expect([200, 201]).toContain(regRate.status);
+      const rateUid = regRate.body.user.id;
 
       // 1st OTP Request (allowed)
       const res1 = await request(server)
         .post('/api/auth/send-verification-otp')
         .send({
           email: targetEmail,
-          userId: `user_rate_${timestamp}`,
+          userId: rateUid,
           username: `userrate_${timestamp}`,
         });
       expect(res1.body.success).toBe(true);
@@ -623,7 +811,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/send-verification-otp')
         .send({
           email: targetEmail,
-          userId: `user_rate_${timestamp}`,
+          userId: rateUid,
           username: `userrate_${timestamp}`,
         });
 
@@ -635,13 +823,21 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
     it('prevents rate-limit cooldown bypass using uppercase or alias variations', async () => {
       const baseEmail = `cooldown_${timestamp}@gmail.com`;
+      const regCd = await request(server).post('/api/auth/register-init').send({
+        username: `cd_usr_${timestamp}`,
+        email: baseEmail,
+        password: 'Password123!',
+        name: 'Cooldown Alias User',
+      });
+      expect([200, 201]).toContain(regCd.status);
+      const cdUid = regCd.body.user.id;
 
       // Trigger cooldown on base email
       const res1 = await request(server)
         .post('/api/auth/send-verification-otp')
         .send({
           email: baseEmail,
-          userId: `cd_usr_${timestamp}`,
+          userId: cdUid,
         });
       expect(res1.body.success).toBe(true);
 
@@ -651,7 +847,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/send-verification-otp')
         .send({
           email: bypassAttempt,
-          userId: `cd_usr_${timestamp}`,
+          userId: cdUid,
         });
 
       expect(res2.body.success).toBe(false);
@@ -661,13 +857,22 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     it('enforces 60-second cooldown on send-email-change-otp as well', async () => {
       const changeTarget = `change_cd_${timestamp}@example.com`;
       const initialOld = `old_cd_${timestamp}@example.com`;
+      const regChg = await request(server).post('/api/auth/register-init').send({
+        username: `chg_cd_${timestamp}`,
+        email: initialOld,
+        password: 'Password123!',
+        name: 'Change Cooldown User',
+      });
+      expect([200, 201]).toContain(regChg.status);
+      const chgUid = regChg.body.user.id;
 
       const res1 = await request(server)
         .post('/api/auth/send-email-change-otp')
         .send({
-          userId: `change_user_${timestamp}`,
+          userId: chgUid,
           currentEmail: initialOld,
           newEmail: changeTarget,
+          currentPassword: 'Password123!',
           isUnverified: true,
         });
       expect(res1.body.success).toBe(true);
@@ -676,9 +881,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const res2 = await request(server)
         .post('/api/auth/send-email-change-otp')
         .send({
-          userId: `change_user_${timestamp}`,
+          userId: chgUid,
           currentEmail: initialOld,
           newEmail: changeTarget,
+          currentPassword: 'Password123!',
           isUnverified: true,
         });
 
@@ -1340,8 +1546,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Sub Change Account',
               username: subAccUser,
               email: subAccOldEmail,
+              password: 'SubChangePass#2026!',
               mode: 'ONLINE',
-              emailVerified: true,
+              emailVerified: false,
             },
           ],
         });
@@ -1417,8 +1624,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
               name: 'Sub Reuse Account',
               username: subUser,
               email: subEmailOld,
+              password: 'SubReusePass#2026!',
               mode: 'ONLINE',
-              emailVerified: true,
+              emailVerified: false,
             },
           ],
         });
@@ -1859,16 +2067,20 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
     });
 
-    it('blocks password reset via email (Method 2) for non-existent account (HTTP 404)', async () => {
+    it('blocks password reset via email (Method 2) for non-existent account with anti-enumeration response & no OTP issued', async () => {
+      const ghostEmail = `ghost_${timestamp}_never_registered@example.com`;
       const res = await request(server)
         .post('/api/auth/send-reset-otp')
         .send({
-          email: `ghost_${timestamp}_never_registered@example.com`,
+          email: ghostEmail,
         });
 
-      expect(res.status).toBe(404);
-      expect(res.body.success).toBe(false);
-      expect(res.body.error).toMatch(/غير مسجل|لم يتم العثور|not found/i);
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.emailSent).toBe(true);
+      expect(res.body._testOtp).toBeUndefined();
+      const otpCheck = await fetchTestOtp(ghostEmail);
+      expect(otpCheck).toBe('');
     });
 
     it('strictly rejects password reset requests providing username instead of registered email (HTTP 400)', async () => {
@@ -1882,7 +2094,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(res.body.error).toMatch(/البريد الإلكتروني|email/i);
     });
 
-    it('blocks password reset via email (Method 2) if account is unverified (HTTP 403)', async () => {
+    it('blocks password reset via email (Method 2) if account is unverified without issuing OTP (anti-enumeration)', async () => {
       const unverifiedUser = {
         username: `unverified_${timestamp}`,
         email: `unverified_${timestamp}@example.com`,
@@ -1897,9 +2109,12 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/send-reset-otp')
         .send({ email: unverifiedUser.email });
 
-      expect(resetAttempt.status).toBe(403);
-      expect(resetAttempt.body.success).toBe(false);
-      expect(resetAttempt.body.error).toMatch(/غير موثق|not verified/i);
+      expect(resetAttempt.status).toBe(200);
+      expect(resetAttempt.body.success).toBe(true);
+      expect(resetAttempt.body.emailSent).toBe(true);
+      expect(resetAttempt.body._testOtp).toBeUndefined();
+      const unverifiedOtp = await fetchTestOtp(unverifiedUser.email);
+      expect(unverifiedOtp).toBe('');
     });
 
     it('allows password reset via email (Method 2) for verified account, verifies OTP, and sets new password', async () => {
@@ -2045,6 +2260,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const changeAttempt = await request(server)
         .post('/api/auth/change-password')
         .send({
+          userId: `acc_pwless_${timestamp}`,
           username: pwlessUsername,
           email: pwlessEmail,
           oldPassword: 'AnyOldPassword123!',
@@ -2098,13 +2314,15 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/confirm-verify-email-otp')
         .send({ email: newEmail, userId, otp: verNewCode });
 
-      // 3. Attempt forgot-password with OLD replaced email -> MUST RETURN 404
+      // 3. Attempt forgot-password with OLD replaced email -> anti-enumeration response & NO OTP issued
       await request(server).post('/api/test/reset');
       const oldResetAttempt = await request(server)
         .post('/api/auth/send-reset-otp')
         .send({ email: regUser.email });
-      expect(oldResetAttempt.status).toBe(404);
-      expect(oldResetAttempt.body.success).toBe(false);
+      expect(oldResetAttempt.status).toBe(200);
+      expect(oldResetAttempt.body.success).toBe(true);
+      expect(oldResetAttempt.body._testOtp).toBeUndefined();
+      expect(await fetchTestOtp(regUser.email)).toBe('');
 
       // 4. Attempt forgot-password with NEW verified email -> MUST RETURN 200
       const newResetAttempt = await request(server)
@@ -2190,13 +2408,15 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/confirm-verify-email-otp')
         .send({ email: newSubEmail, userId: subId, otp: verNewCode });
 
-      // 3. Forgot-password with OLD sub-account email -> MUST RETURN 404
+      // 3. Forgot-password with OLD sub-account email -> anti-enumeration response & NO OTP issued
       await request(server).post('/api/test/reset');
       const oldResetAttempt = await request(server)
         .post('/api/auth/send-reset-otp')
         .send({ email: oldSubEmail });
-      expect(oldResetAttempt.status).toBe(404);
-      expect(oldResetAttempt.body.success).toBe(false);
+      expect(oldResetAttempt.status).toBe(200);
+      expect(oldResetAttempt.body.success).toBe(true);
+      expect(oldResetAttempt.body._testOtp).toBeUndefined();
+      expect(await fetchTestOtp(oldSubEmail)).toBe('');
 
       // 4. Forgot-password with NEW verified sub-account email -> MUST RETURN 200
       const newResetAttempt = await request(server)
@@ -2437,8 +2657,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(secondSync.status).toBe(200);
 
       // Verify first owner kept the sub-account while second owner's duplicate was omitted
+      const realFirstSubId = firstSync.body?.accounts?.[0]?.id || firstSubId;
       const firstList = await request(server).post('/api/sync/get-accounts').send({ userId: firstOwnerId });
-      expect((firstList.body.accounts || []).some((a: any) => a.id === firstSubId && a.username === uniqueSubUser)).toBe(true);
+      expect((firstList.body.accounts || []).some((a: any) => a.id === realFirstSubId && a.username === uniqueSubUser)).toBe(true);
 
       const secondList = await request(server).post('/api/sync/get-accounts').send({ userId: secondOwnerId });
       expect((secondList.body.accounts || []).some((a: any) => a.id === secondSubId || a.username === uniqueSubUser)).toBe(false);
@@ -2446,7 +2667,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       // Verify identifier ownership points exclusively to the first sub-account
       const resolvedSub = await request(server).post('/api/auth/resolve-identifier').send({ identifier: uniqueSubUser });
       expect(resolvedSub.status).toBe(200);
-      expect(resolvedSub.body.id).toBe(firstSubId);
+      expect(resolvedSub.body.id).toBe(realFirstSubId);
 
       // 3. Normal registration cannot take this sub-account username
       const hijackAttempt = await request(server)
@@ -2595,6 +2816,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('accepts valid positive transaction and creates mirrored transaction for counterparty', async () => {
+      await request(server).post('/api/sync/wallet-cash').send({
+        userId: testUserA.id,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 2000,
+        currency: 'USD',
+      });
       const txId = `tx_valid_${timestamp}`;
       const res = await request(server)
         .post('/api/transactions/create-online')
@@ -2632,24 +2860,34 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(mirrorTx.status).toBe('PENDING_APPROVAL');
     });
 
-    it('sanitizes sync/backup payload to accept zero/negative and discard NaN transactions without crashing', async () => {
+    it('sanitizes sync/backup payload to accept zero/signed-negative and reject invalid NaN transactions', async () => {
+      const invalidSyncRes = await request(server)
+        .post('/api/sync/backup')
+        .send({
+          userId: testUserA.id,
+          mode: 'ONLINE',
+          transactions: [
+            { id: `tx_bad_nan_${timestamp}`, originalAmount: 'bad_val', signedAmount: 'bad_val' },
+          ],
+        });
+      expect(invalidSyncRes.status).toBe(400);
+
       const syncRes = await request(server)
         .post('/api/sync/backup')
         .send({
           userId: testUserA.id,
           mode: 'ONLINE',
           transactions: [
-            { id: `tx_good_${timestamp}`, originalAmount: 50, signedAmount: 50 },
-            { id: `tx_zero_${timestamp}`, originalAmount: 0, signedAmount: 0 },
-            { id: `tx_neg_${timestamp}`, originalAmount: -25, signedAmount: -25 },
-            { id: `tx_bad_nan_${timestamp}`, originalAmount: 'bad_val', signedAmount: 'bad_val' },
+            { id: `tx_good_${timestamp}`, originalAmount: 50, signedAmount: 50, originalCurrency: 'USD', date: new Date().toISOString() },
+            { id: `tx_zero_${timestamp}`, originalAmount: 0, signedAmount: 0, originalCurrency: 'USD', date: new Date().toISOString() },
+            { id: `tx_neg_${timestamp}`, originalAmount: 25, signedAmount: -25, originalCurrency: 'USD', date: new Date().toISOString() },
           ],
         });
 
       expect(syncRes.status).toBe(200);
       expect(syncRes.body.success).toBe(true);
 
-      // Verify stored transactions include the 3 valid numeric ones and discards the NaN
+      // Verify stored transactions include the 3 valid numeric ones and excludes rejected NaN
       const pullRes = await request(server)
         .post('/api/sync/restore')
         .send({ userId: testUserA.id, mode: 'ONLINE' });
@@ -2828,6 +3066,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('creates a real online transaction with mode=ONLINE and status=PENDING_APPROVAL', async () => {
+      await request(server).post('/api/sync/wallet-cash').send({
+        userId: testUserA.id,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 2000,
+        currency: 'USD',
+      });
       const onlineTxId = `tx_real_online_${timestamp}`;
       const createRes = await request(server)
         .post('/api/transactions/create-online')
@@ -2874,6 +3119,13 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('synchronizes and persists full online ledger data (/api/sync/backup)', async () => {
+      await request(server).post('/api/sync/wallet-cash').send({
+        userId: testUserA.id,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 500,
+        currency: 'USD',
+      });
       const syncRes = await request(server)
         .post('/api/sync/backup')
         .send({
@@ -3204,6 +3456,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       expect([200, 201]).toContain(syncRes.status);
       expect(syncRes.body.success).toBe(true);
+      if (Array.isArray(syncRes.body?.accounts) && syncRes.body.accounts[0]?.id) {
+        cycleSubAcct.id = syncRes.body.accounts[0].id;
+      }
 
       const savedAccountsRes = await request(server)
         .post('/api/sync/get-accounts')
@@ -4317,9 +4572,10 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       const res = await request(server)
         .post('/api/auth/send-email-change-otp')
         .send({
-          userId: 'usr_owner_email',
-          currentEmail: 'valid@gmail.com',
+          userId: testUserA.id,
+          currentEmail: testUserA.email,
           newEmail: 'trash@tempmail.com',
+          currentPassword: testUserA.password,
         });
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
@@ -9854,6 +10110,14 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           accounts: [subAAcc, subBAcc],
         });
         expect(syncSubRes.status).toBe(200);
+        if (Array.isArray(syncSubRes.body?.accounts)) {
+          const saMatch = syncSubRes.body.accounts.find((a: any) => a?.username === subAAcc.username);
+          const sbMatch = syncSubRes.body.accounts.find((a: any) => a?.username === subBAcc.username);
+          if (saMatch?.id) subAAcc.id = saMatch.id;
+          if (sbMatch?.id) subBAcc.id = sbMatch.id;
+        }
+        await verifyTestUserOtp(subAAcc.email, subAAcc.id);
+        await verifyTestUserOtp(subBAcc.email, subBAcc.id);
 
         waysList = [
           { name: 'WAY 1 (Online <-> Online)', cred: regAUser.username, deb: regBUser.username, credUserId: regAId, debUserId: regBId },
@@ -9876,6 +10140,9 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           expect(frB.body.autoAccepted).toBe(true);
         }
         for (const uid of [regAId, regBId, subAAcc.id, subBAcc.id]) {
+          await request(server).post('/api/sync/wallet-cash').send({
+            userId: uid, accountId: uid, mode: 'ONLINE', walletCash: 5000, currency: 'USD',
+          });
           await request(server).post('/api/sync/backup').send({
             userId: uid, accountId: uid, mode: 'ONLINE', walletCash: 5000, walletCurrency: 'USD', contacts: [], transactions: [],
           });
@@ -10667,6 +10934,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
             userId: primaryId,
             newEmail: em2,
             username: uPrimary,
+            currentPassword: pwd,
             isUnverified: true,
           });
           expect(send12.success).toBe(true);
@@ -10824,18 +11092,11 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect(regWith1.body.user.email).toBe(emails[0]);
 
         // 4B. Reuse Email 2 in a brand-new account from Accounts List ("قائمة الحسابات")
-        const regListWith2 = await request(server).post('/api/auth/register-init').send({
-          username: `acclist_e2_${sfx7a}`,
-          email: emails[1],
-          password: pwd,
-          name: 'Accounts List Using 2',
-        });
-        expect([200, 201]).toContain(regListWith2.status);
         const syncList2 = await request(server).post('/api/sync/accounts').send({
           userId: mainId,
           accounts: [
             { id: mainId, name: 'Seven Hop Main', username: mainUsername, email: emails[6], mode: 'ONLINE', emailVerified: true },
-            { id: regListWith2.body.user.id, name: 'Accounts List Using 2', username: `acclist_e2_${sfx7a}`, email: emails[1], mode: 'ONLINE', emailVerified: false },
+            { id: `acclist_e2_${sfx7a}`, name: 'Accounts List Using 2', username: `acclist_e2_${sfx7a}`, email: emails[1], password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncList2.status).toBe(200);
@@ -11023,19 +11284,12 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         expect([200, 201]).toContain(newReg1.status);
 
         // 4B. Reuse Email 2 in a brand-new account from Accounts List ("قائمة الحسابات")
-        const newList2 = await request(server).post('/api/auth/register-init').send({
-          username: `newlist_7b2_${sfx7b}`,
-          email: subEmails[1],
-          password: pwd,
-          name: 'New List From Sub 2',
-        });
-        expect([200, 201]).toContain(newList2.status);
         const syncList2 = await request(server).post('/api/sync/accounts').send({
           userId: parentId,
           accounts: [
             { id: parentId, name: 'Parent Owner 7B', username: parentUsername, email: parentInitEmail, mode: 'ONLINE', emailVerified: false },
             { id: subId, name: 'Sub Account 7B', username: subUsername, email: subEmails[6], mode: 'ONLINE', emailVerified: true },
-            { id: newList2.body.user.id, name: 'New List From Sub 2', username: `newlist_7b2_${sfx7b}`, email: subEmails[1], mode: 'ONLINE', emailVerified: false },
+            { id: `newlist_7b2_${sfx7b}`, name: 'New List From Sub 2', username: `newlist_7b2_${sfx7b}`, email: subEmails[1], password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncList2.status).toBe(200);
@@ -11194,24 +11448,18 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         // 4A. WAY 1 (User's Exact Issue): Create NEW sub-account in Accounts List using Email 2!
         const subListUser = `sub_list_${sfx}`;
-        const regSubWith2 = await request(server).post('/api/auth/register-init').send({
-          username: subListUser,
-          email: e2,
-          password: pwd,
-          name: 'Accounts List User With Email 2',
-        });
-        expect([200, 201]).toContain(regSubWith2.status);
-        expect(regSubWith2.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
-
+        const subListInitId = `sub_list_id_${sfx}`;
         // Sync Accounts List containing both Main User (Email 3) and Sub-Account (Email 2)
         const syncBoth = await request(server).post('/api/sync/accounts').send({
           userId: mainId,
           accounts: [
             { id: mainId, name: 'Origin A Main', username: mainUser, email: e3, mode: 'ONLINE', emailVerified: true },
-            { id: regSubWith2.body.user.id, name: 'Accounts List User', username: subListUser, email: e2, mode: 'ONLINE', emailVerified: false },
+            { id: subListInitId, name: 'Accounts List User', username: subListUser, email: e2, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncBoth.status).toBe(200);
+        const subListServerId = syncBoth.body?.accounts?.find((a: any) => a?.username === subListUser)?.id || subListInitId;
+        const regSubWith2 = { body: { user: { id: subListServerId, email: e2 } } };
 
         // 4B. WAY 2: Register another account via AuthScreen ("حساب جديد") using vacated Email 1
         const regNewWith1 = await request(server).post('/api/auth/register-init').send({
@@ -11537,21 +11785,12 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         // 7. THE 4 WAYS REUSE (Origin B) WITH POST-REUSE LOGIN CHECKS
         // 4A. WAY 1 (User's Exact Issue): Create NEW sub-account in Accounts List using freed Email 2!
         const subListUser2 = `sub_list2_${sfx}`;
-        const regSubWith2 = await request(server).post('/api/auth/register-init').send({
-          username: subListUser2,
-          email: e2,
-          password: pwd,
-          name: 'Accounts List Sub User 2',
-        });
-        expect([200, 201]).toContain(regSubWith2.status);
-        expect(regSubWith2.body.user.email.toLowerCase()).toBe(e2.toLowerCase());
-
         const syncList = await request(server).post('/api/sync/accounts').send({
           userId: parId,
           accounts: [
             { id: parId, name: 'Parent User B', username: parUser, email: parInitEmail, mode: 'ONLINE', emailVerified: true },
             { id: subId, name: 'Sub User B', username: subUser, email: e5, mode: 'ONLINE', emailVerified: true },
-            { id: regSubWith2.body.user.id, name: 'Accounts List Sub User 2', username: subListUser2, email: e2, mode: 'ONLINE', emailVerified: false },
+            { id: `sub_list2_id_${sfx}`, name: 'Accounts List Sub User 2', username: subListUser2, email: e2, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
         expect(syncList.status).toBe(200);
@@ -11747,14 +11986,32 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
         expect(preLogSub.status).toBe(200);
 
-        // 2. Browser 1 updates sub-account to e2 and syncs
-        const sync2 = await request(server).post('/api/sync/accounts').send({
+        // 2. Browser 1 attempts direct sync with e2 (blocked -> requiresEmailOtpVerification) then completes OTP email change e1 -> e2
+        const sync2Blocked = await request(server).post('/api/sync/accounts').send({
           userId: owner1Id,
           accounts: [
             { id: sub1Id, name: 'Sub 1', username: sub1User, email: e2, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
-        expect(sync2.status).toBe(200);
+        expect(sync2Blocked.status).toBe(400);
+        const sendSubOtp = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: sub1Id,
+          currentEmail: e1,
+          newEmail: e2,
+          username: sub1User,
+          currentPassword: pwd,
+          isUnverified: true,
+        });
+        expect(sendSubOtp.status).toBe(200);
+        const subOtp = await fetchTestOtp(e2, sendSubOtp.body?.code);
+        const verSubOtp = await request(server).post('/api/auth/verify-email-change').send({
+          userId: sub1Id,
+          otp: subOtp,
+          currentEmail: e1,
+          newEmail: e2,
+          username: sub1User,
+        });
+        expect(verSubOtp.status).toBe(200);
 
         // [CHECK: LOGIN AFTER CHANGE] -> Old Email 1 blocked (HTTP 401), New Email 2 succeeds (HTTP 200)
         const postLogOldSub = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
@@ -11822,14 +12079,32 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
         expect(preLogSub3.status).toBe(200);
 
-        // 2. Browser 1 changes email of sub-account in Accounts List to e2 and syncs
-        const sync2 = await request(server).post('/api/sync/accounts').send({
+        // 2. Browser 1 verifies email change e1 -> e2 via OTP (direct sync email change is blocked with 400)
+        const sync2Blocked = await request(server).post('/api/sync/accounts').send({
           userId: ownerId,
           accounts: [
             { id: subId, name: 'Sub Account 3', username: subUser, email: e2, password: pwd, mode: 'ONLINE', emailVerified: false },
           ],
         });
-        expect(sync2.status).toBe(200);
+        expect(sync2Blocked.status).toBe(400);
+        const sendSub3Otp = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: subId,
+          currentEmail: e1,
+          newEmail: e2,
+          username: subUser,
+          currentPassword: pwd,
+          isUnverified: true,
+        });
+        expect(sendSub3Otp.status).toBe(200);
+        const sub3Otp = await fetchTestOtp(e2, sendSub3Otp.body?.code);
+        const verSub3Otp = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subId,
+          otp: sub3Otp,
+          currentEmail: e1,
+          newEmail: e2,
+          username: subUser,
+        });
+        expect(verSub3Otp.status).toBe(200);
 
         // [CHECK: LOGIN AFTER CHANGE] -> Old Email 1 blocked (HTTP 401), New Email 2 succeeds (HTTP 200)
         const postLogOld3 = await request(server).post('/api/auth/login').send({ identifier: e1, password: pwd });
@@ -12007,11 +12282,25 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         const preSubLog = await request(server).post('/api/auth/login').send({ identifier: subUser, password: pwd });
         expect(preSubLog.status).toBe(200);
 
-        // Sub changes email to subEmail2
-        await request(server).post('/api/sync/accounts').send({
-          userId: `owner_inv9_${sfx}`,
-          accounts: [{ id: subId, name: 'Sub 9', username: subUser, email: subEmail2, password: pwd, mode: 'ONLINE' }],
+        // Sub changes email to subEmail2 via OTP verification
+        const subOtpReq = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: subId,
+          currentEmail: subEmail1,
+          newEmail: subEmail2,
+          username: subUser,
+          currentPassword: pwd,
+          isUnverified: true,
         });
+        expect(subOtpReq.status).toBe(200);
+        const subOtpCode = await fetchTestOtp(subEmail2, subOtpReq.body?.code);
+        const subOtpVer = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subId,
+          otp: subOtpCode,
+          currentEmail: subEmail1,
+          newEmail: subEmail2,
+          username: subUser,
+        });
+        expect(subOtpVer.status).toBe(200);
 
         // Login with sub username AFTER change -> MUST SUCCEED (200) and return NEW subEmail2
         const postSubLog = await request(server).post('/api/auth/login').send({ identifier: subUser, password: pwd });
@@ -12082,11 +12371,25 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: subEmail1B, password: pwd, mode: 'ONLINE' }],
         });
 
-        // Sub changes to mixedEmailB
-        await request(server).post('/api/sync/accounts').send({
-          userId: `owner_inv9_b_${sfx}`,
-          accounts: [{ id: subIdB, name: 'Sub Case B', username: subUserB, email: mixedEmailB, password: pwd, mode: 'ONLINE' }],
+        // Sub changes to mixedEmailB via OTP verification
+        const otpReqB = await request(server).post('/api/auth/send-email-change-otp').send({
+          userId: subIdB,
+          currentEmail: subEmail1B,
+          newEmail: mixedEmailB,
+          username: subUserB,
+          currentPassword: pwd,
+          isUnverified: true,
         });
+        expect(otpReqB.status).toBe(200);
+        const otpCodeB = await fetchTestOtp(mixedEmailB, otpReqB.body?.code);
+        const verOtpB = await request(server).post('/api/auth/verify-email-change').send({
+          userId: subIdB,
+          otp: otpCodeB,
+          currentEmail: subEmail1B,
+          newEmail: mixedEmailB,
+          username: subUserB,
+        });
+        expect(verOtpB.status).toBe(200);
 
         // Sub logins with lowercase and uppercase -> 200 OK
         const lowerLogB = await request(server).post('/api/auth/login').send({ identifier: lowerEmailB, password: pwd });
@@ -12832,6 +13135,14 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           currency: 'USD',
         });
         expect(syncA.status).toBe(200);
+
+        const syncWalletA = await request(server).post('/api/sync/wallet-cash').send({
+          userId: idA,
+          mode: 'ONLINE',
+          walletCash: walletCashA,
+          currency: 'USD',
+        });
+        expect(syncWalletA.status).toBe(200);
 
         // Send a transaction notification to User A
         const incomingNotifRes = await request(server)
