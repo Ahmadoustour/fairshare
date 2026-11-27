@@ -2304,9 +2304,9 @@ function recalculateServerContactBalance(
 
     const rate = SERVER_CURRENCY_RATES_FROM_USD[curr] || 1.0;
     const remUsd =
-      !hasRemaining || (origAmt > 0 && Math.abs(remAmt - origAmt) < 0.0001 && curr === 'USD')
-        ? (curr === 'USD' ? remAmt : Math.round((remAmt / rate) * 100) / 100)
-        : Math.round((remAmt / rate) * 100) / 100;
+      curr === 'USD'
+        ? (!hasRemaining || (origAmt > 0 && Math.abs(remAmt - origAmt) < 0.0001) ? remAmt : Math.round(remAmt * 100) / 100)
+        : Math.round((remAmt / rate) * 1e6) / 1e6;
 
     // Normalize sign direction relative to ledger owner (matching client getNormalizedSignedAmount)
     const rawSigned = Number(t.signedAmount || 0);
@@ -2563,7 +2563,7 @@ function validateDirectTxPayloadMetrics(
       !Number.isFinite(ra) ||
       ra < 0 ||
       ra > MAX_SAFE_FINANCIAL_AMOUNT ||
-      (isDirectNonSettlement && !tx.settled && ra > 0 && ra < 0.05)
+      (isDirectNonSettlement && !tx.settled && ra > 0 && ra < minDirectOrig)
     ) {
       return { valid: false, invalidAmount: true, error: 'القيمة المتبقية غير صالحة أو تتجاوز الحد المسموح به' };
     }
@@ -24917,11 +24917,23 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         });
       }
 
+      const targetCurr = String(newCurrency || currency || targetCurrency || targetTx.originalCurrency || 'USD').trim().toUpperCase();
+      if (!isSupportedServerCurrency(targetCurr)) {
+        return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${targetCurr}) غير مدعومة` });
+      }
+      const isEditZeroDec = ['LBP', 'IRR', 'JPY', 'IQD'].includes(targetCurr);
+      const minEditAmt = isEditZeroDec ? 1 : 0.05;
+
       // Validate new amount if provided
       if (newAmount !== undefined) {
         const numAmt = Number(newAmount);
-        if (isNaN(numAmt) || !Number.isFinite(numAmt) || numAmt < 0.05 || numAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
-          return res.status(400).json({ success: false, error: 'المبلغ الجديد يجب أن يكون رقماً صالحاً ومحدوداً لا يقل عن 0.05 بأي عملة' });
+        if (isNaN(numAmt) || !Number.isFinite(numAmt) || numAmt < minEditAmt || numAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
+          return res.status(400).json({
+            success: false,
+            error: isEditZeroDec
+              ? `المبلغ الجديد بعملة ${targetCurr} يجب أن يكون رقماً صالحاً لا يقل عن 1`
+              : 'المبلغ الجديد يجب أن يكون رقماً صالحاً ومحدوداً لا يقل عن 0.05 بأي عملة',
+          });
         }
       }
 
@@ -24953,10 +24965,6 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         }
       }
 
-      const targetCurr = String(newCurrency || currency || targetCurrency || targetTx.originalCurrency || 'USD').trim().toUpperCase();
-      if (!isSupportedServerCurrency(targetCurr)) {
-        return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${targetCurr}) غير مدعومة` });
-      }
       const effModId = generateCsprngToken(`mod_pend_${cleanTxId}`);
       const serverEditNowMs = Date.now();
       let serverQuotaEditMs = serverEditNowMs;
@@ -25098,7 +25106,8 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               if (!rate || rate <= 0) {
                 return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${targetCurr}) غير مدعومة` });
               }
-              const baseUsd = Math.round((numAmt / rate) * 100) / 100;
+              const rawBaseUsd = numAmt / rate;
+              const baseUsd = targetCurr !== 'USD' ? Math.round(rawBaseUsd * 1e6) / 1e6 : Math.round(rawBaseUsd * 100) / 100;
               const isNegative = (tx.signedAmount || 0) < 0;
               tx.originalAmount = numAmt;
               tx.signedAmount = isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd);
@@ -25110,7 +25119,8 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               if (!rate || rate <= 0) {
                 return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${targetCurr}) غير مدعومة` });
               }
-              const baseUsd = Math.round((Number(tx.originalAmount) / rate) * 100) / 100;
+              const rawBaseUsd = Number(tx.originalAmount) / rate;
+              const baseUsd = targetCurr !== 'USD' ? Math.round(rawBaseUsd * 1e6) / 1e6 : Math.round(rawBaseUsd * 100) / 100;
               const isNegative = (tx.signedAmount || 0) < 0;
               tx.signedAmount = isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd);
             }
@@ -26511,14 +26521,17 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     try {
       if (actionType === 'PROPOSE_OR_APPLY') {
         const parsedNewAmt = Number(newAmount);
-        if (isNaN(parsedNewAmt) || !Number.isFinite(parsedNewAmt) || parsedNewAmt < 0.05 || parsedNewAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
+        const isZeroDecCheck = ['LBP', 'IRR', 'JPY', 'IQD'].includes(baseCurr);
+        const minModAmt = isZeroDecCheck ? 1 : 0.05;
+        if (isNaN(parsedNewAmt) || !Number.isFinite(parsedNewAmt) || parsedNewAmt < minModAmt || parsedNewAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
           return res.status(400).json({
             success: false,
-            error: 'المبلغ الجديد للدين يجب أن يكون رقماً صالحاً ومحدوداً لا يقل عن 0.05 بأي عملة',
+            error: isZeroDecCheck
+              ? `المبلغ الجديد بعملة ${baseCurr} يجب أن يكون رقماً صالحاً لا يقل عن 1`
+              : 'المبلغ الجديد للدين يجب أن يكون رقماً صالحاً ومحدوداً لا يقل عن 0.05 بأي عملة',
           });
         }
 
-        const isZeroDecCheck = ['LBP', 'IRR', 'JPY', 'IQD'].includes(baseCurr);
         const normNewCheck = isZeroDecCheck ? Math.round(parsedNewAmt) : Math.round(parsedNewAmt * 100) / 100;
         const currOrigCheck = Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0));
         const currOrigInBase = isCurrencyChange
@@ -26742,7 +26755,8 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 responseSettled = tx.settled;
                 if (tx.settled && !tx.settledAt) tx.settledAt = nowIso;
                 tx.originalCurrency = baseCurr;
-                const newBaseUsd = Math.round((normalizedNew / rateFromUsd) * 100) / 100;
+                const rawNewBaseUsd = normalizedNew / rateFromUsd;
+                const newBaseUsd = baseCurr !== 'USD' ? Math.round(rawNewBaseUsd * 1e6) / 1e6 : Math.round(rawNewBaseUsd * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
 
                 // Deterministically recalculate contact balance on this ledger
@@ -27106,7 +27120,8 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             tx.remainingAmount = Math.max(0, roundServerCurrency(approvedNewAmt - actualRepaid, modCurr));
             tx.settled = tx.remainingAmount <= 0;
             tx.originalCurrency = modCurr;
-            const totalBaseUsd = Math.round((approvedNewAmt / modRate) * 100) / 100;
+            const rawTotalBaseUsd = approvedNewAmt / modRate;
+            const totalBaseUsd = modCurr !== 'USD' ? Math.round(rawTotalBaseUsd * 1e6) / 1e6 : Math.round(rawTotalBaseUsd * 100) / 100;
             tx.signedAmount = isNegativeSigned ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
 
             // Reconcile canonical online wallets for creditor and debtor once per accepted modification
@@ -27695,7 +27710,13 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         ...(safeWFlow ? { flowType: safeWFlow } : {}),
         type: 'WAIVER',
         originalAmount: Number.isFinite(numWOrig) && numWOrig >= 0 ? roundServerCurrency(numWOrig, safeWCurr) : payAmt,
-        signedAmount: Number.isFinite(numWSigned) ? Math.round(numWSigned * 100) / 100 : 0,
+        signedAmount: Number.isFinite(numWSigned)
+          ? (safeWCurr !== 'USD'
+              ? Math.round(numWSigned * 1e6) / 1e6
+              : (numWSigned !== 0 && Math.round(numWSigned * 100) / 100 === 0
+                  ? Math.round(numWSigned * 1e6) / 1e6
+                  : Math.round(numWSigned * 100) / 100))
+          : 0,
         originalCurrency: safeWCurr,
         currency: safeWCurr,
         date: typeof rawWaiverTransaction.date === 'string' && !isNaN(new Date(rawWaiverTransaction.date).getTime()) ? rawWaiverTransaction.date : fallbackIso,
