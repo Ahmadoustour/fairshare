@@ -9,6 +9,7 @@ export interface SafePreDeleteBackupPayload {
     email?: string;
   } | null;
   walletCash: number;
+  walletCurrency: string;
   contacts: Array<{
     name?: string;
     username?: string;
@@ -39,7 +40,8 @@ export function buildSafePreDeleteBackupPayload(
   walletCash: number,
   contacts: Contact[],
   transactions: Transaction[],
-  isArabic: boolean
+  isArabic: boolean,
+  walletCurrency: string = 'USD'
 ): SafePreDeleteBackupPayload {
   const sanitizedContacts = (contacts || []).map((c) => ({
     name: c.name,
@@ -88,6 +90,7 @@ export function buildSafePreDeleteBackupPayload(
         }
       : null,
     walletCash,
+    walletCurrency: String(walletCurrency || 'USD').toUpperCase(),
     contacts: sanitizedContacts,
     transactions: sanitizedTxs,
   };

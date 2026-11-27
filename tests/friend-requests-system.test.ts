@@ -21,6 +21,9 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   const testUser1 = `ufr1_${ts}`;
   const testUser2 = `ufr2_${ts}`;
 
+  const tokensByUsername = new Map<string, string>();
+  const authFor = (username: string) => `Bearer ${tokensByUsername.get(username.toLowerCase()) || ''}`;
+
   const registerUser = async (username: string, name: string, verified: boolean) => {
     const email = `${username}@example.com`;
     const reg = await request(app).post('/api/auth/register-init').send({
@@ -31,18 +34,26 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     });
     expect([200, 201]).toContain(reg.status);
     const user = reg.body.user;
+    const token = reg.body.token as string;
+    if (token) tokensByUsername.set(username.toLowerCase(), token);
     if (verified && user?.id) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({
-        email,
-        userId: user.id,
-      });
+      const otpRes = await request(app)
+        .post('/api/auth/send-verification-otp')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          email,
+          userId: user.id,
+        });
       const code = otpRes.body?.code;
       expect(code).toBeTruthy();
-      const conf = await request(app).post('/api/auth/confirm-verify-email-otp').send({
-        userId: user.id,
-        email,
-        otp: code,
-      });
+      const conf = await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          userId: user.id,
+          email,
+          otp: code,
+        });
       expect(conf.status).toBe(200);
     }
     return user;
@@ -63,6 +74,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   test('1. Self-request prevention: sending friend request to oneself returns 400', async () => {
     const res = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(testUser1))
       .send({
         senderUsername: testUser1,
         targetUsername: testUser1,
@@ -72,10 +84,11 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(res.body.success).toBe(false);
   });
 
-  test('2. Anti-enumeration honeypot: sending to non-existent user returns fake 200 OK without leaking existence', async () => {
+  test('2. Anti-enumeration honeypot: sending to non-existent user returns uniform 200 OK without leaking existence', async () => {
     const fakeUser = `ghost_user_${Date.now()}`;
     const res = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(testUser1))
       .send({
         senderUsername: testUser1,
         targetUsername: fakeUser,
@@ -83,7 +96,8 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.fakeSuccess).toBe(true);
+    expect(res.body.request).toBeDefined();
+    expect(res.body.fakeSuccess).toBeUndefined();
   });
 
   test('3. Ghost counter & ban penalty: 5 fake username attempts trigger 24h ban (HTTP 429)', async () => {
@@ -94,27 +108,32 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     for (let i = 1; i <= 4; i++) {
       const res = await request(app)
         .post('/api/friends/send-request')
+        .set('Authorization', authFor(spammer))
         .send({
           senderUsername: spammer,
           targetUsername: `phantom_${i}_${Date.now()}`,
         });
       expect(res.status).toBe(200);
-      expect(res.body.fakeSuccess).toBe(true);
+      expect(res.body.success).toBe(true);
+      expect(res.body.fakeSuccess).toBeUndefined();
     }
 
     // 5th fake request triggers ban
     const fifthRes = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(spammer))
       .send({
         senderUsername: spammer,
         targetUsername: `phantom_5_${Date.now()}`,
       });
     expect(fifthRes.status).toBe(200);
-    expect(fifthRes.body.fakeSuccess).toBe(true);
+    expect(fifthRes.body.success).toBe(true);
+    expect(fifthRes.body.fakeSuccess).toBeUndefined();
 
     // 6th request is blocked with HTTP 429
     const blockedRes = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(spammer))
       .send({
         senderUsername: spammer,
         targetUsername: testUser2,
@@ -129,6 +148,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   test('4. Legitimate Friend Request Lifecycle: User 1 sends to User 2 with 48h TTL', async () => {
     const res = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(testUser1))
       .send({
         senderUsername: testUser1,
         senderName: 'User One',
@@ -149,6 +169,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     // Fetch incoming requests for User 2
     const incomingRes = await request(app)
       .get(`/api/friends/requests?username=${testUser2}`)
+      .set('Authorization', authFor(testUser2))
       .send();
 
     expect(incomingRes.status).toBe(200);
@@ -159,6 +180,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     // Prevent duplicate pending request
     const duplicateRes = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(testUser1))
       .send({
         senderUsername: testUser1,
         targetUsername: testUser2,
@@ -171,6 +193,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   test('5. Acceptance creates mutual verified friendship', async () => {
     const incomingRes = await request(app)
       .get(`/api/friends/requests?username=${testUser2}`)
+      .set('Authorization', authFor(testUser2))
       .send();
 
     const reqItem = incomingRes.body.incoming.find((r: any) => r.senderUsername === testUser1);
@@ -178,6 +201,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
 
     const acceptRes = await request(app)
       .post('/api/friends/respond')
+      .set('Authorization', authFor(testUser2))
       .send({
         requestId: reqItem.id,
         action: 'ACCEPT',
@@ -193,6 +217,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     // After acceptance, pending request is cleared from incoming
     const incomingAfter = await request(app)
       .get(`/api/friends/requests?username=${testUser2}`)
+      .set('Authorization', authFor(testUser2))
       .send();
     expect(incomingAfter.body.incoming.find((r: any) => r.id === reqItem.id)).toBeUndefined();
   });
@@ -211,6 +236,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     for (let i = 1; i <= 15; i++) {
       const res = await request(app)
         .post('/api/friends/send-request')
+        .set('Authorization', authFor(quotaUser))
         .send({
           senderUsername: quotaUser,
           targetUsername: `${targetBase}_${i}`,
@@ -222,6 +248,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     // 16th request must exceed daily quota and return HTTP 429
     const exceededRes = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(quotaUser))
       .send({
         senderUsername: quotaUser,
         targetUsername: `${targetBase}_16`,
@@ -239,15 +266,18 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     await registerUser(sender, 'Sender User', true);
     await registerUser(receiver, 'Receiver User', true);
 
-    const sendRes = await request(app).post('/api/friends/send-request').send({
-      senderUsername: sender,
-      targetUsername: receiver,
-    });
+    const sendRes = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', authFor(sender))
+      .send({
+        senderUsername: sender,
+        targetUsername: receiver,
+      });
     expect(sendRes.status).toBe(200);
     expect(sendRes.body.success).toBe(true);
 
     // Recipient fetches persistent server notifications
-    const notifRes = await request(app).get(`/api/notifications?username=${receiver}`);
+    const notifRes = await request(app).get(`/api/notifications?username=${receiver}`).set('Authorization', authFor(receiver));
     expect(notifRes.status).toBe(200);
     expect(notifRes.body.success).toBe(true);
     const friendNotif = notifRes.body.notifications.find(
@@ -257,25 +287,25 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(friendNotif.title).toBe('قام أحد بطلب صداقتك');
 
     // Marking as read does NOT delete the notification
-    await request(app).post('/api/notifications/read').send({
+    await request(app).post('/api/notifications/read').set('Authorization', authFor(receiver)).send({
       username: receiver,
       notificationId: friendNotif.id,
     });
-    const afterReadRes = await request(app).get(`/api/notifications?username=${receiver}`);
+    const afterReadRes = await request(app).get(`/api/notifications?username=${receiver}`).set('Authorization', authFor(receiver));
     expect(afterReadRes.body.notifications.some((n: any) => n.id === friendNotif.id)).toBe(true);
 
     // Explicit deletion removes it from the server permanently
-    const delRes = await request(app).post('/api/notifications/delete').send({
+    const delRes = await request(app).post('/api/notifications/delete').set('Authorization', authFor(receiver)).send({
       username: receiver,
       notificationId: friendNotif.id,
     });
     expect(delRes.status).toBe(200);
-    const afterDelRes = await request(app).get(`/api/notifications?username=${receiver}`);
+    const afterDelRes = await request(app).get(`/api/notifications?username=${receiver}`).set('Authorization', authFor(receiver));
     expect(afterDelRes.body.notifications.some((n: any) => n.id === friendNotif.id)).toBe(false);
   });
 
   test('8. Self-transactions are strictly rejected with HTTP 400', async () => {
-    const selfRes = await request(app).post('/api/transactions/create-online').send({
+    const selfRes = await request(app).post('/api/transactions/create-online').set('Authorization', authFor(testUser1)).send({
       senderUsername: testUser1,
       targetUsername: testUser1,
       transaction: {
@@ -295,7 +325,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('9. Sent tab elimination invariant: FriendRequestsModal strictly exposes only Incoming & Send tabs (no Sent tab)', async () => {
-    const res = await request(app).get(`/api/friends/requests?username=${testUser2}`);
+    const res = await request(app).get(`/api/friends/requests?username=${testUser2}`).set('Authorization', authFor(testUser2));
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(Array.isArray(res.body.incoming)).toBe(true);
@@ -332,7 +362,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
   });
 
   test('10. Friend peer transactions strictly enforce minimum 0.05 limit (< 0.05 rejected)', async () => {
-    const belowMinRes = await request(app).post('/api/transactions/create-online').send({
+    const belowMinRes = await request(app).post('/api/transactions/create-online').set('Authorization', authFor(testUser1)).send({
       senderUsername: testUser1,
       targetUsername: testUser2,
       transaction: {
@@ -355,6 +385,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
 
     const res = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(unverifiedSender))
       .send({
         senderUsername: unverifiedSender,
         targetUsername: testUser2,
@@ -366,7 +397,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(res.body.error).toContain('توثيق حسابك');
   });
 
-  test('12. Cannot send a friend request to an unverified recipient (HTTP 400 targetUnverified)', async () => {
+  test('12. Sending a friend request to an unverified recipient hides verification state (anti-enumeration 200) and never delivers request', async () => {
     const verifiedSender = `ver_sender_${Date.now()}`;
     const regUser = await registerUser(verifiedSender, 'Verified Sender', true);
     const unverifiedTarget = `unv_t12_${Date.now()}`;
@@ -375,16 +406,23 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     // Attempt sending to unverified recipient
     const res = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', authFor(verifiedSender))
       .send({
         senderUsername: verifiedSender,
         senderUserId: regUser.id,
         targetUsername: unverifiedTarget,
       });
 
-    expect(res.status).toBe(400);
-    expect(res.body.success).toBe(false);
-    expect(res.body.targetUnverified).toBe(true);
-    expect(res.body.error).toContain('غير موثق بعد');
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.targetUnverified).toBeUndefined();
+    expect(res.body.request).toBeDefined();
+
+    const targetReqs = await request(app)
+      .get(`/api/friends/requests?username=${unverifiedTarget}`)
+      .set('Authorization', authFor(unverifiedTarget));
+    expect(targetReqs.status).toBe(200);
+    expect(targetReqs.body.incoming).toEqual([]);
   });
 
   test('13. Unverified user requesting friend requests list receives unverified notice and empty list', async () => {
@@ -392,7 +430,8 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     await registerUser(unverifiedUser, 'Unverified 13', false);
 
     const res = await request(app)
-      .get(`/api/friends/requests?username=${unverifiedUser}`);
+      .get(`/api/friends/requests?username=${unverifiedUser}`)
+      .set('Authorization', authFor(unverifiedUser));
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -407,14 +446,19 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     const recVerified = `fr_rcv14_${Date.now()}`;
     await registerUser(recVerified, 'Recipient 14', true);
 
-    const sendRes = await request(app).post('/api/friends/send-request').send({
-      senderUsername: verifiedSender,
-      targetUsername: recVerified,
-    });
+    const sendRes = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', authFor(verifiedSender))
+      .send({
+        senderUsername: verifiedSender,
+        targetUsername: recVerified,
+      });
     expect(sendRes.status).toBe(200);
     expect(sendRes.body.success).toBe(true);
 
-    const requestsRes = await request(app).get(`/api/friends/requests?username=${recVerified}`);
+    const requestsRes = await request(app)
+      .get(`/api/friends/requests?username=${recVerified}`)
+      .set('Authorization', authFor(recVerified));
     const reqItem = (requestsRes.body?.incoming || []).find(
       (r: any) => String(r.senderUsername || '').toLowerCase() === verifiedSender
     );
@@ -429,6 +473,7 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
 
     const res = await request(app)
       .post('/api/friends/respond')
+      .set('Authorization', authFor(recVerified))
       .send({
         requestId: reqItem.id,
         action: 'ACCEPT',

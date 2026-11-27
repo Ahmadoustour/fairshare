@@ -2531,10 +2531,12 @@ function validateDirectTxPayloadMetrics(
   }
   if (tx.signedAmount !== undefined && tx.signedAmount !== null) {
     const sa = Number(tx.signedAmount);
+    const txOrigCurr = String(tx.originalCurrency || 'USD').trim().toUpperCase();
+    const needsUsdSignedMagnitude = tx.originalAmount === undefined || txOrigCurr === 'USD';
     if (
       !Number.isFinite(sa) ||
       Math.abs(sa) > MAX_SAFE_FINANCIAL_AMOUNT ||
-      (isDirectNonSettlement && (sa === 0 || (tx.originalAmount === undefined && Math.abs(sa) < 0.05)))
+      (isDirectNonSettlement && needsUsdSignedMagnitude && (sa === 0 || Math.abs(sa) < 0.05))
     ) {
       return { valid: false, invalidAmount: true, error: 'قيمة المعاملة غير صالحة أو تتجاوز الحد المسموح به' };
     }
@@ -2770,7 +2772,15 @@ function validateAvatarImageDataUri(
     if (s.length > 2048) {
       return { valid: false, error: isAr ? 'رابط الصورة طويل جداً' : 'Avatar URL is too long' };
     }
-    return { valid: true, value: s };
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || /\s/.test(s)) {
+        return { valid: false, error: isAr ? 'رابط الصورة غير صالح' : 'Invalid avatar URL' };
+      }
+      return { valid: true, value: s };
+    } catch {
+      return { valid: false, error: isAr ? 'رابط الصورة غير صالح' : 'Invalid avatar URL' };
+    }
   }
   const dataUriMatch = s.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
   if (!dataUriMatch) {
@@ -8340,12 +8350,16 @@ async function acquireCloudflareTxLocks(ids: string[], meta: Record<string, any>
 export function sanitizeSafeText(input: any): string {
   if (input === null || input === undefined) return '';
   let str = String(input);
-  str = str.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
-  str = str.replace(/<\s*img[^>]*onerror[^>]*>/gi, '');
-  str = str.replace(/javascript:/gi, '');
-  str = str.replace(/<\s*iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '');
-  str = str.replace(/<\s*iframe[^>]*>/gi, '');
-  str = str.replace(/<\s*[a-zA-Z\/!][^>]*>/gi, '');
+  let prev = '';
+  while (str !== prev) {
+    prev = str;
+    str = str.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+    str = str.replace(/<\s*img[^>]*onerror[^>]*>/gi, '');
+    str = str.replace(/(javascript|vbscript)\s*:/gi, '');
+    str = str.replace(/<\s*iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '');
+    str = str.replace(/<\s*iframe[^>]*>/gi, '');
+    str = str.replace(/<\s*[a-zA-Z\/!][^>]*>/gi, '');
+  }
   str = str.replace(/[\u202A-\u202E\u2066-\u2069]/g, '');
   return str.trim();
 }
@@ -9440,8 +9454,9 @@ app.use((req, res, next) => {
     '/api/auth/handshake', '/auth/handshake',
     '/api/auth/send-reset-otp', '/auth/send-reset-otp',
     '/api/auth/request-password-reset-otp', '/auth/request-password-reset-otp',
-    '/api/auth/confirm-reset-password', '/auth/confirm-reset-password',
+    '/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp',
     '/api/auth/bot-challenge', '/auth/bot-challenge',
+    '/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge',
     '/api/auth/resolve-identifier', '/auth/resolve-identifier',
     '/api/auth/logout', '/auth/logout',
     '/api/auth/delete-all-accounts', '/auth/delete-all-accounts',
@@ -9482,7 +9497,7 @@ app.use((req, res, next) => {
     const cookieUid = extractUserIdFromSessionToken(cookieToken);
     const cookieHash = cookieToken ? hashSessionToken(cookieToken) : '';
     if (cookieToken && (revokedSessionTokens.has(cookieToken) || revokedSessionTokens.has(cookieHash) || (cookieUid && revokedDeletedUserIds.has(cookieUid)))) {
-      setSecureAuthCookie(res, 'fairshare_auth_token', '', 0);
+      setSecureAuthCookie(res, 'fairshare_auth_token', '', 0, req);
     }
     const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
     return res.status(401).json({
@@ -21312,8 +21327,15 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
 
+    const hasExplicitOrig = rawOrig !== undefined;
+    const rawPreCreateCurr =
+      transaction.originalCurrency !== undefined && transaction.originalCurrency !== null
+        ? String(transaction.originalCurrency).trim().toUpperCase()
+        : '';
+    const preCreateCurr = rawPreCreateCurr || 'USD';
+
     // Protection 2: Zero Amount & Empty Shield (منع المبالغ الصفرية أو الفارغة)
-    if (origAmt === 0 || (!transaction.isDirectCashflow && Math.abs(signedAmt) === 0)) {
+    if (origAmt === 0 || (!transaction.isDirectCashflow && (!hasExplicitOrig || preCreateCurr === 'USD') && Math.abs(signedAmt) === 0)) {
       return res.status(400).json({
         success: false,
         zeroAmountBlocked: true,
@@ -21322,7 +21344,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     }
 
     // Protection 2b: Minimum Amount Shield (Min 0.05 in any currency)
-    if (origAmt < 0.05 || (!transaction.isDirectCashflow && Math.abs(signedAmt) < 0.05)) {
+    if (origAmt < 0.05 || (!transaction.isDirectCashflow && (!hasExplicitOrig || preCreateCurr === 'USD') && Math.abs(signedAmt) < 0.05)) {
       return res.status(400).json({
         success: false,
         belowMinimumAmount: true,
@@ -21368,7 +21390,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     transaction.originalCurrency = normalizedCreateCurr;
     const isZeroDecimal = ['LBP', 'IRR', 'JPY', 'IQD'].includes(normalizedCreateCurr);
     const normalizedOrig = isZeroDecimal ? Math.round(origAmt) : Math.round(origAmt * 100) / 100;
-    const normalizedSigned = Math.round(signedAmt * 100) / 100;
+    const roundedSigned2 = Math.round(signedAmt * 100) / 100;
+    const normalizedSigned =
+      signedAmt !== 0 && roundedSigned2 === 0 ? Math.round(signedAmt * 1e6) / 1e6 : roundedSigned2;
     transaction.originalAmount = normalizedOrig;
     transaction.signedAmount = normalizedSigned;
 
@@ -27713,6 +27737,14 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         success: false,
         rateDeviationBlocked: Boolean(rateErr?.rateDeviationBlocked),
         error: rateErr?.message || 'سعر الصرف غير صالح',
+      });
+    }
+
+    if (!isCreditorWaiver && settledInDebt < 0.05 && currentRemaining >= 0.05) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: true,
+        error: 'لا يمكن سداد مبلغ تقل قيمته المعادلة عن 0.05 بعملة الدين',
       });
     }
 

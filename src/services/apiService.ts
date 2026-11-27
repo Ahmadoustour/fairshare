@@ -3,9 +3,10 @@
  * Handles User Registration with OTP Verification, Login, Profile Updates (Email/Password),
  * and Server Backup/Sync.
  * 
- * STRICT PRIVACY RULE:
- * Lock credentials (PIN code, Pattern path, and biometric keys) are NEVER sent
- * to the server. They are stored strictly local to the device in hardware/localStorage.
+ * SECURITY RULE:
+ * Raw plaintext PINs, Patterns, and biometric private keys never leave the device in plaintext;
+ * private ECDSA P-256 biometric keys stay non-extractable in IndexedDB, while only salted hashes
+ * and verified SPKI public keys are synced to the server for multi-device / step-up verification.
  */
 
 import { Contact, Transaction, AppSyncMode, UserAccount, CurrencyCode } from '../types';
@@ -3174,7 +3175,7 @@ export const apiService = {
           return { success: false, error: chRes.error || 'Error requesting challenge' };
         }
         challenge = chRes.challenge;
-        const sigRes = await signBiometricChallenge(challenge, uid);
+        const sigRes = await signBiometricChallenge(challenge, uid, { skipPlatformAssertion: true });
         if (!sigRes) {
           return { success: false, error: 'Could not sign WebAuthn registration challenge' };
         }

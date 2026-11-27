@@ -383,7 +383,16 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
   });
 
   it('4. Explicit empty string ("") clears for phone, notes, and avatarImage are preserved across mergeServerAndLocalContacts, storageService, and /api/sync/backup -> /api/sync/restore', async () => {
-    const uid = `u_clear_fields_${Date.now()}`;
+    const uname = `u_clr_${Date.now()}`;
+    const regRes = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Clear Fields Tester',
+      username: uname,
+      email: `${uname}@gmail.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regRes.status);
+    const uid = regRes.body.user.id;
+    const tok = regRes.body.token as string;
     const tOld = new Date(Date.now() - 20000).toISOString();
     const tNew = new Date().toISOString();
     const cid = `c-online-local-clr-${Date.now()}`;
@@ -406,7 +415,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     };
 
     // 4a. Seed server with non-empty phone, notes, avatarImage
-    const seedRes = await request(app).post('/api/sync/backup').send({
+    const seedRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -440,7 +449,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     expect(mergeRes.contacts[0].avatarImage).toBe('');
 
     // Backup explicit clears to server (without preserveExistingAvatars)
-    const clearBackupRes = await request(app).post('/api/sync/backup').send({
+    const clearBackupRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -450,7 +459,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     });
     expect(clearBackupRes.status).toBe(200);
 
-    const restoreAfterClear = await request(app).post('/api/sync/restore').send({
+    const restoreAfterClear = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -495,12 +504,29 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
   });
 
   it('5. deletedTransactionIds backed up from Device A propagate cleanly via /api/sync/restore to Device B', async () => {
-    const uid = `u_del_tx_sync_${Date.now()}`;
+    const uname = `u_del_tx_${Date.now()}`;
+    const regRes = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Del Tx Sync',
+      username: uname,
+      email: `${uname}@gmail.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regRes.status);
+    const uid = regRes.body.user.id;
+    const tok = regRes.body.token as string;
     const txKeepId = `tx_keep_${Date.now()}`;
     const txDelId = `tx_del_${Date.now()}`;
     const cid = `c-online-local-deltx-${Date.now()}`;
 
-    await request(app).post('/api/sync/backup').send({
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({
+      userId: uid,
+      walletCash: 45,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
+
+    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -552,8 +578,16 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
       walletCash: 45,
     });
 
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({
+      userId: uid,
+      walletCash: 80,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
+
     // Device A deletes txDelId
-    await request(app).post('/api/sync/backup').send({
+    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -592,7 +626,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     });
 
     // Device B polls via /api/sync/restore
-    const deviceBRestore = await request(app).post('/api/sync/restore').send({
+    const deviceBRestore = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -815,12 +849,21 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
   });
 
   it('8. Transitioning a debt to settled clears stale pendingAmountModification on backup/merge, and /api/sync/backup-merge preserves explicit "" field clears', async () => {
-    const uid = `u_settled_mod_merge_${Date.now()}`;
+    const uname = `u_set_mrg_${Date.now()}`;
+    const regRes = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Settled Mod Merge',
+      username: uname,
+      email: `${uname}@gmail.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regRes.status);
+    const uid = regRes.body.user.id;
+    const tok = regRes.body.token as string;
     const cid = `c-online-local-m-${Date.now()}`;
     const txId = `tx-mod-settled-${Date.now()}`;
 
     // 8a. Seed unsettled debt with pendingAmountModification, then settle via /api/sync/backup omitting pendingAmountModification
-    await request(app).post('/api/sync/backup').send({
+    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -858,7 +901,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
       ],
     });
 
-    await request(app).post('/api/sync/backup').send({
+    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -895,7 +938,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
       ],
     });
 
-    const afterSettle = await request(app).post('/api/sync/restore').send({
+    const afterSettle = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',
@@ -906,7 +949,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     expect(settledTx.pendingAmountModification).toBeUndefined();
 
     // 8b. /api/sync/backup-merge preserves explicit "" clears for phone & notes
-    const mergeRes = await request(app).post('/api/sync/backup-merge').send({
+    const mergeRes = await request(app).post('/api/sync/backup-merge').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       contacts: [
@@ -928,7 +971,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     });
     expect(mergeRes.status).toBe(200);
 
-    const afterMergeClear = await request(app).post('/api/sync/restore').send({
+    const afterMergeClear = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       mode: 'ONLINE',

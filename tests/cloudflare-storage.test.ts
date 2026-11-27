@@ -27,15 +27,18 @@ async function registerVerifiedTestUser(username: string, email: string, passwor
     .send({ username, email, password, name });
   expect(regRes.status).toBe(201);
   const user = regRes.body.user;
+  const regToken = regRes.body.token as string;
 
   const otpRes = await request(app)
     .post('/api/auth/send-verify-email-otp')
+    .set('Authorization', `Bearer ${regToken}`)
     .set('x-bypass-cooldown', 'true')
     .send({ userId: user.id, email: user.email, username: user.username });
   expect(otpRes.status).toBe(200);
 
   const confirmRes = await request(app)
     .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${regToken}`)
     .send({ userId: user.id, email: user.email, otp: otpRes.body.code });
   expect(confirmRes.status).toBe(200);
 
@@ -169,6 +172,42 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
       'Split User B'
     );
 
+    const [subARes, subBRes] = await Promise.all([
+      request(app)
+        .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${u1.token}`)
+        .set('x-device-id', `cf-iso-dev-a-${ts}`)
+        .set('User-Agent', 'Mozilla/5.0 FairShare-CFStorageTest')
+        .send({
+          userId: u1.user.id,
+          accounts: [{ id: `acc_a_${ts}`, username: `sub_a_${ts}`, name: 'Sub A', mode: 'ONLINE' }],
+        }),
+      request(app)
+        .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${u2.token}`)
+        .set('x-device-id', `cf-iso-dev-b-${ts}`)
+        .set('User-Agent', 'Mozilla/5.0 FairShare-CFStorageTest')
+        .send({
+          userId: u2.user.id,
+          accounts: [{ id: `acc_b_${ts}`, username: `sub_b_${ts}`, name: 'Sub B', mode: 'ONLINE' }],
+        }),
+    ]);
+    expect(subARes.status).toBe(200);
+    expect(subBRes.status).toBe(200);
+    const accIdA = (subARes.body.accounts || []).find((a: any) => a.username === `sub_a_${ts}`)?.id || `acc_a_${ts}`;
+    const accIdB = (subBRes.body.accounts || []).find((a: any) => a.username === `sub_b_${ts}`)?.id || `acc_b_${ts}`;
+
+    await Promise.all([
+      request(app)
+        .post('/api/test/seed-wallet-cash')
+        .set('Authorization', `Bearer ${u1.token}`)
+        .send({ userId: u1.user.id, accountId: accIdA, walletCash: 250, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' }),
+      request(app)
+        .post('/api/test/seed-wallet-cash')
+        .set('Authorization', `Bearer ${u2.token}`)
+        .send({ userId: u2.user.id, accountId: accIdB, walletCash: 780, currency: 'EUR', walletCurrency: 'EUR', mode: 'ONLINE' }),
+    ]);
+
     const [syncA, syncB] = await Promise.all([
       request(app)
         .post('/api/sync/backup')
@@ -176,8 +215,7 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
         .send({
           userId: u1.user.id,
           username: u1.user.username,
-          accountId: `acc_a_${ts}`,
-          walletCash: 250,
+          accountId: accIdA,
           currency: 'USD',
           contacts: [{ id: `lc_a_${ts}`, name: 'Local Contact A', netBalance: 40, currency: 'USD' }],
           transactions: [
@@ -198,8 +236,7 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
         .send({
           userId: u2.user.id,
           username: u2.user.username,
-          accountId: `acc_b_${ts}`,
-          walletCash: 780,
+          accountId: accIdB,
           currency: 'EUR',
           contacts: [{ id: `lc_b_${ts}`, name: 'Local Contact B', netBalance: -95, currency: 'EUR' }],
           transactions: [
@@ -226,8 +263,8 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
     expect(userSplitFiles.some((f) => f.includes(encodeURIComponent(u2.user.id)))).toBe(true);
 
     const ledgerSplitFiles = fs.readdirSync(LEDGERS_SPLIT_DIR).filter((f) => f.endsWith('.json'));
-    const ledgerKeyA = `${u1.user.id}_acc_a_${ts}_ONLINE`;
-    const ledgerKeyB = `${u2.user.id}_acc_b_${ts}_ONLINE`;
+    const ledgerKeyA = `${u1.user.id}_${accIdA}_ONLINE`;
+    const ledgerKeyB = `${u2.user.id}_${accIdB}_ONLINE`;
     expect(ledgerSplitFiles.some((f) => f.includes(encodeURIComponent(ledgerKeyA)))).toBe(true);
     expect(ledgerSplitFiles.some((f) => f.includes(encodeURIComponent(ledgerKeyB)))).toBe(true);
 
@@ -284,6 +321,7 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
 
     const reqFriend = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${u1.token}`)
       .send({
         senderUsername: u1.user.username,
         senderId: u1.user.id,
@@ -293,7 +331,8 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
     expect(reqFriend.status).toBe(200);
 
     const listReqs = await request(app)
-      .get(`/api/friends/requests?username=${encodeURIComponent(u2.user.username)}&userId=${encodeURIComponent(u2.user.id)}`);
+      .get(`/api/friends/requests?username=${encodeURIComponent(u2.user.username)}&userId=${encodeURIComponent(u2.user.id)}`)
+      .set('Authorization', `Bearer ${u2.token}`);
     const pendingReq = (listReqs.body.incoming || []).find(
       (r: any) => String(r.senderUsername || '').toLowerCase() === u1.user.username.toLowerCase()
     );
@@ -301,6 +340,7 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
 
     const acceptRes = await request(app)
       .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${u2.token}`)
       .send({
         requestId: pendingReq.id,
         action: 'ACCEPT',
@@ -309,10 +349,17 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
       });
     expect(acceptRes.status).toBe(200);
 
+    const seedRes = await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${u1.token}`)
+      .send({ userId: u1.user.id, walletCash: 55, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    expect(seedRes.status).toBe(200);
+
     // Concurrent bilateral requests: unfriend racing sync/backup for same pair
     const [unfriendRes, backupRes] = await Promise.all([
       request(app)
         .post('/api/friends/remove')
+        .set('Authorization', `Bearer ${u1.token}`)
         .send({
           userId: u1.user.id,
           username: u1.user.username,
@@ -326,7 +373,6 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
           userId: u1.user.id,
           username: u1.user.username,
           accountId: u1.user.id,
-          walletCash: 55,
           currency: 'USD',
           contacts: [],
           transactions: [],
@@ -346,7 +392,8 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
     expect(postRaceRestore.body.walletCash).toBe(55);
 
     const postRaceFriends = await request(app)
-      .get(`/api/friends/requests?username=${encodeURIComponent(u1.user.username)}&userId=${encodeURIComponent(u1.user.id)}`);
+      .get(`/api/friends/requests?username=${encodeURIComponent(u1.user.username)}&userId=${encodeURIComponent(u1.user.id)}`)
+      .set('Authorization', `Bearer ${u1.token}`);
     expect(postRaceFriends.status).toBe(200);
     const stillFriends = (postRaceFriends.body.friends || postRaceFriends.body.accepted || []).some(
       (f: any) => String(f.username || f.senderUsername || f.targetUsername || '').toLowerCase() === u2.user.username.toLowerCase()

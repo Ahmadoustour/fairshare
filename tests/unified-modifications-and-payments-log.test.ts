@@ -13,6 +13,8 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
   const userB = `modlog_b_${ts}`;
   let userAId = '';
   let userBId = '';
+  let tokenA = '';
+  let tokenB = '';
 
   beforeAll(async () => {
     const regA = await request(app)
@@ -26,6 +28,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
       });
     expect([200, 201]).toContain(regA.status);
     userAId = regA.body.user?.id || `usr_${userA}`;
+    tokenA = regA.body.token as string;
 
     const regB = await request(app)
       .post('/api/auth/register-init')
@@ -38,29 +41,44 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
       });
     expect([200, 201]).toContain(regB.status);
     userBId = regB.body.user?.id || `usr_${userB}`;
+    tokenB = regB.body.token as string;
 
-    for (const [uid, em] of [[userAId, `${userA}@test.org`], [userBId, `${userB}@test.org`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    for (const [uid, em, tok] of [[userAId, `${userA}@test.org`, tokenA], [userBId, `${userB}@test.org`, tokenB]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
-    const frRes = await request(app).post('/api/friends/send-request').send({
+    const frRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokenA}`).send({
       senderUserId: userAId,
       senderUsername: userA,
       senderName: 'ModLog User A',
       targetUsername: userB,
     });
     if (frRes.body?.request?.id) {
-      await request(app).post('/api/friends/respond').send({
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokenB}`).send({
         requestId: frRes.body.request.id,
         username: userB,
         action: 'ACCEPT',
       });
     }
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokenA}`).send({
+      userId: userAId,
+      walletCash: 500,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokenB}`).send({
+      userId: userBId,
+      walletCash: 500,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
   });
 
   test('1. Direct Cashflow edit records DIRECT_EDIT (APPLIED_DIRECTLY) in amountModificationHistory without consuming 24h negotiation quota', async () => {
     const txId = `tx_direct_cf_${ts}`;
-    await request(app).post('/api/sync/backup').send({
+    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokenA}`).send({
       userId: userAId,
       accountId: userAId,
       mode: 'ONLINE',
@@ -71,6 +89,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     });
     const createRes = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokenA}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: userAId,
@@ -97,6 +116,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const editRes = await request(app)
       .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         userId: userAId,
         username: userA,
@@ -114,6 +134,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const restoreRes = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({ userId: userAId, mode: 'ONLINE' });
     expect(restoreRes.status).toBe(200);
 
@@ -139,6 +160,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step A: User A sends a pending debt request to User B (User A lent 100 USD to User B)
     const createRes = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokenA}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: userAId,
@@ -166,6 +188,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step B: Sender edits pending request from 100 -> 120 USD
     const editPendingRes = await request(app)
       .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         senderUserId: userAId,
         senderUsername: userA,
@@ -181,6 +204,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Verify both User A and User B have the PENDING_REQUEST_EDIT entry before approval
     const restorePendingA = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({ userId: userAId, mode: 'ONLINE' });
     const pendingTxA = restorePendingA.body.transactions.find((t: any) => t.id === txId);
     expect(pendingTxA).toBeDefined();
@@ -193,6 +217,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const restorePendingB = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({ userId: userBId, mode: 'ONLINE' });
     const pendingTxB = restorePendingB.body.transactions.find(
       (t: any) => t.id === txId || t.originalTxId === txId
@@ -204,6 +229,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step C: User B confirms the pending transaction
     const confirmRes = await request(app)
       .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         responderUsername: userB,
         senderUsername: userA,
@@ -215,6 +241,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step D: User B (Debtor) proposes reduction 120 -> 90, and User A (Creditor) REJECTS it
     const propRejectRes = await request(app)
       .post('/api/transactions/modify-debt')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         transactionId: txId,
         actorUsername: userB,
@@ -228,6 +255,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const rejectModRes = await request(app)
       .post('/api/transactions/modify-debt')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         transactionId: txId,
         actorUsername: userA,
@@ -239,6 +267,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step E: User B proposes reduction 120 -> 100, and User A ACCEPTS it
     const propAcceptRes = await request(app)
       .post('/api/transactions/modify-debt')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         transactionId: txId,
         actorUsername: userB,
@@ -251,6 +280,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const acceptModRes = await request(app)
       .post('/api/transactions/modify-debt')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         transactionId: txId,
         actorUsername: userA,
@@ -263,6 +293,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     const extDue1 = new Date(Date.now() + 7 * 86400000).toISOString();
     const extReq1 = await request(app)
       .post('/api/transactions/extend-debt')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         transactionId: txId,
         requestedBy: userB,
@@ -275,6 +306,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const extRej1 = await request(app)
       .post('/api/transactions/extend-debt')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         transactionId: txId,
         requestedBy: userA,
@@ -287,6 +319,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     const extDue2 = new Date(Date.now() + 14 * 86400000).toISOString();
     const extReq2 = await request(app)
       .post('/api/transactions/extend-debt')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         transactionId: txId,
         requestedBy: userB,
@@ -299,6 +332,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const extAcc2 = await request(app)
       .post('/api/transactions/extend-debt')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         transactionId: txId,
         requestedBy: userA,
@@ -311,6 +345,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     const extDue3 = new Date(Date.now() + 21 * 86400000).toISOString();
     const extDirectRes = await request(app)
       .post('/api/transactions/extend-debt')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         transactionId: txId,
         requestedBy: userA,
@@ -324,6 +359,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step F: Partial repayment (40 USD) then full remaining settlement (60 USD)
     const pay1Res = await request(app)
       .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         debtTransactionId: txId,
         payerUsername: userB,
@@ -337,6 +373,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const pay2Res = await request(app)
       .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         debtTransactionId: txId,
         payerUsername: userB,
@@ -352,6 +389,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step G: Verify ALL modifications (PENDING_REQUEST_EDIT finalized -> ACCEPTED + REJECTED + ACCEPTED), extensions (REJECTED + ACCEPTED + DIRECT) & repayments remain intact on BOTH parties AFTER full settlement!
     const afterSettleA = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({ userId: userAId, mode: 'ONLINE' });
     const settledTxA = afterSettleA.body.transactions.find((t: any) => t.id === txId);
     expect(settledTxA).toBeDefined();
@@ -368,6 +406,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const afterSettleB = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({ userId: userBId, mode: 'ONLINE' });
     const settledTxB = afterSettleB.body.transactions.find(
       (t: any) => t.id === txId || t.originalTxId === txId
@@ -387,6 +426,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     // Step H: Backup sync with stale local settled tx does NOT strip amountModificationHistory or extensionHistory
     const staleBackupRes = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         userId: userAId,
         mode: 'ONLINE',
@@ -400,6 +440,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const afterBackupRestore = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({ userId: userAId, mode: 'ONLINE' });
     const preservedTxA = afterBackupRestore.body.transactions.find((t: any) => t.id === txId);
     expect(preservedTxA.amountModificationHistory?.length).toBe(3);
@@ -409,6 +450,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
     const rejTxId = `tx_req_rej_${ts}`;
     const createRejRes = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokenA}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: userAId,
@@ -435,6 +477,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const editBeforeRejRes = await request(app)
       .post('/api/transactions/edit-pending')
+      .set('Authorization', `Bearer ${tokenA}`)
       .send({
         senderUserId: userAId,
         senderUsername: userA,
@@ -446,6 +489,7 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
 
     const rejectPendRes = await request(app)
       .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokenB}`)
       .send({
         responderUsername: userB,
         senderUsername: userA,
@@ -454,8 +498,8 @@ describe('Unified Modifications & Payments Log ("سجل التعديلات وا�
       });
     expect(rejectPendRes.status).toBe(200);
 
-    const afterRejA = await request(app).post('/api/sync/restore').send({ userId: userAId, mode: 'ONLINE' });
-    const afterRejB = await request(app).post('/api/sync/restore').send({ userId: userBId, mode: 'ONLINE' });
+    const afterRejA = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokenA}`).send({ userId: userAId, mode: 'ONLINE' });
+    const afterRejB = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokenB}`).send({ userId: userBId, mode: 'ONLINE' });
     const rejTxA = afterRejA.body.transactions.find((t: any) => t.id === rejTxId);
     const rejTxB = afterRejB.body.transactions.find((t: any) => t.id === rejTxId || t.originalTxId === rejTxId);
     expect(rejTxA.amountModificationHistory?.length).toBe(1);

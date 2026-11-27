@@ -10,6 +10,7 @@ const BIOMETRIC_STORE_NAME = 'device_keys';
 interface StoredBiometricKey {
   id: string;
   credentialId: string;
+  webauthnRawId?: string;
   privateKey: CryptoKey;
   publicKeySpki: string;
   createdAt: string;
@@ -110,21 +111,41 @@ export async function isBiometricsAvailable(): Promise<boolean> {
   return false;
 }
 
-export async function performWebAuthnAssertion(challengeBytes: Uint8Array): Promise<boolean> {
+export async function performWebAuthnAssertion(
+  challengeBytes: Uint8Array,
+  allowedRawIdB64Url?: string
+): Promise<boolean> {
   if (typeof window === 'undefined' || !window.PublicKeyCredential || !navigator?.credentials?.get) {
     return false;
   }
   try {
+    const publicKeyOptions: PublicKeyCredentialRequestOptions = {
+      challenge: new Uint8Array(challengeBytes),
+      timeout: 30000,
+      userVerification: 'required',
+      rpId: window.location.hostname,
+      ...(allowedRawIdB64Url
+        ? {
+            allowCredentials: [
+              {
+                type: 'public-key',
+                id: base64UrlToBytes(allowedRawIdB64Url),
+              },
+            ],
+          }
+        : {}),
+    };
     const credential = (await navigator.credentials.get({
-      publicKey: {
-        challenge: new Uint8Array(challengeBytes),
-        timeout: 30000,
-        userVerification: 'required',
-        rpId: window.location.hostname,
-      },
+      publicKey: publicKeyOptions,
     })) as PublicKeyCredential | null;
     if (!credential || !(credential.rawId instanceof ArrayBuffer) || credential.rawId.byteLength === 0) {
       return false;
+    }
+    if (allowedRawIdB64Url) {
+      const returnedId = bytesToBase64Url(new Uint8Array(credential.rawId));
+      if (returnedId !== allowedRawIdB64Url) {
+        return false;
+      }
     }
     const resp = credential.response as AuthenticatorAssertionResponse | undefined;
     if (
@@ -237,6 +258,46 @@ export async function registerBiometricCredential(userId: string): Promise<{
   if (!cleanId || cleanId === 'default') return null;
 
   try {
+    let webauthnRawId: string | undefined;
+    if (
+      typeof window !== 'undefined' &&
+      window.PublicKeyCredential &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.credentials?.create === 'function'
+    ) {
+      const enrollChallenge = new Uint8Array(32);
+      getRand(enrollChallenge);
+      const userHandleBytes = new TextEncoder().encode(cleanId).slice(0, 64);
+      const createdCred = (await navigator.credentials.create({
+        publicKey: {
+          challenge: enrollChallenge,
+          rp: {
+            name: 'FairShare',
+            id: window.location.hostname,
+          },
+          user: {
+            id: userHandleBytes,
+            name: cleanId,
+            displayName: cleanId,
+          },
+          pubKeyCredParams: [
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -257 },
+          ],
+          authenticatorSelection: {
+            authenticatorAttachment: 'platform',
+            userVerification: 'required',
+            residentKey: 'preferred',
+          },
+          timeout: 30000,
+        },
+      })) as PublicKeyCredential | null;
+      if (!createdCred || !(createdCred.rawId instanceof ArrayBuffer) || createdCred.rawId.byteLength === 0) {
+        return null;
+      }
+      webauthnRawId = bytesToBase64Url(new Uint8Array(createdCred.rawId));
+    }
+
     const keyPair = await subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
@@ -246,11 +307,12 @@ export async function registerBiometricCredential(userId: string): Promise<{
     const publicKeySpki = bytesToBase64(new Uint8Array(spkiBuf));
     const randId = new Uint8Array(16);
     getRand(randId);
-    const credentialId = `cred_${bytesToBase64Url(randId)}`;
+    const credentialId = webauthnRawId ? `cred_${webauthnRawId}` : `cred_${bytesToBase64Url(randId)}`;
 
     await putStoredKey({
       id: cleanId,
       credentialId,
+      ...(webauthnRawId ? { webauthnRawId } : {}),
       privateKey: keyPair.privateKey,
       publicKeySpki,
       createdAt: new Date().toISOString(),
@@ -267,7 +329,8 @@ export async function registerBiometricCredential(userId: string): Promise<{
  */
 export async function signBiometricChallenge(
   challenge: string,
-  userId?: string
+  userId?: string,
+  options?: { skipPlatformAssertion?: boolean }
 ): Promise<{ credentialId: string; signature: string } | null> {
   const subtle = (typeof window !== 'undefined' && window.crypto?.subtle) || globalThis.crypto?.subtle;
   if (!subtle || !challenge) return null;
@@ -278,8 +341,10 @@ export async function signBiometricChallenge(
   if (!stored?.privateKey || !stored?.credentialId) return null;
 
   try {
-    const ok = await performWebAuthnAssertion(new TextEncoder().encode(challenge));
-    if (!ok) return null;
+    if (!options?.skipPlatformAssertion) {
+      const ok = await performWebAuthnAssertion(new TextEncoder().encode(challenge), stored.webauthnRawId);
+      if (!ok) return null;
+    }
 
     const encoded = new TextEncoder().encode(challenge);
     const sigBuf = await subtle.sign(

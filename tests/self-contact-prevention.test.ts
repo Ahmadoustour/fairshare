@@ -116,29 +116,48 @@ describe('Self Username Prevention & Transaction Compatibility Invariants (Onlin
       expect(regCaller.status).toBe(201);
       expect(regPeer.status).toBe(201);
 
-      for (const u of [regCaller.body.user, regPeer.body.user]) {
+      const tokCaller = regCaller.body.token as string;
+      const tokPeer = regPeer.body.token as string;
+
+      for (const [u, tok] of [[regCaller.body.user, tokCaller], [regPeer.body.user, tokPeer]] as const) {
         const otp = await request(app)
           .post('/api/auth/send-verify-email-otp')
+          .set('Authorization', `Bearer ${tok}`)
           .set('x-bypass-cooldown', 'true')
           .send({ userId: u.id, email: u.email, username: u.username });
         await request(app)
           .post('/api/auth/confirm-verify-email-otp')
+          .set('Authorization', `Bearer ${tok}`)
           .send({ userId: u.id, email: u.email, otp: otp.body.code });
       }
-      await request(app).post('/api/friends/request').send({
+      await request(app).post('/api/friends/request').set('Authorization', `Bearer ${tokCaller}`).send({
         senderUsername: callerU,
         targetUsername: peerU,
       });
-      const reqList = await request(app).get(`/api/friends/requests?username=${peerU}`);
+      const reqList = await request(app)
+        .get(`/api/friends/requests?username=${peerU}`)
+        .set('Authorization', `Bearer ${tokPeer}`);
       const freqId = reqList.body?.incoming?.[0]?.id;
       expect(freqId).toBeTruthy();
-      await request(app).post('/api/friends/respond').send({
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokPeer}`).send({
         requestId: freqId,
         responderUsername: peerU,
         action: 'ACCEPT',
       });
 
-      const okRes = await request(app).post('/api/transactions/create-online').send({
+      const seedRes = await request(app)
+        .post('/api/test/seed-wallet-cash')
+        .set('Authorization', `Bearer ${tokCaller}`)
+        .send({
+          userId: regCaller.body.user.id,
+          walletCash: 100,
+          currency: 'USD',
+          walletCurrency: 'USD',
+          mode: 'ONLINE',
+        });
+      expect(seedRes.status).toBe(200);
+
+      const okRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokCaller}`).send({
         senderUserId: regCaller.body.user.id,
         senderUsername: callerU,
         senderName: 'أحمد مصطفى',
@@ -171,6 +190,7 @@ describe('Self Username Prevention & Transaction Compatibility Invariants (Onlin
       });
       expect(regCaller.status).toBe(201);
       const uid = regCaller.body.user.id;
+      const tokCaller = regCaller.body.token as string;
       const selfProfile = {
         name: 'Self Block Tester',
         username: callerU,
@@ -187,7 +207,7 @@ describe('Self Username Prevention & Transaction Compatibility Invariants (Onlin
 
       // Real backend /api/transactions/create-online self-lending shield
       for (const selfTarget of [callerU, `@${callerU}`, callerU.toUpperCase()]) {
-        const res = await request(app).post('/api/transactions/create-online').send({
+        const res = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokCaller}`).send({
           senderUserId: uid,
           senderUsername: callerU,
           senderName: 'Self Block Tester',

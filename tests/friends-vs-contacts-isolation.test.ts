@@ -311,7 +311,16 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
 
   it('5. Bulk deleting 15 contacts (each with 2-5 txs) and immediately re-adding same contacts + identical & new txs persists across 6 reload/restore polls', async () => {
     const ts = Date.now();
-    const userId = `bulk_jest_user_${ts}`;
+    const bulkUname = `bulk_jest_${ts}`;
+    const regBulk = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Bulk Tester',
+      username: bulkUname,
+      email: `${bulkUname}@gmail.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regBulk.status);
+    const userId = regBulk.body.user.id;
+    const bulkTok = regBulk.body.token as string;
     const BULK_COUNT = 15;
     const oldCounts = [2, 3, 4, 5, 2, 3, 4, 5, 2, 3, 4, 5, 3, 3, 4]; // 52 txs
     const newCounts = [3, 4, 5, 5, 3, 3, 4, 5, 2, 3, 4, 5, 3, 4, 4]; // 57 txs
@@ -362,6 +371,7 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     // 1. Seed 15 contacts + 52 transactions
     const rSeed = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${bulkTok}`)
       .send({
         userId,
         accountId: 'acc_current',
@@ -377,6 +387,7 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     const delTxIds = oldTxs.map((t) => t.id);
     const rDel = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${bulkTok}`)
       .send({
         userId,
         accountId: 'acc_current',
@@ -434,6 +445,7 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
 
     const rReadd = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${bulkTok}`)
       .send({
         userId,
         accountId: 'acc_current',
@@ -450,6 +462,7 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     for (let p = 0; p < 6; p++) {
       const rPoll = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${bulkTok}`)
         .send({ userId, accountId: 'acc_current', mode: 'ONLINE' });
       expect(rPoll.status).toBe(200);
       const pContacts: Contact[] = rPoll.body?.contacts || [];
@@ -498,24 +511,27 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     expect([200, 201]).toContain(r1.status);
     expect([200, 201]).toContain(r2.status);
     expect([200, 201]).toContain(r3.status);
-    for (const [uid, em] of [
-      [r1.body.user.id, `${u1}@gmail.com`],
-      [r2.body.user.id, `${u2}@gmail.com`],
-      [r3.body.user.id, `${u3}@gmail.com`],
+    const tok1 = r1.body.token as string;
+    const tok2 = r2.body.token as string;
+    const tok3 = r3.body.token as string;
+    for (const [uid, em, tok] of [
+      [r1.body.user.id, `${u1}@gmail.com`, tok1],
+      [r2.body.user.id, `${u2}@gmail.com`, tok2],
+      [r3.body.user.id, `${u3}@gmail.com`, tok3],
     ]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
 
     // Case A: u1 sends to u2, u2 accepts
-    await request(app).post('/api/friends/send-request').set('x-fairshare-test', 'true').send({
+    await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).set('x-fairshare-test', 'true').send({
       senderUsername: u1,
       targetUsername: u2,
     });
-    const reqList = await request(app).get(`/api/friends/requests?username=${u2}`);
+    const reqList = await request(app).get(`/api/friends/requests?username=${u2}`).set('Authorization', `Bearer ${tok2}`);
     const reqId = reqList.body?.incoming?.find((r: any) => r.senderUsername === u1)?.id;
     expect(reqId).toBeDefined();
-    const accRes = await request(app).post('/api/friends/respond').set('x-fairshare-test', 'true').send({
+    const accRes = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok2}`).set('x-fairshare-test', 'true').send({
       requestId: reqId,
       username: u2,
       action: 'ACCEPT',
@@ -523,11 +539,11 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     expect(accRes.status).toBe(200);
 
     // Case B: Mutual auto-accept between u1 and u3
-    await request(app).post('/api/friends/send-request').set('x-fairshare-test', 'true').send({
+    await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).set('x-fairshare-test', 'true').send({
       senderUsername: u1,
       targetUsername: u3,
     });
-    const autoRes = await request(app).post('/api/friends/send-request').set('x-fairshare-test', 'true').send({
+    const autoRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok3}`).set('x-fairshare-test', 'true').send({
       senderUsername: u3,
       targetUsername: u1,
     });
@@ -535,9 +551,9 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
     expect(autoRes.body.autoAccepted).toBe(true);
 
     const [rest1, rest2, rest3] = await Promise.all([
-      request(app).post('/api/sync/restore').send({ userId: r1.body.user.id, accountId: r1.body.user.id, mode: 'ONLINE' }),
-      request(app).post('/api/sync/restore').send({ userId: r2.body.user.id, accountId: r2.body.user.id, mode: 'ONLINE' }),
-      request(app).post('/api/sync/restore').send({ userId: r3.body.user.id, accountId: r3.body.user.id, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok1}`).send({ userId: r1.body.user.id, accountId: r1.body.user.id, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok2}`).send({ userId: r2.body.user.id, accountId: r2.body.user.id, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok3}`).send({ userId: r3.body.user.id, accountId: r3.body.user.id, mode: 'ONLINE' }),
     ]);
 
     expect(filterContactsForTab(rest1.body.contacts || [], 'CONTACTS')).toHaveLength(0);
@@ -553,7 +569,16 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
   });
 
   it('7. Server /api/sync/restore preserves archived Friend in FRIENDS archive while keeping same-named Local Contact & txs active in CONTACTS', async () => {
-    const userId = `arch_srv_iso_${Date.now()}`;
+    const archUname = `arch_srv_iso_${Date.now()}`;
+    const regArch = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Arch Iso Tester',
+      username: archUname,
+      email: `${archUname}@gmail.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regArch.status);
+    const userId = regArch.body.user.id;
+    const archTok = regArch.body.token as string;
     const sameName = 'samer_peer';
     const archivedFriend: Contact = {
       id: `c-online-${sameName}`,
@@ -604,6 +629,7 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
 
     const bRes = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${archTok}`)
       .send({
         userId,
         accountId: 'acc_current',
@@ -616,6 +642,7 @@ describe('Friends vs Contacts Strict Isolation & Bulk Delete/Re-add Persistence'
 
     const rRes = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${archTok}`)
       .send({ userId, accountId: 'acc_current', mode: 'ONLINE' });
     expect(rRes.status).toBe(200);
 

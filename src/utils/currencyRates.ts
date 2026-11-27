@@ -151,6 +151,61 @@ export const CURRENCY_CONFIG: Record<CurrencyCode, CurrencyMeta> = {
     currencyInSentenceEn: 'in Iraqi Dinar',
     rateFromUSD: 1310.0,
   },
+  QAR: {
+    code: 'QAR',
+    symbol: 'QAR',
+    symbolAr: 'ر.ق',
+    symbolEn: 'QAR',
+    nameEn: 'Qatari Riyal',
+    nameAr: 'ريال قطري',
+    currencyInSentenceAr: 'بالريال القطري',
+    currencyInSentenceEn: 'in Qatari Riyal',
+    rateFromUSD: 3.64,
+  },
+  KWD: {
+    code: 'KWD',
+    symbol: 'KWD',
+    symbolAr: 'د.ك',
+    symbolEn: 'KWD',
+    nameEn: 'Kuwaiti Dinar',
+    nameAr: 'دينار كويتي',
+    currencyInSentenceAr: 'بالدينار الكويتي',
+    currencyInSentenceEn: 'in Kuwaiti Dinar',
+    rateFromUSD: 0.307,
+  },
+  JOD: {
+    code: 'JOD',
+    symbol: 'JOD',
+    symbolAr: 'د.أ',
+    symbolEn: 'JOD',
+    nameEn: 'Jordanian Dinar',
+    nameAr: 'دينار أردني',
+    currencyInSentenceAr: 'بالدينار الأردني',
+    currencyInSentenceEn: 'in Jordanian Dinar',
+    rateFromUSD: 0.709,
+  },
+  JPY: {
+    code: 'JPY',
+    symbol: '¥',
+    symbolAr: '¥',
+    symbolEn: '¥',
+    nameEn: 'Japanese Yen',
+    nameAr: 'ين ياباني',
+    currencyInSentenceAr: 'بالين الياباني',
+    currencyInSentenceEn: 'in Japanese Yen',
+    rateFromUSD: 150.0,
+  },
+  IRR: {
+    code: 'IRR',
+    symbol: 'IRR',
+    symbolAr: 'ريال إيراني',
+    symbolEn: 'IRR',
+    nameEn: 'Iranian Rial',
+    nameAr: 'ريال إيراني',
+    currencyInSentenceAr: 'بالريال الإيراني',
+    currencyInSentenceEn: 'in Iranian Rial',
+    rateFromUSD: 42000.0,
+  },
 };
 
 const LIVE_RATES_KEY = 'fairshare_live_rates';
@@ -280,7 +335,12 @@ export function convertFromBase(amountInUSD: number, targetCurrency: CurrencyCod
 export function convertToBase(amountInSource: number, sourceCurrency: CurrencyCode): number {
   const rate = getExchangeRateFromUSD(sourceCurrency);
   if (rate <= 0) return amountInSource;
-  return Math.round((amountInSource / rate) * 100) / 100;
+  const rawUsd = amountInSource / rate;
+  const rounded2 = Math.round(rawUsd * 100) / 100;
+  if (rawUsd !== 0 && rounded2 === 0) {
+    return Math.round(rawUsd * 1e6) / 1e6;
+  }
+  return rounded2;
 }
 
 /**

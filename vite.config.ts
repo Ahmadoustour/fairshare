@@ -96,6 +96,25 @@ export default defineConfig(() => {
         '@': fileURLToPath(new URL('.', import.meta.url)),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+              return 'vendor-react';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('src/utils/translations.ts')) {
+              return 'app-translations';
+            }
+            return undefined;
+          },
+        },
+      },
+      chunkSizeWarningLimit: 700,
+    },
     server: {
       host: '0.0.0.0',
       port: 3000,

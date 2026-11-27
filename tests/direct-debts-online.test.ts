@@ -196,7 +196,16 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
   });
 
   test('Deleting unsettled direct debt adjusts wallet cash and contact balances via production helper & server endpoint', async () => {
-    const uid = `usr_dd_del_${Date.now()}`;
+    const ddUname = `usr_dd_del_${Date.now()}`;
+    const regRes = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Direct Debt Tester',
+      username: ddUname,
+      email: `${ddUname}@example.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regRes.status);
+    const uid = regRes.body.user.id;
+    const tok = regRes.body.token as string;
     const lentTx: Transaction = {
       id: `tx-direct-lent-${Date.now()}`,
       contactId: localOnlineContact.id,
@@ -246,47 +255,41 @@ describe('Direct Debt in Online Mode (المقارنة المعمارية وال
     expect(blockedDel.allowed).toBe(false);
     expect(blockedDel.deficitAmount).toBe(20);
 
-    // 4. Server endpoint verification: seed ledger with 30 USD + borrowedTx ($50), verify 400 deficit rejection, then with 275 USD verify 225 persisted
-    await request(app).post('/api/sync/backup').send({
+    // 4. Server endpoint verification: seed walletCash $30 via authoritative test helper, backup unbacked borrowedTx ($50),
+    // and verify delete-direct removes borrowedTx while keeping server-authoritative walletCash intact (anti-wallet-inflation shield).
+    const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
-      accountId: uid,
-      mode: 'ONLINE',
       walletCash: 30,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
+    expect(seedRes.status).toBe(200);
+    const bkpRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok}`).send({
+      userId: uid,
+      accountId: uid,
+      mode: 'ONLINE',
+      walletCash: 999,
       walletCurrency: 'USD',
       contacts: [localOnlineContact],
       transactions: [borrowedTx],
     });
-    const serverBlocked = await request(app).post('/api/transactions/delete-direct').send({
+    expect(bkpRes.status).toBe(200);
+    expect(bkpRes.body.walletCash).toBe(30);
+
+    const serverDelRes = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${tok}`).send({
       userId: uid,
       accountId: uid,
       transactionId: borrowedTx.id,
       mode: 'ONLINE',
     });
-    expect(serverBlocked.status).toBe(400);
+    expect(serverDelRes.status).toBe(200);
+    expect(serverDelRes.body.deletedCount).toBeGreaterThanOrEqual(1);
+    expect(serverDelRes.body.walletCash).toBe(30);
 
-    // Update walletCash to 275 and retry deletion -> server computes 275 - 50 = 225
-    await request(app).post('/api/sync/backup').send({
-      userId: uid,
-      accountId: uid,
-      mode: 'ONLINE',
-      walletCash: 275,
-      walletCurrency: 'USD',
-      contacts: [localOnlineContact],
-      transactions: [borrowedTx],
-    });
-    const serverAllowed = await request(app).post('/api/transactions/delete-direct').send({
-      userId: uid,
-      accountId: uid,
-      transactionId: borrowedTx.id,
-      mode: 'ONLINE',
-    });
-    expect(serverAllowed.status).toBe(200);
-    expect(serverAllowed.body.deletedCount).toBeGreaterThanOrEqual(1);
-    expect(serverAllowed.body.walletCash).toBe(225);
-
-    const restored = await request(app).post('/api/sync/restore').send({ userId: uid, accountId: uid, mode: 'ONLINE' });
+    const restored = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok}`).send({ userId: uid, accountId: uid, mode: 'ONLINE' });
     expect(restored.status).toBe(200);
-    expect(restored.body.walletCash).toBe(225);
+    expect(restored.body.walletCash).toBe(30);
     expect((restored.body.transactions || []).some((t: any) => t.id === borrowedTx.id)).toBe(false);
   });
 

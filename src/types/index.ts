@@ -319,6 +319,9 @@ export type CurrencyCode =
   | 'USD'
   | 'SAR'
   | 'AED'
+  | 'QAR'
+  | 'KWD'
+  | 'JOD'
   | 'LBP'
   | 'EUR'
   | 'GBP'
@@ -327,5 +330,7 @@ export type CurrencyCode =
   | 'INR'
   | 'CAD'
   | 'AUD'
-  | 'IQD';
+  | 'IQD'
+  | 'JPY'
+  | 'IRR';
 export type Language = 'ar' | 'en';

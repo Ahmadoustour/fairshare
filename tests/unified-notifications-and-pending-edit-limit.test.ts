@@ -393,6 +393,8 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
     const uReceiver = `unif_r_${ts}`;
     let senderObj: any;
     let receiverObj: any;
+    let senderToken = '';
+    let receiverToken = '';
 
     beforeAll(async () => {
       const rA = await request(app).post('/api/auth/register-init').send({
@@ -409,26 +411,36 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       });
       senderObj = rA.body.user;
       receiverObj = rB.body.user;
+      senderToken = rA.body.token as string;
+      receiverToken = rB.body.token as string;
 
-      for (const [uid, em] of [[senderObj.id, `${uSender}@fairshare-test.org`], [receiverObj.id, `${uReceiver}@fairshare-test.org`]]) {
-        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      for (const [uid, em, tok] of [[senderObj.id, `${uSender}@fairshare-test.org`, senderToken], [receiverObj.id, `${uReceiver}@fairshare-test.org`, receiverToken]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
       }
 
-      const frRes = await request(app).post('/api/friends/send-request').send({
+      const frRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${senderToken}`).send({
         senderUsername: uSender,
         targetUsername: uReceiver,
       });
       expect(frRes.status).toBe(200);
-      const reqList = await request(app).get(`/api/friends/requests?username=${uReceiver}`);
+      const reqList = await request(app).get(`/api/friends/requests?username=${uReceiver}`).set('Authorization', `Bearer ${receiverToken}`);
       const rId = frRes.body?.request?.id || reqList.body.incoming[0]?.id;
       expect(rId).toBeTruthy();
-      const accRes = await request(app).post('/api/friends/respond').send({
+      const accRes = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${receiverToken}`).send({
         requestId: rId,
         username: uReceiver,
         action: 'ACCEPT',
       });
       expect(accRes.status).toBe(200);
+
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${senderToken}`).send({
+        userId: senderObj.id,
+        walletCash: 500,
+        currency: 'USD',
+        walletCurrency: 'USD',
+        mode: 'ONLINE',
+      });
     });
 
     test('new tx, modification, and extension emit unified notifications ONLY to target recipient without "وتم تطبيقه بنجاح"', async () => {
@@ -438,6 +450,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       // 1) Create Request
       const createRes = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-bypass-cooldown', 'true')
         .send({
           senderUserId: senderObj.id,
@@ -462,7 +475,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       expect(createRes.status).toBe(200);
 
       // Receiver got incoming notification; sender did NOT get self-notification
-      const recvPoll1 = await request(app).post('/api/notifications/poll').send({
+      const recvPoll1 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
         username: uReceiver,
         userId: receiverObj.id,
       });
@@ -473,7 +486,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       );
 
       // 2) Receiver confirms -> ONLY sender gets acceptance without "وتم تطبيقه بنجاح"
-      const confRes = await request(app).post('/api/transactions/respond-online').send({
+      const confRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${receiverToken}`).send({
         responderUsername: uReceiver,
         senderUsername: uSender,
         actionType: 'CONFIRM',
@@ -483,7 +496,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       });
       expect(confRes.status).toBe(200);
 
-      const sendPoll1 = await request(app).post('/api/notifications/poll').send({
+      const sendPoll1 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${senderToken}`).send({
         username: uSender,
         userId: senderObj.id,
       });
@@ -495,7 +508,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       expect(accNotif.message).not.toContain('وتم تطبيقه بنجاح');
 
       // 3) Sender requests modification (increase 100 -> 140) -> ONLY receiver gets MODIFICATION incoming
-      const modReq = await request(app).post('/api/transactions/modify-debt').send({
+      const modReq = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${senderToken}`).send({
         transactionId: txId,
         actorUsername: uSender,
         counterpartyUsername: uReceiver,
@@ -506,7 +519,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       });
       expect(modReq.status).toBe(200);
 
-      const recvPoll2 = await request(app).post('/api/notifications/poll').send({
+      const recvPoll2 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
         username: uReceiver,
         userId: receiverObj.id,
       });
@@ -517,7 +530,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       expect(modNotif.message).toBe(`أرسل لك @${uSender} طلب تعديل بمبلغ (140 USD) بانتظار موافقتك.`);
 
       // Receiver rejects modification -> ONLY sender gets REJECTED
-      const modRej = await request(app).post('/api/transactions/modify-debt').send({
+      const modRej = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${receiverToken}`).send({
         transactionId: txId,
         actorUsername: uReceiver,
         counterpartyUsername: uSender,
@@ -525,7 +538,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       });
       expect(modRej.status).toBe(200);
 
-      const sendPoll2 = await request(app).post('/api/notifications/poll').send({
+      const sendPoll2 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${senderToken}`).send({
         username: uSender,
         userId: senderObj.id,
       });
@@ -537,7 +550,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
 
       // 4) Debtor requests extension -> Creditor accepts -> ONLY Debtor gets EXTENSION ACCEPTED without "وتم تطبيقه بنجاح"
       const due2 = new Date(Date.now() + 10 * 24 * 3600 * 1000).toISOString();
-      const extReq = await request(app).post('/api/transactions/extend-debt').send({
+      const extReq = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${receiverToken}`).send({
         transactionId: txId,
         requestedBy: uReceiver,
         counterpartyUsername: uSender,
@@ -547,7 +560,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       });
       expect(extReq.status).toBe(200);
 
-      const sendPoll3 = await request(app).post('/api/notifications/poll').send({
+      const sendPoll3 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${senderToken}`).send({
         username: uSender,
         userId: senderObj.id,
       });
@@ -557,7 +570,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       expect(extReqNotif).toBeDefined();
       expect(extReqNotif.message).toBe(`أرسل لك @${uReceiver} طلب تمديد مهلة بمبلغ (100 USD) بانتظار موافقتك.`);
 
-      const extAcc = await request(app).post('/api/transactions/extend-debt').send({
+      const extAcc = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${senderToken}`).send({
         transactionId: txId,
         requestedBy: uSender,
         counterpartyUsername: uReceiver,
@@ -565,7 +578,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       });
       expect(extAcc.status).toBe(200);
 
-      const recvPoll3 = await request(app).post('/api/notifications/poll').send({
+      const recvPoll3 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
         username: uReceiver,
         userId: receiverObj.id,
       });
@@ -583,6 +596,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
 
       await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-bypass-cooldown', 'true')
         .send({
           senderUserId: senderObj.id,
@@ -605,12 +619,12 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
         });
 
       // Receiver marks the pending notification as read
-      await request(app).post('/api/notifications/read').send({
+      await request(app).post('/api/notifications/read').set('Authorization', `Bearer ${receiverToken}`).send({
         username: uReceiver,
         userId: receiverObj.id,
         notificationId: `txpend_${txId}`,
       });
-      const pollBefore = await request(app).post('/api/notifications/poll').send({
+      const pollBefore = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
         username: uReceiver,
         userId: receiverObj.id,
       });
@@ -622,7 +636,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       for (const amt of amounts) {
         const res = await request(app)
           .post('/api/transactions/edit-pending')
-          
+          .set('Authorization', `Bearer ${senderToken}`)
           .send({
             transactionId: txId,
             senderUsername: uSender,
@@ -634,7 +648,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       }
 
       // Check receiver notification: still 1 notification, updated to 80 USD, and reset to read=false!
-      const pollAfter = await request(app).post('/api/notifications/poll').send({
+      const pollAfter = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
         username: uReceiver,
         userId: receiverObj.id,
       });
@@ -649,7 +663,7 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       // 4th edit within 24h MUST be rejected with 400 pendingEditLimitReached
       const res4 = await request(app)
         .post('/api/transactions/edit-pending')
-        
+        .set('Authorization', `Bearer ${senderToken}`)
         .send({
           transactionId: txId,
           senderUsername: uSender,

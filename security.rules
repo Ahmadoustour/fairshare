@@ -1,5 +1,5 @@
 // ============================================================================
-// FairShare Central Security Rules (Twin-Synchronized: firestore.rules & security.rules)
+// FairShare Reference Security Rules (Verified by automated test suites; runtime uses Express + Cloudflare/local storage)
 // Multi-Environment Security Shield: Production, Simulation & Automated Test Suites
 // ============================================================================
 

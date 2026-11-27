@@ -47,9 +47,11 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const ownerId = regOwner.body.user.id;
     const peerId = regPeer.body.user.id;
-    for (const [uid, em] of [[ownerId, `${ownerUsername}@gmail.com`], [peerId, `${peerUsername}@gmail.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    const ownerTok = regOwner.body.token as string;
+    const peerTok = regPeer.body.token as string;
+    for (const [uid, em, tok] of [[ownerId, `${ownerUsername}@gmail.com`, ownerTok], [peerId, `${peerUsername}@gmail.com`, peerTok]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
     const localContact: Contact = {
       id: `c-online-local-iso-${ts}`,
@@ -72,6 +74,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     // 1. Backup newly created local contact to server
     const backupRes = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${ownerTok}`)
       .send({
         userId: ownerId,
         accountId: ownerId,
@@ -84,18 +87,20 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     // 2. Peer becomes a verified friend (ACCEPT)
     const frRes = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${peerTok}`)
       .send({
         senderUsername: peerUsername,
         targetUsername: ownerUsername,
       });
     expect([200, 201]).toContain(frRes.status);
 
-    const listRes = await request(app).get(`/api/friends/requests?username=${ownerUsername}`);
+    const listRes = await request(app).get(`/api/friends/requests?username=${ownerUsername}`).set('Authorization', `Bearer ${ownerTok}`);
     const reqId = listRes.body?.incoming?.[0]?.id;
     expect(reqId).toBeDefined();
 
     const acceptRes = await request(app)
       .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${ownerTok}`)
       .send({
         requestId: reqId,
         username: ownerUsername,
@@ -106,6 +111,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     // 3. Restore ledger: local contact MUST STILL be a local contact, and verified friend MUST be separate
     const restoreRes = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${ownerTok}`)
       .send({ userId: ownerId, accountId: ownerId, mode: 'ONLINE' });
     expect(restoreRes.status).toBe(200);
 
@@ -156,14 +162,23 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const targetId = regTarget.body.user.id;
     const senderId = regSender.body.user.id;
-    for (const [uid, em] of [[targetId, `${targetUsername}@gmail.com`], [senderId, `${senderUsername}@gmail.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    const targetTok = regTarget.body.token as string;
+    const senderTok = regSender.body.token as string;
+    for (const [uid, em, tok] of [[targetId, `${targetUsername}@gmail.com`, targetTok], [senderId, `${senderUsername}@gmail.com`, senderTok]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
-    const frT2 = await request(app).post('/api/friends/send-request').send({ senderUserId: senderId, senderUsername, targetUsername });
+    const frT2 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${senderTok}`).send({ senderUserId: senderId, senderUsername, targetUsername });
     if (frT2.body?.request?.id) {
-      await request(app).post('/api/friends/respond').send({ requestId: frT2.body.request.id, username: targetUsername, action: 'ACCEPT' });
+      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${targetTok}`).send({ requestId: frT2.body.request.id, username: targetUsername, action: 'ACCEPT' });
     }
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${senderTok}`).send({
+      userId: senderId,
+      walletCash: 200,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    });
 
     const personalContact: Contact = {
       id: `c-online-local-omar-${ts}`,
@@ -181,6 +196,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const backupRes = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${targetTok}`)
       .send({
         userId: targetId,
         accountId: targetId,
@@ -193,6 +209,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     // Sender sends an online transaction request to Target
     const createTxRes = await request(app)
       .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${senderTok}`)
       .set('x-bypass-cooldown', 'true')
       .send({
         senderUserId: senderId,
@@ -217,6 +234,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     // Also run backup-merge with a friend object that has the same name
     const mergeRes = await request(app)
       .post('/api/sync/backup-merge')
+      .set('Authorization', `Bearer ${targetTok}`)
       .send({
         userId: targetId,
         accountId: targetId,
@@ -239,6 +257,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const restoreRes = await request(app)
       .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${targetTok}`)
       .send({ userId: targetId, accountId: targetId, mode: 'ONLINE' });
     expect(restoreRes.status).toBe(200);
 
@@ -286,14 +305,17 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const senderId = regSender.body.user.id;
     const accepterId = regAccepter.body.user.id;
-    for (const [uid, em] of [[senderId, `${senderUsername}@gmail.com`], [accepterId, `${accepterUsername}@gmail.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    const senderTok = regSender.body.token as string;
+    const accepterTok = regAccepter.body.token as string;
+    for (const [uid, em, tok] of [[senderId, `${senderUsername}@gmail.com`, senderTok], [accepterId, `${accepterUsername}@gmail.com`, accepterTok]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
 
     // Sender previously created AND deleted a local contact with the accepter's plain name
     await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${senderTok}`)
       .send({
         userId: senderId,
         accountId: senderId,
@@ -319,6 +341,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     };
     await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${accepterTok}`)
       .send({
         userId: accepterId,
         accountId: accepterId,
@@ -330,15 +353,17 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     // Sender sends friend request -> Accepter accepts
     const sendRes = await request(app)
       .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${senderTok}`)
       .send({ senderUsername, senderUserId: senderId, targetUsername: accepterUsername });
     expect([200, 201]).toContain(sendRes.status);
 
-    const reqListRes = await request(app).get(`/api/friends/requests?username=${accepterUsername}`);
+    const reqListRes = await request(app).get(`/api/friends/requests?username=${accepterUsername}`).set('Authorization', `Bearer ${accepterTok}`);
     const reqId = reqListRes.body?.incoming?.[0]?.id;
     expect(reqId).toBeDefined();
 
     const acceptRes = await request(app)
       .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${accepterTok}`)
       .send({ requestId: reqId, username: accepterUsername, userId: accepterId, action: 'ACCEPT' });
     expect(acceptRes.status).toBe(200);
     expect(acceptRes.body.friendContact).toBeDefined();
@@ -351,6 +376,7 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     // Simulate Sender flushing a stale local backup that does NOT yet include accepter as friend + retains old deleted local name
     const staleBackupRes = await request(app)
       .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${senderTok}`)
       .send({
         userId: senderId,
         accountId: senderId,
@@ -363,8 +389,8 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     // Restore BOTH Sender and Accepter ledgers
     const [restoreSender, restoreAccepter] = await Promise.all([
-      request(app).post('/api/sync/restore').send({ userId: senderId, accountId: senderId, mode: 'ONLINE' }),
-      request(app).post('/api/sync/restore').send({ userId: accepterId, accountId: accepterId, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${senderTok}`).send({ userId: senderId, accountId: senderId, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${accepterTok}`).send({ userId: accepterId, accountId: accepterId, mode: 'ONLINE' }),
     ]);
 
     expect(restoreSender.status).toBe(200);
@@ -414,20 +440,22 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
 
     const idA = regA.body.user.id;
     const idB = regB.body.user.id;
-    for (const [uid, em] of [[idA, `${userA}@gmail.com`], [idB, `${userB}@gmail.com`]]) {
-      const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+    const tokA = regA.body.token as string;
+    const tokB = regB.body.token as string;
+    for (const [uid, em, tok] of [[idA, `${userA}@gmail.com`, tokA], [idB, `${userB}@gmail.com`, tokB]]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
     }
 
     // Both A and B have local contacts sharing the peer's name before becoming friends
-    await request(app).post('/api/sync/backup').send({
+    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokA}`).send({
       userId: idA,
       accountId: idA,
       mode: 'ONLINE',
       contacts: [{ id: `c-online-local-a-${ts}`, name: userB, isOnline: true, isOnlineLocal: true, isFriend: false, isOnlineVerified: false, mode: 'ONLINE', netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString() }],
       transactions: [],
     });
-    await request(app).post('/api/sync/backup').send({
+    await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokB}`).send({
       userId: idB,
       accountId: idB,
       mode: 'ONLINE',
@@ -436,17 +464,17 @@ describe('Contact Creation -> Contacts Section Isolation (Zero Leakage into Frie
     });
 
     // A -> B request
-    const r1 = await request(app).post('/api/friends/send-request').send({ senderUsername: userA, senderUserId: idA, targetUsername: userB });
+    const r1 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({ senderUsername: userA, senderUserId: idA, targetUsername: userB });
     expect([200, 201]).toContain(r1.status);
 
     // B -> A triggers mutual autoAccepted
-    const r2 = await request(app).post('/api/friends/send-request').send({ senderUsername: userB, senderUserId: idB, targetUsername: userA });
+    const r2 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokB}`).send({ senderUsername: userB, senderUserId: idB, targetUsername: userA });
     expect(r2.status).toBe(200);
     expect(r2.body.autoAccepted).toBe(true);
 
     const [resA, resB] = await Promise.all([
-      request(app).post('/api/sync/restore').send({ userId: idA, accountId: idA, mode: 'ONLINE' }),
-      request(app).post('/api/sync/restore').send({ userId: idB, accountId: idB, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: idA, accountId: idA, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: idB, accountId: idB, mode: 'ONLINE' }),
     ]);
 
     const aFriends = filterContactsForTab(deduplicateContactsForCategory(resA.body.contacts || [], [], userA), 'FRIENDS');

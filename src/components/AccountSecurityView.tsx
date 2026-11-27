@@ -200,12 +200,15 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const handleExportSafeBackupBeforeDelete = () => {
     try {
       const targetAccId = accountToDelete?.id;
-      const isActiveTarget = !targetAccId || targetAccId === activeAccount.id;
+      const isActiveTarget = Boolean(targetAccId && activeAccount?.id && targetAccId === activeAccount.id);
+      const exportWalletSettings = storageService.getSettings(targetAccId || activeAccount?.id, 'ONLINE');
       const exportWalletCash = isActiveTarget
         ? walletCash
         : (storageService.getWalletCash(targetAccId, 'ONLINE') ??
-            storageService.getSettings(targetAccId, 'ONLINE').currentWalletCashUSD ??
+            exportWalletSettings?.currentWalletCashUSD ??
             0);
+      const exportWalletCurrency =
+        exportWalletSettings?.walletCurrency || exportWalletSettings?.currency || 'USD';
       const exportContacts = isActiveTarget
         ? contacts
         : storageService.getContacts(targetAccId, 'ONLINE');
@@ -217,7 +220,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         exportWalletCash,
         exportContacts,
         exportTransactions,
-        isArabic
+        isArabic,
+        exportWalletCurrency
       );
       const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
