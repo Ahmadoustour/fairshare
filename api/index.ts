@@ -584,6 +584,14 @@ const CLOUDFLARE_SPLIT_KV_PREFIXES = [
   'fairshare_retired:',
   'fairshare_otp_',
   'fairshare_resolved_lock_',
+  'fairshare_batch_meta:',
+  'fairshare_batch_chunk:',
+  'fairshare_batch_user:',
+  'fairshare_bot_ch:',
+  'fairshare_bot_tok:',
+  'fairshare_hs:',
+  'fairshare_bot_rate:',
+  'fairshare_rl:',
 ];
 
 let legacyUsersKvMigratedForCfg = '';
@@ -960,14 +968,14 @@ app.use((req, res, next) => {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data:; base-uri 'self'; object-src 'none'; frame-ancestors 'self'"
+      "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; frame-src 'self' https://challenges.cloudflare.com; base-uri 'self'; object-src 'none'; frame-ancestors 'self'"
     );
   } else {
     const cspNonce = crypto.randomBytes(16).toString('base64');
     (res.locals as any).cspNonce = cspNonce;
     res.setHeader(
       'Content-Security-Policy',
-      `default-src 'self'; script-src 'self' 'nonce-${cspNonce}'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.usercontent.goog https://*.run.app`
+      `default-src 'self'; script-src 'self' 'nonce-${cspNonce}' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; frame-src 'self' https://challenges.cloudflare.com; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.usercontent.goog https://*.run.app`
     );
   }
   if (isProdRuntime() || req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https')) {
@@ -2508,21 +2516,37 @@ function validateDirectTxPayloadMetrics(
       return { valid: false, invalidCurrency: true, error: `العملة المحددة (${cur}) غير مدعومة` };
     }
   }
+  const isDirectNonSettlement = isDirectTxServer(tx) && !isServerSettlementTx(tx);
   if (tx.originalAmount !== undefined && tx.originalAmount !== null) {
     const oa = Number(tx.originalAmount);
-    if (!Number.isFinite(oa) || oa < 0 || oa > MAX_SAFE_FINANCIAL_AMOUNT) {
-      return { valid: false, invalidAmount: true, error: 'قيمة المعاملة غير صالحة أو تتجاوز الحد المسموح به' };
+    if (!Number.isFinite(oa) || oa < 0 || oa > MAX_SAFE_FINANCIAL_AMOUNT || (isDirectNonSettlement && oa < 0.05)) {
+      return {
+        valid: false,
+        invalidAmount: true,
+        error: isDirectNonSettlement && oa >= 0 && oa < 0.05
+          ? 'لا يمكن تسجيل معاملة بمبلغ أقل من 0.05 بأي عملة'
+          : 'قيمة المعاملة غير صالحة أو تتجاوز الحد المسموح به',
+      };
     }
   }
   if (tx.signedAmount !== undefined && tx.signedAmount !== null) {
     const sa = Number(tx.signedAmount);
-    if (!Number.isFinite(sa) || Math.abs(sa) > MAX_SAFE_FINANCIAL_AMOUNT) {
+    if (
+      !Number.isFinite(sa) ||
+      Math.abs(sa) > MAX_SAFE_FINANCIAL_AMOUNT ||
+      (isDirectNonSettlement && (sa === 0 || (tx.originalAmount === undefined && Math.abs(sa) < 0.05)))
+    ) {
       return { valid: false, invalidAmount: true, error: 'قيمة المعاملة غير صالحة أو تتجاوز الحد المسموح به' };
     }
   }
   if (tx.remainingAmount !== undefined && tx.remainingAmount !== null) {
     const ra = Number(tx.remainingAmount);
-    if (!Number.isFinite(ra) || ra < 0 || ra > MAX_SAFE_FINANCIAL_AMOUNT) {
+    if (
+      !Number.isFinite(ra) ||
+      ra < 0 ||
+      ra > MAX_SAFE_FINANCIAL_AMOUNT ||
+      (isDirectNonSettlement && !tx.settled && ra > 0 && ra < 0.05)
+    ) {
       return { valid: false, invalidAmount: true, error: 'القيمة المتبقية غير صالحة أو تتجاوز الحد المسموح به' };
     }
   }
@@ -2531,10 +2555,11 @@ function validateDirectTxPayloadMetrics(
 
 function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
   if (!tx || typeof tx !== 'object') return tx;
-  const clean: any = { ...tx };
-  delete clean.__proto__;
-  delete clean.constructor;
-  delete clean.prototype;
+  const clean: any = {};
+  for (const [k, v] of Object.entries(tx)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    clean[k] = v;
+  }
 
   if (clean.id !== undefined) clean.id = String(clean.id).trim().slice(0, 128);
   if (clean.originalTxId !== undefined) clean.originalTxId = String(clean.originalTxId).trim().slice(0, 128);
@@ -2559,57 +2584,114 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
   for (const df of ['date', 'createdAt', 'updatedAt', 'dueDate', 'settledAt', 'archivedAt', 'unarchivedAt', 'lastReminderSentAt'] as const) {
     if (clean[df] !== undefined) {
       const normalized = normalizeValidIsoDateServer(clean[df]);
-      if (normalized) clean[df] = normalized;
-      else delete clean[df];
+      if (normalized) {
+        clean[df] = normalized;
+      } else if (df === 'date' || df === 'createdAt' || df === 'updatedAt') {
+        clean[df] = normalizeValidIsoDateServer(existing?.[df]) || new Date().toISOString();
+      } else {
+        delete clean[df];
+      }
     }
+  }
+  if (!clean.date) {
+    clean.date = normalizeValidIsoDateServer(existing?.date) || new Date().toISOString();
   }
   if (Array.isArray(clean.repaymentHistory)) {
     clean.repaymentHistory = clean.repaymentHistory.slice(0, 200).map((r: any) => {
       if (!r || typeof r !== 'object') return null;
       const rCurr = r.paymentCurrency ? String(r.paymentCurrency).trim().toUpperCase() : clean.originalCurrency;
       const dCurr = r.debtCurrency ? String(r.debtCurrency).trim().toUpperCase() : clean.originalCurrency;
-      return {
-        ...r,
-        repaymentId: r.repaymentId !== undefined ? String(r.repaymentId).trim().slice(0, 128) : undefined,
-        payerUsername: r.payerUsername !== undefined ? sanitizeUsername(r.payerUsername) : undefined,
-        note: r.note !== undefined ? sanitizeSafeText(r.note).slice(0, 500) : undefined,
+      const safeRep: any = {
         amount: Number.isFinite(Number(r.amount)) ? Math.min(Math.max(0, Number(r.amount)), MAX_SAFE_FINANCIAL_AMOUNT) : 0,
-        ...(r.paidAmount !== undefined && Number.isFinite(Number(r.paidAmount))
-          ? { paidAmount: Math.min(Math.max(0, Number(r.paidAmount)), MAX_SAFE_FINANCIAL_AMOUNT) }
-          : {}),
         paymentCurrency: isSupportedServerCurrency(rCurr) ? rCurr : clean.originalCurrency,
         debtCurrency: isSupportedServerCurrency(dCurr) ? dCurr : clean.originalCurrency,
         date: normalizeValidIsoDateServer(r.date) || new Date().toISOString(),
       };
+      if (r.repaymentId !== undefined) safeRep.repaymentId = String(r.repaymentId).trim().slice(0, 128);
+      if (r.settlementTxId !== undefined) safeRep.settlementTxId = String(r.settlementTxId).trim().slice(0, 128);
+      if (r.payerUsername !== undefined) safeRep.payerUsername = sanitizeUsername(r.payerUsername);
+      if (r.note !== undefined) safeRep.note = sanitizeSafeText(r.note).slice(0, 500);
+      if (r.paidAmount !== undefined && Number.isFinite(Number(r.paidAmount))) {
+        safeRep.paidAmount = Math.min(Math.max(0, Number(r.paidAmount)), MAX_SAFE_FINANCIAL_AMOUNT);
+      }
+      if (r.exchangeRate !== undefined && Number.isFinite(Number(r.exchangeRate)) && Number(r.exchangeRate) > 0) {
+        safeRep.exchangeRate = Number(r.exchangeRate);
+      }
+      return safeRep;
     }).filter(Boolean);
   }
   if (Array.isArray(clean.extensionHistory)) {
     clean.extensionHistory = clean.extensionHistory.slice(0, 100).map((eh: any) => {
       if (!eh || typeof eh !== 'object') return null;
-      return {
-        ...eh,
-        reason: eh.reason !== undefined ? sanitizeSafeText(eh.reason).slice(0, 500) : undefined,
-        note: eh.note !== undefined ? sanitizeSafeText(eh.note).slice(0, 500) : undefined,
-        requestedBy: eh.requestedBy !== undefined ? sanitizeUsername(eh.requestedBy) : undefined,
-        respondedBy: eh.respondedBy !== undefined ? sanitizeUsername(eh.respondedBy) : undefined,
-        newDueDate: normalizeValidIsoDateServer(eh.newDueDate) || eh.newDueDate,
-        previousDueDate: normalizeValidIsoDateServer(eh.previousDueDate) || eh.previousDueDate,
-        requestedAt: normalizeValidIsoDateServer(eh.requestedAt) || eh.requestedAt,
-        respondedAt: normalizeValidIsoDateServer(eh.respondedAt) || eh.respondedAt,
-      };
+      const safeExt: any = {};
+      if (eh.extendedBy !== undefined) safeExt.extendedBy = sanitizeUsername(eh.extendedBy);
+      if (eh.requestedBy !== undefined) safeExt.requestedBy = sanitizeUsername(eh.requestedBy);
+      if (eh.respondedBy !== undefined) safeExt.respondedBy = sanitizeUsername(eh.respondedBy);
+      if (eh.reason !== undefined) safeExt.reason = sanitizeSafeText(eh.reason).slice(0, 500);
+      if (eh.note !== undefined) safeExt.note = sanitizeSafeText(eh.note).slice(0, 500);
+      const normNewDue = normalizeValidIsoDateServer(eh.newDueDate);
+      if (normNewDue) safeExt.newDueDate = normNewDue;
+      const normPrevDue = normalizeValidIsoDateServer(eh.previousDueDate);
+      if (normPrevDue) safeExt.previousDueDate = normPrevDue;
+      const normExtAt = normalizeValidIsoDateServer(eh.extendedAt);
+      if (normExtAt) safeExt.extendedAt = normExtAt;
+      const normReqAt = normalizeValidIsoDateServer(eh.requestedAt);
+      if (normReqAt) safeExt.requestedAt = normReqAt;
+      const normRespAt = normalizeValidIsoDateServer(eh.respondedAt);
+      if (normRespAt) safeExt.respondedAt = normRespAt;
+      if (eh.status === 'ACCEPTED' || eh.status === 'REJECTED' || eh.status === 'DIRECT') {
+        safeExt.status = eh.status;
+      }
+      return safeExt;
     }).filter(Boolean);
   }
   if (Array.isArray(clean.amountModificationHistory)) {
     clean.amountModificationHistory = clean.amountModificationHistory.slice(0, 200).map((mh: any) => {
       if (!mh || typeof mh !== 'object') return null;
-      return {
-        ...mh,
-        modifiedBy: mh.modifiedBy !== undefined ? sanitizeUsername(mh.modifiedBy) : undefined,
-        previousNote: mh.previousNote !== undefined ? sanitizeSafeText(mh.previousNote).slice(0, 500) : undefined,
-        newNote: mh.newNote !== undefined ? sanitizeSafeText(mh.newNote).slice(0, 500) : undefined,
-        previousReasons: Array.isArray(mh.previousReasons) ? mh.previousReasons.slice(0, 20).map((x: any) => sanitizeSafeText(x).slice(0, 120)).filter(Boolean) : undefined,
-        newReasons: Array.isArray(mh.newReasons) ? mh.newReasons.slice(0, 20).map((x: any) => sanitizeSafeText(x).slice(0, 120)).filter(Boolean) : undefined,
+      const modCurr = mh.currency ? String(mh.currency).trim().toUpperCase() : clean.originalCurrency;
+      const prevModCurr = mh.previousCurrency ? String(mh.previousCurrency).trim().toUpperCase() : undefined;
+      const safeMod: any = {
+        currency: isSupportedServerCurrency(modCurr) ? modCurr : clean.originalCurrency,
       };
+      if (mh.modId !== undefined) safeMod.modId = String(mh.modId).trim().slice(0, 128);
+      if (mh.modifiedBy !== undefined) safeMod.modifiedBy = sanitizeUsername(mh.modifiedBy);
+      if (mh.modifiedByRole === 'DEBTOR' || mh.modifiedByRole === 'CREDITOR' || mh.modifiedByRole === 'OWNER') {
+        safeMod.modifiedByRole = mh.modifiedByRole;
+      }
+      if (mh.previousAmount !== undefined && Number.isFinite(Number(mh.previousAmount))) {
+        safeMod.previousAmount = Math.min(Math.max(0, Number(mh.previousAmount)), MAX_SAFE_FINANCIAL_AMOUNT);
+      }
+      if (mh.newAmount !== undefined && Number.isFinite(Number(mh.newAmount))) {
+        safeMod.newAmount = Math.min(Math.max(0, Number(mh.newAmount)), MAX_SAFE_FINANCIAL_AMOUNT);
+      }
+      if (mh.deltaAmount !== undefined && Number.isFinite(Number(mh.deltaAmount))) {
+        safeMod.deltaAmount = Math.max(-MAX_SAFE_FINANCIAL_AMOUNT, Math.min(Number(mh.deltaAmount), MAX_SAFE_FINANCIAL_AMOUNT));
+      }
+      if (prevModCurr && isSupportedServerCurrency(prevModCurr)) safeMod.previousCurrency = prevModCurr;
+      if (mh.previousNote !== undefined) safeMod.previousNote = sanitizeSafeText(mh.previousNote).slice(0, 500);
+      if (mh.newNote !== undefined) safeMod.newNote = sanitizeSafeText(mh.newNote).slice(0, 500);
+      if (mh.reason !== undefined) safeMod.reason = sanitizeSafeText(mh.reason).slice(0, 500);
+      if (Array.isArray(mh.previousReasons)) {
+        safeMod.previousReasons = mh.previousReasons.slice(0, 20).map((x: any) => sanitizeSafeText(x).slice(0, 120)).filter(Boolean);
+      }
+      if (Array.isArray(mh.newReasons)) {
+        safeMod.newReasons = mh.newReasons.slice(0, 20).map((x: any) => sanitizeSafeText(x).slice(0, 120)).filter(Boolean);
+      }
+      const normPrevDue = normalizeValidIsoDateServer(mh.previousDueDate);
+      if (normPrevDue) safeMod.previousDueDate = normPrevDue;
+      const normNewDue = normalizeValidIsoDateServer(mh.newDueDate);
+      if (normNewDue) safeMod.newDueDate = normNewDue;
+      const normReqAt = normalizeValidIsoDateServer(mh.requestedAt);
+      if (normReqAt) safeMod.requestedAt = normReqAt;
+      const normModAt = normalizeValidIsoDateServer(mh.modifiedAt);
+      if (normModAt) safeMod.modifiedAt = normModAt;
+      if (['AMOUNT', 'DIRECT_EDIT', 'PENDING_REQUEST_EDIT', 'EXTENSION', 'METADATA'].includes(String(mh.editKind || ''))) {
+        safeMod.editKind = String(mh.editKind);
+      }
+      if (mh.status === 'APPLIED_DIRECTLY' || mh.status === 'ACCEPTED' || mh.status === 'REJECTED') {
+        safeMod.status = mh.status;
+      }
+      return safeMod;
     }).filter(Boolean);
   }
 
@@ -2645,6 +2727,8 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
     if (existing.serverWalletCurrency !== undefined) clean.serverWalletCurrency = existing.serverWalletCurrency;
     else delete clean.serverWalletCurrency;
   } else {
+    if (clean.isArchived) delete clean.unarchivedAt;
+    else delete clean.archivedAt;
     delete clean.isDeletedPeerSnapshot;
     delete clean.isFormerFriendTx;
     delete clean.confirmedBy;
@@ -7785,7 +7869,7 @@ interface MultiDimensionalThreat {
   failedTargets?: string[];
 }
 const threatStore = new Map<string, MultiDimensionalThreat>();
-const botVerifiedTokens = new Map<string, number>();
+export const botVerifiedTokens = new Map<string, number>();
 
 interface ThreatContext {
   ip: string;
@@ -7863,7 +7947,54 @@ function isPrivilegedTestReq(req: express.Request): boolean {
   return isAuthorizedLiveTestBot(req);
 }
 
-function isBotTokenValid(token: string | undefined | null, req: express.Request): boolean {
+function isSecurityKvEnabled(): boolean {
+  if (!isCloudflareConfigured()) return false;
+  return Boolean(getCloudflareConfig().kvNamespaceId);
+}
+
+async function getKvWindowTimestamps(
+  store: Map<string, number[]>,
+  mapKey: string,
+  kvKey: string,
+  windowMs: number,
+  now: number
+): Promise<number[]> {
+  let arr = store.get(mapKey);
+  if (!arr && isSecurityKvEnabled()) {
+    const kvArr = await getCloudflareKV<number[]>(kvKey).catch(() => null);
+    if (Array.isArray(kvArr)) {
+      arr = kvArr.filter((t) => typeof t === 'number' && Number.isFinite(t));
+      store.set(mapKey, arr);
+    }
+  }
+  const valid = (arr || []).filter((t) => now - t < windowMs);
+  if (arr && valid.length !== arr.length) {
+    if (valid.length === 0) store.delete(mapKey);
+    else store.set(mapKey, valid);
+  }
+  return valid;
+}
+
+function setKvWindowTimestamps(
+  store: Map<string, number[]>,
+  mapKey: string,
+  kvKey: string,
+  timestamps: number[]
+): void {
+  if (timestamps.length === 0) {
+    store.delete(mapKey);
+    if (isSecurityKvEnabled()) {
+      void deleteCloudflareKV(kvKey).catch(() => {});
+    }
+    return;
+  }
+  store.set(mapKey, timestamps);
+  if (isSecurityKvEnabled()) {
+    void putCloudflareKV(kvKey, timestamps).catch(() => {});
+  }
+}
+
+async function isBotTokenValid(token: string | undefined | null, req: express.Request): Promise<boolean> {
   if (!token) {
     return isAuthorizedLiveTestBot(req);
   }
@@ -7871,10 +8002,21 @@ function isBotTokenValid(token: string | undefined | null, req: express.Request)
   if (cleanToken.startsWith('test_')) {
     return isAuthorizedLiveTestBot(req);
   }
+  const kvKey = `fairshare_bot_tok:${encodeURIComponent(cleanToken)}`;
   if (botVerifiedTokens.has(cleanToken)) {
     const exp = botVerifiedTokens.get(cleanToken)!;
     botVerifiedTokens.delete(cleanToken); // strictly single-use
+    if (isSecurityKvEnabled()) {
+      await deleteCloudflareKV(kvKey).catch(() => {});
+    }
     return Date.now() <= exp;
+  }
+  if (isSecurityKvEnabled()) {
+    const kvRec = await getCloudflareKV<{ exp: number }>(kvKey).catch(() => null);
+    if (kvRec && typeof kvRec.exp === 'number') {
+      await deleteCloudflareKV(kvKey).catch(() => {}); // strictly single-use across workers
+      return Date.now() <= kvRec.exp;
+    }
   }
   return false;
 }
@@ -7887,9 +8029,9 @@ interface BotChallengeRecord {
   ip?: string;
   userAgent?: string;
 }
-const botChallenges = new Map<string, BotChallengeRecord>();
-const botChallengeIssueRateMap = new Map<string, number[]>();
-const botChallengeVerifyFailMap = new Map<string, number[]>();
+export const botChallenges = new Map<string, BotChallengeRecord>();
+export const botChallengeIssueRateMap = new Map<string, number[]>();
+export const botChallengeVerifyFailMap = new Map<string, number[]>();
 
 function pruneBotChallengeStores(now: number = Date.now()) {
   for (const [k, rec] of botChallenges.entries()) {
@@ -8549,8 +8691,65 @@ export const consumedStepUpTokens = new Set<string>();
 // Idempotency cache to prevent duplicate transactions on network drops & retries (24-hour cache)
 export const idempotencyCache = new Map<string, { status: number; body: any; createdAt: number }>();
 
-// Chunked batch sync store for chunked flushes
+// Chunked batch sync store for chunked flushes (with Cloudflare KV/D1 persistence for multi-instance runtimes)
 export const batchSyncStore = new Map<string, { totalChunks: number; chunks: Map<number, any[]>; receivedAt: number; accountId?: string; userId?: string }>();
+const BATCH_SYNC_TTL_MS = 5 * 60 * 1000;
+
+interface BatchSyncMetaRecord {
+  batchKey: string;
+  totalChunks: number;
+  receivedChunkIndices: number[];
+  chunkSizes: Record<string, number>;
+  receivedAt: number;
+  accountId?: string;
+  userId?: string;
+}
+
+async function getStoredBatchMeta(scopedBatchKey: string): Promise<BatchSyncMetaRecord | null> {
+  if (!isCloudflareConfigured() || !scopedBatchKey) return null;
+  const meta = await getCloudflareKV<BatchSyncMetaRecord>(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`).catch(() => null);
+  if (!meta || !meta.receivedAt || Date.now() - meta.receivedAt > BATCH_SYNC_TTL_MS) {
+    if (meta) await deleteStoredBatchSync(scopedBatchKey, Number(meta.totalChunks || 0)).catch(() => {});
+    return null;
+  }
+  return meta;
+}
+
+async function getStoredBatchUserIndex(scopedOwnerLow: string): Promise<Array<{ batchKey: string; txCount: number; receivedAt: number }>> {
+  if (!isCloudflareConfigured() || !scopedOwnerLow) return [];
+  const raw = await getCloudflareKV<Array<{ batchKey: string; txCount: number; receivedAt: number }>>(
+    `fairshare_batch_user:${encodeURIComponent(scopedOwnerLow)}`
+  ).catch(() => null);
+  if (!Array.isArray(raw)) return [];
+  const now = Date.now();
+  return raw.filter((item) => item && item.batchKey && now - (item.receivedAt || 0) <= BATCH_SYNC_TTL_MS);
+}
+
+async function saveStoredBatchUserIndex(
+  scopedOwnerLow: string,
+  entries: Array<{ batchKey: string; txCount: number; receivedAt: number }>
+): Promise<void> {
+  if (!isCloudflareConfigured() || !scopedOwnerLow) return;
+  if (entries.length === 0) {
+    await deleteCloudflareKV(`fairshare_batch_user:${encodeURIComponent(scopedOwnerLow)}`).catch(() => {});
+    return;
+  }
+  await putCloudflareKV(`fairshare_batch_user:${encodeURIComponent(scopedOwnerLow)}`, entries).catch(() => {});
+}
+
+async function deleteStoredBatchSync(scopedBatchKey: string, totalChunksHint = 0): Promise<void> {
+  if (!isCloudflareConfigured() || !scopedBatchKey) return;
+  const meta = await getCloudflareKV<BatchSyncMetaRecord>(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`).catch(() => null);
+  const indices = Array.isArray(meta?.receivedChunkIndices)
+    ? meta!.receivedChunkIndices
+    : Array.from({ length: totalChunksHint }, (_, i) => i);
+  await Promise.all([
+    deleteCloudflareKV(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`).catch(() => false),
+    ...indices.map((idx) =>
+      deleteCloudflareKV(`fairshare_batch_chunk:${encodeURIComponent(scopedBatchKey)}:${idx}`).catch(() => false)
+    ),
+  ]);
+}
 
 // Exchange rates audit timestamp
 export let lastServerRatesUpdated: number = Date.now();
@@ -8953,7 +9152,7 @@ const TX_WRITE_MUTATION_PATHS = new Set([
   '/transactions/tri-currency-settle',
 ]);
 
-function checkTxWriteRateLimit(req: express.Request, res: express.Response): boolean {
+async function checkTxWriteRateLimit(req: express.Request, res: express.Response): Promise<boolean> {
   const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
   const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
   let hasValidLiveSecret = false;
@@ -8983,7 +9182,15 @@ function checkTxWriteRateLimit(req: express.Request, res: express.Response): boo
 
   const now = Date.now();
   const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
+  const kvKey = `fairshare_rl:${encodeURIComponent(clientId)}`;
   let entry = txWriteRateLimitStore.get(clientId);
+  if (!entry && isSecurityKvEnabled()) {
+    const kvEntry = await getCloudflareKV<RateLimitEntry>(kvKey).catch(() => null);
+    if (kvEntry && Array.isArray(kvEntry.timestamps)) {
+      entry = { timestamps: kvEntry.timestamps.filter((ts) => typeof ts === 'number' && ts > windowStart) };
+      txWriteRateLimitStore.set(clientId, entry);
+    }
+  }
   if (!entry) {
     entry = { timestamps: [] };
     txWriteRateLimitStore.set(clientId, entry);
@@ -9015,6 +9222,9 @@ function checkTxWriteRateLimit(req: express.Request, res: express.Response): boo
   }
 
   entry.timestamps.push(now);
+  if (isSecurityKvEnabled()) {
+    void putCloudflareKV(kvKey, { timestamps: entry.timestamps }).catch(() => {});
+  }
   return true;
 }
 
@@ -9046,79 +9256,94 @@ export function setSecureAuthCookie(res: express.Response, name: string, value: 
 }
 
 // Global Sliding-Window Rate Limiter Middleware
-app.use((req, res, next) => {
-  // Only apply to API and auth routes (including unprefixed aliases)
-  const normPath = (req.path || '').replace(/\/+$/, '').toLowerCase() || '/';
-  if (!isApiRoutePath(normPath)) {
-    return next();
-  }
-
-  if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(normPath)) {
-    if (!checkTxWriteRateLimit(req, res)) {
-      return;
+app.use(async (req, res, next) => {
+  try {
+    // Only apply to API and auth routes (including unprefixed aliases)
+    const normPath = (req.path || '').replace(/\/+$/, '').toLowerCase() || '/';
+    if (!isApiRoutePath(normPath)) {
+      return next();
     }
-  }
 
-  // Exempt authorized live test bot from global 450/min ceiling unless explicitly running a rate limit test
-  const isSimulatedTest = req.headers['x-simulate-rate-limit-test'] === 'true';
-  if (!isSimulatedTest && isAuthorizedLiveTestBot(req)) {
-    return next();
-  }
-
-  // Identify client strictly by verified session sub or remote IP (never spoofable client x-device-id header)
-  const threat = extractThreatContext(req);
-  const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
-  const rawCookie = String(req.headers['cookie'] || '');
-  const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
-  const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '';
-  const effectiveToken = authHeader || cookieToken;
-  const verifiedGlobalSession = effectiveToken ? verifySessionToken(effectiveToken) : null;
-  const clientId = verifiedGlobalSession?.sub
-    ? `auth:${String(verifiedGlobalSession.sub).trim().toLowerCase()}`
-    : `client:${threat.ip}`;
-
-  const now = Date.now();
-  let entry = globalRateLimitStore.get(clientId);
-  if (!entry) {
-    entry = { timestamps: [] };
-    globalRateLimitStore.set(clientId, entry);
-  }
-
-  // Evict timestamps older than 60-second window
-  const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
-  entry.timestamps = entry.timestamps.filter((ts) => ts > windowStart);
-
-  // Passive cleanup to prevent memory bloat in high-traffic environments
-  if (globalRateLimitStore.size > 2000) {
-    for (const [key, val] of globalRateLimitStore.entries()) {
-      if (!val.timestamps || val.timestamps.length === 0 || val.timestamps[val.timestamps.length - 1] <= windowStart) {
-        globalRateLimitStore.delete(key);
+    if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(normPath)) {
+      if (!(await checkTxWriteRateLimit(req, res))) {
+        return;
       }
     }
-  }
 
-  const maxAllowed = isSimulatedTest ? SIMULATED_STRICT_RATE_LIMIT : GLOBAL_RATE_LIMIT_MAX_REQUESTS;
+    // Exempt authorized live test bot from global 450/min ceiling unless explicitly running a rate limit test
+    const isSimulatedTest = req.headers['x-simulate-rate-limit-test'] === 'true';
+    if (!isSimulatedTest && isAuthorizedLiveTestBot(req)) {
+      return next();
+    }
 
-  if (entry.timestamps.length >= maxAllowed) {
-    const oldest = entry.timestamps[0] || now;
-    const retryAfter = Math.max(1, Math.ceil((oldest + GLOBAL_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    // Identify client strictly by verified session sub or remote IP (never spoofable client x-device-id header)
+    const threat = extractThreatContext(req);
+    const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
+    const rawCookie = String(req.headers['cookie'] || '');
+    const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
+    const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '';
+    const effectiveToken = authHeader || cookieToken;
+    const verifiedGlobalSession = effectiveToken ? verifySessionToken(effectiveToken) : null;
+    const clientId = verifiedGlobalSession?.sub
+      ? `auth:${String(verifiedGlobalSession.sub).trim().toLowerCase()}`
+      : `client:${threat.ip}`;
+
+    const now = Date.now();
+    const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
+    const globalKvKey = `fairshare_rl:g:${encodeURIComponent(clientId)}`;
+    let entry = globalRateLimitStore.get(clientId);
+    if (!entry && isSecurityKvEnabled()) {
+      const kvEntry = await getCloudflareKV<RateLimitEntry>(globalKvKey).catch(() => null);
+      if (kvEntry && Array.isArray(kvEntry.timestamps)) {
+        entry = { timestamps: kvEntry.timestamps.filter((ts) => typeof ts === 'number' && ts > windowStart) };
+        globalRateLimitStore.set(clientId, entry);
+      }
+    }
+    if (!entry) {
+      entry = { timestamps: [] };
+      globalRateLimitStore.set(clientId, entry);
+    }
+
+    // Evict timestamps older than 60-second window
+    entry.timestamps = entry.timestamps.filter((ts) => ts > windowStart);
+
+    // Passive cleanup to prevent memory bloat in high-traffic environments
+    if (globalRateLimitStore.size > 2000) {
+      for (const [key, val] of globalRateLimitStore.entries()) {
+        if (!val.timestamps || val.timestamps.length === 0 || val.timestamps[val.timestamps.length - 1] <= windowStart) {
+          globalRateLimitStore.delete(key);
+        }
+      }
+    }
+
+    const maxAllowed = isSimulatedTest ? SIMULATED_STRICT_RATE_LIMIT : GLOBAL_RATE_LIMIT_MAX_REQUESTS;
+
+    if (entry.timestamps.length >= maxAllowed) {
+      const oldest = entry.timestamps[0] || now;
+      const retryAfter = Math.max(1, Math.ceil((oldest + GLOBAL_RATE_LIMIT_WINDOW_MS - now) / 1000));
+      res.setHeader('RateLimit-Limit', String(maxAllowed));
+      res.setHeader('RateLimit-Remaining', '0');
+      res.setHeader('RateLimit-Reset', String(Math.ceil(GLOBAL_RATE_LIMIT_WINDOW_MS / 1000)));
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({
+        success: false,
+        error: 'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests - Rate Limit Exceeded)',
+        retryAfter,
+      });
+    }
+
+    entry.timestamps.push(now);
+    if (isSecurityKvEnabled() && (req.method !== 'GET' || entry.timestamps.length % 10 === 1)) {
+      void putCloudflareKV(globalKvKey, { timestamps: entry.timestamps }).catch(() => {});
+    }
     res.setHeader('RateLimit-Limit', String(maxAllowed));
-    res.setHeader('RateLimit-Remaining', '0');
+    res.setHeader('RateLimit-Remaining', String(Math.max(0, maxAllowed - entry.timestamps.length)));
     res.setHeader('RateLimit-Reset', String(Math.ceil(GLOBAL_RATE_LIMIT_WINDOW_MS / 1000)));
-    res.setHeader('Retry-After', String(retryAfter));
-    return res.status(429).json({
-      success: false,
-      error: 'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests - Rate Limit Exceeded)',
-      retryAfter,
-    });
+
+    next();
+  } catch (err) {
+    return next(err);
   }
-
-  entry.timestamps.push(now);
-  res.setHeader('RateLimit-Limit', String(maxAllowed));
-  res.setHeader('RateLimit-Remaining', String(Math.max(0, maxAllowed - entry.timestamps.length)));
-  res.setHeader('RateLimit-Reset', String(Math.ceil(GLOBAL_RATE_LIMIT_WINDOW_MS / 1000)));
-
-  next();
 });
 
 // ============================================================================
@@ -9943,13 +10168,24 @@ app.post(['/api/test/purge-unverified', '/test/purge-unverified'], async (_req, 
 });
 
 // Dedicated Bot Token Expire Endpoint for testing CAPTCHA token expiration
-app.post(['/api/test/expire-bot-token', '/test/expire-bot-token'], (req, res) => {
+app.post(['/api/test/expire-bot-token', '/test/expire-bot-token'], async (req, res) => {
   const { token } = req.body || {};
   if (!token) return res.status(400).json({ success: false, error: 'Token required' });
   const clean = String(token).trim();
+  const pastExp = Date.now() - 60000;
   if (botVerifiedTokens.has(clean)) {
-    botVerifiedTokens.set(clean, Date.now() - 60000); // set expiration 1 minute in the past
+    botVerifiedTokens.set(clean, pastExp); // set expiration 1 minute in the past
+    if (isSecurityKvEnabled()) {
+      await putCloudflareKV(`fairshare_bot_tok:${encodeURIComponent(clean)}`, { exp: pastExp }).catch(() => {});
+    }
     return res.json({ success: true, message: 'Token expired' });
+  }
+  if (isSecurityKvEnabled()) {
+    const existing = await getCloudflareKV<{ exp: number }>(`fairshare_bot_tok:${encodeURIComponent(clean)}`).catch(() => null);
+    if (existing) {
+      await putCloudflareKV(`fairshare_bot_tok:${encodeURIComponent(clean)}`, { exp: pastExp }).catch(() => {});
+      return res.json({ success: true, message: 'Token expired' });
+    }
   }
   return res.status(404).json({ success: false, error: 'Token not found' });
 });
@@ -11352,10 +11588,10 @@ interface RegistrationHandshakeRecord {
   ip: string;
   userAgent: string;
 }
-const registrationHandshakeTokens = new Map<string, RegistrationHandshakeRecord>();
-const checkAvailBotStrikes = new Map<string, { count: number; bannedUntil: number; lastAttemptAt?: number }>();
-const handshakeIpRateLimits = new Map<string, number[]>();
-const checkAvailIpQuotaMap = new Map<string, number[]>();
+export const registrationHandshakeTokens = new Map<string, RegistrationHandshakeRecord>();
+export const checkAvailBotStrikes = new Map<string, { count: number; bannedUntil: number; lastAttemptAt?: number }>();
+export const handshakeIpRateLimits = new Map<string, number[]>();
+export const checkAvailIpQuotaMap = new Map<string, number[]>();
 
 // Periodic cleanup of expired handshake tokens & bot strikes
 setInterval(() => {
@@ -11378,82 +11614,99 @@ setInterval(() => {
 }, 60000).unref();
 
 // Endpoint to issue ephemeral, signed registration handshake session tokens for browser visitors
-const handleAuthHandshake = (req: express.Request, res: express.Response) => {
-  const threat = extractThreatContext(req);
-  const now = Date.now();
-  const reqUaLow = String(req.headers['user-agent'] || '').trim().toLowerCase();
+const handleAuthHandshake = async (req: express.Request, res: express.Response) => {
+  try {
+    const threat = extractThreatContext(req);
+    const now = Date.now();
+    const reqUaLow = String(req.headers['user-agent'] || '').trim().toLowerCase();
 
-  const isTestOrLive = isAuthorizedLiveTestBot(req);
-  const strike = checkAvailBotStrikes.get(threat.ip);
-  if (!isTestOrLive && strike && strike.bannedUntil > now) {
-    const remSec = Math.max(1, Math.ceil((strike.bannedUntil - now) / 1000));
-    return res.status(403).json({
-      success: false,
-      error: `تم حجب المحاولة مؤقتاً بواسطة درع الأمان لمنع النشاط الآلي. يرجى المحاولة بعد ${remSec} ثانية.`,
-      botBlocked: true,
-      quarantined: true,
-      remainingSeconds: remSec,
-    });
-  }
-
-  if (!isTestOrLive) {
-    const isAutomationUa = ['puppeteer', 'selenium', 'playwright', 'headless', 'phantomjs', 'curl', 'python', 'wget', 'scrapy', 'go-http-client', 'axios', 'postman']
-      .some((sig) => reqUaLow.includes(sig));
-    if (isAutomationUa) {
+    const isTestOrLive = isAuthorizedLiveTestBot(req);
+    const strikeKvKey = `fairshare_bot_rate:strike:${encodeURIComponent(threat.ip)}`;
+    let strike = checkAvailBotStrikes.get(threat.ip);
+    if (!strike && isSecurityKvEnabled()) {
+      const kvStrike = await getCloudflareKV<{ count: number; bannedUntil: number; lastAttemptAt?: number }>(strikeKvKey).catch(() => null);
+      if (kvStrike && typeof kvStrike.bannedUntil === 'number') {
+        strike = kvStrike;
+        checkAvailBotStrikes.set(threat.ip, strike);
+      }
+    }
+    if (!isTestOrLive && strike && strike.bannedUntil > now) {
+      const remSec = Math.max(1, Math.ceil((strike.bannedUntil - now) / 1000));
       return res.status(403).json({
         success: false,
+        error: `تم حجب المحاولة مؤقتاً بواسطة درع الأمان لمنع النشاط الآلي. يرجى المحاولة بعد ${remSec} ثانية.`,
         botBlocked: true,
-        isBot: true,
-        error: 'تم حجب الطلب بواسطة درع الأمان لمنع النشاط الآلي.',
+        quarantined: true,
+        remainingSeconds: remSec,
       });
     }
-    const recent15m = (handshakeIpRateLimits.get(threat.ip) || []).filter((ts) => now - ts < 15 * 60 * 1000);
-    const recent1m = recent15m.filter((ts) => now - ts < 60 * 1000);
-    if (recent1m.length >= 3 || recent15m.length >= 10) {
-      return res.status(429).json({
-        success: false,
-        rateLimitExceeded: true,
-        error: 'تم تجاوز الحد المسموح لطلبات تهيئة التحقق، يرجى الانتظار قليلاً',
-      });
-    }
-    recent15m.push(now);
-    handshakeIpRateLimits.set(threat.ip, recent15m);
-    if (handshakeIpRateLimits.size > 5000) {
-      for (const [ipK, arr] of handshakeIpRateLimits.entries()) {
-        if (!arr.some((ts) => now - ts < 15 * 60 * 1000)) handshakeIpRateLimits.delete(ipK);
+
+    if (!isTestOrLive) {
+      const isAutomationUa = ['puppeteer', 'selenium', 'playwright', 'headless', 'phantomjs', 'curl', 'python', 'wget', 'scrapy', 'go-http-client', 'axios', 'postman']
+        .some((sig) => reqUaLow.includes(sig));
+      if (isAutomationUa) {
+        return res.status(403).json({
+          success: false,
+          botBlocked: true,
+          isBot: true,
+          error: 'تم حجب الطلب بواسطة درع الأمان لمنع النشاط الآلي.',
+        });
+      }
+      const hsKvKey = `fairshare_bot_rate:hs:${encodeURIComponent(threat.ip)}`;
+      const recent15m = await getKvWindowTimestamps(handshakeIpRateLimits, threat.ip, hsKvKey, 15 * 60 * 1000, now);
+      const recent1m = recent15m.filter((ts) => now - ts < 60 * 1000);
+      if (recent1m.length >= 3 || recent15m.length >= 10) {
+        return res.status(429).json({
+          success: false,
+          rateLimitExceeded: true,
+          error: 'تم تجاوز الحد المسموح لطلبات تهيئة التحقق، يرجى الانتظار قليلاً',
+        });
+      }
+      recent15m.push(now);
+      setKvWindowTimestamps(handshakeIpRateLimits, threat.ip, hsKvKey, recent15m);
+      if (handshakeIpRateLimits.size > 5000) {
+        for (const [ipK, arr] of handshakeIpRateLimits.entries()) {
+          if (!arr.some((ts) => now - ts < 15 * 60 * 1000)) handshakeIpRateLimits.delete(ipK);
+        }
       }
     }
-  }
 
-  if (registrationHandshakeTokens.size >= 5000) {
-    for (const [k, v] of registrationHandshakeTokens.entries()) {
-      if (v.expiresAt <= now) registrationHandshakeTokens.delete(k);
-    }
     if (registrationHandshakeTokens.size >= 5000) {
-      const oldest = Array.from(registrationHandshakeTokens.entries()).sort((a, b) => a[1].createdAt - b[1].createdAt);
-      for (let i = 0; i < Math.min(500, oldest.length); i++) {
-        registrationHandshakeTokens.delete(oldest[i][0]);
+      for (const [k, v] of registrationHandshakeTokens.entries()) {
+        if (v.expiresAt <= now) registrationHandshakeTokens.delete(k);
+      }
+      if (registrationHandshakeTokens.size >= 5000) {
+        const oldest = Array.from(registrationHandshakeTokens.entries()).sort((a, b) => a[1].createdAt - b[1].createdAt);
+        for (let i = 0; i < Math.min(500, oldest.length); i++) {
+          registrationHandshakeTokens.delete(oldest[i][0]);
+        }
       }
     }
+
+    const token = `fs_hs_${crypto.randomBytes(16).toString('hex')}_${now}`;
+    const expiresAt = now + 10 * 60 * 1000; // 10 minutes session validity
+    const hsRecord: RegistrationHandshakeRecord = {
+      token,
+      createdAt: now,
+      expiresAt,
+      checksCount: 0,
+      maxChecks: isTestOrLive ? 25 : 8,
+      ip: threat.ip,
+      userAgent: reqUaLow,
+    };
+    registrationHandshakeTokens.set(token, hsRecord);
+    if (isSecurityKvEnabled()) {
+      await putCloudflareKV(`fairshare_hs:${encodeURIComponent(token)}`, hsRecord).catch(() => {});
+    }
+
+    return res.json({
+      success: true,
+      token,
+      expiresAt,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
   }
-
-  const token = `fs_hs_${crypto.randomBytes(16).toString('hex')}_${now}`;
-  const expiresAt = now + 10 * 60 * 1000; // 10 minutes session validity
-  registrationHandshakeTokens.set(token, {
-    token,
-    createdAt: now,
-    expiresAt,
-    checksCount: 0,
-    maxChecks: isTestOrLive ? 25 : 8,
-    ip: threat.ip,
-    userAgent: reqUaLow,
-  });
-
-  return res.json({
-    success: true,
-    token,
-    expiresAt,
-  });
 };
 app.get(['/api/auth/handshake', '/auth/handshake'], handleAuthHandshake);
 app.post(['/api/auth/handshake', '/auth/handshake'], handleAuthHandshake);
@@ -11533,7 +11786,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
     let hasValidBotToken = false;
 
     if (rawBotToken) {
-      if (isBotTokenValid(rawBotToken, req)) {
+      if (await isBotTokenValid(rawBotToken, req)) {
         isAuthorizedClient = true;
         hasValidBotToken = true;
       } else if (!isTestOrLiveRunner) {
@@ -11549,7 +11802,15 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
 
     if (rawHandshakeToken) {
       const cleanToken = String(rawHandshakeToken).trim();
-      const session = registrationHandshakeTokens.get(cleanToken);
+      const hsRecordKvKey = `fairshare_hs:${encodeURIComponent(cleanToken)}`;
+      let session = registrationHandshakeTokens.get(cleanToken);
+      if (!session && isSecurityKvEnabled()) {
+        const kvSession = await getCloudflareKV<RegistrationHandshakeRecord>(hsRecordKvKey).catch(() => null);
+        if (kvSession && kvSession.token) {
+          session = kvSession;
+          registrationHandshakeTokens.set(cleanToken, session);
+        }
+      }
       if (!session) {
         return res.status(403).json({
           success: false,
@@ -11579,6 +11840,9 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       }
       if (session.expiresAt <= nowCheckMs) {
         registrationHandshakeTokens.delete(cleanToken);
+        if (isSecurityKvEnabled()) {
+          void deleteCloudflareKV(hsRecordKvKey).catch(() => {});
+        }
         return res.status(403).json({
           success: false,
           error: 'انتهت صلاحية تذكرة الفحص الأمني، يرجى إعادة المحاولة',
@@ -11597,12 +11861,17 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
         });
       }
       session.checksCount++;
+      if (isSecurityKvEnabled()) {
+        await putCloudflareKV(hsRecordKvKey, session).catch(() => {});
+      }
       isAuthorizedClient = true;
     }
 
-    if (isAuthorizedClient && !isTestOrLiveRunner && !hasAuthSession && !hasValidBotToken) {
-      const ipRecentChecks = (checkAvailIpQuotaMap.get(reqThreat.ip) || []).filter((ts) => nowCheckMs - ts < 10 * 60 * 1000);
-      if (ipRecentChecks.length >= 12) {
+    if (isAuthorizedClient && !isTestOrLiveRunner && !hasValidBotToken) {
+      const quotaLimit = hasAuthSession ? 30 : 12;
+      const availKvKey = `fairshare_bot_rate:avail:${encodeURIComponent(reqThreat.ip)}`;
+      const ipRecentChecks = await getKvWindowTimestamps(checkAvailIpQuotaMap, reqThreat.ip, availKvKey, 10 * 60 * 1000, nowCheckMs);
+      if (ipRecentChecks.length >= quotaLimit) {
         return res.status(429).json({
           success: false,
           rateLimitExceeded: true,
@@ -11613,7 +11882,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
         });
       }
       ipRecentChecks.push(nowCheckMs);
-      checkAvailIpQuotaMap.set(reqThreat.ip, ipRecentChecks);
+      setKvWindowTimestamps(checkAvailIpQuotaMap, reqThreat.ip, availKvKey, ipRecentChecks);
       if (checkAvailIpQuotaMap.size > 5000) {
         for (const [kIp, arr] of checkAvailIpQuotaMap.entries()) {
           if (!arr.some((ts) => nowCheckMs - ts < 10 * 60 * 1000)) checkAvailIpQuotaMap.delete(kIp);
@@ -11623,7 +11892,15 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
 
     // If still unauthorized, block automated / naked bot requests
     if (!isAuthorizedClient) {
+      const strikeKvKey = `fairshare_bot_rate:strike:${encodeURIComponent(reqThreat.ip)}`;
       let strike = checkAvailBotStrikes.get(reqThreat.ip);
+      if (!strike && isSecurityKvEnabled()) {
+        const kvStrike = await getCloudflareKV<{ count: number; bannedUntil: number; lastAttemptAt?: number }>(strikeKvKey).catch(() => null);
+        if (kvStrike && typeof kvStrike.count === 'number') {
+          strike = kvStrike;
+          checkAvailBotStrikes.set(reqThreat.ip, strike);
+        }
+      }
       if (!strike) {
         strike = { count: 0, bannedUntil: 0, lastAttemptAt: nowCheckMs };
         checkAvailBotStrikes.set(reqThreat.ip, strike);
@@ -11632,6 +11909,9 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       strike.lastAttemptAt = nowCheckMs;
       if (strike.count > 10) {
         strike.bannedUntil = nowCheckMs + 15 * 60 * 1000; // 15-minute quarantine ban
+      }
+      if (isSecurityKvEnabled()) {
+        void putCloudflareKV(strikeKvKey, strike).catch(() => {});
       }
 
       return res.status(403).json({
@@ -11800,7 +12080,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
     // Strict Bot Check: Reject any non-authorized registration without a valid single-use AntiBotChallenge token
     const isLiveBot = isAuthorizedLiveTestBot(req);
     const regBotToken = req.body?.botToken || req.headers['x-bot-token'];
-    const hasValidToken = regBotToken ? isBotTokenValid(regBotToken, req) : false;
+    const hasValidToken = regBotToken ? await isBotTokenValid(regBotToken, req) : false;
 
     if ((!isLiveBot && !hasValidToken) || (regBotToken && !hasValidToken)) {
       return res.status(403).json({
@@ -12603,7 +12883,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     const ua = String(req.headers['user-agent'] || '').toLowerCase();
     const isBotUa = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'wget', 'httpie'].some((s) => ua.includes(s));
     const reqBotToken = req.body?.botToken || req.headers['x-bot-token'];
-    if ((!isAuthorizedLiveTestBot(req) && isBotUa) || (reqBotToken && !isBotTokenValid(reqBotToken, req))) {
+    if ((!isAuthorizedLiveTestBot(req) && isBotUa) || (reqBotToken && !(await isBotTokenValid(reqBotToken, req)))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -12743,7 +13023,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
     const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
-    const hasValidLoginToken = token ? isBotTokenValid(token, req) : false;
+    const hasValidLoginToken = token ? await isBotTokenValid(token, req) : false;
     const isSuspectLoginBot = !isLiveBot && isBotClient;
 
     if ((isSuspectLoginBot && !hasValidLoginToken) || (token && !hasValidLoginToken)) {
@@ -13230,7 +13510,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const changePassBotToken = req.body?.botToken || req.headers['x-bot-token'];
 
-    if ((!isLiveBot && isBotClient) || (changePassBotToken && !isBotTokenValid(changePassBotToken, req))) {
+    if ((!isLiveBot && isBotClient) || (changePassBotToken && !(await isBotTokenValid(changePassBotToken, req)))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -13535,7 +13815,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
-    if ((!isLiveBot && isBotClient) || (token && !isBotTokenValid(token, req))) {
+    if ((!isLiveBot && isBotClient) || (token && !(await isBotTokenValid(token, req)))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -13732,7 +14012,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const resetBotToken = req.body?.botToken || req.headers['x-bot-token'];
 
-    if ((!isLiveBot && isBotClient) || (resetBotToken && !isBotTokenValid(resetBotToken, req))) {
+    if ((!isLiveBot && isBotClient) || (resetBotToken && !(await isBotTokenValid(resetBotToken, req)))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -14211,7 +14491,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
 
-    if ((!isLiveBot && isBotClient) || (token && !isBotTokenValid(token, req))) {
+    if ((!isLiveBot && isBotClient) || (token && !(await isBotTokenValid(token, req)))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -14513,7 +14793,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
 
     // Bot Token Verification Check
     const token = req.body?.botToken || req.headers['x-bot-token'];
-    if (token && !isBotTokenValid(token, req)) {
+    if (token && !(await isBotTokenValid(token, req))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -16538,17 +16818,22 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       }
     }
 
-    // Sanitize transactions: accept valid numeric amounts including zero and negative values, and prune 7-day expired pending requests
+    // Sanitize transactions, strip dangerous keys, and prune 7-day expired pending requests
     const rawSanitizedTransactions = (Array.isArray(transactions) ? transactions : [])
       .filter((tx: any) => {
         if (!tx || typeof tx !== 'object') return false;
         const amt = Number(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount !== undefined ? tx.signedAmount : 0));
         return !isNaN(amt) && isFinite(amt);
       })
-      .map((tx: any) => ({
-        ...tx,
-        mode: 'ONLINE',
-      }))
+      .map((tx: any) => {
+        const cleanTx: any = {};
+        for (const [k, v] of Object.entries(tx)) {
+          if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+          cleanTx[k] = v;
+        }
+        cleanTx.mode = 'ONLINE';
+        return cleanTx;
+      })
       .filter(isTransactionOnlineServer);
     const sanitizedTransactions = pruneExpiredPendingRequestsInTransactionArrayServer(
       rawSanitizedTransactions,
@@ -16757,8 +17042,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ? { isArchived: false, unarchivedAt: clientTx.unarchivedAt || nowIso }
             : resolveTxArchiveStateServer(clientTx, serverMatch, Boolean(clientTx.unarchivedAt));
           const authoritativeSettled = Boolean(serverMatch.settled || isServerTransactionSettled(serverMatch));
+          const sanitizedPeerClient = sanitizeDirectTxClientPayload(clientTx, serverMatch);
           const mergedPeerSafe: any = {
-            ...clientTx,
+            ...sanitizedPeerClient,
             ...resolvedArch,
             ...(resolvedArch.isArchived ? {} : { archivedAt: undefined }),
             ...(clientMergedFormerFriend
@@ -16812,6 +17098,37 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           continue;
         }
 
+        const isProtectedDirectServer = Boolean(
+          !clientMergedFormerFriend &&
+          (serverMatch.isImmutable ||
+            serverMatch.settled ||
+            (serverMatch.isRequestCashflow && serverMatch.status === 'CONFIRMED'))
+        );
+        if (isProtectedDirectServer) {
+          const resolvedProtectedArch = resolveTxArchiveStateServer(clientTx, serverMatch, Boolean(clientTx.unarchivedAt));
+          const mergedProtectedDirect: any = {
+            ...serverMatch,
+            ...resolvedProtectedArch,
+            amountModificationHistory: modRec.amountModificationHistory,
+            pendingAmountModification: modRec.pendingAmountModification,
+            negotiationTimestamps: modRec.negotiationTimestamps,
+            ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
+            ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
+            negotiationCount: modRec.negotiationCount,
+            ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
+            ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
+            ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
+          };
+          if (!resolvedProtectedArch.isArchived) delete mergedProtectedDirect.archivedAt;
+          if (isServerUndatedConfirmedCashflow(mergedProtectedDirect)) {
+            mergedProtectedDirect.settled = true;
+            delete mergedProtectedDirect.remainingAmount;
+          }
+          mergedTransactions.push(mergedProtectedDirect);
+          continue;
+        }
+
         const clientTime = clientTx.updatedAt ? new Date(clientTx.updatedAt).getTime() : 0;
         const serverTime = serverMatch.updatedAt ? new Date(serverMatch.updatedAt).getTime() : 0;
         const clientModLen = Array.isArray(clientTx.amountModificationHistory) ? clientTx.amountModificationHistory.length : 0;
@@ -16827,7 +17144,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...resolvedArch,
             ...(resolvedArch.isArchived ? {} : { archivedAt: undefined }),
             settled: Boolean(clientTx.settled || serverMatch.settled || isServerTransactionSettled(serverMatch)),
-            signedAmount: clientSign * serverBase,
+            signedAmount: serverMatch.signedAmount !== undefined ? serverMatch.signedAmount : (clientSign * serverBase),
             originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
@@ -16973,7 +17290,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     if (newlyAddedDirectTxs.length > 0) {
       const bypassBackupQuota = isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
 
-      if (!checkTxWriteRateLimit(req, res)) {
+      if (!(await checkTxWriteRateLimit(req, res))) {
         return;
       }
 
@@ -18779,7 +19096,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
     const userAgent = String(req.headers['user-agent'] || '').toLowerCase();
     const isBotClient = ['bot', 'scraper', 'spider', 'crawl', 'python', 'curl', 'unauthorized'].some(s => userAgent.includes(s));
     const token = req.body?.botToken || req.headers['x-bot-token'];
-    if ((!isLiveBot && isBotClient) || (token && !isBotTokenValid(token, req))) {
+    if ((!isLiveBot && isBotClient) || (token && !(await isBotTokenValid(token, req)))) {
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -27723,40 +28040,54 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
 
 // 11b. ATOMIC CONCURRENT SETTLE SHIELD (Single Settlement & Idempotent Cash across 4 Ways)
 app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) => {
-  const auth = await requireAuth(req, res);
-  if (!auth) return;
-  const isArSettle = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
+  let cleanTxId = '';
+  let payerUsername: any;
+  let parsedNumAmount: number | undefined;
+  let settleAliases: string[] = [];
+  try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const isArSettle = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
-  const { transactionId, debtTransactionId, id, payerUsername, amount } = req.body || {};
-  const cleanTxId = String(transactionId || debtTransactionId || id || '').trim();
+    const { transactionId, debtTransactionId, id, payerUsername: reqPayerUsername, amount } = req.body || {};
+    payerUsername = reqPayerUsername;
+    cleanTxId = String(transactionId || debtTransactionId || id || '').trim();
 
-  if (!cleanTxId) {
-    return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتصفية' });
+    if (!cleanTxId) {
+      return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب للتصفية' });
+    }
+
+    const cleanReqActor = String(req.body?.actorUsername || req.body?.creditorUsername || req.body?.recipientUsername || '').trim();
+    if (cleanReqActor && !(await canActForUser(auth.authUser, cleanReqActor))) {
+      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ تصفية باسم مستخدم آخر' });
+    }
+
+    if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArSettle)) return;
+    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT', { forcePrimary: true }))) return;
+
+    parsedNumAmount = amount !== undefined && amount !== null && amount !== '' ? Number(amount) : undefined;
+    if (amount !== undefined && (parsedNumAmount === undefined || isNaN(parsedNumAmount) || !Number.isFinite(parsedNumAmount) || parsedNumAmount < 0.05 || parsedNumAmount > MAX_SAFE_FINANCIAL_AMOUNT)) {
+      return res.status(400).json({ success: false, error: 'مبلغ التصفية يجب أن يكون رقماً صالحاً ومحدوداً لا يقل عن 0.05 بأي عملة' });
+    }
+
+    settleAliases = expandTxLockAliases(cleanTxId);
+
+    // 1. ATOMIC MUTEX LOCK: If already processing, editing, or recently settled (including mirror aliases), reject concurrent attempts with 409 Conflict
+    if (hasAnyActiveTxAlias(settleAliases) || hasAnyRecentlySettledAlias(settleAliases)) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
+      });
+    }
+
+    // Store auth context on local variables before entering lock block
+    (req as any).__settleAuthContext = auth;
+  } catch (err: any) {
+    const status = err?.statusCode || 500;
+    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة التصفية', status) });
   }
-
-  const cleanReqActor = String(req.body?.actorUsername || req.body?.creditorUsername || req.body?.recipientUsername || '').trim();
-  if (cleanReqActor && !(await canActForUser(auth.authUser, cleanReqActor))) {
-    return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ تصفية باسم مستخدم آخر' });
-  }
-
-  if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArSettle)) return;
-  if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT', { forcePrimary: true }))) return;
-
-  const parsedNumAmount = amount !== undefined && amount !== null && amount !== '' ? Number(amount) : undefined;
-  if (amount !== undefined && (parsedNumAmount === undefined || isNaN(parsedNumAmount) || !Number.isFinite(parsedNumAmount) || parsedNumAmount < 0.05 || parsedNumAmount > MAX_SAFE_FINANCIAL_AMOUNT)) {
-    return res.status(400).json({ success: false, error: 'مبلغ التصفية يجب أن يكون رقماً صالحاً ومحدوداً لا يقل عن 0.05 بأي عملة' });
-  }
-
-  const settleAliases = expandTxLockAliases(cleanTxId);
-
-  // 1. ATOMIC MUTEX LOCK: If already processing, editing, or recently settled (including mirror aliases), reject concurrent attempts with 409 Conflict
-  if (hasAnyActiveTxAlias(settleAliases) || hasAnyRecentlySettledAlias(settleAliases)) {
-    return res.status(409).json({
-      success: false,
-      conflict: true,
-      error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
-    });
-  }
+  const auth = (req as any).__settleAuthContext as NonNullable<Awaited<ReturnType<typeof requireAuth>>>;
 
   // Acquire atomic locks synchronously across all aliases BEFORE any async I/O
   for (const a of settleAliases) activeResolvingTransactions.add(a);
@@ -28492,6 +28823,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       }
     }
     let remainingPool = roundServerCurrency(payAmt, poolCurrency);
+    let simulatedAppliedPool = 0;
     {
       let simPool = remainingPool;
       for (const simDebt of candidates) {
@@ -28502,7 +28834,18 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         const simPoolInDebt = poolCurrency === simDebtCurr
           ? simPool
           : roundServerCurrency(serverConvertBetweenCurrencies(simPool, poolCurrency, simDebtCurr), simDebtCurr);
-        if (simPoolInDebt <= 0) break;
+        if (simPoolInDebt <= 0) {
+          if (simulatedAppliedPool <= 0) {
+            return res.status(400).json({
+              success: false,
+              roundingToZeroBlocked: true,
+              error: isArMulti
+                ? `مبلغ السداد (${simPool} ${poolCurrency}) أقل من أصغر وحدة قابلة للخصم بعملة الدين (${simDebtCurr})؛ يرجى السداد بعملة الدين.`
+                : `Payment amount (${simPool} ${poolCurrency}) rounds to zero in debt currency (${simDebtCurr}); please settle in ${simDebtCurr}.`,
+            });
+          }
+          break;
+        }
         if (simPoolInDebt >= simRem) {
           const simAppliedInPool = poolCurrency === simDebtCurr
             ? simRem
@@ -28516,21 +28859,25 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
                 : `Debt amount (${simRem} ${simDebtCurr}) rounds to zero in payment currency (${poolCurrency}); please settle in ${simDebtCurr}.`,
             });
           }
+          simulatedAppliedPool = roundServerCurrency(simulatedAppliedPool + simAppliedInPool, poolCurrency);
           simPool = Math.max(0, roundServerCurrency(simPool - simAppliedInPool, poolCurrency));
         } else {
+          const simNewRemaining = Math.max(0, roundServerCurrency(simRem - simPoolInDebt, simDebtCurr));
+          if (simNewRemaining > 0 && simNewRemaining < 0.05) {
+            return res.status(400).json({
+              success: false,
+              belowMinimumRemaining: true,
+              error: isArMulti
+                ? 'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)'
+                : 'Remaining debt after partial settlement cannot be less than 0.05 in any currency; settle the full amount instead.',
+            });
+          }
+          simulatedAppliedPool = roundServerCurrency(simulatedAppliedPool + simPool, poolCurrency);
           simPool = 0;
         }
       }
     }
-    const totalToApply = Math.min(
-      remainingPool,
-      candidates.reduce((sum, d) => {
-        const cCurr = String(d.originalCurrency || 'USD').trim().toUpperCase();
-        const cRem = d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount));
-        if (cRem <= 0) return sum;
-        return sum + serverConvertBetweenCurrencies(cRem, cCurr, poolCurrency);
-      }, 0)
-    );
+    const totalToApply = simulatedAppliedPool;
     const hasBilateralMultiCand = candidates.some((c) => !Boolean(c.isDirectDebt || (c.isDirectCashflow && !c.isRequestCashflow) || (!c.targetUsername && !c.senderUsername)));
     let multiDebtorUser: ServerUser | undefined;
     let multiDebtorKeySet = new Set<string>();
@@ -28683,6 +29030,16 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         appliedInPoolCurr = remainingPool;
         isFullSettlement = false;
         newRemaining = Math.max(0, roundServerCurrency(currentRemaining - appliedInDebtCurr, debtCurr));
+        if (newRemaining > 0 && newRemaining < 0.05) {
+          throw Object.assign(
+            new Error(
+              isArMulti
+                ? 'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)'
+                : 'Remaining debt after partial settlement cannot be less than 0.05 in any currency; settle the full amount instead.'
+            ),
+            { statusCode: 400, belowMinimumRemaining: true }
+          );
+        }
 
         if (debt.id && !partiallySettledTxIds.includes(debt.id)) partiallySettledTxIds.push(debt.id);
         if (debt.originalTxId && !partiallySettledTxIds.includes(debt.originalTxId)) partiallySettledTxIds.push(debt.originalTxId);
@@ -30064,7 +30421,8 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           }
 
           const sanitizedInc = sanitizeDirectTxClientPayload(incTx, existing);
-          const candidateMerged = { ...existing, ...sanitizedInc };
+          const resolvedDirectUnprotArch = resolveTxArchiveStateServer(incTx, existing, Boolean(incTx.unarchivedAt));
+          const candidateMerged = { ...existing, ...sanitizedInc, ...resolvedDirectUnprotArch };
           const isUndatedCfMerge = isServerUndatedConfirmedCashflow(candidateMerged);
           const incSettled = sanitizedInc.settled === true;
           const existSettled = existing.settled === true;
@@ -30099,6 +30457,7 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           const mergedObj: any = {
             ...existing,
             ...sanitizedInc,
+            ...resolvedDirectUnprotArch,
             ...(mergedRemaining !== undefined ? { remainingAmount: mergedRemaining } : {}),
             settled: mergedSettled,
             repaymentHistory: mergedHistory,
@@ -30113,6 +30472,8 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             ...(mergedLastRemAt ? { lastReminderSentAt: mergedLastRemAt } : {}),
             ...(mergedExtHist ? { extensionHistory: mergedExtHist } : {}),
           };
+          if (!resolvedDirectUnprotArch.isArchived) delete mergedObj.archivedAt;
+          else delete mergedObj.unarchivedAt;
           if (isUndatedCfMerge) delete mergedObj.remainingAmount;
           mergedTransactionsMerge[existingIdx] = mergedObj;
           conflictsResolved++;
@@ -30131,6 +30492,7 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             continue;
           }
           const isNewPeerMerge = Boolean(!isDirectTxServer(incTx) && (incTx.targetUsername || incTx.senderUsername || incTx.senderUserId || incTx.targetUserId));
+          let addedTxForQuota: any = null;
           if (isNewPeerMerge) {
             const myMergeUname = sanitizeUsername(mergeUserObj?.username || auth.authUser.username);
             const mSender = sanitizeUsername(incTx.senderUsername);
@@ -30141,21 +30503,25 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             }
             const safeNewMerge: any = sanitizePendingPeerTxPayload(incTx);
             mergedTransactionsMerge.push(safeNewMerge);
+            addedTxForQuota = safeNewMerge;
           } else if (isServerUndatedConfirmedCashflow(incTx)) {
             const cleanInc = { ...sanitizeDirectTxClientPayload(incTx), settled: true };
             delete cleanInc.remainingAmount;
             mergedTransactionsMerge.push(cleanInc);
+            addedTxForQuota = cleanInc;
           } else {
-            mergedTransactionsMerge.push(sanitizeDirectTxClientPayload(incTx));
+            const cleanInc = sanitizeDirectTxClientPayload(incTx);
+            mergedTransactionsMerge.push(cleanInc);
+            addedTxForQuota = cleanInc;
           }
           transactionsAdded++;
-          if (isDirectTxServer(incTx) && !isServerSettlementTx(incTx)) {
-            newlyAddedDirectMerge.push(incTx);
+          if (addedTxForQuota && isDirectTxServer(addedTxForQuota) && !isServerSettlementTx(addedTxForQuota)) {
+            newlyAddedDirectMerge.push(addedTxForQuota);
           }
         }
       }
 
-      if (newlyAddedDirectMerge.length > 0 && !checkTxWriteRateLimit(req, res)) {
+      if (newlyAddedDirectMerge.length > 0 && !(await checkTxWriteRateLimit(req, res))) {
         return;
       }
 
@@ -30830,7 +31196,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
       });
     }
     const cleanBatchAcc = String(accountId || '').trim();
-    const isGenericBatchAcc = ['acc_current', 'acc_main', 'default'].includes(cleanBatchAcc.toLowerCase());
+    const isGenericBatchAcc = ['acc_current', 'acc_main', 'default', 'current', 'main'].includes(cleanBatchAcc.toLowerCase());
     if (cleanBatchAcc && !isGenericBatchAcc && !(await canActForUser(auth.authUser, cleanBatchAcc))) {
       return res.status(403).json({
         success: false,
@@ -30883,29 +31249,54 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
 
     const scopedOwnerLow = String(effectiveUserId || auth.authUser.id).trim().toLowerCase();
     const scopedBatchKey = `${scopedOwnerLow}:${String(batchId).trim()}`;
+    return await withUserLocks([`batch:${scopedBatchKey}`], async () => {
+    const cfBatchEnabled = isCloudflareConfigured();
     let batch = batchSyncStore.get(scopedBatchKey);
+    let storedMeta = !batch && cfBatchEnabled ? await getStoredBatchMeta(scopedBatchKey) : null;
+    if (!batch && storedMeta) {
+      batch = {
+        totalChunks: storedMeta.totalChunks,
+        chunks: new Map(),
+        receivedAt: storedMeta.receivedAt,
+        accountId: storedMeta.accountId,
+        userId: storedMeta.userId,
+      };
+      for (const idx of storedMeta.receivedChunkIndices || []) {
+        batch.chunks.set(idx, []);
+      }
+      batchSyncStore.set(scopedBatchKey, batch);
+    }
     if (batch && batch.userId && effectiveUserId && String(batch.userId).toLowerCase() !== String(effectiveUserId).toLowerCase()) {
       return res.status(403).json({
         success: false,
         error: 'لا تملك صلاحية استخدام دفعة مزامنة لمستخدم آخر',
       });
     }
+    let userIndexEntries = cfBatchEnabled ? await getStoredBatchUserIndex(scopedOwnerLow) : [];
     if (!batch) {
       const nowBatchMs = Date.now();
-      let userBatchCount = 0;
-      let userQueuedTxs = 0;
+      const countedBatches = new Map<string, number>();
       for (const [bKey, bVal] of batchSyncStore.entries()) {
-        if (!bVal || nowBatchMs - (bVal.receivedAt || 0) > 5 * 60 * 1000) {
+        if (!bVal || nowBatchMs - (bVal.receivedAt || 0) > BATCH_SYNC_TTL_MS) {
           batchSyncStore.delete(bKey);
           continue;
         }
         if (String(bVal.userId || '').trim().toLowerCase() === scopedOwnerLow) {
-          userBatchCount++;
+          let txTotal = 0;
           for (const chArr of bVal.chunks.values()) {
-            userQueuedTxs += Array.isArray(chArr) ? chArr.length : 0;
+            txTotal += Array.isArray(chArr) ? chArr.length : 0;
           }
+          countedBatches.set(bKey, txTotal);
         }
       }
+      for (const item of userIndexEntries) {
+        if (!countedBatches.has(item.batchKey)) {
+          countedBatches.set(item.batchKey, Number(item.txCount || 0));
+        }
+      }
+      const userBatchCount = countedBatches.size;
+      let userQueuedTxs = 0;
+      for (const cnt of countedBatches.values()) userQueuedTxs += cnt;
       if (userBatchCount >= 5 || userQueuedTxs + transactionsChunk.length > 20000) {
         return res.status(429).json({
           success: false,
@@ -30933,13 +31324,28 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
     }
 
     let currentBatchTxCount = transactionsChunk.length;
-    for (const [idx, existingChunk] of batch.chunks.entries()) {
-      if (idx !== numericChunkIndex && Array.isArray(existingChunk)) {
-        currentBatchTxCount += existingChunk.length;
+    if (cfBatchEnabled && storedMeta?.chunkSizes) {
+      for (const [idxStr, sz] of Object.entries(storedMeta.chunkSizes)) {
+        if (Number(idxStr) !== numericChunkIndex) {
+          currentBatchTxCount += Number(sz || 0);
+        }
+      }
+    } else {
+      for (const [idx, existingChunk] of batch.chunks.entries()) {
+        if (idx !== numericChunkIndex && Array.isArray(existingChunk)) {
+          currentBatchTxCount += existingChunk.length;
+        }
       }
     }
     if (currentBatchTxCount > 10000) {
       batchSyncStore.delete(scopedBatchKey);
+      if (cfBatchEnabled) {
+        await deleteStoredBatchSync(scopedBatchKey, batch.totalChunks);
+        await saveStoredBatchUserIndex(
+          scopedOwnerLow,
+          userIndexEntries.filter((e) => e.batchKey !== scopedBatchKey)
+        );
+      }
       return res.status(400).json({
         success: false,
         error: isArBatchAuth
@@ -30949,14 +31355,52 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
     }
 
     batch.chunks.set(numericChunkIndex, transactionsChunk);
+    if (cfBatchEnabled) {
+      if (!storedMeta) {
+        storedMeta = {
+          batchKey: scopedBatchKey,
+          totalChunks: batch.totalChunks,
+          receivedChunkIndices: [],
+          chunkSizes: {},
+          receivedAt: batch.receivedAt,
+          accountId: batch.accountId,
+          userId: batch.userId,
+        };
+      }
+      if (!storedMeta.receivedChunkIndices.includes(numericChunkIndex)) {
+        storedMeta.receivedChunkIndices.push(numericChunkIndex);
+      }
+      storedMeta.chunkSizes[String(numericChunkIndex)] = transactionsChunk.length;
+      await putCloudflareKV(`fairshare_batch_chunk:${encodeURIComponent(scopedBatchKey)}:${numericChunkIndex}`, transactionsChunk).catch(() => false);
+      await putCloudflareKV(`fairshare_batch_meta:${encodeURIComponent(scopedBatchKey)}`, storedMeta).catch(() => false);
+      const filteredIdx = userIndexEntries.filter((e) => e.batchKey !== scopedBatchKey);
+      filteredIdx.push({ batchKey: scopedBatchKey, txCount: currentBatchTxCount, receivedAt: batch.receivedAt });
+      await saveStoredBatchUserIndex(scopedOwnerLow, filteredIdx);
+      userIndexEntries = filteredIdx;
+    }
 
-    if (batch.chunks.size >= batch.totalChunks) {
+    const totalReceivedChunks = cfBatchEnabled && storedMeta
+      ? storedMeta.receivedChunkIndices.length
+      : batch.chunks.size;
+
+    if (totalReceivedChunks >= batch.totalChunks) {
       const allTxs: any[] = [];
       for (let i = 0; i < batch.totalChunks; i++) {
-        const c = batch.chunks.get(i) || [];
-        allTxs.push(...c);
+        let c = batch.chunks.get(i);
+        if (cfBatchEnabled && (!c || c.length === 0) && storedMeta?.chunkSizes?.[String(i)]) {
+          const fetchedChunk = await getCloudflareKV<any[]>(`fairshare_batch_chunk:${encodeURIComponent(scopedBatchKey)}:${i}`).catch(() => null);
+          if (Array.isArray(fetchedChunk)) c = fetchedChunk;
+        }
+        allTxs.push(...(c || []));
       }
       batchSyncStore.delete(scopedBatchKey);
+      if (cfBatchEnabled) {
+        await deleteStoredBatchSync(scopedBatchKey, batch.totalChunks);
+        await saveStoredBatchUserIndex(
+          scopedOwnerLow,
+          userIndexEntries.filter((e) => e.batchKey !== scopedBatchKey)
+        );
+      }
 
       if (effectiveUserId) {
         const cleanBatchUid = String(effectiveUserId);
@@ -31049,7 +31493,16 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
                 existingMap.set(t.id, nextLockedTx);
                 continue;
               }
-              existingMap.set(t.id, sanitizeDirectTxClientPayload(t, existingTx));
+              const sanitizedUnprotBatch = sanitizeDirectTxClientPayload(t, existingTx);
+              const resolvedUnprotBatchArch = resolveTxArchiveStateServer(t, existingTx, Boolean(t.unarchivedAt));
+              const nextUnprotBatchTx: any = {
+                ...existingTx,
+                ...sanitizedUnprotBatch,
+                ...resolvedUnprotBatchArch,
+              };
+              if (!resolvedUnprotBatchArch.isArchived) delete nextUnprotBatchTx.archivedAt;
+              else delete nextUnprotBatchTx.unarchivedAt;
+              existingMap.set(t.id, nextUnprotBatchTx);
             } else {
               if (deletedTxSetBatch.has(String(t.id).trim()) || (t.originalTxId && deletedTxSetBatch.has(String(t.originalTxId).trim()))) {
                 continue;
@@ -31078,7 +31531,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
           }
           const mergedBatchTxs = Array.from(existingMap.values());
           const bypassBatchCooldown = !isProdRuntime() && isPrivilegedTestReq(req) && req.headers['x-bypass-cooldown'] === 'true';
-          if (newDirectBatch.length > 0 && !checkTxWriteRateLimit(req, res)) {
+          if (newDirectBatch.length > 0 && !(await checkTxWriteRateLimit(req, res))) {
             return { rateHandled: true as const };
           }
           if (!bypassBatchCooldown) {
@@ -31136,6 +31589,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
 
       return res.json({
         success: true,
+        completed: true,
         batchComplete: true,
         allChunksReceived: true,
         totalTransactions: allTxs.length,
@@ -31145,11 +31599,13 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
 
     return res.json({
       success: true,
+      completed: false,
       batchComplete: false,
       chunkIndex: Number(chunkIndex),
-      receivedChunks: batch.chunks.size,
+      receivedChunks: totalReceivedChunks,
       totalChunks: batch.totalChunks,
       message: `تم استقبال الكتلة ${Number(chunkIndex) + 1} من أصل ${batch.totalChunks} بنجاح`,
+    });
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في معالجة الكتلة') });
@@ -31179,29 +31635,33 @@ app.get('/api/rates/status', (req, res) => {
 // 11.E.5: MULTI-DEVICE ACTIVE SESSIONS ENDPOINT
 // -----------------------------------------------------------------------------
 app.get('/api/auth/sessions', async (req, res) => {
-  const auth = await requireAuth(req, res);
-  if (!auth) return;
+  try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
 
-  const user = auth.authUser;
-  const sanitizedSessions = (Array.isArray(user.activeSessions) ? user.activeSessions : []).map((s) => ({
-    sessionId: s.sessionId,
-    deviceId: s.deviceId,
-    createdAt: s.createdAt,
-    lastActiveAt: s.lastActiveAt,
-    ip: s.ip,
-    userAgent: s.userAgent,
-    isCurrent: Boolean(
-      (s.sessionId && s.sessionId === auth.session.sid) ||
-      (s.tokenHash && s.tokenHash === auth.tokenHash)
-    ),
-  }));
+    const user = auth.authUser;
+    const sanitizedSessions = (Array.isArray(user.activeSessions) ? user.activeSessions : []).map((s) => ({
+      sessionId: s.sessionId,
+      deviceId: s.deviceId,
+      createdAt: s.createdAt,
+      lastActiveAt: s.lastActiveAt,
+      ip: s.ip,
+      userAgent: s.userAgent,
+      isCurrent: Boolean(
+        (s.sessionId && s.sessionId === auth.session.sid) ||
+        (s.tokenHash && s.tokenHash === auth.tokenHash)
+      ),
+    }));
 
-  return res.json({
-    success: true,
-    userId: user.id,
-    username: user.username,
-    sessions: sanitizedSessions,
-  });
+    return res.json({
+      success: true,
+      userId: user.id,
+      username: user.username,
+      sessions: sanitizedSessions,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في جلب الجلسات') });
+  }
 });
 
 
@@ -31951,13 +32411,14 @@ app.post('/api/auth/validate-session', async (req, res) => {
 });
 
 // 11. IN-APP RANDOMIZED ANTI-BOT CHALLENGE ("أنا لست روبوتًا")
-app.get('/api/auth/bot-challenge', (req, res) => {
+app.get('/api/auth/bot-challenge', async (req, res) => {
   try {
     const threat = extractThreatContext(req);
     const now = Date.now();
     pruneBotChallengeStores(now);
     const isLiveBot = isAuthorizedLiveTestBot(req);
-    const recentIssues = (botChallengeIssueRateMap.get(threat.ip) || []).filter((t) => now - t < 60 * 1000);
+    const issueKvKey = `fairshare_bot_rate:issue:${encodeURIComponent(threat.ip)}`;
+    const recentIssues = await getKvWindowTimestamps(botChallengeIssueRateMap, threat.ip, issueKvKey, 60 * 1000, now);
     if (!isLiveBot && recentIssues.length >= 20) {
       return res.status(429).json({
         success: false,
@@ -31967,7 +32428,7 @@ app.get('/api/auth/bot-challenge', (req, res) => {
       });
     }
     recentIssues.push(now);
-    botChallengeIssueRateMap.set(threat.ip, recentIssues);
+    setKvWindowTimestamps(botChallengeIssueRateMap, threat.ip, issueKvKey, recentIssues);
 
     const opChoice = (isTest && !isProdRuntime()) ? '+' : (['+', '-', '×'] as const)[crypto.randomInt(0, 3)];
     const num1 = opChoice === '×'
@@ -31985,14 +32446,18 @@ app.get('/api/auth/bot-challenge', (req, res) => {
     const answer = opChoice === '+' ? num1 + num2 : opChoice === '-' ? num1 - num2 : num1 * num2;
     const challengeId = generateCsprngToken('ch');
 
-    botChallenges.set(challengeId, {
+    const challengeRecord: BotChallengeRecord = {
       challengeId,
       answer,
       createdAt: now,
       expiresAt: now + 3 * 60 * 1000, // 3 minutes expiration
       ip: threat.ip,
       userAgent: String(req.headers['user-agent'] || '').trim().toLowerCase(),
-    });
+    };
+    botChallenges.set(challengeId, challengeRecord);
+    if (isSecurityKvEnabled()) {
+      await putCloudflareKV(`fairshare_bot_ch:${encodeURIComponent(challengeId)}`, challengeRecord).catch(() => {});
+    }
 
 const BOT_GLYPH_SEGMENTS: Record<string, string> = {
   '0': 'M 2 2 L 10 2 L 10 18 L 2 18 Z M 2 18 L 10 2',
@@ -32068,16 +32533,20 @@ function renderBotChallengeGlyphElements(str: string, startX: number, y: number,
     }
     const challengeSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="180" height="46" viewBox="0 0 180 46"><rect width="180" height="46" rx="8" fill="#f8fafc"/>${noiseLine1}${noiseLine2}${noiseCurve1}${noiseCurve2}${glyphNodes.join('')}</svg>`;
 
+    const effectiveTurnstileSiteKey = String(
+      process.env.TURNSTILE_SITE_KEY || process.env.VITE_TURNSTILE_SITE_KEY || ''
+    ).trim();
     return res.json({
       success: true,
       challengeId,
       challengeSvg,
+      turnstileRequired: Boolean(effectiveTurnstileSiteKey),
       ...(isTest && !isProdRuntime() ? {
         prompt: `${num1} ${opChoice} ${num2}`,
         question: `ما ناتج: ${num1} ${opChoice} ${num2} ؟`,
         questionEn: `What is ${num1} ${opChoice} ${num2} ?`,
       } : {}),
-      ...(process.env.TURNSTILE_SITE_KEY ? { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY } : {}),
+      ...(effectiveTurnstileSiteKey ? { turnstileSiteKey: effectiveTurnstileSiteKey } : {}),
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
@@ -32093,7 +32562,8 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
     pruneBotChallengeStores(now);
     const isLiveBot = isAuthorizedLiveTestBot(req);
 
-    const recentFails = (botChallengeVerifyFailMap.get(threat.ip) || []).filter((t) => now - t < 5 * 60 * 1000);
+    const vfailKvKey = `fairshare_bot_rate:vfail:${encodeURIComponent(threat.ip)}`;
+    const recentFails = await getKvWindowTimestamps(botChallengeVerifyFailMap, threat.ip, vfailKvKey, 5 * 60 * 1000, now);
     if (!isLiveBot && recentFails.length >= 8) {
       return res.status(429).json({
         success: false,
@@ -32113,7 +32583,14 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
     }
 
     const cleanChallengeId = String(challengeId).trim();
-    const record = botChallenges.get(cleanChallengeId);
+    const challengeKvKey = `fairshare_bot_ch:${encodeURIComponent(cleanChallengeId)}`;
+    let record = botChallenges.get(cleanChallengeId);
+    if (!record && isSecurityKvEnabled()) {
+      const kvRec = await getCloudflareKV<BotChallengeRecord>(challengeKvKey).catch(() => null);
+      if (kvRec && kvRec.challengeId) {
+        record = kvRec;
+      }
+    }
     if (!record) {
       return res.status(400).json({
         success: false,
@@ -32122,6 +32599,9 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
     }
     // Consume challenge atomically so concurrent replay attempts fail immediately
     botChallenges.delete(cleanChallengeId);
+    if (isSecurityKvEnabled()) {
+      await deleteCloudflareKV(challengeKvKey).catch(() => {});
+    }
 
     if (now > record.expiresAt) {
       return res.status(400).json({
@@ -32151,7 +32631,7 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
 
     if (!isLiveBot && (isKnownBadBot || isTooFast || isUntrustedTelemetry)) {
       recentFails.push(now);
-      botChallengeVerifyFailMap.set(threat.ip, recentFails);
+      setKvWindowTimestamps(botChallengeVerifyFailMap, threat.ip, vfailKvKey, recentFails);
       return res.status(403).json({
         success: false,
         isBot: true,
@@ -32168,7 +32648,7 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
       const cleanTsTok = String(turnstileToken || '').trim();
       if (!cleanTsTok) {
         recentFails.push(now);
-        botChallengeVerifyFailMap.set(threat.ip, recentFails);
+        setKvWindowTimestamps(botChallengeVerifyFailMap, threat.ip, vfailKvKey, recentFails);
         return res.status(403).json({
           success: false,
           isBot: true,
@@ -32188,7 +32668,7 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
         const tsJson = (await tsResp.json()) as { success?: boolean };
         if (!tsJson?.success) {
           recentFails.push(now);
-          botChallengeVerifyFailMap.set(threat.ip, recentFails);
+          setKvWindowTimestamps(botChallengeVerifyFailMap, threat.ip, vfailKvKey, recentFails);
           return res.status(403).json({
             success: false,
             isBot: true,
@@ -32206,7 +32686,7 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
     const numericAnswer = Number(String(answer).trim());
     if (!Number.isFinite(numericAnswer) || numericAnswer !== record.answer) {
       recentFails.push(now);
-      botChallengeVerifyFailMap.set(threat.ip, recentFails);
+      setKvWindowTimestamps(botChallengeVerifyFailMap, threat.ip, vfailKvKey, recentFails);
       return res.status(400).json({
         success: false,
         error: 'إجابة التحقق غير صحيحة، يرجى المحاولة مرة ثانية',
@@ -32215,7 +32695,11 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
 
     // Success: generate single-use CSPRNG verified token
     const verifiedToken = generateCsprngToken('bot_ok');
-    botVerifiedTokens.set(verifiedToken, Date.now() + 3 * 60 * 1000); // 3 minutes expiration
+    const verifiedExp = Date.now() + 3 * 60 * 1000; // 3 minutes expiration
+    botVerifiedTokens.set(verifiedToken, verifiedExp);
+    if (isSecurityKvEnabled()) {
+      await putCloudflareKV(`fairshare_bot_tok:${encodeURIComponent(verifiedToken)}`, { exp: verifiedExp }).catch(() => {});
+    }
 
     return res.json({
       success: true,
@@ -32353,6 +32837,7 @@ export default function handler(req: any, res: any) {
 
 export {
   app,
+  getLedgers,
   canActForUser,
   hasValidCreditorSettlementApproval,
   getSafeServerErrorMessage,

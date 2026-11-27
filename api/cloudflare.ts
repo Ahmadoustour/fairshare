@@ -608,6 +608,14 @@ const CLOUDFLARE_SPLIT_KV_PREFIXES = [
   'fairshare_retired:',
   'fairshare_otp_',
   'fairshare_resolved_lock_',
+  'fairshare_batch_meta:',
+  'fairshare_batch_chunk:',
+  'fairshare_batch_user:',
+  'fairshare_bot_ch:',
+  'fairshare_bot_tok:',
+  'fairshare_hs:',
+  'fairshare_bot_rate:',
+  'fairshare_rl:',
 ];
 
 export async function clearCloudflareDatabase(): Promise<boolean> {

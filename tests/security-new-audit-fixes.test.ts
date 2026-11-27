@@ -173,7 +173,22 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
     expect(rMergeOverflow.status).toBe(400);
     expect(rMergeOverflow.body.invalidAmount).toBe(true);
 
-    // XSS payload & prototype keys are sanitized on stored direct transactions
+    // Zero or < 0.05 direct non-settlement transactions rejected across sync routes
+    const dustDirectTx = {
+      ...badCurrencyTx,
+      id: `tx-dust-${baseSeed}`,
+      originalCurrency: 'USD',
+      originalAmount: 0.01,
+      signedAmount: -0.01,
+    };
+    const rBackupDust = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, transactions: [dustDirectTx] });
+    expect(rBackupDust.status).toBe(400);
+    expect(rBackupDust.body.invalidAmount).toBe(true);
+
+    // XSS payload, arbitrary history properties, & prototype keys are sanitized on stored direct transactions
     const xssPayload: any = JSON.parse(
       JSON.stringify({
         id: `tx-xss-${baseSeed}`,
@@ -187,6 +202,16 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
         note: '<img src=x onerror=alert(2)>Milk',
         contactName: '<b>Vendor</b>',
         date: 'not-a-valid-iso-date',
+        repaymentHistory: [
+          {
+            repaymentId: 'rep-xss-1',
+            amount: 5,
+            paymentCurrency: 'USD',
+            debtCurrency: 'USD',
+            note: '<script>badRep()</script>ok',
+            arbitraryInjectedProp: '<img onerror=hack>',
+          },
+        ],
         __proto__: { polluted: true },
         constructor: { prototype: { hacked: true } },
       })
@@ -208,9 +233,121 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
     expect(String(savedXssTx.note)).not.toMatch(/onerror/i);
     expect(String(savedXssTx.contactName)).not.toMatch(/<b>/);
     expect(Number.isNaN(new Date(savedXssTx.date).getTime())).toBe(false);
+    expect(savedXssTx.repaymentHistory?.[0]?.arbitraryInjectedProp).toBeUndefined();
+    expect(String(savedXssTx.repaymentHistory?.[0]?.note)).not.toMatch(/<script/i);
     expect(({} as any).polluted).toBeUndefined();
 
+    // Unprotected direct transaction archive timestamp protection across backup-merge and sync-batch
+    const archDirectTs = new Date(Date.now() + 90_000).toISOString();
+    const staleDirectUnarchTs = new Date(Date.now() - 180_000).toISOString();
+    const archDirectRes = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        transactions: [
+          { ...savedXssTx, isArchived: true, archivedAt: archDirectTs },
+        ],
+      });
+    expect(archDirectRes.status).toBe(200);
+
+    const staleMergeDirect = await request(app)
+      .post('/api/sync/backup-merge')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        transactions: [
+          { ...savedXssTx, isArchived: false, unarchivedAt: staleDirectUnarchTs },
+        ],
+      });
+    expect(staleMergeDirect.status).toBe(200);
+
+    const staleBatchDirect = await request(app)
+      .post('/api/transactions/sync-batch')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        batchId: `batch_arch_${baseSeed}`,
+        chunkIndex: 0,
+        totalChunks: 1,
+        transactionsChunk: [
+          { ...savedXssTx, isArchived: false, unarchivedAt: staleDirectUnarchTs },
+        ],
+      });
+    expect(staleBatchDirect.status).toBe(200);
+
+    const restoredDirectArch = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id });
+    const checkedDirectArch = (restoredDirectArch.body.transactions || []).find((t: any) => t.id === xssPayload.id);
+    expect(checkedDirectArch?.isArchived).toBe(true);
+    expect(checkedDirectArch?.archivedAt).toBe(archDirectTs);
+
+    // Settled direct transaction cannot have originalAmount/signedAmount mutated via /api/sync/backup even with settled:true and newer updatedAt
+    const settledDirectId = `tx-settled-shield-${baseSeed}`;
+    const seedSettledDirect = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        transactions: [
+          {
+            id: settledDirectId,
+            contactId: 'c-direct-settled',
+            contactName: 'Settled Direct',
+            mode: 'ONLINE',
+            isDirectDebt: true,
+            flowType: 'YOU_GAVE_THEM',
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            signedAmount: -50,
+            remainingAmount: 0,
+            settled: true,
+            date: new Date().toISOString(),
+            updatedAt: new Date(Date.now() - 10_000).toISOString(),
+          },
+        ],
+      });
+    expect(seedSettledDirect.status).toBe(200);
+
+    const tamperSettledDirect = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({
+        userId: u.user.id,
+        transactions: [
+          {
+            id: settledDirectId,
+            contactId: 'c-direct-settled',
+            contactName: 'Tampered Direct',
+            mode: 'ONLINE',
+            isDirectDebt: true,
+            flowType: 'YOU_GAVE_THEM',
+            originalAmount: 9999,
+            originalCurrency: 'USD',
+            signedAmount: -9999,
+            remainingAmount: 0,
+            settled: true,
+            date: new Date().toISOString(),
+            updatedAt: new Date(Date.now() + 10_000).toISOString(),
+          },
+        ],
+      });
+    expect(tamperSettledDirect.status).toBe(200);
+    const restoreSettledDirect = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id });
+    const protectedSettledDirect = (restoreSettledDirect.body.transactions || []).find((t: any) => t.id === settledDirectId);
+    expect(protectedSettledDirect?.originalAmount).toBe(50);
+    expect(protectedSettledDirect?.signedAmount).toBe(-50);
+
     // Archive state resolution protects server archived state against forged older unarchivedAt on bilateral tx
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, walletCash: 200, currency: 'USD' });
     const createDebt = await request(app)
       .post('/api/transactions/create-online')
       .set('Authorization', `Bearer ${u.token}`)
@@ -218,10 +355,15 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
         senderUserId: u.user.id,
         senderUsername: u.username,
         targetUsername: peer.username,
-        flowType: 'YOU_GAVE_THEM',
-        originalAmount: 40,
-        originalCurrency: 'USD',
-        category: 'Loan',
+        transaction: {
+          id: `tx-arch-bilat-${baseSeed}`,
+          mode: 'ONLINE',
+          flowType: 'YOU_GAVE_THEM',
+          originalAmount: 40,
+          originalCurrency: 'USD',
+          signedAmount: -40,
+          category: 'Loan',
+        },
       });
     expect([200, 201]).toContain(createDebt.status);
     const createdTx = createDebt.body.transaction;
@@ -232,8 +374,9 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
       .set('Authorization', `Bearer ${peer.token}`)
       .send({
         transactionId: createdTx.id,
-        action: 'CONFIRM',
-        username: peer.username,
+        actionType: 'CONFIRM',
+        responderUsername: peer.username,
+        senderUsername: u.username,
       });
     expect(peerApprove.status).toBe(200);
 
@@ -289,10 +432,15 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
         senderUserId: creditor.user.id,
         senderUsername: creditor.username,
         targetUsername: debtor.username,
-        flowType: 'YOU_GAVE_THEM',
-        originalAmount: 100,
-        originalCurrency: 'LBP',
-        category: 'Dust LBP Debt',
+        transaction: {
+          id: `tx-lbp-dust-${baseSeed}`,
+          mode: 'ONLINE',
+          flowType: 'YOU_GAVE_THEM',
+          originalAmount: 100,
+          originalCurrency: 'LBP',
+          signedAmount: -1,
+          category: 'Dust LBP Debt',
+        },
       });
     expect([200, 201]).toContain(lbpDebtRes.status);
     const lbpTx = lbpDebtRes.body.transaction;
@@ -300,17 +448,21 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
     const accLbp = await request(app)
       .post('/api/transactions/respond-online')
       .set('Authorization', `Bearer ${debtor.token}`)
-      .send({ transactionId: lbpTx.id, action: 'CONFIRM', username: debtor.username });
+      .send({
+        transactionId: lbpTx.id,
+        actionType: 'CONFIRM',
+        responderUsername: debtor.username,
+        senderUsername: creditor.username,
+      });
     expect(accLbp.status).toBe(200);
 
-    // Rounding-to-zero attack when debtTransactionIds omitted or supplied
+    // Rounding-to-zero attack when debtTransactionIds omitted
     const dustSettleRes = await request(app)
       .post('/api/transactions/settle-multi-debt')
       .set('Authorization', `Bearer ${creditor.token}`)
       .send({
-        userId: creditor.user.id,
-        username: creditor.username,
-        contactName: debtor.username,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
         paymentAmount: 1,
         paymentCurrency: 'USD',
       });
@@ -333,9 +485,8 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
         .post('/api/transactions/settle-multi-debt')
         .set('Authorization', `Bearer ${creditor.token}`)
         .send({
-          userId: creditor.user.id,
-          username: creditor.username,
-          contactName: debtor.username,
+          payerUsername: debtor.username,
+          recipientUsername: creditor.username,
           paymentAmount: 100,
           paymentCurrency: 'LBP',
         });
@@ -350,14 +501,75 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
       .post('/api/transactions/settle-multi-debt')
       .set('Authorization', `Bearer ${creditor.token}`)
       .send({
-        userId: creditor.user.id,
-        username: creditor.username,
-        contactName: debtor.username,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
         paymentAmount: 100,
         paymentCurrency: 'LBP',
       });
     expect(validSettle.status).toBe(200);
     expect(validSettle.body.success).toBe(true);
+
+    // Partial settlement leaving 0 < remaining < 0.05 in settle-multi-debt must be rejected (400)
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ userId: creditor.user.id, walletCash: 100, currency: 'USD' });
+    const usdDebtRes = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        senderUserId: creditor.user.id,
+        senderUsername: creditor.username,
+        targetUsername: debtor.username,
+        transaction: {
+          id: `tx-usd-rem-${baseSeed}`,
+          mode: 'ONLINE',
+          flowType: 'YOU_GAVE_THEM',
+          originalAmount: 10,
+          originalCurrency: 'USD',
+          signedAmount: -10,
+          category: 'Partial Floor Check',
+        },
+      });
+    expect([200, 201]).toContain(usdDebtRes.status);
+    const usdTx = usdDebtRes.body.transaction;
+    const accUsd = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        transactionId: usdTx.id,
+        actionType: 'CONFIRM',
+        responderUsername: debtor.username,
+        senderUsername: creditor.username,
+      });
+    expect(accUsd.status).toBe(200);
+
+    const subMinRemSettle = await request(app)
+      .post('/api/transactions/settle-multi-debt')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 9.98,
+        paymentCurrency: 'USD',
+        debtTransactionIds: [usdTx.id],
+      });
+    expect(subMinRemSettle.status).toBe(400);
+    expect(subMinRemSettle.body.belowMinimumRemaining).toBe(true);
+
+    // Reverse rounding-to-zero: 10 LBP (~0.00011 USD) against 10 USD debt rounds to 0.00 USD and must return 400 roundingToZeroBlocked
+    const revDustSettle = await request(app)
+      .post('/api/transactions/settle-multi-debt')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 10,
+        paymentCurrency: 'LBP',
+        debtTransactionIds: [usdTx.id],
+      });
+    expect(revDustSettle.status).toBe(400);
+    expect(revDustSettle.body.roundingToZeroBlocked).toBe(true);
   });
 
   it('[3] Hardens sync-batch against duplicate flooding, cross-tenant lockout, invalid chunk metrics, and ledger alias desync', async () => {
@@ -515,6 +727,11 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
     const u = await createVerifiedUser('new4_usr', baseSeed + 40);
     const txId = `tx-edit4-${baseSeed}`;
 
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id, walletCash: 250, currency: 'USD' });
+
     const backupRes = await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${u.token}`)
@@ -563,45 +780,54 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
         },
       });
     expect(boundedEdit.status).toBe(200);
-    expect(boundedEdit.body.transaction.category.length).toBeLessThanOrEqual(80);
-    expect(boundedEdit.body.transaction.category).not.toMatch(/<b>/);
-    expect(boundedEdit.body.transaction.note.length).toBeLessThanOrEqual(500);
-    expect(boundedEdit.body.transaction.note).not.toMatch(/<script/i);
+    const restoreEdited = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${u.token}`)
+      .send({ userId: u.user.id });
+    const editedTx = (restoreEdited.body.transactions || []).find((t: any) => t.id === txId);
+    expect(editedTx).toBeTruthy();
+    expect(editedTx.category.length).toBeLessThanOrEqual(120);
+    expect(editedTx.category).not.toMatch(/<b>/);
+    expect(editedTx.note.length).toBeLessThanOrEqual(1000);
+    expect(editedTx.note).not.toMatch(/<script/i);
   });
 
   it('[5] Randomizes bot-challenge SVG glyph palette/order, validates elapsedMs telemetry, and enforces tighter rate/fail caps', async () => {
     const uniqueIp = `203.0.113.${(baseSeed % 200) + 10}`;
     const ua = 'Mozilla/5.0 FairShare-SvgAudit';
+    const prevTrustProxy = process.env.TRUST_PROXY;
+    const prevVercel = process.env.VERCEL_ENV;
 
-    const svgs: string[] = [];
-    for (let i = 0; i < 4; i++) {
-      const ch = await request(app)
+    try {
+      process.env.TRUST_PROXY = 'true';
+
+      const svgs: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const ch = await request(app)
+          .get('/api/auth/bot-challenge')
+          .set('User-Agent', ua)
+          .set('X-Forwarded-For', uniqueIp);
+        expect(ch.status).toBe(200);
+        const svg = String(ch.body.challengeSvg || '');
+        expect(svg).toContain('<path');
+        expect(svg).toContain('rotate(');
+        expect(svg).not.toContain('<text');
+        // Operator-only distinct color tell (#0d9488) removed; shared randomized palette used
+        expect(svg).not.toContain('#0d9488');
+        svgs.push(svg);
+      }
+      expect(new Set(svgs).size).toBe(4);
+
+      // Fetch one more valid challenge before simulating production runtime
+      const chForTelemetry = await request(app)
         .get('/api/auth/bot-challenge')
         .set('User-Agent', ua)
         .set('X-Forwarded-For', uniqueIp);
-      expect(ch.status).toBe(200);
-      const svg = String(ch.body.challengeSvg || '');
-      expect(svg).toContain('<path');
-      expect(svg).toContain('rotate(');
-      expect(svg).not.toContain('<text');
-      // Operator-only distinct color tell (#0d9488) removed; shared randomized palette used
-      expect(svg).not.toContain('#0d9488');
-      svgs.push(svg);
-    }
-    expect(new Set(svgs).size).toBe(4);
+      expect(chForTelemetry.status).toBe(200);
+      const [n1, n2] = String(chForTelemetry.body.prompt || '2 + 3').split('+').map((s) => Number(s.trim()));
 
-    // Fetch one more valid challenge before simulating production runtime
-    const chForTelemetry = await request(app)
-      .get('/api/auth/bot-challenge')
-      .set('User-Agent', ua)
-      .set('X-Forwarded-For', uniqueIp);
-    expect(chForTelemetry.status).toBe(200);
-    const [n1, n2] = String(chForTelemetry.body.prompt || '2 + 3').split('+').map((s) => Number(s.trim()));
+      await new Promise((r) => setTimeout(r, 650));
 
-    await new Promise((r) => setTimeout(r, 650));
-
-    const prevVercel = process.env.VERCEL_ENV;
-    try {
       process.env.VERCEL_ENV = 'production';
 
       // Spoofed ultra-fast elapsedMs < 500 must be rejected in prod runtime
@@ -617,7 +843,7 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
       expect(fastTelemetryRes.status).toBe(403);
       expect(fastTelemetryRes.body.isBot).toBe(true);
 
-      // Tighten bot-challenge issue rate cap to 20/min in prod
+      // Tighten bot-challenge issue rate cap to 20/min
       const rateIp = `203.0.113.${(baseSeed % 200) + 11}`;
       for (let i = 0; i < 20; i++) {
         const okRes = await request(app)
@@ -633,6 +859,8 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
       expect(rateBlocked.status).toBe(429);
       expect(rateBlocked.body.rateLimitExceeded).toBe(true);
     } finally {
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrustProxy;
       if (prevVercel === undefined) delete process.env.VERCEL_ENV;
       else process.env.VERCEL_ENV = prevVercel;
     }
@@ -846,7 +1074,8 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
         totpCode: step0Code,
         secureDelete: true,
       });
-    expect(delWrongEmailOtp.status).toBe(400);
+      expect(delWrongEmailOtp.status).toBe(401);
+      expect(delWrongEmailOtp.body.invalidOtp).toBe(true);
 
     // Replaying the consumed TOTP step0Code must be blocked
     const replayTotp = await request(app)

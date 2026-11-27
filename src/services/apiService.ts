@@ -1744,17 +1744,27 @@ export const apiService = {
       };
     }
     try {
-      const extraHeaders: Record<string, string> = {};
-      if (params.botToken) extraHeaders['x-bot-token'] = params.botToken;
-      if (params.stepUpToken) extraHeaders['x-step-up-token'] = params.stepUpToken;
-      const reqHeaders = getAuthHeadersSnapshot(Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined);
-      const res = await fetch('/api/auth/change-password-direct', {
-        method: 'POST',
-        headers: reqHeaders,
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      const serverRes = await res.json();
+      const executeChangePassword = async (tok?: string) => {
+        const extraHeaders: Record<string, string> = {};
+        if (params.botToken) extraHeaders['x-bot-token'] = params.botToken;
+        if (tok) extraHeaders['x-step-up-token'] = tok;
+        const reqHeaders = getAuthHeadersSnapshot(Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined);
+        const res = await fetch('/api/auth/change-password-direct', {
+          method: 'POST',
+          headers: reqHeaders,
+          credentials: 'include',
+          body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
+        });
+        const serverRes = await res.json();
+        return { res, serverRes };
+      };
+      let { res, serverRes } = await executeChangePassword(params.stepUpToken);
+      if (res.status === 403 && serverRes?.stepUpRequired && !params.stepUpToken) {
+        const autoTok = await this.resolveBiometricStepUp(serverRes?.action || 'CHANGE_PASSWORD', params.userId);
+        if (autoTok) {
+          ({ res, serverRes } = await executeChangePassword(autoTok));
+        }
+      }
       if (serverRes && serverRes.success) {
         return {
           ...serverRes,
@@ -1871,7 +1881,7 @@ export const apiService = {
     lang?: string;
     stepUpToken?: string;
     botToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean; requiresPassword?: boolean; invalidPassword?: boolean; stepUpRequired?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; currentEmail?: string; recipientEmail?: string; code?: string; isUnverified?: boolean; requiresPassword?: boolean; invalidPassword?: boolean; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1885,11 +1895,12 @@ export const apiService = {
           headers: getAuthHeadersSnapshot({
             'x-lang': params.lang || 'ar',
             ...(params.botToken ? { 'x-bot-token': params.botToken } : {}),
+            ...(tok ? { 'x-step-up-token': tok } : {}),
           }),
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         return { res, data };
       };
       let { res, data } = await executeReq(params.stepUpToken);
@@ -1898,6 +1909,14 @@ export const apiService = {
         if (autoTok) {
           ({ res, data } = await executeReq(autoTok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       return {
         ...data,
@@ -1922,7 +1941,7 @@ export const apiService = {
     newEmail?: string;
     lang?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; user?: AuthUser; retiredOldEmail?: string; message?: string; error?: string; stepUpRequired?: boolean }> {
+  }): Promise<{ success: boolean; user?: AuthUser; retiredOldEmail?: string; message?: string; error?: string; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -1933,11 +1952,14 @@ export const apiService = {
       const executeVerify = async (tok?: string) => {
         const res = await fetch('/api/auth/verify-email-change', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot({ 'x-lang': params.lang || 'ar' }),
+          headers: getAuthHeadersSnapshot({
+            'x-lang': params.lang || 'ar',
+            ...(tok ? { 'x-step-up-token': tok } : {}),
+          }),
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         return { res, data };
       };
       let { res, data } = await executeVerify(params.stepUpToken);
@@ -1946,6 +1968,14 @@ export const apiService = {
         if (autoTok) {
           ({ res, data } = await executeVerify(autoTok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
 
       if (res.ok && data && data.success && data.user) {
@@ -2034,7 +2064,7 @@ export const apiService = {
     biometricsEnabled?: boolean;
     currentPassword?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean }> {
+  }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     if (params.avatarImage !== undefined && typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
@@ -2047,7 +2077,7 @@ export const apiService = {
         const bodyStr = JSON.stringify({ ...params, ...(tok ? { stepUpToken: tok } : {}) });
         const r = await fetch('/api/auth/update-profile', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
@@ -2062,6 +2092,14 @@ export const apiService = {
         if (autoTok) {
           ({ res, data } = await executeUpdate(autoTok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       if (res.ok && data && data.success && data.user) {
         this.updateSessionUser(data.user);
@@ -2339,6 +2377,8 @@ export const apiService = {
     payloadTooLarge?: boolean;
     error?: string;
     stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
   }> {
     // 1. Pre-flight payload limit check
     const sizeCheck = this.checkPayloadSize(params);
@@ -2360,8 +2400,6 @@ export const apiService = {
       params.transaction.idempotencyKey = idempotencyKey;
     }
 
-    const headers = getAuthHeadersSnapshot({ 'x-idempotency-key': idempotencyKey });
-
     let attempt = 0;
     const maxAttempts = 3;
     let delayMs = 300;
@@ -2370,6 +2408,10 @@ export const apiService = {
     const canKeepAliveCreate = sizeCheck.size <= 60 * 1024;
     while (attempt < maxAttempts) {
       try {
+        const headers = getAuthHeadersSnapshot({
+          'x-idempotency-key': idempotencyKey,
+          ...(activeStepUpToken ? { 'x-step-up-token': activeStepUpToken } : {}),
+        });
         const bodyStr = JSON.stringify(activeStepUpToken ? { ...params, stepUpToken: activeStepUpToken } : params);
         const res = await fetch('/api/transactions/create-online', {
           method: 'POST',
@@ -2378,7 +2420,7 @@ export const apiService = {
           body: bodyStr,
           ...(canKeepAliveCreate ? { keepalive: true } : {}),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.status === 403 && data?.stepUpRequired && !activeStepUpToken) {
           const autoTok = await this.resolveBiometricStepUp(data?.action || 'CREATE_TRANSACTION', params.senderUserId);
           if (autoTok) {
@@ -2386,6 +2428,14 @@ export const apiService = {
             attempt++;
             continue;
           }
+        }
+        if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+          return {
+            success: false,
+            accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+            sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+            error: data?.error ? safeString(data.error) : undefined,
+          };
         }
         return data;
       } catch (err: any) {
@@ -2414,18 +2464,18 @@ export const apiService = {
     reason?: string;
     skipSenderRefund?: boolean;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; stepUpRequired?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       const executeRespond = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const res = await fetch('/api/transactions/respond-online', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         return { res, data };
       };
       let { res, data } = await executeRespond(params.stepUpToken);
@@ -2435,6 +2485,14 @@ export const apiService = {
         if (autoTok) {
           ({ res, data } = await executeRespond(autoTok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       if (res.status === 409 || data?.conflict) {
         return {
@@ -2465,18 +2523,18 @@ export const apiService = {
     modId?: string;
     modifiedAt?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; stepUpRequired?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       const executeEditPend = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const res = await fetch('/api/transactions/edit-pending', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         return { res, data };
       };
       let { res, data } = await executeEditPend(params.stepUpToken);
@@ -2486,6 +2544,14 @@ export const apiService = {
         if (autoTok) {
           ({ res, data } = await executeEditPend(autoTok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       return data;
     } catch (err: any) {
@@ -2504,26 +2570,34 @@ export const apiService = {
     transactionId: string;
     mode?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; walletCash?: number; message?: string; error?: string; stepUpRequired?: boolean }> {
+  }): Promise<{ success: boolean; deletedCount?: number; debtDeletionForbidden?: boolean; walletCash?: number; message?: string; error?: string; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/transactions/delete-direct', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
           credentials: 'include',
           body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
           keepalive: true,
         });
-        return { status: res.status, data: await res.json() };
+        return { status: res.status, data: await res.json().catch(() => ({})) };
       };
-      const first = await sendReq(params.stepUpToken);
-      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
-        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'DELETE_TRANSACTION', params.userId);
+      let current = await sendReq(params.stepUpToken);
+      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(current.data?.action || 'DELETE_TRANSACTION', params.userId);
         if (token) {
-          return (await sendReq(token)).data;
+          current = await sendReq(token);
         }
       }
-      return first.data;
+      if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(current.data?.accountDeleted || current.data?.forceLogout),
+          sessionRevoked: Boolean(current.data?.sessionRevoked || current.data?.forceLogout),
+          error: current.data?.error ? safeString(current.data.error) : undefined,
+        };
+      }
+      return current.data;
     } catch (err: any) {
       return { success: false, error: 'تعذر حذف المعاملة من السيرفر' };
     }
@@ -2552,17 +2626,46 @@ export const apiService = {
     mode?: AppSyncMode;
     modId?: string;
     modifiedAt?: string;
-  }): Promise<{ success: boolean; updatedCount?: number; message?: string; error?: string }> {
+    stepUpToken?: string;
+  }): Promise<{
+    success: boolean;
+    updatedCount?: number;
+    message?: string;
+    error?: string;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+  }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/transactions/edit-direct', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      return await res.json();
+      const sendReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const res = await fetch('/api/transactions/edit-direct', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(extraHeaders),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        return { res, data: await res.json() };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = params.userId || this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await sendReq(autoTok));
+        }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: 'تعذر تعديل المعاملة على السيرفر' };
     }
@@ -2587,6 +2690,7 @@ export const apiService = {
     requestedAt?: string;
     requireApproval?: boolean;
     fromNegotiation?: boolean;
+    stepUpToken?: string;
   }): Promise<{
     success: boolean;
     appliedImmediately?: boolean;
@@ -2599,17 +2703,40 @@ export const apiService = {
     pendingAmountModification?: any;
     message?: string;
     error?: string;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
   }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/transactions/modify-debt', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      return await res.json();
+      const sendReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const res = await fetch('/api/transactions/modify-debt', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(extraHeaders),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        return { res, data: await res.json() };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'EDIT_TRANSACTION', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await sendReq(autoTok));
+        }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: 'تعذر إرسال تعديل مبلغ الدين للسيرفر' };
     }
@@ -2632,6 +2759,7 @@ export const apiService = {
     counterpartyUsername?: string;
     clientRepaymentId?: string;
     waiverTransaction?: Transaction;
+    stepUpToken?: string;
   }): Promise<{
     success: boolean;
     originalAmount?: number;
@@ -2646,17 +2774,40 @@ export const apiService = {
     repaymentHistory?: any[];
     message?: string;
     error?: string;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
   }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/transactions/partial-repayment', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      return await res.json();
+      const sendReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const res = await fetch('/api/transactions/partial-repayment', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(extraHeaders),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        return { res, data: await res.json() };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'SETTLE_DEBT', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await sendReq(autoTok));
+        }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: 'تعذر معالجة سداد الدين' };
     }
@@ -2668,19 +2819,29 @@ export const apiService = {
   /**
    * Saves and syncs user accounts (profiles) list to Server & Cloudflare KV
    */
-  async saveUserAccounts(userId: string, accounts: UserAccount[]): Promise<boolean> {
+  async saveUserAccounts(userId: string, accounts: UserAccount[], stepUpToken?: string): Promise<boolean> {
     if (!userId || !Array.isArray(accounts)) return false;
 
     try {
-      const bodyStr = JSON.stringify({ userId, accounts });
-      const res = await fetch('/api/sync/accounts', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      const data = await res.json();
+      const sendReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify({ userId, accounts, ...(tok ? { stepUpToken: tok } : {}) });
+        const res = await fetch('/api/sync/accounts', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+      let { res, data } = await sendReq(stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !stepUpToken) {
+        const autoTok = await this.resolveBiometricStepUp(data?.action || 'UPDATE_SECURITY_LOCK', userId);
+        if (autoTok) {
+          ({ res, data } = await sendReq(autoTok));
+        }
+      }
       return Boolean(data?.success);
     } catch {
       return false;
@@ -2748,6 +2909,8 @@ export const apiService = {
     questionEn: string;
     prompt: string;
     challengeSvg?: string;
+    turnstileSiteKey?: string;
+    turnstileRequired?: boolean;
   } | null> {
     try {
       const res = await fetch('/api/auth/bot-challenge');
@@ -2764,12 +2927,22 @@ export const apiService = {
   /**
    * Verifies an in-app anti-bot challenge
    */
-  async verifyBotChallenge(challengeId: string, answer: number, telemetry?: any): Promise<{ success: boolean; token?: string; error?: string; isBot?: boolean }> {
+  async verifyBotChallenge(
+    challengeId: string,
+    answer: number,
+    telemetry?: any,
+    turnstileToken?: string
+  ): Promise<{ success: boolean; token?: string; error?: string; isBot?: boolean }> {
     try {
       const res = await fetch('/api/auth/verify-bot-challenge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ challengeId, answer, telemetry }),
+        body: JSON.stringify({
+          challengeId,
+          answer,
+          telemetry,
+          ...(turnstileToken ? { turnstileToken } : {}),
+        }),
       });
       const data = await res.json();
       return {
@@ -2794,18 +2967,18 @@ export const apiService = {
     reason?: string;
     counterpartyUsername?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; stepUpRequired?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       const executeExtend = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
         const res = await fetch('/api/transactions/extend-debt', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         return { res, data };
       };
       let { res, data } = await executeExtend(params.stepUpToken);
@@ -2815,6 +2988,14 @@ export const apiService = {
         if (autoTok) {
           ({ res, data } = await executeExtend(autoTok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       return data;
     } catch (err: any) {
@@ -2858,28 +3039,47 @@ export const apiService = {
     currency?: string;
     debtTransactionIds?: string[];
     stepUpToken?: string;
-  }): Promise<{ success: boolean; settledTxIds?: string[]; partiallySettledTxIds?: string[]; totalApplied?: number; message?: string; error?: string; stepUpRequired?: boolean }> {
+  }): Promise<{
+    success: boolean;
+    settledTxIds?: string[];
+    partiallySettledTxIds?: string[];
+    totalApplied?: number;
+    message?: string;
+    error?: string;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+  }> {
     try {
       const sendReq = async (stepUpToken?: string) => {
         const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
+        const extraHeaders = stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined;
         const res = await fetch('/api/transactions/settle-multi-debt', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(extraHeaders),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
         return { status: res.status, data: await res.json() };
       };
-      const first = await sendReq(params.stepUpToken);
-      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+      let current = await sendReq(params.stepUpToken);
+      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
         const uid = apiService.getCurrentSession()?.user?.id;
-        const token = uid ? await apiService.resolveBiometricStepUp(first.data?.action || 'SETTLE_DEBT', uid) : undefined;
+        const token = uid ? await apiService.resolveBiometricStepUp(current.data?.action || 'SETTLE_DEBT', uid) : undefined;
         if (token) {
-          return (await sendReq(token)).data;
+          current = await sendReq(token);
         }
       }
-      return first.data;
+      if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(current.data?.accountDeleted || current.data?.forceLogout),
+          sessionRevoked: Boolean(current.data?.sessionRevoked || current.data?.forceLogout),
+          error: current.data?.error ? safeString(current.data.error) : undefined,
+        };
+      }
+      return current.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر معالجة السداد المتعدد' };
     }
@@ -2908,28 +3108,38 @@ export const apiService = {
     message?: string;
     error?: string;
     stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
   }> {
     try {
       const sendReq = async (stepUpToken?: string) => {
         const bodyStr = JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params);
         const res = await fetch('/api/debts/netting', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
           credentials: 'include',
           body: bodyStr,
           ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
         });
-        return { status: res.status, data: await res.json() };
+        return { status: res.status, data: await res.json().catch(() => ({})) };
       };
-      const first = await sendReq(params.stepUpToken);
-      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
+      let current = await sendReq(params.stepUpToken);
+      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
         const uid = apiService.getCurrentSession()?.user?.id;
-        const token = uid ? await apiService.resolveBiometricStepUp(first.data?.action || 'NETTING_SETTLEMENT', uid) : undefined;
+        const token = uid ? await apiService.resolveBiometricStepUp(current.data?.action || 'NETTING_SETTLEMENT', uid) : undefined;
         if (token) {
-          return (await sendReq(token)).data;
+          current = await sendReq(token);
         }
       }
-      return first.data;
+      if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(current.data?.accountDeleted || current.data?.forceLogout),
+          sessionRevoked: Boolean(current.data?.sessionRevoked || current.data?.forceLogout),
+          error: current.data?.error ? safeString(current.data.error) : undefined,
+        };
+      }
+      return current.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر إجراء المقاصة التلقائية' };
     }
@@ -2943,7 +3153,7 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify({}),
       });
-      return await res.json();
+      return await res.json().catch(() => ({ success: false }));
     } catch (err: any) {
       return { success: false, error: err?.message || 'Error requesting challenge' };
     }
@@ -2953,7 +3163,7 @@ export const apiService = {
     credentialId: string,
     publicKeySpki: string,
     options?: { userId?: string; currentPassword?: string; stepUpToken?: string; challenge?: string; signature?: string }
-  ): Promise<{ success: boolean; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean }> {
+  ): Promise<{ success: boolean; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       let challenge = options?.challenge;
       let signature = options?.signature;
@@ -2974,7 +3184,7 @@ export const apiService = {
       const sendReg = async (tok?: string) => {
         const res = await fetch('/api/security/webauthn-register', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
           credentials: 'include',
           body: JSON.stringify({
             credentialId,
@@ -2995,6 +3205,14 @@ export const apiService = {
         if (autoTok) {
           ({ res, data } = await sendReg(autoTok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       return data;
     } catch (err: any) {
@@ -3130,24 +3348,35 @@ export const apiService = {
     };
   },
 
-  async setup2FA(userId: string, password?: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; error?: string }> {
+  async setup2FA(userId: string, password?: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
     try {
-      const res = await fetch('/api/auth/2fa/setup', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify({
-          userId,
-          ...(password ? { currentPassword: password, password } : {}),
-          ...(stepUpToken ? { stepUpToken } : {}),
-        }),
-      });
-      const data = await res.json();
+      const sendReq = async (tok?: string) => {
+        const res = await fetch('/api/auth/2fa/setup', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
+          credentials: 'include',
+          body: JSON.stringify({
+            userId,
+            ...(password ? { currentPassword: password, password } : {}),
+            ...(tok ? { stepUpToken: tok } : {}),
+          }),
+        });
+        return { res, data: await res.json().catch(() => ({})) };
+      };
+      let { res, data } = await sendReq(stepUpToken);
       if (res.status === 403 && data?.stepUpRequired && !stepUpToken) {
-        const tok = await apiService.resolveBiometricStepUp('UPDATE_SECURITY_LOCK', userId);
+        const tok = await apiService.resolveBiometricStepUp(data?.action || 'UPDATE_SECURITY_LOCK', userId);
         if (tok) {
-          return await apiService.setup2FA(userId, password, tok);
+          ({ res, data } = await sendReq(tok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       return data;
     } catch (err: any) {
@@ -3155,34 +3384,63 @@ export const apiService = {
     }
   },
 
-  async enable2FA(params: { userId: string; password: string; totpCode: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; error?: string }> {
+  async enable2FA(params: { userId: string; password: string; totpCode: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
     try {
-      const res = await fetch('/api/auth/2fa/enable', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      return await res.json();
+      const sendReq = async (tok?: string) => {
+        const res = await fetch('/api/auth/2fa/enable', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
+          credentials: 'include',
+          body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
+        });
+        return { res, data: await res.json().catch(() => ({})) };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const tok = await apiService.resolveBiometricStepUp(data?.action || 'UPDATE_SECURITY_LOCK', params.userId);
+        if (tok) {
+          ({ res, data } = await sendReq(tok));
+        }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'Error enabling 2FA' };
     }
   },
 
-  async disable2FA(params: { userId: string; password?: string; totpCode?: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; error?: string }> {
+  async disable2FA(params: { userId: string; password?: string; totpCode?: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
     try {
-      const res = await fetch('/api/auth/2fa/disable', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: JSON.stringify(params),
-      });
-      const data = await res.json();
+      const sendReq = async (tok?: string) => {
+        const res = await fetch('/api/auth/2fa/disable', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
+          credentials: 'include',
+          body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
+        });
+        return { res, data: await res.json().catch(() => ({})) };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
       if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
-        const tok = await apiService.resolveBiometricStepUp('UPDATE_SECURITY_LOCK', params.userId);
+        const tok = await apiService.resolveBiometricStepUp(data?.action || 'UPDATE_SECURITY_LOCK', params.userId);
         if (tok) {
-          return await apiService.disable2FA({ ...params, stepUpToken: tok });
+          ({ res, data } = await sendReq(tok));
         }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
       }
       return data;
     } catch (err: any) {
@@ -3483,6 +3741,7 @@ export const apiService = {
     friendUsername: string;
     friendUserId?: string;
     lang?: string;
+    stepUpToken?: string;
   }): Promise<{
     success: boolean;
     removed?: boolean;
@@ -3491,19 +3750,31 @@ export const apiService = {
     blockers?: any;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
+    stepUpRequired?: boolean;
     message?: string;
     error?: string;
   }> {
     try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/friends/remove', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      const data = await res.json();
+      const sendReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const res = await fetch('/api/friends/remove', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(extraHeaders),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        return { res, data: await res.json() };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = params.userId || this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'UNFRIEND', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await sendReq(autoTok));
+        }
+      }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
           success: false,
@@ -3623,6 +3894,8 @@ export const apiService = {
     stepUpRequired?: boolean;
     rateLimitExceeded?: boolean;
     invalidPassword?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
     blockers?: any;
     message?: string;
     error?: string;
@@ -3631,20 +3904,28 @@ export const apiService = {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/auth/delete-account/request-otp', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
           credentials: 'include',
           body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
         });
-        return { status: res.status, data: await res.json() };
+        return { status: res.status, data: await res.json().catch(() => ({})) };
       };
-      const first = await sendReq(params.stepUpToken);
-      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
-        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'DELETE_ACCOUNT', params.userId);
+      let current = await sendReq(params.stepUpToken);
+      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(current.data?.action || 'DELETE_ACCOUNT', params.userId);
         if (token) {
-          return (await sendReq(token)).data;
+          current = await sendReq(token);
         }
       }
-      return first.data;
+      if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(current.data?.accountDeleted || current.data?.forceLogout),
+          sessionRevoked: Boolean(current.data?.sessionRevoked || current.data?.forceLogout),
+          error: current.data?.error ? safeString(current.data.error) : undefined,
+        };
+      }
+      return current.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر إرسال رمز التحقق لحذف الحساب' };
     }
@@ -3666,6 +3947,7 @@ export const apiService = {
   }): Promise<{
     success: boolean;
     accountDeleted?: boolean;
+    sessionRevoked?: boolean;
     blockers?: any;
     requires2FA?: boolean;
     stepUpRequired?: boolean;
@@ -3681,20 +3963,28 @@ export const apiService = {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/auth/delete-account', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
           credentials: 'include',
           body: JSON.stringify({ ...params, ...(stepUpToken ? { stepUpToken } : {}), secureDelete: true }),
         });
-        return { status: res.status, data: await res.json() };
+        return { status: res.status, data: await res.json().catch(() => ({})) };
       };
-      const first = await sendReq(params.stepUpToken);
-      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
-        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'DELETE_ACCOUNT', params.userId);
+      let current = await sendReq(params.stepUpToken);
+      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(current.data?.action || 'DELETE_ACCOUNT', params.userId);
         if (token) {
-          return (await sendReq(token)).data;
+          current = await sendReq(token);
         }
       }
-      return first.data;
+      if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(current.data?.accountDeleted || current.data?.forceLogout),
+          sessionRevoked: Boolean(current.data?.sessionRevoked || current.data?.forceLogout),
+          error: current.data?.error ? safeString(current.data.error) : undefined,
+        };
+      }
+      return current.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر حذف الحساب من الخادم' };
     }
@@ -3703,25 +3993,33 @@ export const apiService = {
   async exportBackup(params: {
     userId: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; data?: any; stepUpRequired?: boolean; error?: string }> {
+  }): Promise<{ success: boolean; data?: any; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
     try {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/export-backup', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(),
+          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
           credentials: 'include',
           body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
         });
-        return { status: res.status, data: await res.json() };
+        return { status: res.status, data: await res.json().catch(() => ({})) };
       };
-      const first = await sendReq(params.stepUpToken);
-      if (first.status === 403 && first.data?.stepUpRequired && !params.stepUpToken) {
-        const token = await apiService.resolveBiometricStepUp(first.data?.action || 'EXPORT_BACKUP', params.userId);
+      let current = await sendReq(params.stepUpToken);
+      if (current.status === 403 && current.data?.stepUpRequired && !params.stepUpToken) {
+        const token = await apiService.resolveBiometricStepUp(current.data?.action || 'EXPORT_BACKUP', params.userId);
         if (token) {
-          return (await sendReq(token)).data;
+          current = await sendReq(token);
         }
       }
-      return first.data;
+      if (current.status === 401 && (current.data?.accountDeleted || current.data?.sessionRevoked || current.data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(current.data?.accountDeleted || current.data?.forceLogout),
+          sessionRevoked: Boolean(current.data?.sessionRevoked || current.data?.forceLogout),
+          error: current.data?.error ? safeString(current.data.error) : undefined,
+        };
+      }
+      return current.data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر تصدير النسخة الاحتياطية' };
     }

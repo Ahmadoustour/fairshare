@@ -27,21 +27,41 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string>('');
+  const [turnstileToken, setTurnstileToken] = useState<string>('');
+  const [turnstileScriptError, setTurnstileScriptError] = useState<boolean>(false);
 
   // Telemetry trackers for genuine human behavior vs bot scripts
   const openedAtRef = React.useRef<number>(0);
   const interactionCountRef = React.useRef<number>(0);
+  const turnstileContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = React.useRef<string | null>(null);
 
   // Local fallback challenge if server delayed
   const [localAnswer, setLocalAnswer] = useState<number | null>(null);
 
-  const fetchNewChallenge = async () => {
+  const resetTurnstileWidget = () => {
+    setTurnstileToken('');
+    try {
+      const ts = (window as any)?.turnstile;
+      if (ts && turnstileWidgetIdRef.current !== null && typeof ts.reset === 'function') {
+        ts.reset(turnstileWidgetIdRef.current);
+      }
+    } catch {}
+  };
+
+  const fetchNewChallenge = async (options?: { preserveError?: boolean }) => {
+    const preserveError = Boolean(options?.preserveError);
     setLoading(true);
-    setErrorMsg(null);
+    if (!preserveError) {
+      setErrorMsg(null);
+      setIsBotDetected(false);
+    }
     setUserAnswer('');
     setQuestion('');
     setChallengeSvg('');
-    setIsBotDetected(false);
+    setTurnstileScriptError(false);
+    resetTurnstileWidget();
     openedAtRef.current = Date.now();
     interactionCountRef.current = 0;
 
@@ -51,22 +71,28 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
         setChallengeId(serverChallenge.challengeId);
         setQuestion(isAr ? serverChallenge.question : serverChallenge.questionEn);
         setChallengeSvg(typeof serverChallenge.challengeSvg === 'string' ? serverChallenge.challengeSvg : '');
+        const envSiteKey = String((import.meta as any)?.env?.VITE_TURNSTILE_SITE_KEY || '').trim();
+        const effectiveSiteKey = String(serverChallenge.turnstileSiteKey || envSiteKey || '').trim();
+        setTurnstileSiteKey(effectiveSiteKey);
         setLocalAnswer(null);
         setLoading(false);
         return;
       }
     } catch {}
 
+    setTurnstileSiteKey('');
     if (requireServerToken) {
       setChallengeId('');
       setQuestion('');
       setChallengeSvg('');
       setLocalAnswer(null);
-      setErrorMsg(
-        isAr
-          ? 'تعذر الاتصال بالسيرفر لتحميل التحقق الأمني، يرجى المحاولة مجدداً'
-          : 'Unable to reach the server to load the security challenge. Please retry.'
-      );
+      if (!preserveError) {
+        setErrorMsg(
+          isAr
+            ? 'تعذر الاتصال بالسيرفر لتحميل التحقق الأمني، يرجى المحاولة مجدداً'
+            : 'Unable to reach the server to load the security challenge. Please retry.'
+        );
+      }
       setLoading(false);
       return;
     }
@@ -88,6 +114,92 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       fetchNewChallenge();
     }
   }, [isOpen, isAr]);
+
+  useEffect(() => {
+    if (!isOpen || isVerified || !turnstileSiteKey || typeof document === 'undefined') {
+      return;
+    }
+    let cancelled = false;
+
+    const mountWidget = () => {
+      if (cancelled || !turnstileContainerRef.current) return;
+      const ts = (window as any)?.turnstile;
+      if (!ts || typeof ts.render !== 'function') return;
+      try {
+        if (turnstileWidgetIdRef.current !== null && typeof ts.remove === 'function') {
+          ts.remove(turnstileWidgetIdRef.current);
+          turnstileWidgetIdRef.current = null;
+        }
+        const isDark = document.documentElement.classList.contains('dark');
+        const wid = ts.render(turnstileContainerRef.current, {
+          sitekey: turnstileSiteKey,
+          theme: isDark ? 'dark' : 'light',
+          language: isAr ? 'ar' : 'en',
+          callback: (token: string) => {
+            if (cancelled) return;
+            interactionCountRef.current += 1;
+            setTurnstileToken(String(token || '').trim());
+            setErrorMsg(null);
+          },
+          'expired-callback': () => {
+            if (!cancelled) setTurnstileToken('');
+          },
+          'error-callback': () => {
+            if (!cancelled) {
+              setTurnstileToken('');
+              setTurnstileScriptError(true);
+            }
+          },
+        });
+        turnstileWidgetIdRef.current = wid !== undefined && wid !== null ? String(wid) : null;
+      } catch {
+        if (!cancelled) setTurnstileScriptError(true);
+      }
+    };
+
+    if ((window as any)?.turnstile && typeof (window as any).turnstile.render === 'function') {
+      mountWidget();
+    } else {
+      let script = document.querySelector('script[data-fairshare-turnstile="true"]') as HTMLScriptElement | null;
+      if (!script) {
+        script = document.createElement('script');
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+        script.setAttribute('data-fairshare-turnstile', 'true');
+        document.head.appendChild(script);
+      }
+      const onLoad = () => mountWidget();
+      const onError = () => {
+        if (!cancelled) setTurnstileScriptError(true);
+      };
+      script.addEventListener('load', onLoad);
+      script.addEventListener('error', onError);
+      return () => {
+        cancelled = true;
+        script?.removeEventListener('load', onLoad);
+        script?.removeEventListener('error', onError);
+        try {
+          const ts = (window as any)?.turnstile;
+          if (ts && turnstileWidgetIdRef.current !== null && typeof ts.remove === 'function') {
+            ts.remove(turnstileWidgetIdRef.current);
+            turnstileWidgetIdRef.current = null;
+          }
+        } catch {}
+      };
+    }
+
+    return () => {
+      cancelled = true;
+      try {
+        const ts = (window as any)?.turnstile;
+        if (ts && turnstileWidgetIdRef.current !== null && typeof ts.remove === 'function') {
+          ts.remove(turnstileWidgetIdRef.current);
+          turnstileWidgetIdRef.current = null;
+        }
+      } catch {}
+    };
+  }, [isOpen, isVerified, turnstileSiteKey, isAr]);
 
   const recordHumanInteraction = () => {
     interactionCountRef.current += 1;
@@ -137,6 +249,15 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       return;
     }
 
+    if (turnstileSiteKey && !turnstileToken) {
+      setErrorMsg(
+        isAr
+          ? 'يرجى إكمال تحقق الأمان الإضافي (Turnstile) قبل التأكيد'
+          : 'Please complete the additional Turnstile security check before confirming'
+      );
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
 
@@ -165,16 +286,21 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       return;
     }
 
-    // Server verification with telemetry
-    const res = await apiService.verifyBotChallenge(challengeId, ansNum, {
-      elapsedMs: elapsed,
-      isTrusted: e && 'isTrusted' in e ? e.isTrusted : true,
-      isHeadless,
-    });
+    // Server verification with telemetry & optional Turnstile token
+    const res = await apiService.verifyBotChallenge(
+      challengeId,
+      ansNum,
+      {
+        elapsedMs: elapsed,
+        isTrusted: e && 'isTrusted' in e ? e.isTrusted : true,
+        isHeadless,
+      },
+      turnstileToken || undefined
+    );
 
     if (res.isBot || !res.success || !res.token) {
       setIsVerified(false);
-      setIsBotDetected(true);
+      setIsBotDetected(Boolean(res.isBot));
       setErrorMsg(
         translateServerMessage(res.error, lang) ||
         (isAr
@@ -183,6 +309,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       );
       onVerified(false, undefined);
       setLoading(false);
+      void fetchNewChallenge({ preserveError: true });
       return;
     }
 
@@ -256,7 +383,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
             </span>
             <button
               type="button"
-              onClick={fetchNewChallenge}
+              onClick={() => void fetchNewChallenge()}
               disabled={loading}
               className="p-1 text-slate-400 hover:text-emerald-500 transition-colors rounded-md"
               title={isAr ? 'تغيير السؤال' : 'Change question'}
@@ -271,6 +398,17 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
                 alt={isAr ? 'تحدي التحقق البشري' : 'Human verification challenge'}
                 className="h-11 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
+            </div>
+          )}
+
+          {turnstileSiteKey && (
+            <div className="mb-2.5 flex flex-col items-center">
+              <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
+              {turnstileScriptError && (
+                <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                  {isAr ? 'تعذر تحميل ويدجت Turnstile، حاول تحديث الاختبار.' : 'Unable to load Turnstile widget; please refresh challenge.'}
+                </p>
+              )}
             </div>
           )}
 
@@ -300,7 +438,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
                 e.stopPropagation();
                 handleVerify(e);
               }}
-              disabled={loading || !userAnswer.trim()}
+              disabled={loading || !userAnswer.trim() || (Boolean(turnstileSiteKey) && !turnstileToken)}
               className="px-4 py-1.5 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors shadow-sm"
             >
               {isAr ? 'تأكيد' : 'Confirm'}
