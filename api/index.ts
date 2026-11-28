@@ -27,7 +27,7 @@ import {
   deleteOtpFromCloudflare,
   deleteCloudflareKVByPrefix,
   clearCloudflareDatabase as clearBaseCloudflareDatabase,
-} from './cloudflare.js';
+} from './cloudflare.ts';
 
 export {
   type CloudflareConfig,
@@ -17460,7 +17460,8 @@ app.post(['/api/test/seed-wallet-cash', '/test/seed-wallet-cash'], async (req, r
     if (!(await canActForUser(auth.authUser, targetUserId))) {
       return res.status(403).json({ success: false, error: 'Forbidden' });
     }
-    if (targetAccountId && !(await canActForUser(auth.authUser, targetAccountId))) {
+    const genericSeedAccsPre = new Set(['', 'acc_current', 'acc_main', 'acc_default', 'default', 'current', 'main']);
+    if (targetAccountId && !genericSeedAccsPre.has(targetAccountId.toLowerCase()) && !(await canActForUser(auth.authUser, targetAccountId))) {
       return res.status(403).json({ success: false, error: 'Forbidden' });
     }
     const cleanCurr = currency ? String(currency).trim().toUpperCase() : undefined;
@@ -27054,8 +27055,11 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         } else {
           const txS = sanitizeUsername(debtTx.senderUsername);
           const actorIsSenderPr = txS ? await canActForUser(auth.authUser, txS) : false;
-          const flow = String(debtTx.flowType || '').toUpperCase();
+          const rawFlowPr = String(debtTx.flowType || '').toUpperCase();
           const isMirrorPr = String(debtTx.id || '').startsWith('tx_mirror_');
+          const flow = isMirrorPr
+            ? (rawFlowPr === 'INCOME' ? 'EXPENSE' : rawFlowPr === 'EXPENSE' ? 'INCOME' : rawFlowPr === 'THEY_GAVE_YOU' ? 'YOU_PAID_THEM' : rawFlowPr === 'YOU_PAID_THEM' ? 'THEY_GAVE_YOU' : rawFlowPr)
+            : rawFlowPr;
           const senderSignedPr = isMirrorPr ? -(Number(debtTx.signedAmount || 0)) : Number(debtTx.signedAmount || 0);
           if (isDatedReq) {
             const senderIsIncome = flow === 'INCOME' || (!flow && senderSignedPr > 0);
@@ -27655,7 +27659,15 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
         error: 'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)',
       });
     }
-    const preLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, [payerUsername ? String(payerUsername) : auth.authUser.id].filter(Boolean));
+    const preLedgers = await loadLedgersByTxOrUserKeys(
+      cleanTxId,
+      [
+        payerUsername ? String(payerUsername) : '',
+        req.body?.recipientUsername ? String(req.body.recipientUsername) : '',
+        req.body?.creditorUsername ? String(req.body.creditorUsername) : '',
+        auth.authUser.id,
+      ].filter(Boolean)
+    );
     const settleAliasSet = new Set<string>([...settleAliases, ...expandTxLockAliases(cleanTxId, preLedgers)]);
     for (const a of settleAliasSet) {
       if (!settleAliases.includes(a)) {
@@ -27687,7 +27699,9 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
             (tx.originalTxId && settleAliasSet.has(String(tx.originalTxId).trim())))
         ) {
           matchingSettleCopies.push(tx);
-          if (!targetTx) targetTx = tx;
+          if (!targetTx || (!callerCopyTx && String(targetTx.id || '').startsWith('tx_mirror_') && !String(tx.id || '').startsWith('tx_mirror_'))) {
+            targetTx = tx;
+          }
           if (
             doesLedgerKeyBelongToKeys(lKey, entry, settleAuthKeys) &&
             (isUserRecordSubAccountServer(auth.authUser) || !isSubAccountLedgerEntryServer(lKey, entry, auth.authUser))
@@ -27791,18 +27805,23 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
             ? (callerCopyTx.flowType === 'INCOME' || callerCopyTx.requestCashflowKind === 'INCOME' || (callerCopyTx.signedAmount || 0) > 0)
             : ((callerCopyTx.signedAmount || 0) < 0);
         } else {
+          const isTargetMirror = String(targetTx.id || '').startsWith('tx_mirror_');
           const txS = sanitizeUsername(targetTx.senderUsername);
           const actorIsSender = txS ? await canActForUser(auth.authUser, txS) : false;
-          const flow = String(targetTx.flowType || '').toUpperCase();
+          const rawFlow = String(targetTx.flowType || '').toUpperCase();
+          const flow = isTargetMirror
+            ? (rawFlow === 'INCOME' ? 'EXPENSE' : rawFlow === 'EXPENSE' ? 'INCOME' : rawFlow === 'THEY_GAVE_YOU' ? 'YOU_PAID_THEM' : rawFlow === 'YOU_PAID_THEM' ? 'THEY_GAVE_YOU' : rawFlow)
+            : rawFlow;
+          const senderSigned = isTargetMirror ? -(Number(targetTx.signedAmount || 0)) : Number(targetTx.signedAmount || 0);
           if (isDatedReq) {
-            const senderIsIncome = flow === 'INCOME' || (!flow && (targetTx.signedAmount || 0) > 0);
+            const senderIsIncome = flow === 'INCOME' || (!flow && senderSigned > 0);
             isCreditorActor = actorIsSender ? senderIsIncome : !senderIsIncome;
           } else if (flow === 'YOU_GAVE_THEM' || flow === 'YOU_PAID_THEM' || flow.includes('GAVE_THEM') || flow.includes('LENT')) {
             isCreditorActor = actorIsSender;
           } else if (flow === 'THEY_GAVE_YOU' || flow.includes('THEY_GAVE')) {
             isCreditorActor = !actorIsSender;
           } else {
-            isCreditorActor = actorIsSender ? ((targetTx.signedAmount || 0) < 0) : ((targetTx.signedAmount || 0) > 0);
+            isCreditorActor = actorIsSender ? (senderSigned < 0) : (senderSigned > 0);
           }
         }
         const isCreditorApproved = await hasValidCreditorSettlementApproval(

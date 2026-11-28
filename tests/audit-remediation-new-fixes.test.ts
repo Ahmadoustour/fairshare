@@ -1066,7 +1066,7 @@ describe('Audit Remediation & Parity Fixes Verification', () => {
     expect(envExampleSrc).toContain('32');
 
     const apiIndexSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
-    expect(apiIndexSrc).toContain("from './cloudflare.js'");
+    expect(apiIndexSrc).toMatch(/from '\.\/cloudflare\.(js|ts)'/);
     expect(apiIndexSrc).not.toMatch(/export\s+function\s+getCloudflareConfig\s*\(/);
     expect(apiIndexSrc).not.toMatch(/export\s+async\s+function\s+queryCloudflareD1\s*\(/);
 
