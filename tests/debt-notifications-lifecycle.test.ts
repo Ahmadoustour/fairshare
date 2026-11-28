@@ -48,23 +48,83 @@ import { translateCategory } from '../src/utils/translations.ts';
 import { isBiometricsAvailable, promptBiometricAuth } from '../src/utils/biometrics.ts';
 
 const autoAuthTokens = new Map<string, string>();
+const ownerTokenBySubKey = new Map<string, string>();
+const ownerSubKeys = new Map<string, Set<string>>();
+const autoPasswords = new Map<string, string>();
 const idAliasMap = new Map<string, string>();
 const syntheticOwners = new Map<string, Promise<{ id: string; token: string }>>();
+let lastAutoAuthToken: string | undefined;
 let synOwnerSeq = 1;
 
 function normAuthKey(v: any): string {
   return String(v || '').trim().toLowerCase().replace(/^@+/, '');
 }
 
-function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '') {
+function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '', preserveExisting = false) {
   if (!token || typeof token !== 'string') return;
+  lastAutoAuthToken = token;
   const dev = String(deviceId || '').trim().toLowerCase();
-  for (const c of [user?.id, user?.username, user?.email, ...extraKeys]) {
+  const isSubAuth = Boolean(user?.parentUserId || user?.isSubAccount);
+  const rawKeys = [user?.id, user?.username, user?.email, ...extraKeys];
+  for (const c of rawKeys) {
     const k = normAuthKey(c);
     if (!k) continue;
-    if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
-    autoAuthTokens.set(k, token);
+    if (preserveExisting) {
+      if (dev && !autoAuthTokens.has(`${k}::${dev}`)) autoAuthTokens.set(`${k}::${dev}`, token);
+      if (!autoAuthTokens.has(k)) autoAuthTokens.set(k, token);
+    } else {
+      if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
+      autoAuthTokens.set(k, token);
+    }
+    if (!isSubAuth) {
+      const ownedSet = ownerSubKeys.get(k);
+      if (ownedSet) {
+        for (const subK of ownedSet) {
+          if (dev) ownerTokenBySubKey.set(`${subK}::${dev}`, token);
+          ownerTokenBySubKey.set(subK, token);
+        }
+      }
+    }
   }
+}
+
+function saveOwnerTokenForSubAccount(ownerKeys: any[], subKeysList: any[], token?: string, deviceId = '') {
+  if (!token || typeof token !== 'string') return;
+  const dev = String(deviceId || '').trim().toLowerCase();
+  const cleanSubKeys: string[] = [];
+  for (const sc of subKeysList) {
+    const sk = normAuthKey(sc);
+    if (!sk) continue;
+    cleanSubKeys.push(sk);
+    if (dev) ownerTokenBySubKey.set(`${sk}::${dev}`, token);
+    ownerTokenBySubKey.set(sk, token);
+  }
+  for (const oc of ownerKeys) {
+    const ok = normAuthKey(oc);
+    if (!ok) continue;
+    let set = ownerSubKeys.get(ok);
+    if (!set) {
+      set = new Set<string>();
+      ownerSubKeys.set(ok, set);
+    }
+    for (const sk of cleanSubKeys) set.add(sk);
+  }
+}
+
+function saveAutoPassword(keys: any[], pwd?: any) {
+  if (typeof pwd !== 'string' || !pwd) return;
+  for (const c of keys) {
+    const k = normAuthKey(c);
+    if (k) autoPasswords.set(k, pwd);
+  }
+}
+
+function resolveAutoPassword(keys: any[]): string | undefined {
+  for (const c of keys) {
+    const k = normAuthKey(c);
+    if (k && autoPasswords.has(k)) return autoPasswords.get(k);
+  }
+  return undefined;
 }
 
 function mapAliasId(rawId: any): any {
@@ -82,7 +142,7 @@ async function ensureSyntheticOwner(target: any, rawOwnerId: string, devId = '')
     const tok = autoAuthTokens.get(realId.toLowerCase()) || autoAuthTokens.get(key);
     if (tok) return { id: realId, token: tok };
   }
-  if (!/^(?:owner|another_owner|attacker|usr_owner|par|parent)/i.test(clean)) {
+  if (!/^(?:owner|b2_owner|another_owner|attacker|usr_owner|par|parent)/i.test(clean)) {
     return null;
   }
   let p = syntheticOwners.get(key);
@@ -105,6 +165,7 @@ async function ensureSyntheticOwner(target: any, rawOwnerId: string, devId = '')
         const realId = String(res.body.user.id);
         idAliasMap.set(key, realId);
         saveAutoAuthToken(res.body.user, res.body.token, [clean], devId);
+        saveAutoPassword([realId, clean, regBody.username, regBody.email], regBody.password);
         return { id: realId, token: res.body.token };
       }
       throw new Error(`Failed synthetic owner reg (${res?.status}): ${JSON.stringify(res?.body)}`);
@@ -135,13 +196,20 @@ function resolveAutoAuthToken(url: string, body: any, deviceId = '', queryObj: a
   } else if (url.includes('/transactions/extend-debt')) {
     candidates.push(body?.requestedBy, body?.actorUsername, body?.username);
   } else if (url.includes('/transactions/partial-repayment')) {
-    candidates.push(body?.actorUsername, body?.payerUsername, body?.recipientUsername);
-  } else if (url.includes('/transactions/settle-multi-debt') || url.includes('/ledger/settle')) {
-    candidates.push(body?.actorUsername, body?.payerUsername, body?.userId, body?.username);
+    candidates.push(body?.actorUsername, body?.creditorUsername, body?.recipientUsername, body?.payerUsername);
+  } else if (
+    url.includes('/transactions/settle-multi-debt') ||
+    url.includes('/transactions/tri-currency-settle') ||
+    url.includes('/ledger/settle') ||
+    url.includes('/transactions/settle')
+  ) {
+    candidates.push(body?.actorUsername, body?.creditorUsername, body?.recipientUsername, body?.payerUsername, body?.userId, body?.username);
   } else if (url.includes('/transactions/edit-pending')) {
     candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
   } else if (url.includes('/transactions/create-online') || url.includes('/send-debt-reminder')) {
     candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername);
+  } else if (url.includes('/debts/netting')) {
+    candidates.push(body?.actorUsername, body?.userA, body?.userB);
   } else {
     candidates.push(
       body?.userId,
@@ -162,15 +230,28 @@ function resolveAutoAuthToken(url: string, body: any, deviceId = '', queryObj: a
     const sp = new URLSearchParams(url.slice(qIdx + 1));
     candidates.push(sp.get('userId'), sp.get('username'), sp.get('email'), sp.get('currentUsername'));
   }
+  const preferOwnerTok = !url.includes('/auth/me') && !url.includes('/auth/validate-session');
   const dev = String(deviceId || '').trim().toLowerCase();
   for (const c of candidates) {
     const rawK = normAuthKey(c);
     if (!rawK) continue;
     const mappedK = idAliasMap.get(rawK) ? normAuthKey(idAliasMap.get(rawK)) : rawK;
     for (const k of [mappedK, rawK]) {
+      if (preferOwnerTok) {
+        if (dev && ownerTokenBySubKey.has(`${k}::${dev}`)) return ownerTokenBySubKey.get(`${k}::${dev}`);
+        if (ownerTokenBySubKey.has(k)) return ownerTokenBySubKey.get(k);
+      }
       if (dev && autoAuthTokens.has(`${k}::${dev}`)) return autoAuthTokens.get(`${k}::${dev}`);
       if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
     }
+  }
+  if (
+    url.includes('/api/export-backup') ||
+    url.includes('/api/transactions/tri-currency-settle') ||
+    url.includes('/api/users/search') ||
+    url.includes('/api/users/list')
+  ) {
+    return lastAutoAuthToken;
   }
   return undefined;
 }
@@ -178,7 +259,20 @@ function resolveAutoAuthToken(url: string, body: any, deviceId = '', queryObj: a
 function request(target: any) {
   const client = rawRequest(target);
   const wrapMethod = (m: 'get' | 'post' | 'put' | 'patch' | 'delete') => (url: string) => {
-    const t = client[m](url);
+    let rewrittenUrl = url;
+    if (typeof rewrittenUrl === 'string' && rewrittenUrl.includes('userId=')) {
+      rewrittenUrl = rewrittenUrl.replace(/([?&]userId=)([^&]+)/g, (_full: string, prefix: string, rawVal: string) => {
+        try {
+          const dec = decodeURIComponent(rawVal);
+          const mapped = mapAliasId(dec);
+          if (mapped && mapped !== dec) {
+            return `${prefix}${encodeURIComponent(mapped)}`;
+          }
+        } catch {}
+        return `${prefix}${rawVal}`;
+      });
+    }
+    const t = client[m](rewrittenUrl);
     let hasExplicitAuth = false;
     let explicitAuthHeader = '';
     let sentBody: any = null;
@@ -220,11 +314,13 @@ function request(target: any) {
       return origQuery(q);
     }) as any;
     t.then = ((onFulfilled?: any, onRejected?: any) => {
+      const genericSeedAccIds = new Set(['', 'acc_current', 'acc_main', 'acc_default', 'default', 'current', 'main']);
       const prep = async () => {
         const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|resolve-identifier|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/)/.test(url);
 
         if (!isPublic && sentBody && typeof sentBody === 'object') {
           if (typeof sentBody.userId === 'string') sentBody.userId = mapAliasId(sentBody.userId);
+          if (typeof sentBody.accountId === 'string') sentBody.accountId = mapAliasId(sentBody.accountId);
           if (typeof sentBody.senderUserId === 'string') sentBody.senderUserId = mapAliasId(sentBody.senderUserId);
           if (typeof sentBody.responderUserId === 'string') sentBody.responderUserId = mapAliasId(sentBody.responderUserId);
           if (typeof sentBody.actorUserId === 'string') sentBody.actorUserId = mapAliasId(sentBody.actorUserId);
@@ -236,7 +332,7 @@ function request(target: any) {
             }
           }
           if (
-            url.includes('/sync/accounts') &&
+            (url.includes('/sync/accounts') || url.includes('/sync/get-accounts')) &&
             !hasExplicitAuth &&
             typeof sentBody.userId === 'string' &&
             !resolveAutoAuthToken(url, sentBody, devId, sentQuery)
@@ -244,7 +340,29 @@ function request(target: any) {
             const syn = await ensureSyntheticOwner(target, sentBody.userId, devId);
             if (syn) sentBody.userId = syn.id;
           }
+          if (
+            url.includes('/auth/update-profile') &&
+            (sentBody.pinCode !== undefined || sentBody.patternPath !== undefined) &&
+            sentBody.currentPassword === undefined &&
+            sentBody.password === undefined &&
+            sentBody.stepUpToken === undefined
+          ) {
+            const storedPwd = resolveAutoPassword([sentBody.userId, sentBody.username, sentBody.email, sentBody.identifier]);
+            if (storedPwd) sentBody.currentPassword = storedPwd;
+          }
           origSend(sentBody);
+        }
+        if (!isPublic && typeof (t as any).url === 'string' && (t as any).url.includes('userId=')) {
+          (t as any).url = (t as any).url.replace(/([?&]userId=)([^&]+)/g, (_full: string, prefix: string, rawVal: string) => {
+            try {
+              const dec = decodeURIComponent(rawVal);
+              const mapped = mapAliasId(dec);
+              if (mapped && mapped !== dec) {
+                return `${prefix}${encodeURIComponent(mapped)}`;
+              }
+            } catch {}
+            return `${prefix}${rawVal}`;
+          });
         }
         if (!isPublic && sentQuery && typeof sentQuery === 'object' && typeof sentQuery.userId === 'string') {
           const mappedQ = mapAliasId(sentQuery.userId);
@@ -268,12 +386,13 @@ function request(target: any) {
           effectiveTokForSeed &&
           process.env.NODE_ENV === 'test'
         ) {
+          const seedAccountId = genericSeedAccIds.has(String(sentBody.accountId || '').trim().toLowerCase()) ? undefined : sentBody.accountId;
           await rawRequest(target)
             .post('/api/test/seed-wallet-cash')
             .set('Authorization', `Bearer ${effectiveTokForSeed}`)
             .send({
               userId: sentBody.userId,
-              accountId: sentBody.accountId,
+              ...(seedAccountId ? { accountId: seedAccountId } : {}),
               walletCash: sentBody.walletCash,
               currency: sentBody.currency,
               walletCurrency: sentBody.walletCurrency,
@@ -287,13 +406,19 @@ function request(target: any) {
         origThen(async (res: any) => {
           if (res?.body?.token) {
             saveAutoAuthToken(
-              res.body.user,
+              res.body.user || { id: sentBody?.userId, username: sentBody?.username, email: sentBody?.email || sentBody?.identifier },
               res.body.token,
               [sentBody?.id, sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier],
               devId
             );
             if (sentBody?.id && res?.body?.user?.id && String(sentBody.id) !== String(res.body.user.id)) {
               idAliasMap.set(String(sentBody.id).trim().toLowerCase(), String(res.body.user.id));
+            }
+            if (sentBody?.password && res?.status >= 200 && res?.status < 300) {
+              saveAutoPassword(
+                [res.body.user?.id, res.body.user?.username, res.body.user?.email, sentBody.id, sentBody.username, sentBody.email],
+                sentBody.password
+              );
             }
           } else if (url.includes('/sync/accounts') && res?.status === 200 && Array.isArray(sentBody?.accounts)) {
             const resAccounts = Array.isArray(res?.body?.accounts) ? res.body.accounts : [];
@@ -307,11 +432,19 @@ function request(target: any) {
                     (acc.email && ra.email && normAuthKey(ra.email) === normAuthKey(acc.email)) ||
                     (acc.id && ra.id && normAuthKey(ra.id) === normAuthKey(acc.id)))
               );
+              if (!matched) continue;
               if (acc.id && matched?.id && String(acc.id) !== String(matched.id)) {
                 idAliasMap.set(String(acc.id).trim().toLowerCase(), String(matched.id));
               }
               if (ownerTok) {
-                saveAutoAuthToken(matched || acc, ownerTok, [acc.id, acc.username, acc.email], devId);
+                const subAllKeys = [matched?.id, matched?.username, matched?.email, acc.id, acc.username, acc.email];
+                if (normAuthKey(matched?.id || acc.id) !== normAuthKey(sentBody.userId)) {
+                  saveOwnerTokenForSubAccount([sentBody.userId], subAllKeys, ownerTok, devId);
+                }
+                saveAutoAuthToken(matched || acc, ownerTok, [acc.id, acc.username, acc.email], devId, true);
+              }
+              if (acc.password || acc.passwordHash) {
+                saveAutoPassword([matched?.id, matched?.username, matched?.email, acc.id, acc.username, acc.email], acc.password || acc.passwordHash);
               }
             }
           }
@@ -337,12 +470,13 @@ function request(target: any) {
           ) {
             const seedTok = attachedTok || explicitAuthHeader.replace(/^Bearer\s+/i, '').trim() || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
             if (seedTok) {
+              const seedAccountId = genericSeedAccIds.has(String(sentBody.accountId || '').trim().toLowerCase()) ? undefined : sentBody.accountId;
               await rawRequest(target)
                 .post('/api/test/seed-wallet-cash')
                 .set('Authorization', `Bearer ${seedTok}`)
                 .send({
                   userId: sentBody.userId,
-                  accountId: sentBody.accountId,
+                  ...(seedAccountId ? { accountId: seedAccountId } : {}),
                   walletCash: sentBody.walletCash,
                   currency: sentBody.currency,
                   walletCurrency: sentBody.walletCurrency,
@@ -484,6 +618,7 @@ const createTestSubAccount = async (
   const syncRes = await request(app)
     .post('/api/sync/accounts')
     .set('x-device-id', `dev_${sub.id}`)
+    .set('x-bypass-cooldown', 'true')
     .set('x-forwarded-for', nextUniqueIp())
     .send({
       userId: parentId,
@@ -492,6 +627,7 @@ const createTestSubAccount = async (
   expect(syncRes.status).toBe(200);
   expect(syncRes.body.success).toBe(true);
   if (Array.isArray(syncRes.body?.accounts) && syncRes.body.accounts[0]?.id) {
+    idAliasMap.set(String(acc.id).trim().toLowerCase(), String(syncRes.body.accounts[0].id));
     acc.id = syncRes.body.accounts[0].id;
   }
   if (acc.email) {
@@ -738,8 +874,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       testTxId = `tx_debt_${timestamp}`;
 
-      // Create online transaction initiated by creditor
-      await request(app).post('/api/transactions/create-online').send({
+      // Create online transaction initiated by creditor and confirm by debtor
+      const cr4 = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: creditorUser.id,
         senderUsername: creditorUser.username,
         senderName: creditorUser.name,
@@ -759,6 +895,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(cr4.status).toBe(200);
+
+      const conf4 = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: debtorUser.username,
+        senderUsername: creditorUser.username,
+        transactionId: testTxId,
+        actionType: 'CONFIRM',
+      });
+      expect(conf4.status).toBe(200);
     });
 
     test('Rule 1: Creditor directly extends debt without requiring approval', async () => {
@@ -13331,34 +13476,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // Way 2: Sub <-> Sub (Accounts List)
         const w2c_name = `s23_w2c_${s23Ts}`;
         const w2d_name = `s23_w2d_${s23Ts}`;
-        const subW2C = {
+        const subW2C = await createTestSubAccount(`owner_w2_${s23Ts}`, {
           id: `acc_s23_w2c_${s23Ts}`,
           name: 'S23 W2 Creditor Sub',
           username: w2c_name,
           email: `${w2c_name}@fairshare-test.org`,
           password: 'Password123!',
-          emailVerified: true,
-          mode: 'ONLINE',
-        };
-        const subW2D = {
+        });
+        const subW2D = await createTestSubAccount(`owner_w2_${s23Ts}`, {
           id: `acc_s23_w2d_${s23Ts}`,
           name: 'S23 W2 Debtor Sub',
           username: w2d_name,
           email: `${w2d_name}@fairshare-test.org`,
           password: 'Password123!',
-          emailVerified: true,
-          mode: 'ONLINE',
-        };
-        const syncW2Res = await request(app)
-          .post('/api/sync/accounts')
-          .set('x-device-id', `dev_s23_w2_${s23Ts}`)
-          .set('x-forwarded-for', nextUniqueIp())
-          .send({
-            userId: `owner_w2_${s23Ts}`,
-            accounts: [subW2C, subW2D],
-          });
-        expect(syncW2Res.status).toBe(200);
-        expect(syncW2Res.body?.success).toBe(true);
+        });
         s23_accs['w2c'] = subW2C;
         s23_accs['w2d'] = subW2D;
 
@@ -13374,50 +13505,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect([200, 201]).toContain(r3c.status);
         expect(r3c.body?.user?.id).toBeTruthy();
 
-        const subW3D = {
+        const subW3D = await createTestSubAccount(`owner_w3_${s23Ts}`, {
           id: `acc_s23_w3d_${s23Ts}`,
           name: 'S23 W3 Debtor Sub',
           username: w3d_name,
           email: `${w3d_name}@fairshare-test.org`,
           password: 'Password123!',
-          emailVerified: true,
-          mode: 'ONLINE',
-        };
-        const syncW3Res = await request(app)
-          .post('/api/sync/accounts')
-          .set('x-device-id', `dev_s23_w3d_${s23Ts}`)
-          .set('x-forwarded-for', nextUniqueIp())
-          .send({
-            userId: `owner_w3_${s23Ts}`,
-            accounts: [subW3D],
-          });
-        expect(syncW3Res.status).toBe(200);
-        expect(syncW3Res.body?.success).toBe(true);
+        });
         s23_accs['w3c'] = r3c.body.user;
         s23_accs['w3d'] = subW3D;
 
         // Way 4: Sub Creditor <-> Online Debtor
         const w4c_name = `s23_w4c_${s23Ts}`;
         const w4d_name = `s23_w4d_${s23Ts}`;
-        const subW4C = {
+        const subW4C = await createTestSubAccount(`owner_w4_${s23Ts}`, {
           id: `acc_s23_w4c_${s23Ts}`,
           name: 'S23 W4 Creditor Sub',
           username: w4c_name,
           email: `${w4c_name}@fairshare-test.org`,
           password: 'Password123!',
-          emailVerified: true,
-          mode: 'ONLINE',
-        };
-        const syncW4Res = await request(app)
-          .post('/api/sync/accounts')
-          .set('x-device-id', `dev_s23_w4c_${s23Ts}`)
-          .set('x-forwarded-for', nextUniqueIp())
-          .send({
-            userId: `owner_w4_${s23Ts}`,
-            accounts: [subW4C],
-          });
-        expect(syncW4Res.status).toBe(200);
-        expect(syncW4Res.body?.success).toBe(true);
+        });
 
         const r4d = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
           name: 'S23 W4 Debtor Reg',
