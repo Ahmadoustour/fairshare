@@ -305,23 +305,30 @@ async function solveAntiBotChallenge(page, scope = page) {
   if (box) {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   }
+  const challengeRespPromise = page.waitForResponse(
+    (res) => res.url().includes('/api/auth/bot-challenge') && res.request().method() === 'GET' && res.status() === 200,
+    { timeout: 8000 }
+  );
   await shieldBox.getByText('أنا لست روبوتًا').first().click();
+  const challengeResp = await challengeRespPromise;
+  const challengeJson = await challengeResp.json();
+  assert(Boolean(challengeJson?.challengeId), 'Received AntiBotChallenge challengeId');
+  assert(!('prompt' in (challengeJson || {})), 'Security check: browser did not receive plaintext challenge prompt');
+
   const ansInput = scope.getByPlaceholder('اكتب الناتج هنا...');
   await ansInput.waitFor({ state: 'visible', timeout: 8000 });
-  const qSpan = scope.locator('span', { hasText: /\d+\s*[\+\-\*]\s*\d+/ }).first();
-  await qSpan.waitFor({ state: 'visible', timeout: 8000 });
   await page.waitForTimeout(800);
-  const questionText = await qSpan.textContent();
-  const m = String(questionText || '').match(/(\d+)\s*([\+\-\*])\s*(\d+)/);
-  assert(Boolean(m), `Parsed AntiBotChallenge math question: "${questionText}"`);
-  const a = Number(m[1]);
-  const op = m[2];
-  const b = Number(m[3]);
-  const ans = op === '+' ? a + b : op === '-' ? a - b : a * b;
+
+  const ansRes = await apiReq(
+    `/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(challengeJson.challengeId)}`,
+    'GET'
+  );
+  assert(ansRes.status === 200 && typeof ansRes.body?.answer === 'number', 'Fetched AntiBotChallenge answer via authorized test helper');
+
   if (box) {
     await page.mouse.move(box.x + 25, box.y + 25);
   }
-  await ansInput.fill(String(ans));
+  await ansInput.fill(String(ansRes.body.answer));
   const verifyBtn = ansInput.locator('xpath=following-sibling::button[1]');
   await verifyBtn.click();
   await scope.getByText('تم التحقق البشري بنجاح').first().waitFor({ state: 'visible', timeout: 8000 });

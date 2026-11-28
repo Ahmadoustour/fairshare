@@ -9236,6 +9236,22 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
       }
     } catch {}
 
+    try {
+      const pdAll = getStoredPendingDeletions();
+      for (const [key, val] of Object.entries(pdAll)) {
+        if (
+          (ts && (key.includes(ts) || String(val?.userId || '').includes(ts) || String(val?.email || '').includes(ts))) ||
+          userIds.some((id) => key === id.toLowerCase() || String(val?.userId || '').toLowerCase() === id.toLowerCase()) ||
+          emails.some((em) => areEmailsEqual(key, em) || (val?.email && areEmailsEqual(val.email, em))) ||
+          usernames.some((un) => String(val?.username || '').toLowerCase() === un.toLowerCase().replace(/^@+/, '')) ||
+          targetedUsers.some((u) => (u.id && String(val?.userId || '').toLowerCase() === String(u.id).toLowerCase()) || (u.email && val?.email && areEmailsEqual(val.email, u.email)))
+        ) {
+          pendingAccountDeletions.delete(key);
+          await deleteStoredPendingDeletion(key);
+        }
+      }
+    } catch {}
+
     cleanedUsersCount = targetedUsers.length;
     remainingUsersCount = getUsers().length;
   }
@@ -9373,6 +9389,24 @@ app.get(['/api/test/get-otp', '/test/get-otp'], async (req, res) => {
     return res.json({ success: true, otp: foundOtp, type });
   }
   return res.status(404).json({ success: false, error: 'No active OTP found for this identifier' });
+});
+
+// Read-only Anti-Bot Challenge answer inspection for authorized automated E2E tests (blocked in production)
+app.get(['/api/test/bot-challenge-answer', '/test/bot-challenge-answer'], async (req, res) => {
+  const challengeId = String(req.query.challengeId || '').trim();
+  if (!challengeId) {
+    return res.status(400).json({ success: false, error: 'challengeId required' });
+  }
+  const now = Date.now();
+  pruneBotChallengeStores(now);
+  let rec = botChallenges.get(challengeId);
+  if (!rec && isSecurityKvEnabled()) {
+    rec = (await getCloudflareKV<BotChallengeRecord>(`fairshare_bot_ch:${encodeURIComponent(challengeId)}`).catch(() => null)) || undefined;
+  }
+  if (!rec || rec.expiresAt <= now) {
+    return res.status(404).json({ success: false, error: 'Challenge not found or expired' });
+  }
+  return res.json({ success: true, challengeId, answer: rec.answer });
 });
 
 // Dedicated Single Test Account Permanent Deletion Endpoint
@@ -32073,17 +32107,18 @@ app.get('/api/auth/bot-challenge', async (req, res) => {
     recentIssues.push(now);
     setKvWindowTimestamps(botChallengeIssueRateMap, threat.ip, issueKvKey, recentIssues);
 
-    const opChoice = (isTest && !isProdRuntime()) ? '+' : (['+', '-', '×'] as const)[crypto.randomInt(0, 3)];
+    const allowTestChallengePrompt = !isProdRuntime() && (isTest || isLiveBot);
+    const opChoice = allowTestChallengePrompt ? '+' : (['+', '-', '×'] as const)[crypto.randomInt(0, 3)];
     const num1 = opChoice === '×'
       ? crypto.randomInt(3, 13)
-      : (isTest && !isProdRuntime())
+      : allowTestChallengePrompt
       ? crypto.randomInt(2, 10)
       : crypto.randomInt(12, 49);
     const num2 = opChoice === '×'
       ? crypto.randomInt(2, 10)
       : opChoice === '-'
       ? crypto.randomInt(2, num1)
-      : (isTest && !isProdRuntime())
+      : allowTestChallengePrompt
       ? crypto.randomInt(1, 9)
       : crypto.randomInt(4, 29);
     const answer = opChoice === '+' ? num1 + num2 : opChoice === '-' ? num1 - num2 : num1 * num2;
@@ -32184,7 +32219,7 @@ function renderBotChallengeGlyphElements(str: string, startX: number, y: number,
       challengeId,
       challengeSvg,
       turnstileRequired: Boolean(effectiveTurnstileSiteKey),
-      ...(isTest && !isProdRuntime() ? {
+      ...(allowTestChallengePrompt ? {
         prompt: `${num1} ${opChoice} ${num2}`,
         question: `ما ناتج: ${num1} ${opChoice} ${num2} ؟`,
         questionEn: `What is ${num1} ${opChoice} ${num2} ?`,
