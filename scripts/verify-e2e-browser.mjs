@@ -162,7 +162,7 @@ async function registerVerifyAndLogin(username, email, password, name, deviceId 
   );
   assert(login.status === 200 && Boolean(login.body?.token), `Logged in ${username} (${deviceId})`);
 
-  return { user: login.body.user, token: login.body.token };
+  return { user: login.body.user, token: login.body.token, deviceId };
 }
 
 async function makeFriends(uA, uB) {
@@ -236,11 +236,26 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
     emailVerified: Boolean(userObj.emailVerified),
   };
 
+  if (authSession.token) {
+    await context.addCookies([
+      {
+        name: 'fairshare_auth_token',
+        value: authSession.token,
+        url: BASE_URL,
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ]);
+  }
+
   await context.addInitScript(
-    ({ session, acc, extraLocalStorage }) => {
+    ({ session, acc, extraLocalStorage, devId }) => {
       try {
         Object.defineProperty(navigator, 'webdriver', { get: () => false });
       } catch {}
+      if (devId) {
+        localStorage.setItem('fs_device_id', devId);
+      }
       localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
       localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
       localStorage.setItem('fairshare_active_account_id_v1', acc.id);
@@ -256,6 +271,7 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
       session: { user: userObj, token: authSession.token },
       acc: userAcc,
       extraLocalStorage: options.extraLocalStorage || null,
+      devId: authSession.deviceId || 'e2e_dev_default',
     }
   );
 
@@ -400,11 +416,25 @@ async function main() {
         userAgent: DESKTOP_CHROME_UA,
       });
       try {
+        if (accOld.token) {
+          await swContext.addCookies([
+            {
+              name: 'fairshare_auth_token',
+              value: accOld.token,
+              url: BASE_URL,
+              httpOnly: true,
+              sameSite: 'Lax',
+            },
+          ]);
+        }
         await swContext.addInitScript(
-          ({ session, list, activeId }) => {
+          ({ session, list, activeId, devId }) => {
             try {
               Object.defineProperty(navigator, 'webdriver', { get: () => false });
             } catch {}
+            if (devId) {
+              localStorage.setItem('fs_device_id', devId);
+            }
             if (!sessionStorage.getItem('__sw_seeded')) {
               sessionStorage.setItem('__sw_seeded', '1');
               localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
@@ -417,6 +447,7 @@ async function main() {
             session: { user: accOld.user, token: accOld.token },
             list: [toLocalAcc(accOld, true)],
             activeId: accOld.user.id,
+            devId: accOld.deviceId || 'dev_sw_1',
           }
         );
         const swPage = await swContext.newPage();
@@ -1811,7 +1842,7 @@ async function main() {
       ],
     }, { token: charlie.token });
 
-    const aliceDev2Obj = await openAuthenticatedPage(browser, { user: aliceDevice2.body.user, token: aliceDevice2.body.token });
+    const aliceDev2Obj = await openAuthenticatedPage(browser, { user: aliceDevice2.body.user, token: aliceDevice2.body.token, deviceId: 'e2e_alice_dev_2' });
     const aliceDev2Page = aliceDev2Obj.page;
 
     await clickDesktopTab(alicePage, /الحساب والأمان/);

@@ -148,7 +148,7 @@ async function registerVerifyAndLogin(username, email, password, name, deviceId 
   );
   assert(login.status === 200 && Boolean(login.body?.token), `Logged in ${username} (${deviceId})`);
 
-  return { user: login.body.user, token: login.body.token };
+  return { user: login.body.user, token: login.body.token, deviceId };
 }
 
 async function makeFriends(uA, uB) {
@@ -233,11 +233,26 @@ async function openAuthenticatedPage(browser, authSession, label) {
     emailVerified: Boolean(userObj.emailVerified),
   };
 
+  if (authSession.token) {
+    await context.addCookies([
+      {
+        name: 'fairshare_auth_token',
+        value: authSession.token,
+        url: BASE_URL,
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ]);
+  }
+
   await context.addInitScript(
-    ({ session, acc }) => {
+    ({ session, acc, devId }) => {
       try {
         Object.defineProperty(navigator, 'webdriver', { get: () => false });
       } catch {}
+      if (devId) {
+        localStorage.setItem('fs_device_id', devId);
+      }
       if (!sessionStorage.getItem('__r12_seeded')) {
         sessionStorage.setItem('__r12_seeded', '1');
         localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
@@ -250,6 +265,7 @@ async function openAuthenticatedPage(browser, authSession, label) {
     {
       session: { user: userObj, token: authSession.token },
       acc: userAcc,
+      devId: authSession.deviceId || 'r12_dev_1',
     }
   );
 
@@ -896,7 +912,7 @@ async function main() {
         await seedWalletCash(alice);
 
         const dev1Obj = await openAuthenticatedPage(browser, alice, `${uid}-dev1`);
-        const dev2Obj = await openAuthenticatedPage(browser, { user: alice.user, token: dev2.body.token }, `${uid}-dev2`);
+        const dev2Obj = await openAuthenticatedPage(browser, { user: alice.user, token: dev2.body.token, deviceId: `${uid}_d2` }, `${uid}-dev2`);
         const page1 = dev1Obj.page;
         const page2 = dev2Obj.page;
         try {

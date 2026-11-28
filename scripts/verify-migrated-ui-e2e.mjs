@@ -134,7 +134,7 @@ async function registerVerifyAndLogin(username, email, password, name, deviceId 
     { bypassCooldown: true, headers: { 'x-device-id': deviceId } }
   );
   assert(login.status === 200 && Boolean(login.body?.token), `Logged in ${username}`);
-  return { user: login.body.user, token: login.body.token };
+  return { user: login.body.user, token: login.body.token, deviceId };
 }
 
 async function makeFriends(uA, uB) {
@@ -227,11 +227,26 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
     emailVerified: Boolean(userObj.emailVerified),
   };
 
+  if (authSession.token) {
+    await context.addCookies([
+      {
+        name: 'fairshare_auth_token',
+        value: authSession.token,
+        url: BASE_URL,
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ]);
+  }
+
   await context.addInitScript(
-    ({ session, acc, extraLocalStorage, enableBiometricMock }) => {
+    ({ session, acc, extraLocalStorage, enableBiometricMock, devId }) => {
       try {
         Object.defineProperty(navigator, 'webdriver', { get: () => false });
       } catch {}
+      if (devId) {
+        localStorage.setItem('fs_device_id', devId);
+      }
       if (enableBiometricMock) {
         try {
           window.PublicKeyCredential = window.PublicKeyCredential || function PublicKeyCredential() {};
@@ -274,6 +289,7 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
       acc: userAcc,
       extraLocalStorage: options.extraLocalStorage || null,
       enableBiometricMock: Boolean(options.enableBiometricMock),
+      devId: authSession.deviceId || 'mig_dev_1',
     }
   );
 
