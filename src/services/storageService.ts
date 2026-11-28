@@ -665,13 +665,14 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
     return true;
   }
 
-  const syncOk = safeLocalStorageSet(key, protectLocalStorageValue(key, plaintext));
+  const syncCipher = protectLocalStorageValue(key, plaintext);
+  const syncOk = safeLocalStorageSet(key, syncCipher);
   if (typeof crypto !== 'undefined' && Boolean(crypto.subtle)) {
     const upgradePromise = protectVaultAesGcmAsync(key, plaintext)
       .then((aesCipher) => {
         if (!aesCipher.startsWith('fs_aes_v1:')) return;
         if (vaultWriteVersion.get(key) !== nextVer) return;
-        if (safeLocalStorageGet(key) === null) return;
+        if (safeLocalStorageGet(key) !== syncCipher) return;
         vaultAesCipherCache.set(key, aesCipher);
         safeLocalStorageSet(key, aesCipher);
       })

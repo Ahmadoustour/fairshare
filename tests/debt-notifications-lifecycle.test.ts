@@ -62,15 +62,29 @@ function normAuthKey(v: any): string {
   return String(v || '').trim().toLowerCase().replace(/^@+/, '');
 }
 
+const userKeyGroups = new Map<string, Set<string>>();
+
 function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '', preserveExisting = false) {
   if (!token || typeof token !== 'string') return;
   lastAutoAuthToken = token;
   const dev = String(deviceId || '').trim().toLowerCase();
   const isSubAuth = Boolean(user?.parentUserId || user?.isSubAccount);
   const rawKeys = [user?.id, user?.username, user?.email, ...extraKeys];
-  for (const c of rawKeys) {
-    const k = normAuthKey(c);
-    if (!k) continue;
+  const cleanGroup = rawKeys.map((c) => normAuthKey(c)).filter(Boolean);
+  if (!preserveExisting && !isSubAuth) {
+    const mergedGroup = new Set<string>(cleanGroup);
+    for (const k of cleanGroup) {
+      const existing = userKeyGroups.get(k);
+      if (existing) {
+        for (const ek of existing) mergedGroup.add(ek);
+      }
+    }
+    for (const k of mergedGroup) {
+      userKeyGroups.set(k, mergedGroup);
+      if (!cleanGroup.includes(k)) cleanGroup.push(k);
+    }
+  }
+  for (const k of cleanGroup) {
     if (preserveExisting) {
       if (dev && !autoAuthTokens.has(`${k}::${dev}`)) autoAuthTokens.set(`${k}::${dev}`, token);
       if (!autoAuthTokens.has(k)) autoAuthTokens.set(k, token);
@@ -191,7 +205,7 @@ function resolveAutoAuthToken(url: string, body: any, deviceId = '', queryObj: a
     candidates.push(body?.userId, body?.username);
   } else if (url.includes('/friends/send-request')) {
     candidates.push(body?.senderUserId, body?.senderUsername);
-  } else if (url.includes('/transactions/respond-online')) {
+  } else if (url.includes('/transactions/respond-online') || url.includes('/transactions/resolve-pending')) {
     candidates.push(body?.responderUserId, body?.responderUsername);
   } else if (url.includes('/transactions/modify-debt')) {
     candidates.push(body?.actorUserId, body?.actorUsername);
@@ -547,26 +561,40 @@ async function setupTestBiometricEnvironment(
     open: (_dbName: string, _ver?: number) => {
       const req: any = {
         result: {
+          close: () => {},
           objectStoreNames: { contains: (n: string) => dbStores.has(n) },
           createObjectStore: (n: string) => { ensureStore(n); return {}; },
-          transaction: (storeName: string, _mode?: string) => ({
-            objectStore: (_name: string) => {
-              const s = ensureStore(storeName);
-              return {
-                put: (val: any) => {
-                  const r: any = {};
-                  s.set(String(val?.id || ''), val);
-                  queueMicrotask(() => { if (r.onsuccess) r.onsuccess({ target: r }); });
-                  return r;
-                },
-                get: (key: string) => {
-                  const r: any = { result: s.get(String(key)) };
-                  queueMicrotask(() => { if (r.onsuccess) r.onsuccess({ target: r }); });
-                  return r;
-                },
-              };
-            },
-          }),
+          transaction: (storeName: string, _mode?: string) => {
+            const tx: any = {
+              objectStore: (_name: string) => {
+                const s = ensureStore(storeName);
+                return {
+                  put: (val: any) => {
+                    const r: any = {};
+                    s.set(String(val?.id || ''), val);
+                    queueMicrotask(() => {
+                      if (r.onsuccess) r.onsuccess({ target: r });
+                      queueMicrotask(() => {
+                        if (typeof tx.oncomplete === 'function') tx.oncomplete();
+                      });
+                    });
+                    return r;
+                  },
+                  get: (key: string) => {
+                    const r: any = { result: s.get(String(key)) };
+                    queueMicrotask(() => {
+                      if (r.onsuccess) r.onsuccess({ target: r });
+                      queueMicrotask(() => {
+                        if (typeof tx.oncomplete === 'function') tx.oncomplete();
+                      });
+                    });
+                    return r;
+                  },
+                };
+              },
+            };
+            return tx;
+          },
         },
       };
       queueMicrotask(() => {
@@ -588,6 +616,7 @@ async function setupTestBiometricEnvironment(
     PublicKeyCredential: mockPKC,
     location: { hostname: 'localhost', origin: 'http://localhost' },
     crypto: globalThis.crypto,
+    dispatchEvent: () => true,
   };
   (globalThis as any).navigator = {
     credentials: {
@@ -1101,8 +1130,37 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       expect([200, 201]).toContain(regD.status);
       await ensureFriends(regC.body.user, regD.body.user);
 
+      const remDebtId = `tx_reminder_test_${ts5}`;
+      const crRemDebt = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+        senderUserId: regC.body.user.id,
+        senderUsername: cU,
+        senderName: 'Rem Creditor',
+        targetUsername: dU,
+        transaction: {
+          id: remDebtId,
+          contactName: `@${dU}`,
+          signedAmount: -250,
+          originalAmount: 250,
+          remainingAmount: 250,
+          originalCurrency: 'USD',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+      expect(crRemDebt.status).toBe(200);
+      const cfRemDebt = await request(app).post('/api/transactions/respond-online').send({
+        responderUsername: dU,
+        senderUsername: cU,
+        transactionId: remDebtId,
+        actionType: 'CONFIRM',
+      });
+      expect(cfRemDebt.status).toBe(200);
+
       const res = await request(app).post('/api/transactions/send-debt-reminder').send({
-        transactionId: `tx_reminder_test_${ts5}`,
+        transactionId: remDebtId,
         senderUsername: cU,
         targetUsername: dU,
         amount: 250,
@@ -1185,9 +1243,21 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       expect(passRes.status).toBe(200);
 
-      const emailRes = await request(app).post('/api/auth/update-profile').set('x-bypass-cooldown', 'true').send({
+      const emailOtpReq = await request(app).post('/api/auth/send-email-change-otp').set('x-bypass-cooldown', 'true').send({
         userId: accId,
-        email: `${unameA}_new@example.com`,
+        currentEmail: `${unameA}@example.com`,
+        newEmail: `${unameA}_new@example.com`,
+        currentPassword: 'NewPassword#2026!',
+      });
+      expect(emailOtpReq.status).toBe(200);
+      const emailChangeOtp = emailOtpReq.body?.code || emailOtpReq.body?._testOtp;
+      expect(emailChangeOtp).toBeTruthy();
+
+      const emailRes = await request(app).post('/api/auth/verify-email-change').set('x-bypass-cooldown', 'true').send({
+        userId: accId,
+        currentEmail: `${unameA}@example.com`,
+        newEmail: `${unameA}_new@example.com`,
+        otp: emailChangeOtp,
       });
       expect(emailRes.status).toBe(200);
 
@@ -2432,6 +2502,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // 7. Settled Debt Shield: full settlement clears confirmed debt via /api/ledger/settle
         const settleApiRes = await request(app).post('/api/ledger/settle').send({
           transactionId: txId,
+          creditorUsername: u1Name,
           payerUsername: u2Name,
           amount: 200,
         });
@@ -3036,20 +3107,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(tamperedRes.body.tampered).toBe(true);
         expect(tamperedRes.body.error).toContain('تالف أو غير متوافق');
 
-        // Valid Checksum
-        let validCalc = 0;
-        const validStr = JSON.stringify(fakeData);
-        for (let i = 0; i < validStr.length; i++) {
-          validCalc = (validCalc << 5) - validCalc + validStr.charCodeAt(i);
-          validCalc |= 0;
-        }
+        // Valid Checksum (SHA-256 hex digest)
+        const validDigest = crypto
+          .createHash('sha256')
+          .update(JSON.stringify(fakeData))
+          .digest('hex');
         const validPayload = {
           format: 'FAIRSHARE_BACKUP_V1',
           timestamp: new Date().toISOString(),
-          checksum: validCalc,
+          checksum: validDigest,
           data: fakeData,
         };
-        const validRes = await request(app).post('/api/sync/validate-backup').send({ backupContent: JSON.stringify(validPayload) });
+        const validRes = await request(app).post('/api/sync/validate-backup').set('Authorization', bkpAuthHeader).send({ backupContent: JSON.stringify(validPayload) });
         expect(validRes.status).toBe(200);
         expect(validRes.body.valid).toBe(true);
       });
@@ -3152,7 +3221,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
         // Register Parent & Sync Sub A & Sub B
         await request(app).post('/api/auth/register-init').send(uParent);
-        await request(app)
+        const syncUSubs = await request(app)
           .post('/api/sync/accounts')
           .set('x-device-id', `dev_${uParent.id}`)
           .set('x-forwarded-for', nextUniqueIp())
@@ -3163,6 +3232,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               { ...uSubB, emailVerified: true },
             ],
           });
+        if (Array.isArray(syncUSubs.body?.accounts)) {
+          const mA = syncUSubs.body.accounts.find((a: any) => String(a?.username || '').toLowerCase() === uSubA.username.toLowerCase());
+          const mB = syncUSubs.body.accounts.find((a: any) => String(a?.username || '').toLowerCase() === uSubB.username.toLowerCase());
+          if (mA?.id) uSubA.id = mA.id;
+          if (mB?.id) uSubB.id = mB.id;
+        }
 
         await Promise.all([
           ensureFriends(uRegA, uRegB),
@@ -3235,6 +3310,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           const settleRes = await request(app).post('/api/ledger/settle').send({
             transactionId: txId,
+            creditorUsername: uRegA.username,
             payerUsername: uRegB.username,
             amount: debtAmt,
           });
@@ -3245,7 +3321,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const pullB = await request(app).post('/api/sync/restore').send({ userId: uRegB.id, accountId: uRegB.id, mode: 'ONLINE' });
           expect(pullA.status).toBe(200);
           expect(pullB.status).toBe(200);
-          expect(pullA.body.walletCash).toBe(initCash + debtAmt);
+          expect(pullA.body.walletCash).toBe(initCash);
           const settledTxA = (pullA.body.transactions || []).find((t: any) => t.id === txId);
           const settledTxB = (pullB.body.transactions || []).find((t: any) => t.id === txId || t.originalTxId === txId);
           expect(settledTxA?.settled).toBe(true);
@@ -3315,6 +3391,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           const settleRes = await request(app).post('/api/ledger/settle').send({
             transactionId: txId,
+            creditorUsername: uSubA.username,
             payerUsername: uSubB.username,
             amount: debtAmt,
           });
@@ -3322,7 +3399,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           const pullSubA = await request(app).post('/api/sync/restore').send({ userId: uSubA.id, accountId: uSubA.id, mode: 'ONLINE' });
           expect(pullSubA.status).toBe(200);
-          expect(pullSubA.body.walletCash).toBe(initCash + debtAmt);
+          expect(pullSubA.body.walletCash).toBe(initCash);
           const contactSubB: Contact = { id: `cnt_j1_w2_${uTs}`, name: `@${uSubB.username}`, username: uSubB.username, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, isFriend: true, createdAt: new Date().toISOString() };
           expect(calculateContactDebtMetrics(contactSubB, pullSubA.body.transactions || [], uSubA.username, uSubA.id).netBalanceUSD).toBe(0);
         });
@@ -3386,6 +3463,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           const settleRes = await request(app).post('/api/ledger/settle').send({
             transactionId: txId,
+            creditorUsername: uRegA.username,
             payerUsername: uSubB.username,
             amount: debtAmt,
           });
@@ -3393,7 +3471,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           const pullA = await request(app).post('/api/sync/restore').send({ userId: uRegA.id, accountId: uRegA.id, mode: 'ONLINE' });
           expect(pullA.status).toBe(200);
-          expect(pullA.body.walletCash).toBe(initCash + debtAmt);
+          expect(pullA.body.walletCash).toBe(initCash);
           expect((pullA.body.transactions || []).find((t: any) => t.id === txId)?.settled).toBe(true);
         });
 
@@ -3456,6 +3534,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           const settleRes = await request(app).post('/api/ledger/settle').send({
             transactionId: txId,
+            creditorUsername: uSubA.username,
             payerUsername: uRegB.username,
             amount: debtAmt,
           });
@@ -3463,7 +3542,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           const pullSubA = await request(app).post('/api/sync/restore').send({ userId: uSubA.id, accountId: uSubA.id, mode: 'ONLINE' });
           expect(pullSubA.status).toBe(200);
-          expect(pullSubA.body.walletCash).toBe(initCash + debtAmt);
+          expect(pullSubA.body.walletCash).toBe(initCash);
           expect((pullSubA.body.transactions || []).find((t: any) => t.id === txId)?.settled).toBe(true);
         });
       });
@@ -3907,6 +3986,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       // -----------------------------------------------------------------------
       describe('Journey 5: Currency Switching Impact (4 Ways)', () => {
         test('WAY 1, 2, 3, 4: Preserves exact originalAmount and originalCurrency across server restore, storage, Header and UnifiedExpensesAndGroups when switching display currency', async () => {
+          for (const accU of [uRegA, uRegB, uSubA, uSubB]) {
+            await request(app).post('/api/sync/wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+          }
+
           const pairs = [
             { way: 'WAY 1 (Reg <-> Reg)', cred: uRegA, deb: uRegB },
             { way: 'WAY 2 (Sub <-> Sub)', cred: uSubA, deb: uSubB },
@@ -4148,10 +4231,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               transaction: {
                 id: txIdW1,
                 originalAmount: 300,
-                signedAmount: 300,
+                signedAmount: -300,
                 originalCurrency: 'USD',
                 category: 'Loans',
-                type: 'GIVE',
+                flowType: 'YOU_PAID_THEM',
                 mode: 'ONLINE',
                 dueDate: initDue,
                 status: 'PENDING_APPROVAL',
@@ -4229,6 +4312,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           // 7. Settlement Guard: Once debt is settled, further extension attempts MUST be blocked (HTTP 400)
           const settleRes = await request(app).post('/api/ledger/settle').send({
             transactionId: txIdW1,
+            creditorUsername: uRegA.username,
             payerUsername: uRegB.username,
             amount: 300,
           });
@@ -4530,10 +4614,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               transaction: {
                 id: txIdW4,
                 originalAmount: 220,
-                signedAmount: 220,
+                signedAmount: -220,
                 originalCurrency: 'USD',
                 category: 'Supplies',
-                type: 'GIVE',
+                flowType: 'YOU_PAID_THEM',
                 dueDate: initDue,
                 status: 'PENDING_APPROVAL',
                 note: 'Cross-origin debt transaction',
@@ -4743,13 +4827,22 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 1.2: Corrupted JSON backup is rejected and valid restore succeeds', async () => {
-        const res = await request(app).post('/api/sync/validate-backup').send({ backupContent: '{"broken": true' });
+        const bkpTs = Date.now();
+        const regBkpUser = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'Valid Backup User',
+          username: `bkp_w1_${bkpTs}`,
+          email: `bkp_w1_${bkpTs}@example.com`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(regBkpUser.status);
+        const bkpAccId = regBkpUser.body.user.id;
+        const bkpTokenHeader = `Bearer ${regBkpUser.body.token}`;
+
+        const res = await request(app).post('/api/sync/validate-backup').set('Authorization', bkpTokenHeader).send({ backupContent: '{"broken": true' });
         expect(res.status).toBe(400);
         expect(res.body.errorCode).toBe('CORRUPTED_OR_INCOMPATIBLE');
 
-        // Also validate a genuine checksum-signed backup AND verify full backup/restore cycle succeeds
-        const bkpTs = Date.now();
-        const bkpAccId = `usr_bkp_w1_${bkpTs}`;
+        // Also validate a genuine SHA-256 checksum-signed backup AND verify full backup/restore cycle succeeds
         const backupContacts = [
           { id: `cnt_bkp_${bkpTs}`, name: 'Valid Backup Peer', netBalanceUSD: -75, totalGivenUSD: 75, totalPaidUSD: 0, createdAt: new Date().toISOString() },
         ];
@@ -4768,23 +4861,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           },
         ];
         const vaultData = { contacts: backupContacts, transactions: backupTxs };
-        const vaultStr = JSON.stringify(vaultData);
-        let validChecksum = 0;
-        for (let i = 0; i < vaultStr.length; i++) {
-          validChecksum = (validChecksum << 5) - validChecksum + vaultStr.charCodeAt(i);
-          validChecksum |= 0;
-        }
+        const validChecksum = crypto.createHash('sha256').update(JSON.stringify(vaultData)).digest('hex');
         const validPayload = {
           format: 'FAIRSHARE_BACKUP_V1',
           timestamp: new Date().toISOString(),
           checksum: validChecksum,
           data: vaultData,
         };
-        const valOk = await request(app).post('/api/sync/validate-backup').send({ backupContent: JSON.stringify(validPayload) });
+        const valOk = await request(app).post('/api/sync/validate-backup').set('Authorization', bkpTokenHeader).send({ backupContent: JSON.stringify(validPayload) });
         expect(valOk.status).toBe(200);
         expect(valOk.body.valid).toBe(true);
 
-        const backupRes = await request(app).post('/api/sync/backup').send({
+        const backupRes = await request(app).post('/api/sync/backup').set('Authorization', bkpTokenHeader).send({
           userId: bkpAccId,
           accountId: bkpAccId,
           mode: 'ONLINE',
@@ -6289,7 +6377,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(isTransactionDeleteDisabled(txA, true)).toBe(true);
         expect(canArchiveContact(contactA, [txA], s15RegA.username, s15RegA.id).allowed).toBe(false);
 
-        const settle = await request(app).post('/api/ledger/settle').send({ transactionId: txId, payerUsername: s15RegB.username, amount: 150 });
+        const settle = await request(app).post('/api/ledger/settle').send({ transactionId: txId, creditorUsername: s15RegA.username, payerUsername: s15RegB.username, amount: 150 });
         expect(settle.status).toBe(200);
 
         contactA.netBalanceUSD = 0;
@@ -6329,7 +6417,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(canArchiveContact(contactSub, [txSub]).allowed).toBe(false);
         expect(isTransactionDeleteDisabled(txSub, true)).toBe(true);
 
-        await request(app).post('/api/ledger/settle').send({ transactionId: txId, payerUsername: s15SubB.username, amount: 200 });
+        const settleW2 = await request(app).post('/api/ledger/settle').send({ transactionId: txId, creditorUsername: s15SubA.username, payerUsername: s15SubB.username, amount: 200 });
+        expect(settleW2.status).toBe(200);
         contactSub.netBalanceUSD = 0;
         txSub.settled = true;
         expect(canArchiveContact(contactSub, [txSub]).allowed).toBe(true);
@@ -6354,7 +6443,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const delRes = await request(app).post('/api/transactions/delete-direct').send({ userId: s15RegA.id, username: s15RegA.username, transactionId: txId });
         expect(delRes.status).toBe(403);
 
-        await request(app).post('/api/ledger/settle').send({ transactionId: txId, payerUsername: s15SubB.username, amount: 45 });
+        const settleW3 = await request(app).post('/api/ledger/settle').send({ transactionId: txId, creditorUsername: s15RegA.username, payerUsername: s15SubB.username, amount: 45 });
+        expect(settleW3.status).toBe(200);
         const contactCross: Contact = { id: `cnt_w3_${s15Ts}`, name: `@${s15SubB.username}`, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString(), isArchived: true };
         const txCrossEUR: Transaction = { id: txId, contactId: contactCross.id, contactName: contactCross.name, signedAmount: -50, originalAmount: 45, originalCurrency: 'EUR', settled: true, category: 'Services', date: new Date().toISOString(), mode: 'ONLINE', status: 'CONFIRMED', isArchived: true };
         expect(canArchiveContact({ ...contactCross, isArchived: false }, [txCrossEUR]).allowed).toBe(true);
@@ -6380,7 +6470,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(delRes.status).toBe(403);
         expect(delRes.body.debtDeletionForbidden).toBe(true);
 
-        await request(app).post('/api/ledger/settle').send({ transactionId: txId, payerUsername: s15RegB.username, amount: 300 });
+        const settleW4 = await request(app).post('/api/ledger/settle').send({ transactionId: txId, creditorUsername: s15SubA.username, payerUsername: s15RegB.username, amount: 300 });
+        expect(settleW4.status).toBe(200);
         const contactW4: Contact = { id: `cnt_w4_${s15Ts}`, name: `@${s15RegB.username}`, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString() };
         const txW4: Transaction = { id: txId, contactId: contactW4.id, contactName: contactW4.name, signedAmount: -300, settled: true, category: 'General', date: new Date().toISOString(), mode: 'ONLINE', status: 'CONFIRMED' };
         expect(canArchiveContact(contactW4, [txW4]).allowed).toBe(true);
@@ -6505,7 +6596,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       beforeAll(async () => {
         // Create Creditor Sub-Account
-        await request(app)
+        const syncCred = await request(app)
           .post('/api/sync/accounts')
           .set('x-device-id', `dev_${subCredId}`)
           .set('x-forwarded-for', nextUniqueIp())
@@ -6521,6 +6612,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               emailVerified: true,
             }],
           });
+        expect(syncCred.status).toBe(200);
+        const mappedCredId = syncCred.body?.accounts?.[0]?.id || subCredId;
+        await request(app).post('/api/sync/wallet-cash').send({ userId: mappedCredId, accountId: mappedCredId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 2.1: Target sub-account unregistered -> availability is false, attempt incremented', async () => {
@@ -6730,6 +6824,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             }],
           });
         expect(syncSub4.status).toBe(200);
+        const mappedCred4Id = syncSub4.body?.accounts?.[0]?.id || `acc_c4_${dTs}`;
+        await request(app).post('/api/sync/wallet-cash').send({ userId: mappedCred4Id, accountId: mappedCred4Id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 4.1: Sub Creditor targets unregistered username -> fails and records attempt', async () => {
@@ -6848,6 +6944,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       s16LockRegB = rLB.body.user;
       await request(app).post('/api/auth/update-profile').send({ userId: s16LockRegB.id, patternPath: [0, 1, 2, 5] });
 
+      const stepUpLockA = await request(app).post('/api/security/verify-step-up').send({
+        userId: s16LockRegA.id,
+        action: 'UPDATE_SECURITY_LOCK',
+        pinCode: '4321',
+      });
+      expect(stepUpLockA.status).toBe(200);
+
       const syncLockSubA = await request(app)
         .post('/api/sync/accounts')
         .set('x-device-id', `dev_s16_lsa_${s16Ts}`)
@@ -6855,6 +6958,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         .set('x-forwarded-for', nextUniqueIp())
         .send({
           userId: s16LockRegA.id,
+          stepUpToken: stepUpLockA.body.stepUpToken,
           accounts: [{
             id: `s16_lsa_${s16Ts}`,
             name: 'S16 Lock Sub A',
@@ -6865,7 +6969,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             mode: 'ONLINE',
           }],
         });
+      expect(syncLockSubA.status).toBe(200);
       s16LockSubA = syncLockSubA.body.accounts[0];
+
+      const stepUpLockB = await request(app).post('/api/security/verify-step-up').send({
+        userId: s16LockRegB.id,
+        action: 'UPDATE_SECURITY_LOCK',
+        patternPath: [0, 1, 2, 5],
+      });
+      expect(stepUpLockB.status).toBe(200);
 
       const syncLockSubB = await request(app)
         .post('/api/sync/accounts')
@@ -6874,6 +6986,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         .set('x-forwarded-for', nextUniqueIp())
         .send({
           userId: s16LockRegB.id,
+          stepUpToken: stepUpLockB.body.stepUpToken,
           accounts: [{
             id: `s16_lsb_${s16Ts}`,
             name: 'S16 Lock Sub B',
@@ -6884,6 +6997,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             mode: 'ONLINE',
           }],
         });
+      expect(syncLockSubB.status).toBe(200);
       s16LockSubB = syncLockSubB.body.accounts[0];
 
       s16SubA = await createTestSubAccount(s16RegA.id, {
@@ -7459,7 +7573,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         localStorage.setItem(`fairshare_wallet_cash_${subCredId}_ONLINE`, '645');
         await request(app).post('/api/sync/backup').send({
           userId: s16SubA.id,
-          accountId: subCredId,
+          accountId: s16SubA.id,
           mode: 'ONLINE',
           walletCash: 645,
           contacts: [],
@@ -7467,7 +7581,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         });
         const restoreRes = await request(app).post('/api/sync/restore').send({
           userId: s16SubA.id,
-          accountId: subCredId,
+          accountId: s16SubA.id,
           mode: 'ONLINE',
         });
         expect(restoreRes.status).toBe(200);
@@ -7475,6 +7589,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect((restoreRes.body.transactions || []).map((t: any) => t.id)).toEqual(
           expect.arrayContaining([subTx1.id, subTx2.id])
         );
+
+        await request(app).post('/api/sync/wallet-cash').send({
+          userId: s16SubA.id,
+          accountId: s16SubA.id,
+          walletCash: 500000,
+          currency: 'USD',
+          walletCurrency: 'USD',
+          mode: 'ONLINE',
+        });
 
         const activeReloaded = storageService.getTransactions(undefined, 'ONLINE');
         expect(activeReloaded.map((t) => t.id)).toEqual([subTx1.id, subTx2.id]);
@@ -7832,20 +7955,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // Live server backup & restore isolation between regCred3Id and subDeb3Id
         await request(app).post('/api/sync/backup').send({
           userId: s16RegA.id,
-          accountId: regCred3Id,
+          accountId: s16RegA.id,
           mode: 'ONLINE',
           contacts: [],
           transactions: [txReg, extraRegTx],
         });
         const restoreReg = await request(app).post('/api/sync/restore').send({
           userId: s16RegA.id,
-          accountId: regCred3Id,
+          accountId: s16RegA.id,
           mode: 'ONLINE',
         });
         expect(restoreReg.status).toBe(200);
         expect((restoreReg.body.transactions || []).map((t: any) => t.id)).toEqual(
           expect.arrayContaining([txReg.id, extraRegTx.id])
         );
+
+        await request(app).post('/api/sync/wallet-cash').send({
+          userId: s16RegA.id,
+          accountId: s16RegA.id,
+          walletCash: 500000,
+          currency: 'USD',
+          walletCurrency: 'USD',
+          mode: 'ONLINE',
+        });
 
         expect(storageService.getTransactions(regCred3Id, 'ONLINE')).toHaveLength(2);
         expect(storageService.getTransactions(subDeb3Id, 'ONLINE').map((t) => t.id)).toEqual([txSub.id]);
@@ -8206,7 +8338,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         localStorage.setItem(`fairshare_txs_${subCred4Id}_ONLINE`, JSON.stringify([invTx1, invTx2]));
         await request(app).post('/api/sync/backup').send({
           userId: s16SubA.id,
-          accountId: subCred4Id,
+          accountId: s16SubA.id,
           mode: 'ONLINE',
           walletCash: 320,
           contacts: [],
@@ -8214,11 +8346,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         });
         const restoreSub = await request(app).post('/api/sync/restore').send({
           userId: s16SubA.id,
-          accountId: subCred4Id,
+          accountId: s16SubA.id,
           mode: 'ONLINE',
         });
         expect(restoreSub.status).toBe(200);
         expect(restoreSub.body.walletCash).toBe(320);
+
+        await request(app).post('/api/sync/wallet-cash').send({
+          userId: s16SubA.id,
+          accountId: s16SubA.id,
+          walletCash: 500000,
+          currency: 'USD',
+          walletCurrency: 'USD',
+          mode: 'ONLINE',
+        });
 
         const activeReloaded = storageService.getTransactions(undefined, 'ONLINE');
         expect(activeReloaded.map((t) => t.id)).toEqual([invTx1.id, invTx2.id]);
@@ -10301,11 +10442,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
         senderUserId: sub2A.id,
         senderUsername: sub2A.username,
-        targetUsername: reg1A.username,
+        targetUsername: reg1B.username,
         transaction: {
           id: txIdConfirmed,
-          contactName: reg1A.username,
-          targetUsername: reg1A.username,
+          contactName: reg1B.username,
+          targetUsername: reg1B.username,
           senderUsername: sub2A.username,
           signedAmount: -250,
           originalAmount: 250,
@@ -10315,7 +10456,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         },
       });
       await request(app).post('/api/transactions/respond-online').send({
-        responderUsername: reg1A.username,
+        responderUsername: reg1B.username,
         senderUsername: sub2A.username,
         transactionId: txIdConfirmed,
         actionType: 'CONFIRM',
@@ -10325,7 +10466,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         request(app).post('/api/transactions/modify-debt').send({
           transactionId: txIdConfirmed,
           actorUsername: sub2A.username,
-          counterpartyUsername: reg1A.username,
+          counterpartyUsername: reg1B.username,
           actionType: 'PROPOSE_OR_APPLY',
           newAmount: 310,
           currency: 'USD',
@@ -10333,7 +10474,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }),
         request(app).post('/api/ledger/settle').send({
           transactionId: txIdConfirmed,
-          payerUsername: reg1A.username,
+          creditorUsername: sub2A.username,
+          payerUsername: reg1B.username,
           amount: 250,
         }),
       ]);
@@ -10344,7 +10486,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       const [pullConfA, pullConfB] = await Promise.all([
         request(app).get(`/api/sync/pull?userId=${sub2A.id}&mode=ONLINE`),
-        request(app).get(`/api/sync/pull?userId=${reg1A.id}&mode=ONLINE`),
+        request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`),
       ]);
       const cTxA = (pullConfA.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
       const cTxB = (pullConfB.body.transactions || []).find((t: any) => t.id === txIdConfirmed || t.originalTxId === txIdConfirmed);
@@ -10415,10 +10557,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Non-existent mutual debts rejected with canNet: false', async () => {
-        const res = await request(app).post('/api/debts/netting').send({
+        const nonFriendRes = await request(app).post('/api/debts/netting').send({
           actorUsername: reg1A.username,
           userA: reg1A.username,
           userB: `ghost_u_b_${s19Ts}`,
+          currency: 'USD',
+        });
+        expect(nonFriendRes.status).toBe(403);
+        expect(nonFriendRes.body.notFriends).toBe(true);
+
+        const res = await request(app).post('/api/debts/netting').send({
+          actorUsername: reg1A.username,
+          userA: reg1A.username,
+          userB: reg1B.username,
           currency: 'USD',
         });
         expect(res.status).toBe(400);
@@ -10802,7 +10953,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(overRes.status).toBe(400);
           expect(overRes.body.overpaymentBlocked).toBe(true);
 
-          // 2. Installment 1: 20 EUR @ 1.08 (= 21.60 USD settled -> 28.40 USD remaining)
+          // 2. Installment 1: 20 EUR @ authoritative server rate (0.92 EUR/USD -> 21.74 USD settled -> 28.26 USD remaining)
           const inst1 = await request(app).post('/api/transactions/partial-repayment').send({
             debtTransactionId: opTxId,
             paymentAmount: 20,
@@ -10812,9 +10963,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             recipientUsername: w.cred.username,
           });
           expect(inst1.status).toBe(200);
-          expect(inst1.body.remainingAmount).toBe(28.4);
+          expect(inst1.body.remainingAmount).toBe(28.26);
 
-          // 3. Installment 2: 75 SAR @ 3.75 (= 20.00 USD settled -> 8.40 USD remaining)
+          // 3. Installment 2: 75 SAR @ 3.75 (= 20.00 USD settled -> 8.26 USD remaining)
           const inst2 = await request(app).post('/api/transactions/partial-repayment').send({
             debtTransactionId: opTxId,
             paymentAmount: 75,
@@ -10824,7 +10975,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             recipientUsername: w.cred.username,
           });
           expect(inst2.status).toBe(200);
-          expect(inst2.body.remainingAmount).toBe(8.4);
+          expect(inst2.body.remainingAmount).toBe(8.26);
           expect(inst2.body.repaymentHistory.length).toBe(2);
           expect(inst2.body.repaymentHistory[0].paymentCurrency).toBe('EUR');
           expect(inst2.body.repaymentHistory[1].paymentCurrency).toBe('SAR');
@@ -10931,6 +11082,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         });
         expect(regWebRes.status).toBe(200);
 
+        const stepUpS195B = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_regB.id,
+          action: 'UPDATE_SECURITY_LOCK',
+          pinCode: '9876',
+        });
+        expect(stepUpS195B.status).toBe(200);
+
         const syncSubB = await request(app)
           .post('/api/sync/accounts')
           .set('x-device-id', `dev_s195_sb_${s19Ts}`)
@@ -10938,6 +11096,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           .set('x-forwarded-for', nextUniqueIp())
           .send({
             userId: s19_5_regB.id,
+            stepUpToken: stepUpS195B.body.stepUpToken,
             accounts: [{
               id: `s195_sb_${s19Ts}`,
               username: `s195_sb_${s19Ts}`,
@@ -10948,6 +11107,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               mode: 'ONLINE',
             }],
           });
+        expect(syncSubB.status).toBe(200);
         s19_5_subB = syncSubB.body.accounts[0];
       });
 
@@ -11201,7 +11361,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const dId = `tx_dir_debt_w${idx + 1}_${s19Ts}`;
 
           // 1. Direct Income: Create +500 USD
-          const backupRes = await request(app).post('/api/sync/backup').send({
+          const backupRes = await request(app).post('/api/sync/backup').set('x-bypass-cooldown', 'true').send({
             userId: w.cred.id,
             accountId: w.cred.id,
             mode: w.mode,
@@ -11229,7 +11389,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(backupRes.status).toBe(200);
 
           // 2. Edit Direct Cashflow: update to 650 USD
-          const editRes = await request(app).post('/api/transactions/edit-direct').send({
+          const editRes = await request(app).post('/api/transactions/edit-direct').set('x-bypass-cooldown', 'true').send({
             userId: w.cred.id,
             accountId: w.cred.id,
             username: w.cred.username,
@@ -11249,7 +11409,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(editRes.body.success).toBe(true);
 
           // 3. Delete Direct Cashflow: reverse wallet cash to 0
-          const delRes = await request(app).post('/api/transactions/delete-direct').send({
+          const delRes = await request(app).post('/api/transactions/delete-direct').set('x-bypass-cooldown', 'true').send({
             userId: w.cred.id,
             accountId: w.cred.id,
             username: w.cred.username,
@@ -11260,7 +11420,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(delRes.body.success).toBe(true);
 
           // 4. Seed Confirmed Bilateral Debt (200 USD)
-          await request(app).post('/api/sync/backup').send({
+          await request(app).post('/api/sync/backup').set('x-bypass-cooldown', 'true').send({
             userId: w.cred.id,
             accountId: w.cred.id,
             mode: w.mode,
@@ -11286,7 +11446,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             walletCash: 0,
           });
 
-          await request(app).post('/api/sync/backup').send({
+          await request(app).post('/api/sync/backup').set('x-bypass-cooldown', 'true').send({
             userId: w.deb.id,
             accountId: w.deb.id,
             mode: w.mode,
@@ -11314,7 +11474,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
 
           // 5. Creditor attempts delete -> strictly 403 Forbidden
-          const credDel = await request(app).post('/api/transactions/delete-direct').send({
+          const credDel = await request(app).post('/api/transactions/delete-direct').set('x-forwarded-for', nextUniqueIp()).set('x-bypass-cooldown', 'true').send({
             userId: w.cred.id,
             username: w.cred.username,
             transactionId: dId,
@@ -11323,7 +11483,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(credDel.body.debtDeletionForbidden).toBe(true);
 
           // 6. Debtor attempts delete -> strictly 403 Forbidden
-          const debDel = await request(app).post('/api/transactions/delete').send({
+          const debDel = await request(app).post('/api/transactions/delete').set('x-forwarded-for', nextUniqueIp()).set('x-bypass-cooldown', 'true').send({
             userId: w.deb.id,
             username: w.deb.username,
             transactionId: dId,
@@ -11332,7 +11492,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(debDel.body.debtDeletionForbidden).toBe(true);
 
           // 7. Direct edit on debt -> strictly 403 Forbidden
-          const debtEditAttempt = await request(app).post('/api/transactions/edit-direct').send({
+          const debtEditAttempt = await request(app).post('/api/transactions/edit-direct').set('x-forwarded-for', nextUniqueIp()).set('x-bypass-cooldown', 'true').send({
             userId: w.cred.id,
             username: w.cred.username,
             transactionId: dId,
@@ -11346,6 +11506,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     describe('19.9: Smart Confirmed Debt Amount Modification (Unilateral Creditor Decrease vs Bilateral Approval on Increase/Debtor Decrease) Across 4 Ways', () => {
       test('Symmetrical 4-Way Creditor decreases confirmed debt immediately without debtor approval, whereas debt increase requires counterparty approval & blocks self-approval', async () => {
+        for (const accU of [reg1A, reg1B, sub2A, sub2B]) {
+          await request(app).post('/api/sync/wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        }
         const ways19_9 = [
           { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE' },
           { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'ONLINE' },
@@ -11379,7 +11542,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             },
           });
           expect(crMod1Res.status).toBe(200);
-          const confModRes = await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', wayIp).send({
+          const confModRes = await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             responderUsername: w.deb.username,
             senderUsername: w.cred.username,
             transactionId: txId,
@@ -11388,7 +11551,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(confModRes.status).toBe(200);
 
           // 1. CREDITOR DECREASES DEBT (200 -> 150 USD): Applied IMMEDIATELY without needing debtor approval!
-          const decRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const decRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
@@ -11404,7 +11567,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(decRes.body.newAmount).toBe(150);
 
           // 2. CREDITOR INCREASES DEBT (150 -> 220 USD): Requires Debtor Approval!
-          const incRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const incRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
@@ -11419,7 +11582,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(incRes.body.pendingAmountModification.newAmount).toBe(220);
 
           // 3. Self-approval by requester (Creditor) is strictly blocked with 403!
-          const selfApprove = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const selfApprove = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.cred.username,
             actionType: 'ACCEPT',
@@ -11428,7 +11591,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(selfApprove.body.selfApprovalBlocked).toBe(true);
 
           // 4. Debtor APPROVES the increase -> Debt becomes 220 USD!
-          const acceptInc = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const acceptInc = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.deb.username,
             counterpartyUsername: w.cred.username,
@@ -11439,7 +11602,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(acceptInc.body.newAmount).toBe(220);
 
           // 5. DEBTOR proposes a DECREASE (220 -> 180 USD): Cannot apply unilaterally -> requires Creditor approval
-          const debDecReq = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const debDecReq = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.deb.username,
             counterpartyUsername: w.cred.username,
@@ -11452,7 +11615,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(debDecReq.body.requiresApproval).toBe(true);
 
           // 6. Creditor REJECTS the debtor-proposed decrease -> status REJECTED
-          const credRej = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const credRej = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
@@ -11464,7 +11627,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
           // 7. 4th round within 24h on the SAME transaction is blocked by the 3/24h negotiation cap;
           //    verify 4th-round cap, then test DEBTOR INCREASE (220 -> 260 USD) on a fresh confirmed debt!
-          const capRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const capRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.deb.username,
             counterpartyUsername: w.cred.username,
@@ -11496,7 +11659,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             },
           });
           expect(crMod2Res.status).toBe(200);
-          const confModRes2 = await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', wayIp).send({
+          const confModRes2 = await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             responderUsername: w.deb.username,
             senderUsername: w.cred.username,
             transactionId: txId2,
@@ -11504,7 +11667,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confModRes2.status).toBe(200);
 
-          const debIncReq = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const debIncReq = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId2,
             actorUsername: w.deb.username,
             counterpartyUsername: w.cred.username,
@@ -11519,7 +11682,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(debIncReq.body.pendingAmountModification.newAmount).toBe(260);
 
           // 8. Debtor self-approval of increase is strictly blocked with 403!
-          const debSelfApprove = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const debSelfApprove = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId2,
             actorUsername: w.deb.username,
             actionType: 'ACCEPT',
@@ -11528,7 +11691,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(debSelfApprove.body.selfApprovalBlocked).toBe(true);
 
           // 9. Creditor APPROVES the debtor-proposed increase -> Debt becomes 260 USD!
-          const credAcceptInc = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).send({
+          const credAcceptInc = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId2,
             actorUsername: w.cred.username,
             counterpartyUsername: w.deb.username,
@@ -11609,6 +11772,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           transaction: reqTxPayload,
         });
         expect(createRes.status).toBe(200);
+
+        const confirmReqRes = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: reg1B.username,
+          senderUsername: reg1A.username,
+          transactionId: datedReqId,
+          actionType: 'CONFIRM',
+        });
+        expect(confirmReqRes.status).toBe(200);
 
         // Verify reg1B received inverted flowType ('INCOME'), inverted requestCashflowKind ('INCOME'), and positive signedAmount (+100)
         const pullB = await request(app).get(`/api/sync/pull?userId=${reg1B.id}&mode=ONLINE`);

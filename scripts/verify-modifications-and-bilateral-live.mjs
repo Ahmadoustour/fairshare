@@ -6,18 +6,18 @@
  * 4. Confirmed debt modification negotiation.
  */
 
-const BASE_URL = 'http://localhost:3000';
+const BASE_URL = (process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 
-async function req(path, method = 'GET', body = null) {
+async function req(path, method = 'GET', body = null, token = null) {
+  const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
   const options = {
     method,
     headers: {
       'Content-Type': 'application/json',
-      'x-fairshare-test': 'true',
-      'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+      ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
       'User-Agent': 'FairShare-Live-Bot/1.0',
-      'x-authorized-test-bot': 'fairshare-live-bot-token-2026',
       'x-bypass-cooldown': 'true',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   };
   if (body) {
@@ -42,15 +42,15 @@ function assert(condition, message) {
   }
 }
 
-async function verifyEmail(userId, email, username) {
-  const otpRes = await req('/api/auth/send-verify-email-otp', 'POST', { userId, email, username });
+async function verifyEmail(userId, email, username, token) {
+  const otpRes = await req('/api/auth/send-verify-email-otp', 'POST', { userId, email, username }, token);
   let otp = otpRes.body?.code;
   if (!otp) {
     const fallback = await req(`/api/test/get-otp?email=${encodeURIComponent(email)}&userId=${encodeURIComponent(userId)}`, 'GET');
     otp = fallback.body?.otp;
   }
   assert(Boolean(otp), `Got email verification OTP for ${username}`);
-  const confirm = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp });
+  const confirm = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp }, token);
   assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
 }
 
@@ -71,7 +71,8 @@ async function runTests() {
   });
   assert(regA.status === 200 || regA.status === 201, 'User A registered successfully');
   const userA_id = regA.body?.user?.id;
-  await verifyEmail(userA_id, `${userA}@test.com`, userA);
+  const tokenA = regA.body?.token;
+  await verifyEmail(userA_id, `${userA}@test.com`, userA, tokenA);
 
   const regB = await req('/api/auth/register-init', 'POST', {
     username: userB,
@@ -81,16 +82,17 @@ async function runTests() {
   });
   assert(regB.status === 200 || regB.status === 201, 'User B registered successfully');
   const userB_id = regB.body?.user?.id;
-  await verifyEmail(userB_id, `${userB}@test.com`, userB);
+  const tokenB = regB.body?.token;
+  await verifyEmail(userB_id, `${userB}@test.com`, userB, tokenB);
 
   // 2. Establish Mutual Friendship
   console.log('\n--- Step 2: Establish Mutual Friendship ---');
   const fReqRes = await req('/api/friends/send-request', 'POST', {
     senderUsername: userA,
     targetUsername: userB,
-  });
+  }, tokenA);
   assert(fReqRes.status === 200, `User A sent friend request to User B (status=${fReqRes.status})`);
-  const reqsB = await req(`/api/friends/requests?username=${userB}`, 'GET');
+  const reqsB = await req(`/api/friends/requests?username=${userB}`, 'GET', null, tokenB);
   const incomingReqId = reqsB.body?.incoming?.[0]?.id;
   assert(Boolean(incomingReqId), 'User B received friend request from User A');
 
@@ -98,7 +100,7 @@ async function runTests() {
     requestId: incomingReqId,
     username: userB,
     action: 'ACCEPT',
-  });
+  }, tokenB);
   assert(acceptRes.status === 200, 'User B accepted friend request from User A');
 
   // 3. Bilateral Sufficiency on Loan Request Confirmation
@@ -124,7 +126,7 @@ async function runTests() {
     senderUsername: userA,
     targetUsername: userB,
     transaction: loanTx,
-  });
+  }, tokenA);
   assert(createLoanRes.status === 200 && createLoanRes.body.success, 'User A created loan request of $100 to User B');
 
   // User B tries to confirm the loan, but has $0 in wallet cash!
@@ -135,7 +137,7 @@ async function runTests() {
     actionType: 'CONFIRM',
     transactionId: txLoanId,
     amount: 100,
-  });
+  }, tokenB);
   assert(
     confirmFailRes.status === 400 && confirmFailRes.body?.insufficientWalletCash,
     'User B blocked with 400 insufficientWalletCash when attempting to confirm loan with $0 cash'
@@ -147,7 +149,7 @@ async function runTests() {
     userId: userB_id,
     walletCash: 150,
     mode: 'ONLINE',
-  });
+  }, tokenB);
   assert(addCashRes.status === 200, 'User B wallet cash updated to $150');
 
   // User B now confirms the $100 loan
@@ -158,12 +160,12 @@ async function runTests() {
     actionType: 'CONFIRM',
     transactionId: txLoanId,
     amount: 100,
-  });
+  }, tokenB);
   assert(confirmSuccessRes.status === 200 && confirmSuccessRes.body.success, 'User B successfully confirmed loan of $100');
 
   // Verify User B's cash dropped to $50, and User A's cash increased to $100!
-  const ledgerB = await req('/api/ledger/restore', 'POST', { userId: userB_id, mode: 'ONLINE' });
-  const ledgerA = await req('/api/ledger/restore', 'POST', { userId: userA_id, mode: 'ONLINE' });
+  const ledgerB = await req('/api/ledger/restore', 'POST', { userId: userB_id, mode: 'ONLINE' }, tokenB);
+  const ledgerA = await req('/api/ledger/restore', 'POST', { userId: userA_id, mode: 'ONLINE' }, tokenA);
 
   assert(Math.abs(ledgerB.body.walletCash - 50) < 0.01, `User B wallet cash correctly deducted from 150 to 50 (actual: ${ledgerB.body.walletCash})`);
   assert(Math.abs(ledgerA.body.walletCash - 100) < 0.01, `User A wallet cash correctly credited from 0 to 100 (actual: ${ledgerA.body.walletCash})`);
@@ -191,7 +193,7 @@ async function runTests() {
     senderUsername: userA,
     targetUsername: userB,
     transaction: revTx,
-  });
+  }, tokenA);
 
   // User B currently has $50 cash. User B attempts to confirm paying $80 revenue
   console.log('Testing User B confirming $80 revenue request when holding only $50 cash...');
@@ -201,7 +203,7 @@ async function runTests() {
     actionType: 'CONFIRM',
     transactionId: txRevId,
     amount: 80,
-  });
+  }, tokenB);
   assert(
     revFailRes.status === 400 && revFailRes.body?.insufficientWalletCash,
     'User B blocked with 400 insufficientWalletCash when attempting to confirm $80 with only $50 cash'
@@ -212,7 +214,7 @@ async function runTests() {
     userId: userB_id,
     walletCash: 150,
     mode: 'ONLINE',
-  });
+  }, tokenB);
 
   // Now User B confirms paying $80 revenue
   const revSuccessRes = await req('/api/transactions/respond-online', 'POST', {
@@ -221,11 +223,11 @@ async function runTests() {
     actionType: 'CONFIRM',
     transactionId: txRevId,
     amount: 80,
-  });
+  }, tokenB);
   assert(revSuccessRes.status === 200 && revSuccessRes.body.success, 'User B confirmed paying $80 revenue with $150 available');
 
-  const freshB = await req('/api/ledger/restore', 'POST', { userId: userB_id, mode: 'ONLINE' });
-  const freshA = await req('/api/ledger/restore', 'POST', { userId: userA_id, mode: 'ONLINE' });
+  const freshB = await req('/api/ledger/restore', 'POST', { userId: userB_id, mode: 'ONLINE' }, tokenB);
+  const freshA = await req('/api/ledger/restore', 'POST', { userId: userA_id, mode: 'ONLINE' }, tokenA);
   assert(Math.abs(freshB.body.walletCash - 70) < 0.01, `User B cash correctly dropped from 150 to 70 (actual: ${freshB.body.walletCash})`);
   assert(Math.abs(freshA.body.walletCash - 180) < 0.01, `User A cash correctly increased from 100 to 180 (actual: ${freshA.body.walletCash})`);
 
@@ -252,7 +254,7 @@ async function runTests() {
     mode: 'ONLINE',
     transactions: [...freshA.body.transactions, expTx],
     walletCash: 130, // 180 - 50 = 130
-  });
+  }, tokenA);
 
   // Attempt to edit expense from $50 to $200 (deficit: 130 - 150 = -20) — omit client walletCash so server computes it authoritatively
   console.log('Testing modifying direct expense upwards causing deficit (< 0)...');
@@ -262,7 +264,7 @@ async function runTests() {
     username: userA,
     transactionId: txExpId,
     updates: { originalAmount: 200, signedAmount: -200 },
-  });
+  }, tokenA);
   assert(
     modDeficitRes.status === 400 && (modDeficitRes.body?.insufficientWalletCash || modDeficitRes.body?.success === false),
     'Server strictly rejects editing transaction when computed wallet cash becomes negative (-20 deficit)'
@@ -276,9 +278,9 @@ async function runTests() {
     username: userA,
     transactionId: txExpId,
     updates: { originalAmount: 100, signedAmount: -100 },
-  });
+  }, tokenA);
   assert(modValidRes.status === 200 && modValidRes.body?.success, 'Server accepts editing expense when server-computed wallet cash remains positive ($80)');
-  const afterEditA = await req('/api/sync/restore', 'POST', { userId: userA_id, mode: 'ONLINE' });
+  const afterEditA = await req('/api/sync/restore', 'POST', { userId: userA_id, mode: 'ONLINE' }, tokenA);
   assert(
     Math.abs((afterEditA.body?.walletCash ?? -1) - 80) < 0.01,
     `Restored User A walletCash is persisted server-side as $80 after edit-direct (actual: ${afterEditA.body?.walletCash})`
@@ -293,13 +295,13 @@ async function runTests() {
     counterpartyUsername: userA,
     actionType: 'PROPOSE_OR_APPLY',
     newAmount: 60,
-  });
+  }, tokenB);
   assert(
     modDebtRes.status === 200 && modDebtRes.body?.appliedImmediately,
     'Creditor unilateral debt reduction ($100 -> $60) applied immediately without debtor friction'
   );
-  const restAfterModB = await req('/api/sync/restore', 'POST', { userId: userB_id, mode: 'ONLINE' });
-  const restAfterModA = await req('/api/sync/restore', 'POST', { userId: userA_id, mode: 'ONLINE' });
+  const restAfterModB = await req('/api/sync/restore', 'POST', { userId: userB_id, mode: 'ONLINE' }, tokenB);
+  const restAfterModA = await req('/api/sync/restore', 'POST', { userId: userA_id, mode: 'ONLINE' }, tokenA);
   const modTxB = (restAfterModB.body?.transactions || []).find((t) => t.id === txLoanId || t.originalTxId === txLoanId);
   const modTxA = (restAfterModA.body?.transactions || []).find((t) => t.id === txLoanId || t.originalTxId === txLoanId);
   assert(

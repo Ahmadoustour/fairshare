@@ -6,15 +6,15 @@
  * 4. Verification of Dated Transactions (Deferred expenses/incomes).
  */
 
-const BASE_URL = 'http://localhost:3000';
+const BASE_URL = (process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 
 async function req(path, method = 'GET', body = null, extraHeaders = {}) {
+  const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
   const options = {
     method,
     headers: {
       'Content-Type': 'application/json',
-      'x-fairshare-test': 'true',
-      'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+      ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
       'User-Agent': 'FairShare-Live-Bot/1.0',
       ...extraHeaders,
     },
@@ -40,12 +40,13 @@ function assert(cond, msg) {
   console.log(`✅ [PASS]: ${msg}`);
 }
 
-async function verifyEmail(userId, email, username) {
+async function verifyEmail(userId, email, username, token) {
+  const authHeader = token ? { Authorization: `Bearer ${token}` } : {};
   const otpRes = await req(
     '/api/auth/send-verify-email-otp',
     'POST',
     { userId, email, username },
-    { 'x-bypass-cooldown': 'true' }
+    { 'x-bypass-cooldown': 'true', ...authHeader }
   );
   let otp = otpRes.body?.code;
   if (!otp) {
@@ -53,7 +54,7 @@ async function verifyEmail(userId, email, username) {
     otp = fallback.body?.otp;
   }
   assert(Boolean(otp), `Got email verification OTP for ${username}`);
-  const confirm = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp });
+  const confirm = await req('/api/auth/confirm-verify-email-otp', 'POST', { userId, email, otp }, authHeader);
   assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
 }
 
@@ -76,7 +77,8 @@ async function runLiveVerification() {
   });
   assert(regA.status === 200 || regA.status === 201, 'User A registered successfully');
   const userA_id = regA.body?.user?.id;
-  await verifyEmail(userA_id, `${userA_name}@test.com`, userA_name);
+  const tokenA = regA.body?.token;
+  await verifyEmail(userA_id, `${userA_name}@test.com`, userA_name, tokenA);
 
   const regB = await req('/api/auth/register-init', 'POST', {
     username: userB_name,
@@ -86,16 +88,17 @@ async function runLiveVerification() {
   });
   assert(regB.status === 200 || regB.status === 201, 'User B registered successfully');
   const userB_id = regB.body?.user?.id;
-  await verifyEmail(userB_id, `${userB_name}@test.com`, userB_name);
+  const tokenB = regB.body?.token;
+  await verifyEmail(userB_id, `${userB_name}@test.com`, userB_name, tokenB);
 
   // Verify friendship
   console.log('\n--- Step 2: Establish Mutual Friendship ---');
   const fReqRes = await req('/api/friends/send-request', 'POST', {
     senderUsername: userA_name,
     targetUsername: userB_name,
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
   assert(fReqRes.status === 200, `User A sent friend request to User B (status=${fReqRes.status})`);
-  const reqsB = await req(`/api/friends/requests?username=${userB_name}`, 'GET');
+  const reqsB = await req(`/api/friends/requests?username=${userB_name}`, 'GET', null, { Authorization: `Bearer ${tokenB}` });
   const incomingReqId = reqsB.body?.incoming?.[0]?.id;
   assert(Boolean(incomingReqId), 'User B received incoming friend request from User A');
 
@@ -103,7 +106,7 @@ async function runLiveVerification() {
     requestId: incomingReqId,
     username: userB_name,
     action: 'ACCEPT',
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   assert(acceptRes.status === 200, 'User B accepted friend request from User A');
 
   // 2. Question 1 Test: Direct Transactions Persistence on Server
@@ -173,7 +176,7 @@ async function runLiveVerification() {
     walletCash: 435, // 500 - 25 - 40 = 435 USD
     currency: 'USD',
     walletCurrency: 'USD',
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
   assert(backupRes.status === 200, 'Direct transactions backed up to server successfully');
 
   // Now restore from server (as if opening a new device or browser)
@@ -181,7 +184,7 @@ async function runLiveVerification() {
     userId: userA_id,
     accountId: userA_id,
     mode: 'ONLINE',
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
   assert(restoreRes.status === 200, 'Ledger restored from server successfully');
   const restoredTxs = restoreRes.body?.transactions || [];
   const foundExpense = restoredTxs.find((t) => t.id === directExpenseTx.id);
@@ -202,7 +205,7 @@ async function runLiveVerification() {
     walletCash: 0,
     currency: 'USD',
     walletCurrency: 'USD',
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   assert(syncCashB_init.status === 200, 'User B initialized with 0 wallet cash');
 
   // A has $435 wallet cash. A lends $100 to B ("دين لك" - YOU_PAID_THEM)
@@ -223,7 +226,7 @@ async function runLiveVerification() {
       flowType: 'YOU_PAID_THEM',
       date: new Date().toISOString(),
     },
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
   assert(peerTxRes.status === 200, 'Peer debt request created with status PENDING_APPROVAL');
 
   // User A wallet cash is deducted upon lending ($435 - $100 = $335)
@@ -232,14 +235,14 @@ async function runLiveVerification() {
     walletCash: 335,
     currency: 'USD',
     walletCurrency: 'USD',
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
 
   // Verify User B has NOT received the money yet while request is PENDING_APPROVAL
   const restoreB_beforeConfirm = await req('/api/sync/restore', 'POST', {
     userId: userB_id,
     accountId: userB_id,
     mode: 'ONLINE',
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   assert(restoreB_beforeConfirm.body?.walletCash === 0, 'User B wallet cash is STILL $0 while request is pending approval');
 
   // User B CONFIRMS the borrowed debt request
@@ -249,7 +252,7 @@ async function runLiveVerification() {
     senderUsername: userA_name,
     actionType: 'CONFIRM',
     transactionId: peerDebtTxId,
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   console.log('confirmPeerRes:', confirmPeerRes.status, confirmPeerRes.body);
   assert(confirmPeerRes.status === 200, 'User B successfully confirmed the debt request');
 
@@ -258,7 +261,7 @@ async function runLiveVerification() {
     userId: userB_id,
     accountId: userB_id,
     mode: 'ONLINE',
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   assert(restoreB_afterConfirm.body?.walletCash === 100, 'User B received the +$100 borrowed cash into wallet cash!');
 
   // Check debt balances for both users
@@ -266,7 +269,7 @@ async function runLiveVerification() {
     userId: userA_id,
     accountId: userA_id,
     mode: 'ONLINE',
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
   const bContactInA = restoreA_afterConfirm.body?.contacts?.find((c) => c.username?.toLowerCase() === userB_name.toLowerCase());
   const aContactInB = restoreB_afterConfirm.body?.contacts?.find((c) => c.username?.toLowerCase() === userA_name.toLowerCase());
 
@@ -293,7 +296,7 @@ async function runLiveVerification() {
       flowType: 'THEY_GAVE_YOU',
       date: new Date().toISOString(),
     },
-  }, { 'x-bypass-cooldown': 'true' });
+  }, { 'x-bypass-cooldown': 'true', Authorization: `Bearer ${tokenA}` });
   assert(overdraftCreateRes.status === 200, 'Overdraft test request ($250) created in PENDING_APPROVAL');
 
   const blockedConfirmRes = await req('/api/transactions/respond-online', 'POST', {
@@ -301,7 +304,7 @@ async function runLiveVerification() {
     senderUsername: userA_name,
     actionType: 'CONFIRM',
     transactionId: overdraftTxId,
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   assert(
     blockedConfirmRes.status === 400 && blockedConfirmRes.body?.insufficientWalletCash === true,
     'Wallet Sufficiency Guard blocked User B ($100 cash) from confirming $250 outflow (400 insufficientWalletCash)'
@@ -312,7 +315,7 @@ async function runLiveVerification() {
     senderUsername: userA_name,
     actionType: 'REJECT',
     transactionId: overdraftTxId,
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   assert(rejectOverdraftRes.status === 200, 'User B rejected blocked $250 request cleanly, keeping $100 cash');
 
   // Now User B has $100 cash and settles the $100 debt to User A
@@ -336,7 +339,7 @@ async function runLiveVerification() {
       note: 'سداد كامل الدين 100$',
       date: new Date().toISOString(),
     },
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
   assert(claimSettleRes.status === 200, 'Settlement payment request created');
 
   // User A confirms receiving the settlement payment!
@@ -345,7 +348,7 @@ async function runLiveVerification() {
     senderUsername: userB_name,
     actionType: 'CONFIRM',
     transactionId: settleClaimTxId,
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
   assert(approveSettleRes.status === 200, 'User A confirmed receipt of settlement payment');
 
   // Check balances after settlement:
@@ -353,12 +356,12 @@ async function runLiveVerification() {
     userId: userA_id,
     accountId: userA_id,
     mode: 'ONLINE',
-  });
+  }, { Authorization: `Bearer ${tokenA}` });
   const restoreB_final = await req('/api/sync/restore', 'POST', {
     userId: userB_id,
     accountId: userB_id,
     mode: 'ONLINE',
-  });
+  }, { Authorization: `Bearer ${tokenB}` });
 
   const bContactFinal = restoreA_final.body?.contacts?.find((c) => c.username?.toLowerCase() === userB_name.toLowerCase());
   const aContactFinal = restoreB_final.body?.contacts?.find((c) => c.username?.toLowerCase() === userA_name.toLowerCase());

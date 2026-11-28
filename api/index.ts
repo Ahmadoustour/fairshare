@@ -4046,12 +4046,12 @@ function consumeStepUpTokenMatchesTarget(
   if (entry.isSubAccount) {
     if (!expectedActorUserId) return false;
     const entryActor = String(entry.actorUserId || '').trim().toLowerCase();
-    return Boolean(
-      entryUid &&
-      cleanExpectedUid &&
-      entryUid === cleanExpectedUid &&
-      entryActor === String(expectedActorUserId).trim().toLowerCase()
-    );
+    const cleanActor = String(expectedActorUserId || '').trim().toLowerCase();
+    const actorMatches = Boolean(entryActor && cleanActor && entryActor === cleanActor);
+    if (!cleanExpectedUid) {
+      return Boolean(actorMatches || (entryUid && cleanActor && entryUid === cleanActor));
+    }
+    return Boolean(entryUid && cleanExpectedUid && entryUid === cleanExpectedUid && actorMatches);
   }
   if (cleanExpectedUid && entryUid === cleanExpectedUid) return true;
   if (allowPrimaryUserId && entryUid === String(allowPrimaryUserId).trim().toLowerCase()) return true;
@@ -29423,18 +29423,31 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
             ? (callerCopyTriTx.flowType === 'INCOME' || callerCopyTriTx.requestCashflowKind === 'INCOME' || (callerCopyTriTx.signedAmount || 0) > 0)
             : ((callerCopyTriTx.signedAmount || 0) < 0);
         } else {
+          const isMirrorTri = String(debtTx.id || '').startsWith('tx_mirror_');
           const txST = sanitizeUsername(debtTx.senderUsername);
           const actorIsSenderTri = txST ? await canActForUser(auth.authUser, txST) : false;
-          const flowT = String(debtTx.flowType || '').toUpperCase();
+          const rawFlowT = String(debtTx.flowType || '').toUpperCase();
+          const flowT = isMirrorTri
+            ? (rawFlowT === 'INCOME'
+                ? 'EXPENSE'
+                : rawFlowT === 'EXPENSE'
+                ? 'INCOME'
+                : rawFlowT === 'THEY_GAVE_YOU'
+                ? 'YOU_PAID_THEM'
+                : (rawFlowT === 'YOU_PAID_THEM' || rawFlowT === 'YOU_GAVE_THEM')
+                ? 'THEY_GAVE_YOU'
+                : rawFlowT)
+            : rawFlowT;
+          const senderSignedTri = isMirrorTri ? -(Number(debtTx.signedAmount || 0)) : Number(debtTx.signedAmount || 0);
           if (isDatedReqTri) {
-            const senderIsIncome = flowT === 'INCOME' || (!flowT && (debtTx.signedAmount || 0) > 0);
+            const senderIsIncome = flowT === 'INCOME' || (!flowT && senderSignedTri > 0);
             isCreditorTri = actorIsSenderTri ? senderIsIncome : !senderIsIncome;
           } else if (flowT === 'YOU_GAVE_THEM' || flowT === 'YOU_PAID_THEM' || flowT.includes('GAVE_THEM') || flowT.includes('LENT')) {
             isCreditorTri = actorIsSenderTri;
           } else if (flowT === 'THEY_GAVE_YOU' || flowT.includes('THEY_GAVE')) {
             isCreditorTri = !actorIsSenderTri;
           } else {
-            isCreditorTri = actorIsSenderTri ? ((debtTx.signedAmount || 0) < 0) : ((debtTx.signedAmount || 0) > 0);
+            isCreditorTri = actorIsSenderTri ? (senderSignedTri < 0) : (senderSignedTri > 0);
           }
         }
         const isCreditorApprovedTri = await hasValidCreditorSettlementApproval(
@@ -30757,13 +30770,34 @@ app.post('/api/security/consume-step-up', async (req, res) => {
     const auth = await requireAuth(req, res);
     if (!auth) return;
 
-    const { stepUpToken, action } = req.body || {};
+    const { stepUpToken, action, userId, accountId } = req.body || {};
     if (!stepUpToken) {
       return res.status(400).json({ success: false, error: 'رمز التفويض الأمني stepUpToken مطلوب' });
     }
 
+    const rawTargetRef = String(accountId || userId || '').trim();
+    const isGenericTarget = ['acc_current', 'acc_main', 'default', 'current', 'main'].includes(rawTargetRef.toLowerCase());
+    let explicitExpectedUid = '';
+    if (rawTargetRef && !isGenericTarget) {
+      if (!(await canActForUser(auth.authUser, rawTargetRef))) {
+        return res.status(403).json({
+          success: false,
+          tokenInvalid: true,
+          error: 'رمز التفويض الأمني لا يعود لهذا المستخدم',
+        });
+      }
+      const resolvedTgt = await getUserRecord(rawTargetRef);
+      explicitExpectedUid = resolvedTgt?.id || rawTargetRef;
+    }
+
     const cleanToken = String(stepUpToken).trim();
-    const consumed = await consumeStepUpTokenAtomic(cleanToken, auth.authUser.id, action ? String(action) : '');
+    const consumed = await consumeStepUpTokenAtomic(
+      cleanToken,
+      explicitExpectedUid,
+      action ? String(action) : '',
+      auth.authUser.id,
+      auth.authUser.id
+    );
     if ('status' in consumed) {
       return res.status(consumed.status).json({
         success: false,

@@ -70,10 +70,10 @@ function nextUid(prefix) {
 }
 
 async function apiReq(path, method = 'GET', body = null, opts = {}) {
+  const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
   const headers = {
     'Content-Type': 'application/json',
-    'x-fairshare-test': 'true',
-    'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+    ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
     'User-Agent': 'FairShare-Live-Bot/1.0',
     ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
     ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
@@ -103,22 +103,28 @@ async function registerVerifyAndLogin(username, email, password, name, deviceId 
   const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name });
   assert(reg.status === 200 || reg.status === 201, `Registered ${username} (status=${reg.status}, err=${reg.body?.error || ''})`);
   const user = reg.body?.user;
+  const regToken = reg.body?.token;
   assert(Boolean(user?.id), `Got user.id for ${username}`);
 
   const otpRes = await apiReq(
     '/api/auth/send-verify-email-otp',
     'POST',
     { userId: user.id, email: user.email, username: user.username },
-    { bypassCooldown: true }
+    { bypassCooldown: true, token: regToken }
   );
   const otp = otpRes.body?.code || (await getOtpFor(user.email, user.id));
   assert(Boolean(otp), `Got verification OTP for ${username}`);
 
-  const confirm = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
-    userId: user.id,
-    email: user.email,
-    otp,
-  });
+  const confirm = await apiReq(
+    '/api/auth/confirm-verify-email-otp',
+    'POST',
+    {
+      userId: user.id,
+      email: user.email,
+      otp,
+    },
+    { token: regToken }
+  );
   assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
 
   const login = await apiReq(
@@ -1896,15 +1902,20 @@ async function runSuite() {
         '/api/auth/send-verify-email-otp',
         'POST',
         { userId: subAccId, email: subEmail, username: subUsername },
-        { bypassCooldown: true }
+        { bypassCooldown: true, token: alice.token }
       );
       const subOtp = subOtpRes.body?.code || (await getOtpFor(subEmail, subAccId));
       assert(Boolean(subOtp), 'M13: Got verification OTP for Creditor Sub-account');
-      const subVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
-        userId: subAccId,
-        email: subEmail,
-        otp: subOtp,
-      });
+      const subVerify = await apiReq(
+        '/api/auth/confirm-verify-email-otp',
+        'POST',
+        {
+          userId: subAccId,
+          email: subEmail,
+          otp: subOtp,
+        },
+        { token: alice.token }
+      );
       assert(subVerify.status === 200 && subVerify.body?.success, 'M13: Verified email for Creditor Sub-account');
 
       const subBobId = `acc_sub_bob_${u}`;
@@ -1927,15 +1938,20 @@ async function runSuite() {
         '/api/auth/send-verify-email-otp',
         'POST',
         { userId: subBobId, email: subBobEmail, username: subBobUsername },
-        { bypassCooldown: true }
+        { bypassCooldown: true, token: bob.token }
       );
       const subBobOtp = subBobOtpRes.body?.code || (await getOtpFor(subBobEmail, subBobId));
       assert(Boolean(subBobOtp), 'M13: Got verification OTP for Debtor Sub-account');
-      const subBobVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
-        userId: subBobId,
-        email: subBobEmail,
-        otp: subBobOtp,
-      });
+      const subBobVerify = await apiReq(
+        '/api/auth/confirm-verify-email-otp',
+        'POST',
+        {
+          userId: subBobId,
+          email: subBobEmail,
+          otp: subBobOtp,
+        },
+        { token: bob.token }
+      );
       assert(subBobVerify.status === 200 && subBobVerify.body?.success, 'M13: Verified email for Debtor Sub-account');
 
       const subAuth = {
@@ -2405,15 +2421,20 @@ async function runSuite() {
         '/api/auth/send-verify-email-otp',
         'POST',
         { userId: subAccId, email: subEmail, username: subUsername },
-        { bypassCooldown: true }
+        { bypassCooldown: true, token: alice.token }
       );
       const subOtp = subOtpRes.body?.code || (await getOtpFor(subEmail, subAccId));
       assert(Boolean(subOtp), 'M14: Got verification OTP for Creditor Sub-account');
-      const subVerify = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
-        userId: subAccId,
-        email: subEmail,
-        otp: subOtp,
-      });
+      const subVerify = await apiReq(
+        '/api/auth/confirm-verify-email-otp',
+        'POST',
+        {
+          userId: subAccId,
+          email: subEmail,
+          otp: subOtp,
+        },
+        { token: alice.token }
+      );
       assert(subVerify.status === 200 && subVerify.body?.success, 'M14: Verified email for Creditor Sub-account');
 
       const subAuth = {
@@ -2500,9 +2521,9 @@ async function runSuite() {
           [dynSubW3Id, dynSubW3Email, dynSubW3User],
           [dynSubW2Id, dynSubW2Email, dynSubW2User],
         ]) {
-          const otpR = await apiReq('/api/auth/send-verify-email-otp', 'POST', { userId: sid, email: semail, username: suser }, { bypassCooldown: true });
+          const otpR = await apiReq('/api/auth/send-verify-email-otp', 'POST', { userId: sid, email: semail, username: suser }, { bypassCooldown: true, token: subHost.token });
           const otpC = otpR.body?.code || (await getOtpFor(semail, sid));
-          await apiReq('/api/auth/confirm-verify-email-otp', 'POST', { userId: sid, email: semail, otp: otpC });
+          await apiReq('/api/auth/confirm-verify-email-otp', 'POST', { userId: sid, email: semail, otp: otpC }, { token: subHost.token });
         }
         const dynSubW3Auth = { user: { id: dynSubW3Id, name: 'Dyn Sub W3', username: dynSubW3User, email: dynSubW3Email, emailVerified: true }, token: subHost.token };
         const dynSubW2Auth = { user: { id: dynSubW2Id, name: 'Dyn Sub W2', username: dynSubW2User, email: dynSubW2Email, emailVerified: true }, token: subHost.token };

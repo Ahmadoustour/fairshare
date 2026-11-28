@@ -389,7 +389,7 @@ class NotificationService {
   }
 
   private dispatchUpdateEvent() {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent('fairshare_notifications_updated'));
     }
   }

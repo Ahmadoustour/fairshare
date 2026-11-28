@@ -31,7 +31,7 @@ function loadChromium() {
 }
 const chromium = loadChromium();
 
-const BASE_URL = 'http://localhost:3000';
+const BASE_URL = (process.env.E2E_BASE_URL || process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
   ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
   : undefined;
@@ -83,10 +83,10 @@ function pass(msg) {
 }
 
 async function apiReq(path, method = 'GET', body = null, opts = {}) {
+  const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
   const headers = {
     'Content-Type': 'application/json',
-    'x-fairshare-test': 'true',
-    'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
+    ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
     'User-Agent': 'FairShare-Live-Bot/1.0',
     ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
     ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
@@ -116,22 +116,28 @@ async function registerVerifyAndLogin(username, email, password, name, deviceId 
   const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name });
   assert(reg.status === 200 || reg.status === 201, `API registered ${username} (status=${reg.status})`);
   const user = reg.body?.user;
+  const regToken = reg.body?.token;
   assert(Boolean(user?.id), `Got user.id for ${username}`);
 
   const otpRes = await apiReq(
     '/api/auth/send-verify-email-otp',
     'POST',
     { userId: user.id, email: user.email, username: user.username },
-    { bypassCooldown: true }
+    { bypassCooldown: true, token: regToken }
   );
   const otp = otpRes.body?.code || (await getOtpFor(user.email, user.id));
   assert(Boolean(otp), `Got verification OTP for ${username}`);
 
-  const confirm = await apiReq('/api/auth/confirm-verify-email-otp', 'POST', {
-    userId: user.id,
-    email: user.email,
-    otp,
-  });
+  const confirm = await apiReq(
+    '/api/auth/confirm-verify-email-otp',
+    'POST',
+    {
+      userId: user.id,
+      email: user.email,
+      otp,
+    },
+    { token: regToken }
+  );
   assert(confirm.status === 200 && confirm.body?.success, `Verified email for ${username}`);
 
   const login = await apiReq(
@@ -1528,8 +1534,8 @@ async function main() {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /الحساب والأمان/);
             await page.getByText('Alice Updated R12').first().waitFor({ state: 'visible', timeout: 10000 });
-            const tok = await page.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}')?.token);
-            assert(tok === alice.token, `S11a round ${round}: Session token changed`);
+            const sess = await page.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
+            assert(sess?.user?.id === alice.user.id && !sess?.token, `S11a round ${round}: Session state mismatch or token leaked to localStorage`);
           }, 'Scenario 11a: Profile update persisted across 4 reloads / 15s');
 
           // 11b-1. Add & switch to Charlie
