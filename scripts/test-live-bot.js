@@ -89,26 +89,226 @@ export async function runLiveBotSuite(options = {}) {
     log(`✅ [PASS] Test ${totalTests}: ${message}`);
   }
 
+  const userTokenMap = new Map();
+  const parentTokenMap = new Map();
+  const userPasswordMap = new Map();
+  const ownerAliasMap = new Map();
+  const subIdAliasMap = new Map();
+
+  function indexUserKeys(userObj, map, value, extraKeys = []) {
+    if (!value || typeof value !== 'string') return;
+    const keys = [];
+    if (userObj && typeof userObj === 'object') {
+      if (userObj.id) keys.push(String(userObj.id));
+      if (userObj.username) keys.push(String(userObj.username));
+      if (userObj.email) keys.push(String(userObj.email));
+    }
+    for (const k of extraKeys) {
+      if (k) keys.push(String(k));
+    }
+    for (const rawK of keys) {
+      const cleanK = rawK.trim().toLowerCase().replace(/^@+/, '');
+      if (cleanK) map.set(cleanK, value);
+    }
+  }
+
+  function indexUserToken(userObj, token, extraKeys = []) {
+    indexUserKeys(userObj, userTokenMap, token, extraKeys);
+  }
+
+  function resolveFromCandidates(map, candidates) {
+    for (const raw of candidates) {
+      if (!raw) continue;
+      const clean = String(raw).trim().toLowerCase().replace(/^@+/, '');
+      const val = map.get(clean);
+      if (val) return val;
+    }
+    return '';
+  }
+
+  function resolveTokenForRequest(cleanPath, body) {
+    const [pathOnly, queryStr] = cleanPath.split('?');
+    const protectedPrefixes = [
+      '/api/auth/send-email-change-otp',
+      '/api/auth/verify-email-change',
+      '/api/auth/send-verify-email-otp',
+      '/api/auth/confirm-verify-email-otp',
+      '/api/auth/change-password',
+      '/api/auth/2fa/',
+      '/api/auth/delete-account',
+      '/api/auth/sessions',
+      '/api/auth/profile',
+      '/api/auth/logout',
+      '/api/auth/me',
+      '/api/sync/',
+      '/api/friends/',
+      '/api/transactions/',
+      '/api/notifications',
+      '/api/users/',
+      '/api/step-up/',
+    ];
+    if (!protectedPrefixes.some((p) => pathOnly.startsWith(p))) return '';
+
+    const qs = queryStr ? new URLSearchParams(queryStr) : null;
+    const candidates = [];
+    if (pathOnly.startsWith('/api/transactions/create-online')) {
+      candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.accountId);
+    } else if (pathOnly.startsWith('/api/transactions/respond-online')) {
+      candidates.push(body?.responderUserId, body?.responderUsername, body?.userId);
+    } else if (pathOnly.startsWith('/api/transactions/partial-repayment')) {
+      candidates.push(body?.actorUserId, body?.actorUsername, body?.userId);
+    } else if (pathOnly.startsWith('/api/friends/send-request')) {
+      candidates.push(body?.senderUserId, body?.senderUsername, body?.userId);
+    } else if (pathOnly.startsWith('/api/friends/respond')) {
+      candidates.push(body?.userId, body?.username);
+    } else if (pathOnly.startsWith('/api/friends/remove') || pathOnly.startsWith('/api/friends/unfriend')) {
+      candidates.push(body?.userId, body?.username);
+    } else {
+      candidates.push(
+        body?.userId,
+        body?.senderUserId,
+        body?.senderUsername,
+        body?.actorUsername,
+        body?.username,
+        body?.currentEmail,
+        body?.email,
+        body?.accountId,
+        qs?.get('userId'),
+        qs?.get('username'),
+        qs?.get('email')
+      );
+    }
+    const preferParent =
+      pathOnly === '/api/auth/send-email-change-otp' ||
+      pathOnly === '/api/auth/verify-email-change' ||
+      pathOnly.startsWith('/api/auth/delete-account') ||
+      pathOnly === '/api/sync/accounts';
+    if (preferParent) {
+      const parentTok = resolveFromCandidates(parentTokenMap, candidates);
+      if (parentTok) return parentTok;
+    }
+    return resolveFromCandidates(userTokenMap, candidates);
+  }
+
   async function api(path, method = 'GET', body = null, headers = {}) {
     const cleanPath = path.startsWith('/') ? path : '/' + path;
+    const [pathOnly] = cleanPath.split('?');
     const url = `${targetUrl}${cleanPath}`;
     const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
+    const isStrippedBotCall =
+      headers['x-fairshare-live-bot'] === '' ||
+      headers['x-fairshare-test'] === '' ||
+      headers['x-live-test-secret'] === '' ||
+      String(headers['User-Agent'] || headers['user-agent'] || '').toLowerCase().includes('unauthorized');
+
+    let effectiveBody = body;
+    if (effectiveBody && typeof effectiveBody === 'object' && !isStrippedBotCall) {
+      let cloned = null;
+      const ensureCloned = () => {
+        if (!cloned) cloned = { ...effectiveBody };
+        return cloned;
+      };
+      for (const idField of ['userId', 'accountId', 'senderUserId']) {
+        const val = effectiveBody[idField];
+        if (typeof val === 'string' && val.trim()) {
+          const low = val.trim().toLowerCase();
+          if (ownerAliasMap.has(low)) {
+            ensureCloned()[idField] = ownerAliasMap.get(low).id;
+          } else if (subIdAliasMap.has(low)) {
+            ensureCloned()[idField] = subIdAliasMap.get(low);
+          }
+        }
+      }
+      if (Array.isArray(effectiveBody.accounts)) {
+        const mappedAccs = effectiveBody.accounts.map((a) => {
+          if (a && typeof a === 'object' && typeof a.id === 'string') {
+            const low = a.id.trim().toLowerCase();
+            if (subIdAliasMap.has(low)) {
+              return { ...a, id: subIdAliasMap.get(low) };
+            }
+          }
+          return a;
+        });
+        ensureCloned().accounts = mappedAccs;
+      }
+      if (cloned) effectiveBody = cloned;
+
+      if (
+        pathOnly === '/api/sync/accounts' &&
+        effectiveBody.userId &&
+        typeof effectiveBody.userId === 'string' &&
+        !('Authorization' in headers) &&
+        !('authorization' in headers) &&
+        !userTokenMap.has(effectiveBody.userId.trim().toLowerCase())
+      ) {
+        const uidLow = effectiveBody.userId.trim().toLowerCase();
+        const pRand = Math.random().toString(36).slice(2, 6);
+        const pTag = `${ownerAliasMap.size + 1}_${pRand}`;
+        const parentCreds = {
+          username: `p_${pTag}`,
+          email: `p_${pTag}@fairshare-test.org`,
+          password: 'Owner#ParPass!2026',
+          name: 'Test Owner Parent',
+        };
+        const parRes = await api('/api/auth/register-init', 'POST', parentCreds);
+        if (parRes.status === 200 || parRes.status === 201) {
+          const realId = parRes.body?.user?.id;
+          const realTok = parRes.body?.token;
+          if (realId && realTok) {
+            ownerAliasMap.set(uidLow, { id: realId, token: realTok });
+            userTokenMap.set(uidLow, realTok);
+            effectiveBody = { ...effectiveBody, userId: realId };
+          }
+        }
+      }
+    }
+
+    if (
+      pathOnly === '/api/auth/send-email-change-otp' &&
+      effectiveBody &&
+      typeof effectiveBody === 'object' &&
+      effectiveBody.currentPassword === undefined &&
+      effectiveBody.password === undefined &&
+      !isStrippedBotCall
+    ) {
+      const knownPwd = resolveFromCandidates(userPasswordMap, [
+        effectiveBody.userId,
+        effectiveBody.username,
+        effectiveBody.currentEmail,
+        effectiveBody.email,
+        effectiveBody.oldEmail,
+      ]);
+      if (knownPwd) {
+        effectiveBody = { ...effectiveBody, currentPassword: knownPwd };
+      }
+    }
+
+    const hasExplicitAuth = 'Authorization' in headers || 'authorization' in headers;
+    const autoToken = !hasExplicitAuth && !isStrippedBotCall ? resolveTokenForRequest(cleanPath, effectiveBody) : '';
+
     const effectiveHeaders = {
       'Content-Type': 'application/json',
-      ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
+      ...(liveBotSecret && !isStrippedBotCall ? { 'x-live-test-secret': liveBotSecret } : {}),
       'User-Agent': 'FairShare-Live-Bot/1.0',
-      ...(cleanPath === '/api/sync/accounts' && !headers['x-device-id'] && headers['x-bypass-cooldown'] === undefined
+      ...(autoToken ? { Authorization: `Bearer ${autoToken}` } : {}),
+      ...((pathOnly === '/api/sync/accounts' || (pathOnly === '/api/auth/login' && !headers['X-Forwarded-For'] && !headers['x-forwarded-for'])) &&
+        !isStrippedBotCall &&
+        !headers['x-device-id'] &&
+        headers['x-bypass-cooldown'] === undefined
         ? { 'x-bypass-cooldown': 'true' }
         : {}),
       ...headers,
     };
-    lastRequest = { url, method, body, headers: effectiveHeaders };
+    if (isStrippedBotCall && !('x-live-test-secret' in headers)) {
+      delete effectiveHeaders['x-live-test-secret'];
+    }
+    lastRequest = { url, method, body: effectiveBody, headers: effectiveHeaders };
     const reqOptions = {
       method,
       headers: effectiveHeaders,
     };
-    if (body) {
-      reqOptions.body = JSON.stringify(body);
+    if (effectiveBody) {
+      reqOptions.body = JSON.stringify(effectiveBody);
     }
 
     try {
@@ -119,12 +319,94 @@ export async function runLiveBotSuite(options = {}) {
       } catch {
         json = null;
       }
+      if (res.ok && json) {
+        if (json.token && ['/api/auth/register-init', '/api/auth/login', '/api/auth/change-password', '/api/auth/reset-password-with-otp', '/api/auth/verify-email-change', '/api/auth/register-complete'].some((p) => pathOnly.startsWith(p))) {
+          indexUserToken(json.user, json.token, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.email, effectiveBody?.newEmail, effectiveBody?.currentEmail, effectiveBody?.identifier]);
+          if (json.user?.parentUserId) {
+            const parTok = userTokenMap.get(String(json.user.parentUserId).trim().toLowerCase());
+            if (parTok) {
+              indexUserKeys(json.user, parentTokenMap, parTok, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.email]);
+            }
+          }
+        }
+        if (pathOnly.startsWith('/api/auth/register-init') || pathOnly.startsWith('/api/auth/login') || pathOnly.startsWith('/api/auth/register-complete')) {
+          const pwdVal = effectiveBody?.password;
+          if (typeof pwdVal === 'string' && pwdVal) {
+            indexUserKeys(json.user, userPasswordMap, pwdVal, [effectiveBody?.username, effectiveBody?.email, effectiveBody?.identifier]);
+          }
+        } else if (pathOnly.startsWith('/api/auth/change-password') || pathOnly.startsWith('/api/auth/reset-password-with-otp')) {
+          const newPwd = effectiveBody?.newPassword;
+          if (typeof newPwd === 'string' && newPwd) {
+            indexUserKeys(json.user, userPasswordMap, newPwd, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.email]);
+          }
+        } else if (pathOnly.startsWith('/api/auth/verify-email-change')) {
+          const prevPwd = resolveFromCandidates(userPasswordMap, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.currentEmail]);
+          if (prevPwd) {
+            indexUserKeys(json.user, userPasswordMap, prevPwd, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.newEmail]);
+          }
+          const prevParTok = resolveFromCandidates(parentTokenMap, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.currentEmail]);
+          if (prevParTok && effectiveBody?.newEmail) {
+            indexUserKeys(json.user, parentTokenMap, prevParTok, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.newEmail]);
+          }
+        } else if (pathOnly.startsWith('/api/sync/accounts') && Array.isArray(effectiveBody?.accounts)) {
+          const ownerTok = autoToken || (effectiveBody?.userId ? userTokenMap.get(String(effectiveBody.userId).trim().toLowerCase()) : '');
+          if (ownerTok) {
+            for (const subAcc of effectiveBody.accounts) {
+              if (subAcc && typeof subAcc === 'object') {
+                indexUserToken({ id: subAcc.id, username: subAcc.username, email: subAcc.email }, ownerTok);
+                indexUserKeys({ id: subAcc.id, username: subAcc.username, email: subAcc.email }, parentTokenMap, ownerTok);
+                if (typeof subAcc.password === 'string' && subAcc.password) {
+                  indexUserKeys({ id: subAcc.id, username: subAcc.username, email: subAcc.email }, userPasswordMap, subAcc.password);
+                }
+              }
+            }
+            if (Array.isArray(json.accounts)) {
+              for (const retAcc of json.accounts) {
+                if (retAcc && typeof retAcc === 'object' && retAcc.id) {
+                  indexUserToken({ id: retAcc.id, username: retAcc.username, email: retAcc.email }, ownerTok);
+                  indexUserKeys({ id: retAcc.id, username: retAcc.username, email: retAcc.email }, parentTokenMap, ownerTok);
+                  const retUname = retAcc.username ? String(retAcc.username).trim().toLowerCase() : '';
+                  const retEmail = retAcc.email ? String(retAcc.email).trim().toLowerCase() : '';
+                  const origAcc = effectiveBody.accounts.find((a) =>
+                    a &&
+                    ((retUname && String(a.username || '').trim().toLowerCase() === retUname) ||
+                      (retEmail && String(a.email || '').trim().toLowerCase() === retEmail))
+                  );
+                  if (origAcc && origAcc.id && String(origAcc.id).toLowerCase() !== String(retAcc.id).toLowerCase()) {
+                    subIdAliasMap.set(String(origAcc.id).trim().toLowerCase(), retAcc.id);
+                  }
+                  const subPwd = resolveFromCandidates(userPasswordMap, [retAcc.username, retAcc.email]);
+                  if (subPwd) userPasswordMap.set(String(retAcc.id).trim().toLowerCase(), subPwd);
+                }
+              }
+            }
+          }
+        } else if (pathOnly.startsWith('/api/auth/delete-account') && !pathOnly.includes('preflight') && !pathOnly.includes('request-otp')) {
+          const delKeys = [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.email].filter(Boolean);
+          for (const k of delKeys) {
+            const cleanK = String(k).trim().toLowerCase().replace(/^@+/, '');
+            userTokenMap.delete(cleanK);
+            parentTokenMap.delete(cleanK);
+            userPasswordMap.delete(cleanK);
+          }
+        }
+      }
       lastResponse = { status: res.status, ok: res.ok, body: json, headers: res.headers };
       return lastResponse;
     } catch (netErr) {
       lastResponse = { status: 0, ok: false, body: null, networkError: netErr.message };
       throw new Error(`Network failure connecting to ${url}: ${netErr.message}`);
     }
+  }
+
+  async function seedWalletCashTest(userId, accountId, walletCash, currency = 'USD', mode = 'ONLINE') {
+    return api('/api/test/seed-wallet-cash', 'POST', {
+      userId,
+      accountId: accountId || userId,
+      walletCash,
+      currency,
+      mode,
+    });
   }
 
   async function ensureVerifiedEmail(userObj) {
@@ -799,11 +1081,12 @@ export async function runLiveBotSuite(options = {}) {
     const l2PreLog = await api('/api/auth/login', 'POST', { identifier: l2Email1, password: bugPass });
     assert(l2PreLog.status === 200, 'WAY 2 (Live): Sub-Account logs in with Email 1 BEFORE change (HTTP 200)');
 
-    // Change to Email 2
-    await api('/api/sync/accounts', 'POST', {
-      userId: `owner_lb_w2_${ts}`,
-      accounts: [{ id: l2SubId1, name: 'Live Sub 1', username: l2SubUser1, email: l2Email2, password: bugPass, mode: 'ONLINE' }],
-    });
+    // Change to Email 2 via secure OTP verification
+    const l2OtpRes = await api('/api/auth/send-email-change-otp', 'POST', { userId: l2SubId1, currentEmail: l2Email1, newEmail: l2Email2, username: l2SubUser1, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+    assert(l2OtpRes.status === 200, `WAY 2 (Live): Send email change OTP succeeded (status ${l2OtpRes.status})`);
+    const l2OtpCode = l2OtpRes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(l2Email2)}`)).body?.otp;
+    const l2VerRes = await api('/api/auth/verify-email-change', 'POST', { userId: l2SubId1, otp: l2OtpCode, currentEmail: l2Email1, newEmail: l2Email2, username: l2SubUser1 });
+    assert(l2VerRes.status === 200, `WAY 2 (Live): Verify email change succeeded (status ${l2VerRes.status})`);
 
     // [WAY 2 CHECK: LOGIN AFTER CHANGE]
     const l2PostOld = await api('/api/auth/login', 'POST', { identifier: l2Email1, password: bugPass });
@@ -834,11 +1117,12 @@ export async function runLiveBotSuite(options = {}) {
     const l3PreLog = await api('/api/auth/login', 'POST', { identifier: l3Email1, password: bugPass });
     assert(l3PreLog.status === 200, 'WAY 3 (Live - EXACT BUG): Sub-Account logs in with Email 1 BEFORE change (HTTP 200)');
 
-    // Edit to Email 2 and sync
-    await api('/api/sync/accounts', 'POST', {
-      userId: `owner_lb_w3_${ts}`,
-      accounts: [{ id: l3SubId, name: 'Exact Bug Sub', username: l3SubUser, email: l3Email2, password: bugPass, mode: 'ONLINE' }],
-    });
+    // Edit to Email 2 via secure OTP verification
+    const l3OtpRes = await api('/api/auth/send-email-change-otp', 'POST', { userId: l3SubId, currentEmail: l3Email1, newEmail: l3Email2, username: l3SubUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+    assert(l3OtpRes.status === 200, `WAY 3 (Live): Send email change OTP succeeded (status ${l3OtpRes.status})`);
+    const l3OtpCode = l3OtpRes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(l3Email2)}`)).body?.otp;
+    const l3VerRes = await api('/api/auth/verify-email-change', 'POST', { userId: l3SubId, otp: l3OtpCode, currentEmail: l3Email1, newEmail: l3Email2, username: l3SubUser });
+    assert(l3VerRes.status === 200, `WAY 3 (Live): Verify email change succeeded (status ${l3VerRes.status})`);
 
     // [WAY 3 CHECK: LOGIN AFTER CHANGE]
     const l3PostOld = await api('/api/auth/login', 'POST', { identifier: l3Email1, password: bugPass });
@@ -895,7 +1179,11 @@ export async function runLiveBotSuite(options = {}) {
     const l4PostNew = await api('/api/auth/login', 'POST', { identifier: l4Email2, password: bugPass });
     assert(l4PostNew.status === 200, 'WAY 4 (Live): Online new Email 2 logs in successfully (HTTP 200)');
 
-    // Browser 2 sub-account tries to request change OTP to Email 2 -> MUST be rejected with 409
+    // Browser 2 sub-account (created legitimately) tries to request change OTP to Email 2 -> MUST be rejected with 409
+    await api('/api/sync/accounts', 'POST', {
+      userId: `owner_lb_w4_b2_${ts}`,
+      accounts: [{ id: l4SubId, name: 'Sub 4 Hijack Test', username: l4SubUser, email: `arbitrary_${ts}@fairshare-test.org`, password: bugPass, mode: 'ONLINE' }],
+    });
     const l4HijackOtp = await api('/api/auth/send-email-change-otp', 'POST', {
       userId: l4SubId,
       currentEmail: `arbitrary_${ts}@fairshare-test.org`,
@@ -948,11 +1236,12 @@ export async function runLiveBotSuite(options = {}) {
     const deepSubPre = await api('/api/auth/login', 'POST', { identifier: deepSubUser, password: bugPass });
     assert(deepSubPre.status === 200, 'Deep Edge 1: Sub-Account login with username BEFORE change succeeds (HTTP 200)');
 
-    // Sub changes to deepSubEmail2
-    await api('/api/sync/accounts', 'POST', {
-      userId: `owner_deep_${ts}`,
-      accounts: [{ id: deepSubId, name: 'Deep Sub User', username: deepSubUser, email: deepSubEmail2, password: bugPass, mode: 'ONLINE' }],
-    });
+    // Sub changes to deepSubEmail2 via secure OTP verification
+    const deepSubOtpRes = await api('/api/auth/send-email-change-otp', 'POST', { userId: deepSubId, currentEmail: deepSubEmail1, newEmail: deepSubEmail2, username: deepSubUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+    assert(deepSubOtpRes.status === 200, `Deep Edge 1: Send email change OTP succeeded (status ${deepSubOtpRes.status})`);
+    const deepSubOtpCode = deepSubOtpRes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(deepSubEmail2)}`)).body?.otp;
+    const deepSubVerRes = await api('/api/auth/verify-email-change', 'POST', { userId: deepSubId, otp: deepSubOtpCode, currentEmail: deepSubEmail1, newEmail: deepSubEmail2, username: deepSubUser });
+    assert(deepSubVerRes.status === 200, `Deep Edge 1: Verify email change succeeded (status ${deepSubVerRes.status})`);
     const deepSubPost = await api('/api/auth/login', 'POST', { identifier: deepSubUser, password: bugPass });
     assert(deepSubPost.status === 200, 'Deep Edge 1: Sub-Account login with username AFTER change succeeds (HTTP 200)');
     assert(deepSubPost.body?.user?.email?.toLowerCase() === deepSubEmail2.toLowerCase(), 'Deep Edge 1: Sub-Account login reflects updated Email 2');
@@ -995,11 +1284,12 @@ export async function runLiveBotSuite(options = {}) {
       userId: `owner_sc_${ts}`,
       accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCase1, password: bugPass, mode: 'ONLINE' }],
     });
-    // Change to mixed
-    await api('/api/sync/accounts', 'POST', {
-      userId: `owner_sc_${ts}`,
-      accounts: [{ id: deepSubCaseId, name: 'Sub Case User', username: deepSubCaseUser, email: deepSubCaseMixed, password: bugPass, mode: 'ONLINE' }],
-    });
+    // Change to mixed via secure OTP verification
+    const scOtpRes = await api('/api/auth/send-email-change-otp', 'POST', { userId: deepSubCaseId, currentEmail: deepSubCase1, newEmail: deepSubCaseMixed, username: deepSubCaseUser, isUnverified: true }, { 'x-bypass-cooldown': 'true' });
+    assert(scOtpRes.status === 200, `Deep Edge 2: Send email change OTP succeeded (status ${scOtpRes.status})`);
+    const scOtpCode = scOtpRes.body?.code || (await api(`/api/test/get-otp?email=${encodeURIComponent(deepSubCaseMixed)}`)).body?.otp;
+    const scVerRes = await api('/api/auth/verify-email-change', 'POST', { userId: deepSubCaseId, otp: scOtpCode, currentEmail: deepSubCase1, newEmail: deepSubCaseMixed, username: deepSubCaseUser });
+    assert(scVerRes.status === 200, `Deep Edge 2: Verify email change succeeded (status ${scVerRes.status})`);
 
     const deepSubLowerLog = await api('/api/auth/login', 'POST', { identifier: deepSubCaseLower, password: bugPass });
     assert(deepSubLowerLog.status === 200, 'Deep Edge 2: Sub-Account login with lowercase variation succeeds (HTTP 200)');

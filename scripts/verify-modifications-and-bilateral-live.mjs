@@ -145,9 +145,11 @@ async function runTests() {
 
   // User B adds $150 income to wallet
   console.log('Adding $150 income to User B wallet...');
-  const addCashRes = await req('/api/ledger/sync-wallet-cash', 'POST', {
+  const addCashRes = await req('/api/test/seed-wallet-cash', 'POST', {
     userId: userB_id,
     walletCash: 150,
+    currency: 'USD',
+    walletCurrency: 'USD',
     mode: 'ONLINE',
   }, tokenB);
   assert(addCashRes.status === 200, 'User B wallet cash updated to $150');
@@ -210,9 +212,11 @@ async function runTests() {
   );
 
   // User B gets $100 more cash (total $150)
-  await req('/api/ledger/sync-wallet-cash', 'POST', {
+  await req('/api/test/seed-wallet-cash', 'POST', {
     userId: userB_id,
     walletCash: 150,
+    currency: 'USD',
+    walletCurrency: 'USD',
     mode: 'ONLINE',
   }, tokenB);
 
@@ -254,6 +258,14 @@ async function runTests() {
     mode: 'ONLINE',
     transactions: [...freshA.body.transactions, expTx],
     walletCash: 130, // 180 - 50 = 130
+  }, tokenA);
+  await req('/api/test/seed-wallet-cash', 'POST', {
+    userId: userA_id,
+    accountId: userA_id,
+    walletCash: 130,
+    currency: 'USD',
+    walletCurrency: 'USD',
+    mode: 'ONLINE',
   }, tokenA);
 
   // Attempt to edit expense from $50 to $200 (deficit: 130 - 150 = -20) — omit client walletCash so server computes it authoritatively

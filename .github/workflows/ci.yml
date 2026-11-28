@@ -40,6 +40,7 @@ jobs:
       - name: Run Real Live Bot Tests (2358 Live Tests)
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key
+          MAIL_MODE: mock
         run: |
           npx tsx server.ts &
           SERVER_PID=$!
@@ -88,6 +89,7 @@ jobs:
       - name: Run Real Headless Chromium E2E Tests
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key
+          MAIL_MODE: mock
         run: |
           npx tsx server.ts &
           SERVER_PID=$!

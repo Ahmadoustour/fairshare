@@ -242,6 +242,15 @@ async function runLiveSuite() {
       contacts: [cardBAtA],
       transactions: [],
     }, { token: tokenA });
+    const seedCashARes = await req('/api/test/seed-wallet-cash', 'POST', {
+      userId: uA.id,
+      accountId: uA.id,
+      walletCash: 2000,
+      currency: 'USD',
+      walletCurrency: 'USD',
+      mode: 'ONLINE',
+    }, { botAuth: true, token: tokenA });
+    assert(seedCashARes.status === 200, 'Seeded User A walletCash = 2000 USD for live tests');
 
     const txIdUf = `tx_live_uf_${ts}`;
     const dueFuture = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
@@ -393,21 +402,32 @@ async function runLiveSuite() {
     // Settle EUR debt cleanly
     const settleUfRes = await req('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: txIdUf,
+      actorUsername: uA.username,
       payerUsername: uB.username,
       recipientUsername: uA.username,
       paymentAmount: 60,
       currency: 'EUR',
       paymentCurrency: 'EUR',
-    }, { botAuth: true, token: tokenB });
+    }, { botAuth: true, token: tokenA });
     assert(settleUfRes.status === 200 && settleUfRes.body?.isSettled === true, 'Settled EUR debt cleanly');
 
-    // Add sub-account debt on A's secondary sub-account to confirm sub-account blocker
-    await req('/api/sync/backup', 'POST', {
+    // Register secondary sub-account on A cleanly so sub-account ownership is verified
+    const subLiveReg = await req('/api/sync/accounts', 'POST', {
       userId: uA.id,
-      accountId: `${uA.id}_sub_live`,
+      accounts: [
+        { id: uA.id, username: uA.username, email: uA.email, name: uA.name, mode: 'ONLINE' },
+        { id: `${uA.id}_sub_live`, username: `${uA.username}_sub_live`, email: `${uA.username}_sub_live@fairshare-test.org`, name: 'Sub Live', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
+      ],
+    }, { bypassCooldown: true, token: tokenA });
+    assert(subLiveReg.status === 200, 'Registered A secondary sub-account cleanly');
+    const subLiveAccId = String((subLiveReg.body?.accounts || []).find((a) => a.username === `${uA.username}_sub_live`)?.id || `${uA.id}_sub_live`);
+
+    // Add sub-account debt on A's secondary sub-account to confirm sub-account blocker
+    const subBkp1 = await req('/api/sync/backup', 'POST', {
+      userId: uA.id,
+      accountId: subLiveAccId,
       username: uA.username,
       mode: 'ONLINE',
-      walletCash: 300,
       contacts: [],
       transactions: [
         {
@@ -426,16 +446,16 @@ async function runLiveSuite() {
         },
       ],
     }, { token: tokenA });
+    assert(subBkp1.status === 200, 'Backed up secondary sub-account unsettled debt');
     const ufSubBlock = await req('/api/friends/remove', 'POST', { userId: uA.id, username: uA.username, friendUsername: uB.username, friendUserId: uB.id }, { botAuth: true, token: tokenA });
     assert(ufSubBlock.status === 400, 'Live Unfriend REJECTED (400) when secondary sub-account has unsettled debt');
 
     // Clear sub-account debt
     await req('/api/sync/backup', 'POST', {
       userId: uA.id,
-      accountId: `${uA.id}_sub_live`,
+      accountId: subLiveAccId,
       username: uA.username,
       mode: 'ONLINE',
-      walletCash: 320,
       contacts: [],
       transactions: [],
       deletedTransactionIds: [`tx_live_sub_block_${ts}`],
@@ -526,14 +546,16 @@ async function runLiveSuite() {
       responderUsername: uB.username,
       actionType: 'ACCEPT',
     }, { botAuth: true, token: tokenB });
-    await req('/api/transactions/partial-repayment', 'POST', {
+    const postSettleRes = await req('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: txIdPostRefriend,
+      actorUsername: uA.username,
       payerUsername: uB.username,
       recipientUsername: uA.username,
       paymentAmount: 15,
       currency: 'USD',
       paymentCurrency: 'USD',
-    }, { botAuth: true, token: tokenB });
+    }, { botAuth: true, token: tokenA });
+    assert(postSettleRes.status === 200 && postSettleRes.body?.isSettled === true, 'Settled post-refriend USD debt cleanly');
 
     // Archive-Merge sync verification (merges old txIdUf with newCardBAtA & strips isFormerFriendTx)
     const restABeforeMerge = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' }, { token: tokenA });
@@ -607,12 +629,22 @@ async function runLiveSuite() {
       await req('/api/friends/respond', 'POST', { requestId: aToC.id, action: 'REJECT', username: uC.username, userId: uC.id }, { botAuth: true, token: tokenC });
     }
 
-    await req('/api/sync/backup', 'POST', {
+    const subBlockReg = await req('/api/sync/accounts', 'POST', {
       userId: uA.id,
-      accountId: `${uA.id}_sub_block`,
+      accounts: [
+        { id: uA.id, username: uA.username, email: uA.email, name: uA.name, mode: 'ONLINE' },
+        { id: subLiveAccId, username: `${uA.username}_sub_live`, email: `${uA.username}_sub_live@fairshare-test.org`, name: 'Sub Live', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
+        { id: `${uA.id}_sub_block`, username: `${uA.username}_sub_block`, email: `${uA.username}_sub_block@fairshare-test.org`, name: 'Sub Block', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
+      ],
+    }, { bypassCooldown: true, token: tokenA });
+    assert(subBlockReg.status === 200, 'Registered A secondary sub-account for deletion blocker check');
+    const subBlockAccId = String((subBlockReg.body?.accounts || []).find((a) => a.username === `${uA.username}_sub_block`)?.id || `${uA.id}_sub_block`);
+
+    const subBkp2 = await req('/api/sync/backup', 'POST', {
+      userId: uA.id,
+      accountId: subBlockAccId,
       username: uA.username,
       mode: 'ONLINE',
-      walletCash: 100,
       contacts: [],
       transactions: [
         {
@@ -633,6 +665,7 @@ async function runLiveSuite() {
         },
       ],
     }, { token: tokenA });
+    assert(subBkp2.status === 200, 'Backed up secondary sub-account cashflow blocker');
 
     const pfBlocked = await req('/api/auth/delete-account/preflight', 'POST', { userId: uA.id, email: uA.email, username: uA.username }, { botAuth: true, token: tokenA });
     assert(pfBlocked.status === 200 && pfBlocked.body?.canDelete === false && pfBlocked.body?.blockerSummary?.unsettledCashflows >= 1, 'Live Preflight REJECTS deletion when sub-account has unsettled dated cashflow');
@@ -643,10 +676,9 @@ async function runLiveSuite() {
     // Clear sub-account blocker
     await req('/api/sync/backup', 'POST', {
       userId: uA.id,
-      accountId: `${uA.id}_sub_block`,
+      accountId: subBlockAccId,
       username: uA.username,
       mode: 'ONLINE',
-      walletCash: 100,
       contacts: [],
       transactions: [],
       deletedTransactionIds: [`tx_del_block_cf_${ts}`],

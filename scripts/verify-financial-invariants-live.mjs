@@ -157,6 +157,16 @@ async function runLiveVerification() {
     date: new Date().toISOString(),
   };
 
+  const seedARes = await req('/api/test/seed-wallet-cash', 'POST', {
+    userId: userA_id,
+    accountId: userA_id,
+    walletCash: 435,
+    currency: 'USD',
+    walletCurrency: 'USD',
+    mode: 'ONLINE',
+  }, { Authorization: `Bearer ${tokenA}` });
+  assert(seedARes.status === 200, 'Seeded User A initial walletCash = 435 USD on server');
+
   const backupRes = await req('/api/sync/backup', 'POST', {
     userId: userA_id,
     accountId: userA_id,
