@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import rawRequest from 'supertest';
@@ -52,6 +53,7 @@ const ownerTokenBySubKey = new Map<string, string>();
 const ownerSubKeys = new Map<string, Set<string>>();
 const autoPasswords = new Map<string, string>();
 const idAliasMap = new Map<string, string>();
+const stepUpTokenToAuth = new Map<string, string>();
 const syntheticOwners = new Map<string, Promise<{ id: string; token: string }>>();
 let lastAutoAuthToken: string | undefined;
 let synOwnerSeq = 1;
@@ -245,8 +247,13 @@ function resolveAutoAuthToken(url: string, body: any, deviceId = '', queryObj: a
       if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
     }
   }
+  if (url.includes('/security/consume-step-up') && body?.stepUpToken) {
+    const mappedStepTok = stepUpTokenToAuth.get(String(body.stepUpToken));
+    if (mappedStepTok) return mappedStepTok;
+  }
   if (
     url.includes('/api/export-backup') ||
+    url.includes('/api/sync/validate-backup') ||
     url.includes('/api/transactions/tri-currency-settle') ||
     url.includes('/api/users/search') ||
     url.includes('/api/users/list')
@@ -420,6 +427,11 @@ function request(target: any) {
                 sentBody.password
               );
             }
+          } else if (url.includes('/security/verify-step-up') && res?.status === 200 && res?.body?.stepUpToken) {
+            const usedTok = attachedTok || explicitAuthHeader.replace(/^Bearer\s+/i, '').trim() || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
+            if (usedTok) {
+              stepUpTokenToAuth.set(String(res.body.stepUpToken), usedTok);
+            }
           } else if (url.includes('/sync/accounts') && res?.status === 200 && Array.isArray(sentBody?.accounts)) {
             const resAccounts = Array.isArray(res?.body?.accounts) ? res.body.accounts : [];
             const ownerTok = attachedTok || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
@@ -509,6 +521,116 @@ if (typeof (global as any).localStorage === 'undefined') {
     clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
     key: (i: number) => Object.keys(store)[i] ?? null,
     get length() { return Object.keys(store).length; },
+  };
+}
+
+async function setupTestBiometricEnvironment(
+  userId: string,
+  options?: { denyAssertion?: boolean }
+): Promise<{ restore: () => void; bioUserId: string }> {
+  const { registerBiometricCredential } = await import('../src/utils/biometrics.ts');
+  const origWindow = (globalThis as any).window;
+  const origPKC = (globalThis as any).PublicKeyCredential;
+  const origNav = (globalThis as any).navigator;
+  const origIDB = (globalThis as any).indexedDB;
+
+  const dbStores = new Map<string, Map<string, any>>();
+  const ensureStore = (name: string) => {
+    let s = dbStores.get(name);
+    if (!s) {
+      s = new Map<string, any>();
+      dbStores.set(name, s);
+    }
+    return s;
+  };
+  (globalThis as any).indexedDB = {
+    open: (_dbName: string, _ver?: number) => {
+      const req: any = {
+        result: {
+          objectStoreNames: { contains: (n: string) => dbStores.has(n) },
+          createObjectStore: (n: string) => { ensureStore(n); return {}; },
+          transaction: (storeName: string, _mode?: string) => ({
+            objectStore: (_name: string) => {
+              const s = ensureStore(storeName);
+              return {
+                put: (val: any) => {
+                  const r: any = {};
+                  s.set(String(val?.id || ''), val);
+                  queueMicrotask(() => { if (r.onsuccess) r.onsuccess({ target: r }); });
+                  return r;
+                },
+                get: (key: string) => {
+                  const r: any = { result: s.get(String(key)) };
+                  queueMicrotask(() => { if (r.onsuccess) r.onsuccess({ target: r }); });
+                  return r;
+                },
+              };
+            },
+          }),
+        },
+      };
+      queueMicrotask(() => {
+        if (req.onupgradeneeded) req.onupgradeneeded({ target: req });
+        if (req.onsuccess) req.onsuccess({ target: req });
+      });
+      return req;
+    },
+  };
+
+  const mockPKC = { isUserVerifyingPlatformAuthenticatorAvailable: async () => true };
+  const rawIdBytes = new Uint8Array([11, 22, 33, 44, 55, 66, 77, 88, 99, 101, 111, 121, 131, 141, 151, 161]);
+  const credIdStr = `webauthn_cred_${userId}`;
+  const b64u = (u8: Uint8Array) => Buffer.from(u8).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const toAb = (u8: Uint8Array) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+
+  (globalThis as any).PublicKeyCredential = mockPKC;
+  (globalThis as any).window = {
+    PublicKeyCredential: mockPKC,
+    location: { hostname: 'localhost', origin: 'http://localhost' },
+    crypto: globalThis.crypto,
+  };
+  (globalThis as any).navigator = {
+    credentials: {
+      create: async () => ({ id: credIdStr, rawId: toAb(rawIdBytes), type: 'public-key' }),
+      get: async (opts: any) => {
+        if (options?.denyAssertion) throw new Error('NotAllowedError');
+        const ch = opts?.publicKey?.challenge;
+        const chU8 = ch instanceof Uint8Array ? ch : new Uint8Array(ch || []);
+        const rpHash = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode('localhost')));
+        const authData = new Uint8Array(37);
+        authData.set(rpHash, 0);
+        authData[32] = 0x05; // UP + UV
+        const clientData = new TextEncoder().encode(JSON.stringify({
+          type: 'webauthn.get',
+          challenge: b64u(chU8),
+          origin: 'http://localhost',
+        }));
+        return {
+          id: credIdStr,
+          rawId: toAb(rawIdBytes),
+          type: 'public-key',
+          response: {
+            signature: new ArrayBuffer(64),
+            authenticatorData: toAb(authData),
+            clientDataJSON: toAb(clientData),
+          },
+        };
+      },
+    },
+  };
+
+  await registerBiometricCredential(userId);
+
+  return {
+    bioUserId: userId,
+    restore: () => {
+      if (origWindow === undefined) delete (globalThis as any).window;
+      else (globalThis as any).window = origWindow;
+      (globalThis as any).PublicKeyCredential = origPKC;
+      (globalThis as any).navigator = origNav;
+      if (origIDB === undefined) delete (globalThis as any).indexedDB;
+      else (globalThis as any).indexedDB = origIDB;
+    },
   };
 }
 
@@ -3350,27 +3472,56 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       // JOURNEY 2: Screen Lock Security & 100% Balances Masking (4 Ways)
       // -----------------------------------------------------------------------
       describe('Journey 2: Screen Lock Security & 100% Balances Masking (4 Ways)', () => {
+        const j2Ts = Date.now() + 77;
+        const j2Sfx = j2Ts.toString().slice(-6);
+        const j2Reg = {
+          id: `usr_j2rega_${j2Ts}`,
+          username: `j2rega_${j2Sfx}`,
+          email: `j2rega_${j2Ts}@example.com`,
+          password: 'Password123!',
+          name: 'J2 Reg',
+        };
+        const j2Par = {
+          id: `usr_j2par_${j2Ts}`,
+          username: `j2par_${j2Sfx}`,
+          email: `j2par_${j2Ts}@example.com`,
+          password: 'Password123!',
+          name: 'J2 Parent',
+        };
+        let j2Sub: any;
+
+        beforeAll(async () => {
+          await request(app).post('/api/auth/register-init').send(j2Reg);
+          await request(app).post('/api/auth/register-init').send(j2Par);
+          j2Sub = await createTestSubAccount(j2Par.id, {
+            id: `acc_j2suba_${j2Ts}`,
+            username: `j2suba_${j2Sfx}`,
+            email: `j2suba_${j2Ts}@example.com`,
+            name: 'J2 Sub',
+          });
+        });
+
         test('WAY 1 & WAY 2: PIN and Pattern validation: rejects wrong code and unlocks with correct code', async () => {
           const updReg = await request(app).post('/api/auth/update-profile').send({
-            userId: uRegA.id,
-            username: uRegA.username,
-            name: uRegA.name,
+            userId: j2Reg.id,
+            username: j2Reg.username,
+            name: j2Reg.name,
             pinCode: '7412',
             patternPath: [0, 1, 2, 4, 7],
           });
           expect(updReg.status).toBe(200);
 
           const updSub = await request(app).post('/api/auth/update-profile').send({
-            userId: uSubA.id,
-            username: uSubA.username,
-            name: uSubA.name,
+            userId: j2Sub.id,
+            username: j2Sub.username,
+            name: j2Sub.name,
             pinCode: '7412',
             patternPath: [0, 1, 2, 4, 7],
           });
           expect(updSub.status).toBe(200);
 
           const badPin1 = await request(app).post('/api/security/verify-step-up').send({
-            userId: uRegA.id,
+            userId: j2Reg.id,
             action: 'SETTLE_DEBT',
             pinCode: '0000',
           });
@@ -3378,7 +3529,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(badPin1.body.verified).toBe(false);
 
           const badPin2 = await request(app).post('/api/security/verify-step-up').send({
-            userId: uRegA.id,
+            userId: j2Reg.id,
             action: 'SETTLE_DEBT',
             pinCode: '1234',
           });
@@ -3386,7 +3537,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(badPin2.body.verified).toBe(false);
 
           const goodPin = await request(app).post('/api/security/verify-step-up').send({
-            userId: uRegA.id,
+            userId: j2Reg.id,
             action: 'SETTLE_DEBT',
             pinCode: '7412',
           });
@@ -3395,7 +3546,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(goodPin.body.stepUpToken).toBeDefined();
 
           const badPat = await request(app).post('/api/security/verify-step-up').send({
-            userId: uSubA.id,
+            userId: j2Sub.id,
             action: 'SETTLE_DEBT',
             patternPath: [0, 1, 2],
           });
@@ -3403,7 +3554,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(badPat.body.verified).toBe(false);
 
           const goodPat = await request(app).post('/api/security/verify-step-up').send({
-            userId: uSubA.id,
+            userId: j2Sub.id,
             action: 'SETTLE_DEBT',
             patternPath: [0, 1, 2, 4, 7],
           });
@@ -3458,7 +3609,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const rawInflow = 1200;
           const rawOutflow = 340;
           const rawDebt = 780;
-          const settings = storageService.getSettings(uSubA.id);
+          const settings = storageService.getSettings(j2Sub.id);
           settings.security = {
             isEnabled: true,
             method: 'pin',
@@ -3467,8 +3618,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             biometricsEnabled: false,
             hideBalances: true,
           };
-          storageService.saveSettings(settings, uSubA.id);
-          const loadedSec = storageService.getSettings(uSubA.id).security!;
+          storageService.saveSettings(settings, j2Sub.id);
+          const loadedSec = storageService.getSettings(j2Sub.id).security!;
           expect(loadedSec.hideBalances).toBe(true);
 
           const contactPeer: Contact = {
@@ -4932,6 +5083,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const settle = await request(app).post('/api/ledger/settle').send({
           transactionId: txId,
           payerUsername: subDeb.username,
+          creditorUsername: regCred.username,
           amount: 300,
         });
         expect(settle.status).toBe(200);
@@ -5616,39 +5768,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 1.3: Biometric authentication executes WebAuthn assertion locally with zero network requests', async () => {
         const { promptBiometricAuth } = await import('../src/utils/biometrics.ts');
-        const origWindow = (globalThis as any).window;
-        const origPKC = (globalThis as any).PublicKeyCredential;
-        const origNav = (globalThis as any).navigator;
         const origFetch = global.fetch;
         let fetchCalls = 0;
         (global as any).fetch = async () => {
           fetchCalls++;
           throw new Error('Unexpected network call during local biometric prompt');
         };
+        const bioId = `bio_w1_${Date.now()}`;
+        const bioOkEnv = await setupTestBiometricEnvironment(bioId);
         try {
-          const mockPKC = { isUserVerifyingPlatformAuthenticatorAvailable: async () => true };
-          (globalThis as any).PublicKeyCredential = mockPKC;
-          (globalThis as any).window = { PublicKeyCredential: mockPKC, location: { hostname: 'localhost' } };
-          (globalThis as any).navigator = {
-            credentials: {
-              get: async () => ({ id: 'cred_local_w1', rawId: new Uint8Array([1, 2]).buffer, type: 'public-key' }),
-            },
-          };
-          expect(await promptBiometricAuth('Unlock FairShare Local')).toBe(true);
-
-          (globalThis as any).navigator = {
-            credentials: {
-              get: async () => { throw new Error('NotAllowedError'); },
-            },
-          };
-          expect(await promptBiometricAuth('Unlock FairShare Local')).toBe(false);
+          expect(await promptBiometricAuth('Unlock FairShare Local', bioOkEnv.bioUserId)).toBe(true);
+        } finally {
+          bioOkEnv.restore();
+        }
+        const bioDenyEnv = await setupTestBiometricEnvironment(bioId, { denyAssertion: true });
+        try {
+          expect(await promptBiometricAuth('Unlock FairShare Local', bioDenyEnv.bioUserId)).toBe(false);
           expect(fetchCalls).toBe(0);
         } finally {
+          bioDenyEnv.restore();
           global.fetch = origFetch;
-          if (origWindow === undefined) delete (globalThis as any).window;
-          else (globalThis as any).window = origWindow;
-          (globalThis as any).PublicKeyCredential = origPKC;
-          (globalThis as any).navigator = origNav;
         }
       });
     });
@@ -5702,31 +5841,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           patternPath: [0, 1, 2, 5],
         });
 
-        const origWindow = (globalThis as any).window;
-        const origPublicKey = (globalThis as any).PublicKeyCredential;
-        const origNavigator = (globalThis as any).navigator;
+        const bioEnv = await setupTestBiometricEnvironment(s13SubAcc.id);
         try {
-          const mockPk = {
-            isUserVerifyingPlatformAuthenticatorAvailable: async () => true,
-          };
-          (globalThis as any).PublicKeyCredential = mockPk;
-          (globalThis as any).window = {
-            ...(origWindow || {}),
-            PublicKeyCredential: mockPk,
-            location: { hostname: 'localhost' },
-          };
-          (globalThis as any).navigator = {
-            ...(origNavigator || {}),
-            credentials: {
-              get: async () => ({ id: 'cred_sub_1', type: 'public-key' }),
-            },
-          };
           expect(await isBiometricsAvailable()).toBe(true);
-          expect(await promptBiometricAuth('Unlock Sub-Account')).toBe(true);
+          expect(await promptBiometricAuth('Unlock Sub-Account', bioEnv.bioUserId)).toBe(true);
         } finally {
-          (globalThis as any).window = origWindow;
-          (globalThis as any).PublicKeyCredential = origPublicKey;
-          (globalThis as any).navigator = origNavigator;
+          bioEnv.restore();
         }
 
         const badPattern = await request(app).post('/api/security/verify-step-up').send({
@@ -6280,7 +6400,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
   // User re-enters the same username -> succeeds + attempt counter resets to 0!
   // =========================================================================
   describe('15. Dynamic Counterparty Registration & Instant Retry Matrix (4 Ways)', () => {
-    const dTs = Date.now();
+    const dTs = String(Date.now()).slice(-7);
 
     // WAY 1: New Reg Creditor <---> New Reg Debtor
     describe('WAY 1: New Reg Creditor <---> New Reg Debtor (Dynamic Registration & Retry)', () => {
@@ -6453,8 +6573,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 2.3: Retry to newly synced sub-account succeeds & confirms and clears failed counter', async () => {
         await ensureFriends(
-          { id: subCredId, username: subCredUsername, name: 'Sub Creditor' },
-          { id: subDebId, username: subDebUsername, name: 'Sub Debtor' }
+          { id: subCredId, username: subCredUsername, name: 'Sub Creditor', email: `${subCredUsername}@fairshare.local` },
+          { id: subDebId, username: subDebUsername, name: 'Sub Debtor', email: `${subDebUsername}@fairshare.local` }
         );
         const txW2Id = `tx_dyn_w2_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
@@ -6549,7 +6669,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 3.3: Reg Creditor re-submits -> cross-origin debt created & confirmed and counter resets to 0', async () => {
         await ensureFriends(
           { ...cred3Obj, email: `${regCred3User}@example.com` },
-          { id: `acc_d3_${dTs}`, username: subDeb3User, name: 'Sub Debtor 3' }
+          { id: `acc_d3_${dTs}`, username: subDeb3User, name: 'Sub Debtor 3', email: `${subDeb3User}@fairshare.sub` }
         );
         const txW3Id = `tx_dyn_w3_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
@@ -6641,7 +6761,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 4.3: Sub Creditor re-submits exact username -> succeeds & confirms and clears counter to 0', async () => {
         await ensureFriends(
-          { id: `acc_c4_${dTs}`, username: subCred4User, name: 'Sub Creditor 4' },
+          { id: `acc_c4_${dTs}`, username: subCred4User, name: 'Sub Creditor 4', email: `${subCred4User}@fairshare.local` },
           { username: regDeb4User, name: 'Dynamic Reg Debtor 4', email: `${regDeb4User}@example.com` }
         );
         const txW4Id = `tx_dyn_w4_${Date.now()}`;
@@ -6688,6 +6808,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     let s16RegB: any;
     let s16SubA: any;
     let s16SubB: any;
+    let s16LockRegA: any;
+    let s16LockRegB: any;
+    let s16LockSubA: any;
+    let s16LockSubB: any;
 
     beforeAll(async () => {
       const rA = await request(app).post('/api/auth/register-init').send({
@@ -6697,7 +6821,6 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         password: 'Password123!',
       });
       s16RegA = rA.body.user;
-      await request(app).post('/api/auth/update-profile').send({ userId: s16RegA.id, pinCode: '4321' });
 
       const rB = await request(app).post('/api/auth/register-init').send({
         name: 'S16 Reg B',
@@ -6706,7 +6829,62 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         password: 'Password123!',
       });
       s16RegB = rB.body.user;
-      await request(app).post('/api/auth/update-profile').send({ userId: s16RegB.id, patternPath: [0, 1, 2, 5] });
+
+      const rLA = await request(app).post('/api/auth/register-init').send({
+        name: 'S16 Lock Reg A',
+        username: `s16_lra_${s16Ts}`,
+        email: `s16_lra_${s16Ts}@example.com`,
+        password: 'Password123!',
+      });
+      s16LockRegA = rLA.body.user;
+      await request(app).post('/api/auth/update-profile').send({ userId: s16LockRegA.id, pinCode: '4321' });
+
+      const rLB = await request(app).post('/api/auth/register-init').send({
+        name: 'S16 Lock Reg B',
+        username: `s16_lrb_${s16Ts}`,
+        email: `s16_lrb_${s16Ts}@example.com`,
+        password: 'Password123!',
+      });
+      s16LockRegB = rLB.body.user;
+      await request(app).post('/api/auth/update-profile').send({ userId: s16LockRegB.id, patternPath: [0, 1, 2, 5] });
+
+      const syncLockSubA = await request(app)
+        .post('/api/sync/accounts')
+        .set('x-device-id', `dev_s16_lsa_${s16Ts}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-forwarded-for', nextUniqueIp())
+        .send({
+          userId: s16LockRegA.id,
+          accounts: [{
+            id: `s16_lsa_${s16Ts}`,
+            name: 'S16 Lock Sub A',
+            username: `s16_lsa_${s16Ts}`,
+            email: `s16_lsa_${s16Ts}@example.com`,
+            password: 'Password123!',
+            pinCode: '4321',
+            mode: 'ONLINE',
+          }],
+        });
+      s16LockSubA = syncLockSubA.body.accounts[0];
+
+      const syncLockSubB = await request(app)
+        .post('/api/sync/accounts')
+        .set('x-device-id', `dev_s16_lsb_${s16Ts}`)
+        .set('x-bypass-cooldown', 'true')
+        .set('x-forwarded-for', nextUniqueIp())
+        .send({
+          userId: s16LockRegB.id,
+          accounts: [{
+            id: `s16_lsb_${s16Ts}`,
+            name: 'S16 Lock Sub B',
+            username: `s16_lsb_${s16Ts}`,
+            email: `s16_lsb_${s16Ts}@example.com`,
+            password: 'Password123!',
+            patternPath: [0, 1, 2, 5],
+            mode: 'ONLINE',
+          }],
+        });
+      s16LockSubB = syncLockSubB.body.accounts[0];
 
       s16SubA = await createTestSubAccount(s16RegA.id, {
         id: `s16_suba_${s16Ts}`,
@@ -6844,14 +7022,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(cfg?.pinCode).toBe('4321');
 
         const wrongRes = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16RegA.id,
+          userId: s16LockRegA.id,
           action: 'SETTLE_DEBT',
           pinCode: '0000',
         });
         expect(wrongRes.status).toBe(401);
 
         const okRes = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16RegA.id,
+          userId: s16LockRegA.id,
           action: 'SETTLE_DEBT',
           pinCode: '4321',
         });
@@ -6953,7 +7131,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         inFlightStepUpTokens.clear();
         consumedStepUpTokensLocal.clear();
         const verifyRes = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16RegA.id,
+          userId: s16LockRegA.id,
           action: 'CREATE_TRANSACTION',
           pinCode: '4321',
         });
@@ -7350,7 +7528,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 2 - Point 7: Sub-account single-use step-up guard blocks duplicate submissions', async () => {
         const vRes = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16SubA.id,
+          userId: s16LockSubA.id,
           action: 'SETTLE_DEBT',
           pinCode: '4321',
         });
@@ -7607,13 +7785,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getSettings(s16SubB.id).security?.patternPath).toEqual([0, 1, 2, 5]);
 
         const regOk = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16RegA.id,
+          userId: s16LockRegA.id,
           action: 'SETTLE_DEBT',
           pinCode: '4321',
         });
         expect(regOk.status).toBe(200);
         const subOk = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16SubB.id,
+          userId: s16LockSubB.id,
           action: 'SETTLE_DEBT',
           patternPath: [0, 1, 2, 5],
         });
@@ -7712,7 +7890,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 3 - Point 7: Cross-origin anti-replay step-up guard rejects duplicate consumption', async () => {
         const vRes = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16RegA.id,
+          userId: s16LockRegA.id,
           action: 'NETTING_SETTLEMENT',
           pinCode: '4321',
         });
@@ -7987,14 +8165,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(storageService.getSettings(s16RegB.id).security?.patternPath).toEqual([0, 1, 2, 5]);
 
         const badPat = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16RegB.id,
+          userId: s16LockRegB.id,
           action: 'SETTLE_DEBT',
           patternPath: [0, 1, 3],
         });
         expect(badPat.status).toBe(401);
 
         const goodPat = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16RegB.id,
+          userId: s16LockRegB.id,
           action: 'SETTLE_DEBT',
           patternPath: [0, 1, 2, 5],
         });
@@ -8086,7 +8264,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 4 - Point 7: Inverted double-submit guard via atomic consume-step-up race', async () => {
         const vRes = await request(app).post('/api/security/verify-step-up').send({
-          userId: s16SubB.id,
+          userId: s16LockSubB.id,
           action: 'DELETE_TRANSACTION',
           patternPath: [0, 1, 2, 5],
         });
@@ -8491,38 +8669,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 1.7: WebAuthn promptBiometricAuth & isBiometricsAvailable lifecycle with cancel fallback', async () => {
-        const origWindow = (globalThis as any).window;
-        const origPKC = (globalThis as any).PublicKeyCredential;
-        const origNav = (globalThis as any).navigator;
+        const bioId = `bio_w17_${Date.now()}`;
+        const bioOkEnv = await setupTestBiometricEnvironment(bioId);
         try {
-          const mockPKC = {
-            isUserVerifyingPlatformAuthenticatorAvailable: async () => true,
-          };
-          (globalThis as any).PublicKeyCredential = mockPKC;
-          (globalThis as any).window = {
-            PublicKeyCredential: mockPKC,
-            location: { hostname: 'localhost' },
-          };
           expect(await isBiometricsAvailable()).toBe(true);
-
-          (globalThis as any).navigator = {
-            credentials: {
-              get: async () => ({ id: 'cred_w1_ok' }),
-            },
-          };
-          expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(true);
-
-          (globalThis as any).navigator = {
-            credentials: {
-              get: async () => { throw new Error('NotAllowedError'); },
-            },
-          };
-          expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(false);
+          expect(await promptBiometricAuth('تأكيد البصمة الحيوية', bioOkEnv.bioUserId)).toBe(true);
         } finally {
-          if (origWindow === undefined) delete (globalThis as any).window;
-          else (globalThis as any).window = origWindow;
-          (globalThis as any).PublicKeyCredential = origPKC;
-          (globalThis as any).navigator = origNav;
+          bioOkEnv.restore();
+        }
+        const bioDenyEnv = await setupTestBiometricEnvironment(bioId, { denyAssertion: true });
+        try {
+          expect(await promptBiometricAuth('تأكيد البصمة الحيوية', bioDenyEnv.bioUserId)).toBe(false);
+        } finally {
+          bioDenyEnv.restore();
         }
       });
 
@@ -9625,41 +9784,11 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }, hardSubB.id);
         expect(storageService.getSettings(hardSubB.id).security?.isEnabled).toBe(true);
 
-        const origWindow = (globalThis as any).window;
-        const origPKC = (globalThis as any).PublicKeyCredential;
-        const origNav = (globalThis as any).navigator;
+        const bioEnv = await setupTestBiometricEnvironment(hardSubB.id);
         try {
-          const mockPKC = { isUserVerifyingPlatformAuthenticatorAvailable: async () => true };
-          (globalThis as any).PublicKeyCredential = mockPKC;
-          (globalThis as any).window = {
-            PublicKeyCredential: mockPKC,
-            location: { hostname: 'localhost' },
-          };
-          (globalThis as any).navigator = {
-            credentials: {
-              get: async (opts: any) => {
-                const ch = opts?.publicKey?.challenge;
-                const chBytes = ch instanceof Uint8Array ? ch : new Uint8Array(ch || []);
-                const chB64Url = Buffer.from(chBytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-                const clientDataBytes = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge: chB64Url }));
-                return {
-                  id: 'cred_w4',
-                  rawId: new ArrayBuffer(16),
-                  response: {
-                    signature: new ArrayBuffer(64),
-                    authenticatorData: new ArrayBuffer(37),
-                    clientDataJSON: clientDataBytes.buffer.slice(clientDataBytes.byteOffset, clientDataBytes.byteOffset + clientDataBytes.byteLength),
-                  },
-                };
-              },
-            },
-          };
-          expect(await promptBiometricAuth('تأكيد البصمة الحيوية')).toBe(true);
+          expect(await promptBiometricAuth('تأكيد البصمة الحيوية', bioEnv.bioUserId)).toBe(true);
         } finally {
-          if (origWindow === undefined) delete (globalThis as any).window;
-          else (globalThis as any).window = origWindow;
-          (globalThis as any).PublicKeyCredential = origPKC;
-          (globalThis as any).navigator = origNav;
+          bioEnv.restore();
         }
       });
 
@@ -10287,7 +10416,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Non-existent mutual debts rejected with canNet: false', async () => {
         const res = await request(app).post('/api/debts/netting').send({
-          userA: `ghost_u_a_${s19Ts}`,
+          actorUsername: reg1A.username,
+          userA: reg1A.username,
           userB: `ghost_u_b_${s19Ts}`,
           currency: 'USD',
         });
@@ -10479,14 +10609,44 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     describe('19.2: Tri-Currency Cross-Settlement & Multi-Installment Variable Rates Across 4 Ways', () => {
       test('Divergent triangular exchange rates (>5% mismatch) rejected with 400', async () => {
+        const divTxId = `tx_tri_div_${s19Ts}`;
+        const crDiv = await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+          senderUserId: reg1A.id,
+          senderUsername: reg1A.username,
+          senderName: reg1A.name,
+          targetUsername: reg1B.username,
+          transaction: {
+            id: divTxId,
+            contactName: reg1B.username,
+            signedAmount: -100,
+            originalAmount: 100,
+            remainingAmount: 100,
+            originalCurrency: 'EUR',
+            category: 'Debt',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+        expect(crDiv.status).toBe(200);
+        const cfDiv = await request(app).post('/api/transactions/respond-online').send({
+          responderUsername: reg1B.username,
+          senderUsername: reg1A.username,
+          transactionId: divTxId,
+          actionType: 'CONFIRM',
+        });
+        expect(cfDiv.status).toBe(200);
+
         const res = await request(app).post('/api/transactions/tri-currency-settle').send({
-          debtTransactionId: `tx_fake_${s19Ts}`,
+          debtTransactionId: divTxId,
           debtCurrency: 'EUR',
           settlementCurrency: 'USD',
           accountLedgerCurrency: 'SAR',
-          paymentAmountInB: 100,
+          paymentAmountInB: 50,
+          payerUsername: reg1B.username,
+          recipientUsername: reg1A.username,
           exchangeRates: {
-            rateAtoB: 1.08,
+            rateAtoB: 1.087,
             rateBtoC: 3.75,
             rateAtoC: 9.99,
           },
@@ -10496,11 +10656,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Symmetrical 4-Way Multi-Installment Tri-Currency Repayment with different currencies, changing rates, overpayment block, and repaymentHistory', async () => {
+        // Server ref rates: USD=1, EUR=0.92, GBP=0.79, SAR=3.75, CAD=1.36, AED=3.67.
+        // 100 EUR -> installment 1 pays 58.7 USD (= 54.00 EUR settled, 46.00 EUR = 50.00 USD remaining).
         const ways = [
-          { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE', curr2: 'GBP', rate2AtoB: 0.85, rate2BtoC: 4.76, rate2AtoC: 4.046, amt2: 42.5 },
-          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'ONLINE', curr2: 'SAR', rate2AtoB: 4.10, rate2BtoC: 0.98, rate2AtoC: 4.018, amt2: 205 },
-          { label: 'WAY 3', cred: reg1A, deb: sub2B, mode: 'ONLINE', curr2: 'CAD', rate2AtoB: 1.48, rate2BtoC: 2.75, rate2AtoC: 4.07, amt2: 74 },
-          { label: 'WAY 4', cred: sub2A, deb: reg1B, mode: 'ONLINE', curr2: 'AED', rate2AtoB: 4.00, rate2BtoC: 1.02, rate2AtoC: 4.08, amt2: 200 },
+          { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE', curr2: 'GBP', rate2AtoB: 0.8587, rate2BtoC: 4.7468, rate2AtoC: 4.076, amt2: 39.5 },
+          { label: 'WAY 2', cred: sub2A, deb: sub2B, mode: 'ONLINE', curr2: 'SAR', rate2AtoB: 4.0761, rate2BtoC: 1.0, rate2AtoC: 4.0761, amt2: 187.5 },
+          { label: 'WAY 3', cred: reg1A, deb: sub2B, mode: 'ONLINE', curr2: 'CAD', rate2AtoB: 1.4783, rate2BtoC: 2.7574, rate2AtoC: 4.076, amt2: 68 },
+          { label: 'WAY 4', cred: sub2A, deb: reg1B, mode: 'ONLINE', curr2: 'AED', rate2AtoB: 3.9891, rate2BtoC: 1.0218, rate2AtoC: 4.076, amt2: 183.5 },
         ];
 
         for (let idx = 0; idx < ways.length; idx++) {
@@ -10533,22 +10695,22 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confTri.status).toBe(200);
 
-          // Installment 1: 54 USD @ 1.08 (= 50 EUR settled, 50 EUR remaining)
+          // Installment 1: 58.7 USD @ server EUR/USD rate 0.92 (= 54 EUR settled, 46 EUR remaining)
           const part1 = await request(app).post('/api/transactions/tri-currency-settle').send({
             debtTransactionId: triTxId,
             debtCurrency: 'EUR',
             settlementCurrency: 'USD',
             accountLedgerCurrency: 'SAR',
-            paymentAmountInB: 54,
+            paymentAmountInB: 58.7,
             payerUsername: w.deb.username,
             recipientUsername: w.cred.username,
-            exchangeRates: { rateAtoB: 1.08, rateBtoC: 3.75, rateAtoC: 4.05 },
+            exchangeRates: { rateAtoB: 1.087, rateBtoC: 3.75, rateAtoC: 4.076 },
           });
           expect(part1.status).toBe(200);
-          expect(part1.body.remainingAmount).toBe(50);
+          expect(part1.body.remainingAmount).toBe(46);
           expect(part1.body.isSettled).toBe(false);
 
-          // Overpayment attempt on remaining 50 EUR: 64.8 USD (= 60 EUR > 50 EUR) -> strictly blocked 400
+          // Overpayment attempt on remaining 46 EUR: 64.8 USD (= 59.62 EUR > 46 EUR) -> strictly blocked 400
           const overAttempt = await request(app).post('/api/transactions/tri-currency-settle').send({
             debtTransactionId: triTxId,
             debtCurrency: 'EUR',
@@ -10557,12 +10719,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             paymentAmountInB: 64.8,
             payerUsername: w.deb.username,
             recipientUsername: w.cred.username,
-            exchangeRates: { rateAtoB: 1.08, rateBtoC: 3.75, rateAtoC: 4.05 },
+            exchangeRates: { rateAtoB: 1.087, rateBtoC: 3.75, rateAtoC: 4.076 },
           });
           expect(overAttempt.status).toBe(400);
           expect(overAttempt.body.overpaymentBlocked).toBe(true);
 
-          // Installment 2: Different currency & changed exchange rate settles remaining 50 EUR
+          // Installment 2: Different currency & server-aligned rate settles exact remaining 46 EUR (50 USD)
           const part2 = await request(app).post('/api/transactions/tri-currency-settle').send({
             debtTransactionId: triTxId,
             debtCurrency: 'EUR',
@@ -10700,61 +10862,131 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     });
 
     describe('19.5: Step-Up PIN & Biometrics Re-Authentication & Single-Use Anti-Replay Across 4 Ways', () => {
-      const sub2aCredId = `cred_sub2a_${s19Ts}`;
+      let s19_5_regA: any;
+      let s19_5_regB: any;
+      let s19_5_actReg: any;
+      let s19_5_bioReg: any;
+      let s19_5_subB: any;
+      let s19_5_bioCredId = `cred_s195_${s19Ts}`;
+      let s19_5_bioPrivKey: crypto.KeyObject;
+
       beforeAll(async () => {
+        const rA = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          username: `s195_ra_${s19Ts}`,
+          email: `s195_ra_${s19Ts}@test.org`,
+          password: 'P@ssword123#Strong',
+          name: 'S19.5 Reg A',
+        });
+        s19_5_regA = rA.body.user;
         await request(app).post('/api/auth/update-profile').send({
-          userId: reg1A.id,
+          userId: s19_5_regA.id,
           pinCode: '4321',
           patternPath: [0, 1, 2, 5],
         });
+
+        const rB = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          username: `s195_rb_${s19Ts}`,
+          email: `s195_rb_${s19Ts}@test.org`,
+          password: 'P@ssword123#Strong',
+          name: 'S19.5 Reg B',
+        });
+        s19_5_regB = rB.body.user;
         await request(app).post('/api/auth/update-profile').send({
-          userId: reg1B.id,
+          userId: s19_5_regB.id,
           pinCode: '9876',
           patternPath: [0, 1, 2, 4],
         });
-        await request(app).post('/api/auth/update-profile').send({
-          userId: sub2A.id,
-          biometricsEnabled: true,
-          webauthnCredentialId: sub2aCredId,
+
+        const rAct = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          username: `s195_act_${s19Ts}`,
+          email: `s195_act_${s19Ts}@test.org`,
+          password: 'P@ssword123#Strong',
+          name: 'S19.5 Act Reg',
         });
+        s19_5_actReg = rAct.body.user;
+        await request(app).post('/api/auth/update-profile').send({ userId: s19_5_actReg.id, pinCode: '4321' });
+
+        const rBio = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          username: `s195_bio_${s19Ts}`,
+          email: `s195_bio_${s19Ts}@test.org`,
+          password: 'P@ssword123#Strong',
+          name: 'S19.5 Bio Reg',
+        });
+        s19_5_bioReg = rBio.body.user;
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+        s19_5_bioPrivKey = privateKey;
+        const spkiB64 = (publicKey.export({ type: 'spki', format: 'der' }) as Buffer).toString('base64');
+        const chReg = await request(app).post('/api/security/webauthn-challenge').send({ userId: s19_5_bioReg.id });
+        const sigReg = crypto.sign('sha256', Buffer.from(String(chReg.body.challenge), 'utf8'), {
+          key: privateKey,
+          dsaEncoding: 'ieee-p1363',
+        });
+        const regWebRes = await request(app).post('/api/security/webauthn-register').send({
+          userId: s19_5_bioReg.id,
+          credentialId: s19_5_bioCredId,
+          publicKeySpki: spkiB64,
+          currentPassword: 'P@ssword123#Strong',
+          challenge: chReg.body.challenge,
+          signature: sigReg.toString('base64url'),
+        });
+        expect(regWebRes.status).toBe(200);
+
+        const syncSubB = await request(app)
+          .post('/api/sync/accounts')
+          .set('x-device-id', `dev_s195_sb_${s19Ts}`)
+          .set('x-bypass-cooldown', 'true')
+          .set('x-forwarded-for', nextUniqueIp())
+          .send({
+            userId: s19_5_regB.id,
+            accounts: [{
+              id: `s195_sb_${s19Ts}`,
+              username: `s195_sb_${s19Ts}`,
+              name: 'S19.5 Sub B',
+              email: `s195_sb_${s19Ts}@test.org`,
+              password: 'P@ssword123#Strong',
+              pinCode: '9876',
+              mode: 'ONLINE',
+            }],
+          });
+        s19_5_subB = syncSubB.body.accounts[0];
       });
 
       test('Invalid PIN format, mismatched PIN/Pattern, and forged/unenrolled biometrics are rejected with 401 Unauthorized', async () => {
-        const resShort = await request(app).post('/api/security/verify-step-up').send({
-          userId: reg1A.username,
+        const resShort = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_regA.username,
           action: 'SETTLE_DEBT',
           pinCode: '00',
         });
         expect(resShort.status).toBe(401);
         expect(resShort.body.verified).toBe(false);
 
-        const resWrongPin = await request(app).post('/api/security/verify-step-up').send({
-          userId: reg1A.username,
+        const resWrongPin = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_regA.username,
           action: 'SETTLE_DEBT',
           pinCode: '9999',
         });
         expect(resWrongPin.status).toBe(401);
         expect(resWrongPin.body.verified).toBe(false);
 
-        const resWrongSubPin = await request(app).post('/api/security/verify-step-up').send({
-          userId: sub2B.id,
+        const resWrongSubPin = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_subB.id,
           action: 'NETTING_SETTLEMENT',
           pinCode: '0000',
         });
         expect(resWrongSubPin.status).toBe(401);
         expect(resWrongSubPin.body.verified).toBe(false);
 
-        const resWrongPat = await request(app).post('/api/security/verify-step-up').send({
-          userId: reg1B.username,
+        const resWrongPat = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_regB.username,
           action: 'DELETE_TRANSACTION',
           patternPath: [0, 1, 3],
         });
         expect(resWrongPat.status).toBe(401);
         expect(resWrongPat.body.verified).toBe(false);
 
-        // Bare biometricVerified without enrolled biometrics or matching credentialId must be rejected (401)
-        const resUnenrolledBio = await request(app).post('/api/security/verify-step-up').send({
-          userId: reg1A.username,
+        // Bare biometricVerified without enrolled biometrics or ECDSA signature must be rejected (401)
+        const resUnenrolledBio = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_regA.username,
           action: 'CREATE_TRANSACTION',
           biometricVerified: true,
           credentialId: 'forged_cred',
@@ -10762,15 +10994,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(resUnenrolledBio.status).toBe(401);
         expect(resUnenrolledBio.body.verified).toBe(false);
 
-        const resMissingCredBio = await request(app).post('/api/security/verify-step-up').send({
-          userId: sub2A.id,
+        const resMissingCredBio = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_bioReg.id,
           action: 'CREATE_TRANSACTION',
           biometricVerified: true,
         });
         expect(resMissingCredBio.status).toBe(401);
 
-        const resWrongCredBio = await request(app).post('/api/security/verify-step-up').send({
-          userId: sub2A.id,
+        const resWrongCredBio = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_bioReg.id,
           action: 'CREATE_TRANSACTION',
           biometricVerified: true,
           credentialId: 'wrong_cred_id',
@@ -10779,8 +11011,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Unsupported action is rejected with 400 Bad Request', async () => {
-        const res = await request(app).post('/api/security/verify-step-up').send({
-          userId: reg1A.username,
+        const res = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
+          userId: s19_5_actReg.username,
           action: 'UNSUPPORTED_MALICIOUS_ACTION',
           pinCode: '4321',
         });
@@ -10788,15 +11020,30 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Symmetrical 4-Way single-use stepUpToken consumption (200 OK) and replay rejection (401 Unauthorized)', async () => {
+        const chBio = await request(app).post('/api/security/webauthn-challenge').send({ userId: s19_5_bioReg.id });
+        const bioSig = crypto.sign('sha256', Buffer.from(String(chBio.body.challenge), 'utf8'), {
+          key: s19_5_bioPrivKey,
+          dsaEncoding: 'ieee-p1363',
+        });
+
         const stepUpWays = [
-          { userId: reg1A.username, action: 'SETTLE_DEBT', auth: { pinCode: '4321' } },
-          { userId: sub2A.id, action: 'CREATE_TRANSACTION', auth: { biometricVerified: true, credentialId: sub2aCredId } },
-          { userId: reg1B.username, action: 'DELETE_TRANSACTION', auth: { patternPath: [0, 1, 2, 4] } },
-          { userId: sub2B.id, action: 'NETTING_SETTLEMENT', auth: { pinCode: '9876' } },
+          { userId: s19_5_regA.username, action: 'SETTLE_DEBT', auth: { pinCode: '4321' } },
+          {
+            userId: s19_5_bioReg.id,
+            action: 'CREATE_TRANSACTION',
+            auth: {
+              biometricVerified: true,
+              credentialId: s19_5_bioCredId,
+              challenge: chBio.body.challenge,
+              signature: bioSig.toString('base64url'),
+            },
+          },
+          { userId: s19_5_regB.username, action: 'DELETE_TRANSACTION', auth: { patternPath: [0, 1, 2, 4] } },
+          { userId: s19_5_subB.id, action: 'NETTING_SETTLEMENT', auth: { pinCode: '9876' } },
         ];
 
         for (const w of stepUpWays) {
-          const res = await request(app).post('/api/security/verify-step-up').send({
+          const res = await request(app).post('/api/security/verify-step-up').set('x-forwarded-for', nextUniqueIp()).send({
             userId: w.userId,
             action: w.action,
             ...w.auth,
@@ -10827,17 +11074,17 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     describe('19.6: Export Throttling & Abuse Guard', () => {
       test('Second immediate export request triggers 429 Too Many Requests', async () => {
-        const firstRes = await request(app).get('/api/export-backup');
+        const firstRes = await request(app).get(`/api/export-backup?userId=${reg1A.id}`);
         expect(firstRes.status).toBe(200);
 
-        const secondRes = await request(app).get('/api/export-backup');
+        const secondRes = await request(app).get(`/api/export-backup?userId=${reg1A.id}`);
         expect(secondRes.status).toBe(429);
         expect(secondRes.body.inCooldown).toBe(true);
         expect(secondRes.body.remainingSeconds).toBeGreaterThan(0);
       });
 
       test('x-bypass-cooldown header bypasses export rate limiting cleanly', async () => {
-        const bypassRes = await request(app).get('/api/export-backup').set('x-bypass-cooldown', 'true');
+        const bypassRes = await request(app).get(`/api/export-backup?userId=${reg1A.id}`).set('x-bypass-cooldown', 'true');
         expect(bypassRes.status).toBe(200);
       });
     });
@@ -10907,9 +11154,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(belowRepaidRes.status).toBe(400);
         expect(belowRepaidRes.body.belowRepaidAmount).toBe(true);
 
-        // (c) Step-up token single-use consumption + replay rejection
+        // (c) Step-up token single-use consumption + replay rejection on an isolated PIN-configured user
+        const s19_7_pinReg = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          username: `s197_pin_${s19Ts}`,
+          email: `s197_pin_${s19Ts}@test.org`,
+          password: 'P@ssword123#Strong',
+          name: 'S19.7 Pin User',
+        });
+        expect([200, 201]).toContain(s19_7_pinReg.status);
+        await request(app).post('/api/auth/update-profile').send({
+          userId: s19_7_pinReg.body.user.id,
+          pinCode: '4321',
+        });
         const vRes = await request(app).post('/api/security/verify-step-up').send({
-          userId: reg1A.id,
+          userId: s19_7_pinReg.body.user.id,
           action: 'SETTLE_DEBT',
           pinCode: '4321',
         });
@@ -11533,13 +11791,21 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         resetQuotaExceededState();
 
         // 2. Server chunked batch sync
+        const regQuotaRes = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'Quota User',
+          username: `quota_u_${secTs}`,
+          email: `quota_u_${secTs}@example.com`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(regQuotaRes.status);
+        const quotaUserId = regQuotaRes.body.user.id;
         const batchId = `batch_${secTs}`;
         const chunk1Res = await request(app).post('/api/transactions/sync-batch').send({
           batchId,
           chunkIndex: 0,
           totalChunks: 2,
           transactionsChunk: [{ id: `tx_c1_${secTs}`, signedAmount: 10 }],
-          userId: 'quota_user_1',
+          userId: quotaUserId,
         });
         expect(chunk1Res.status).toBe(200);
         expect(chunk1Res.body.batchComplete).toBe(false);
@@ -11549,7 +11815,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           chunkIndex: 1,
           totalChunks: 2,
           transactionsChunk: [{ id: `tx_c2_${secTs}`, signedAmount: 20 }],
-          userId: 'quota_user_1',
+          userId: quotaUserId,
         });
         expect(chunk2Res.status).toBe(200);
         expect(chunk2Res.body.batchComplete).toBe(true);
@@ -12909,28 +13175,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             });
           expect(initRes.status).toBe(200);
 
-          // 2. Create direct cashflow expense with the exact same contact name
+          // 2. Create direct cashflow expense with the exact same contact name via backup-merge
           const expenseRes = await request(app)
-            .post('/api/transactions/create-online')
-            .set('x-bypass-cooldown', 'true')
+            .post('/api/sync/backup-merge')
             .send({
-              senderUserId: pw.userId,
-              senderUsername: pw.username,
-              senderName: `Ghost Tester ${wIdx}`,
-              targetUsername: ghostContactName,
-              transaction: {
-                id: `tx_exp_ghost_${invTs}_${wIdx}`,
-                contactName: ghostContactName,
-                signedAmount: 45,
-                originalAmount: 45,
-                originalCurrency: 'USD',
-                category: 'Fuel',
-                date: new Date().toISOString(),
-                flowType: 'EXPENSE',
-                isDirectCashflow: true,
-                mode: pw.mode,
-                status: 'CONFIRMED',
-              },
+              userId: pw.userId,
+              accountId: pw.userId,
+              mode: pw.mode,
+              contacts: [],
+              transactions: [
+                {
+                  id: `tx_exp_ghost_${invTs}_${wIdx}`,
+                  contactName: ghostContactName,
+                  signedAmount: 45,
+                  originalAmount: 45,
+                  originalCurrency: 'USD',
+                  category: 'Fuel',
+                  date: new Date().toISOString(),
+                  flowType: 'EXPENSE',
+                  isDirectCashflow: true,
+                  mode: pw.mode,
+                  status: 'CONFIRMED',
+                },
+              ],
             });
           expect(expenseRes.status).toBe(200);
 
@@ -13593,6 +13860,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             transactionId: txId,
             amount: 55,
             payerUsername: deb.username,
+            creditorUsername: cred.username,
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
@@ -13726,6 +13994,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             transactionId: txId,
             amount: 1500,
             payerUsername: deb.username,
+            creditorUsername: cred.username,
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
@@ -13792,6 +14061,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             transactionId: txId,
             amount: 400,
             payerUsername: deb.username,
+            creditorUsername: cred.username,
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
@@ -14032,6 +14302,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             transactionId: txId,
             amount: 500,
             payerUsername: deb.username,
+            creditorUsername: cred.username,
           });
           expect(setRes.status).toBe(200);
           expect(setRes.body?.settled).toBe(true);
@@ -15664,6 +15935,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const pay1 = await request(app).post('/api/transactions/partial-repayment').send({
             debtTransactionId: txId,
             payerUsername: deb.username,
+            recipientUsername: cred.username,
             paymentAmount: 30,
             currency: 'EUR',
           });
@@ -15682,6 +15954,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const pay2 = await request(app).post('/api/transactions/partial-repayment').send({
             debtTransactionId: txId,
             payerUsername: deb.username,
+            recipientUsername: cred.username,
             paymentAmount: 40,
             currency: 'EUR',
           });
@@ -15699,6 +15972,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           const pay3 = await request(app).post('/api/transactions/partial-repayment').send({
             debtTransactionId: txId,
             payerUsername: deb.username,
+            recipientUsername: cred.username,
             paymentAmount: 30,
             currency: 'EUR',
           });
@@ -15767,6 +16041,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             const payFloat = await request(app).post('/api/transactions/partial-repayment').send({
               debtTransactionId: txId,
               payerUsername: deb.username,
+              recipientUsername: cred.username,
               paymentAmount: 20,
               currency: 'LBP',
               paymentCurrency: 'USD',
@@ -15802,6 +16077,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             const payFloat2 = await request(app).post('/api/transactions/partial-repayment').send({
               debtTransactionId: txId,
               payerUsername: deb.username,
+              recipientUsername: cred.username,
               paymentAmount: 20,
               currency: 'LBP',
               paymentCurrency: 'USD',

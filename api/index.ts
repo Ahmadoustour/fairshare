@@ -26904,10 +26904,24 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     if (!debtTransactionId || paymentAmount === undefined) {
       return res.status(400).json({ success: false, error: 'معرف الدين ومبلغ السداد مطلوبان' });
     }
-    const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@/, '');
-    const effectiveActor = String(rawActorUsername || cleanPayer || auth.authUser.username || '').trim().toLowerCase().replace(/^@+/, '');
-    if (!(await canActForUser(auth.authUser, effectiveActor))) {
-      return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ هذه العملية نيابةً عن مستخدم آخر' });
+    const cleanExplicitActor = String(rawActorUsername || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@+/, '');
+    const cleanRecipient = String(recipientUsername || '').trim().toLowerCase().replace(/^@+/, '');
+    let effectiveActor = '';
+    if (cleanExplicitActor) {
+      if (!(await canActForUser(auth.authUser, cleanExplicitActor))) {
+        return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ هذه العملية نيابةً عن مستخدم آخر' });
+      }
+      effectiveActor = cleanExplicitActor;
+    } else {
+      const canActRec = cleanRecipient ? await canActForUser(auth.authUser, cleanRecipient) : false;
+      const canActPay = cleanPayer ? await canActForUser(auth.authUser, cleanPayer) : false;
+      if ((cleanRecipient || cleanPayer) && !canActRec && !canActPay) {
+        return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ هذه العملية نيابةً عن مستخدم آخر' });
+      }
+      effectiveActor = canActRec
+        ? cleanRecipient
+        : (canActPay ? cleanPayer : sanitizeUsername(auth.authUser.username));
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArPr)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT', { forcePrimary: true }))) return;
@@ -28231,16 +28245,27 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       }
     }
 
-    // Gather candidate debts (strictly skip sub-account ledgers when caller is a primary account unless explicitly listed by debtTransactionIds)
+    // Gather candidate debts (strictly skip unrelated sub-account ledgers when caller is a primary account unless explicitly listed by debtTransactionIds or matching an owned participating sub-account)
     const candidates: any[] = [];
     const multiCallerIsSub = isUserRecordSubAccountServer(auth.authUser);
+    const participantSubKeys = new Set<string>();
+    if (!multiCallerIsSub) {
+      if (cleanPayer && canActPayer) participantSubKeys.add(cleanPayer);
+      if (cleanRecipient && canActRecipient) participantSubKeys.add(cleanRecipient);
+    }
     for (const [lKey, entry] of Object.entries(ledgers)) {
       if (!entry || lKey.endsWith('_accounts_list') || !Array.isArray(entry.transactions)) continue;
       if (!multiCallerIsSub && !(Array.isArray(debtTransactionIds) && debtTransactionIds.length > 0)) {
         const entryOwnerObj = entry.userId
           ? users.find((u) => u && u.id && String(u.id).toLowerCase() === String(entry.userId).toLowerCase())
           : undefined;
-        if (isSubAccountLedgerEntryServer(lKey, entry, entryOwnerObj)) {
+        const isOwnedParticipantSubEntry =
+          participantSubKeys.size > 0 &&
+          Boolean(
+            (entryOwnerObj?.username && participantSubKeys.has(sanitizeUsername(entryOwnerObj.username))) ||
+            (entry.username && participantSubKeys.has(sanitizeUsername(entry.username)))
+          );
+        if (!isOwnedParticipantSubEntry && isSubAccountLedgerEntryServer(lKey, entry, entryOwnerObj)) {
           continue;
         }
       }
@@ -28292,14 +28317,25 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         const matchingCandCopies: any[] = [];
         const multiAuthKeys = new Set([multiAuthId, multiAuthUser].filter(Boolean));
         for (const [lKey, entry] of Object.entries(ledgers)) {
-          if (!Array.isArray(entry?.transactions)) continue;
-          const isCallerL =
+          if (!Array.isArray(entry?.transactions) || lKey.endsWith('_accounts_list')) continue;
+          const entryOwnerId = String(entry.userId || '').trim();
+          const entryOwnerUname = sanitizeUsername(entry.username);
+          const isDirectOwnLedger =
             doesLedgerKeyBelongToKeys(lKey, entry, multiAuthKeys) &&
             (isUserRecordSubAccountServer(auth.authUser) || !isSubAccountLedgerEntryServer(lKey, entry, auth.authUser));
+          const isOwnedParticipantSubLedger =
+            !multiCallerIsSub &&
+            !isDirectOwnLedger &&
+            Boolean(
+              (entryOwnerUname && participantSubKeys.has(entryOwnerUname) && (await canActForUser(auth.authUser, entryOwnerUname))) ||
+              (entryOwnerId && (await canActForUser(auth.authUser, entryOwnerId)) && participantSubKeys.size > 0 &&
+                (!entryOwnerUname || participantSubKeys.has(entryOwnerUname)))
+            );
+          const isCallerL = isDirectOwnLedger || isOwnedParticipantSubLedger;
           for (const t of entry.transactions) {
             if (isSameDebt(t, cand)) {
               matchingCandCopies.push(t);
-              if (isCallerL && !callerCandCopy) {
+              if (isCallerL && (!callerCandCopy || (!isCreditorLedgerCopyServer(callerCandCopy) && isCreditorLedgerCopyServer(t)))) {
                 callerCandCopy = t;
               }
             }
