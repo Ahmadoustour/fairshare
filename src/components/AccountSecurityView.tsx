@@ -205,6 +205,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       const exportWalletCash = isActiveTarget
         ? walletCash
         : (storageService.getWalletCash(targetAccId, 'ONLINE') ??
+            exportWalletSettings?.currentWalletCash ??
             exportWalletSettings?.currentWalletCashUSD ??
             0);
       const exportWalletCurrency =

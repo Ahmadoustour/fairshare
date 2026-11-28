@@ -744,7 +744,7 @@ describe('Audit Fixes Regression Suite', () => {
           ...storageService.getSettings('usr_alpha_r2', 'ONLINE'),
           currency: 'SAR' as const,
           walletCurrency: 'SAR' as const,
-          currentWalletCashUSD: 500,
+          currentWalletCash: 500,
           security: { isEnabled: true, method: 'pin' as const, pinCode: '1357', patternPath: [], biometricsEnabled: false, hideBalances: true },
         };
         storageService.saveSettings(sA, 'usr_alpha_r2', 'ONLINE');

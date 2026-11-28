@@ -1963,7 +1963,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
           currency: 'USD',
           walletCurrency: 'USD',
           hapticsEnabled: true,
-          currentWalletCashUSD: 845,
+          currentWalletCash: 845,
         },
         accId,
         'ONLINE'
@@ -1975,7 +1975,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       expect(rawUnloadSync.startsWith('fs_enc_v2:') || rawUnloadSync.startsWith('fs_aes_v1:')).toBe(true);
       expect(rawUnloadSync).not.toContain('ConfidentialVaultContact');
       expect(rawSettingsSync.startsWith('fs_enc_v2:') || rawSettingsSync.startsWith('fs_aes_v1:')).toBe(true);
-      expect(rawSettingsSync).not.toContain('currentWalletCashUSD');
+      expect(rawSettingsSync).not.toContain('currentWalletCash');
 
       // Upgrade via Web Crypto AES-GCM and verify full reload hydration roundtrip
       if (origSubtle) {
@@ -1993,7 +1993,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
 
       const restoredSettings = storageService.getSettings(accId, 'ONLINE');
       expect(restoredSettings.currency).toBe('USD');
-      expect(restoredSettings.currentWalletCashUSD).toBe(845);
+      expect(restoredSettings.currentWalletCash).toBe(845);
 
       clearPendingUnloadBackup(accId, accId);
       expect(getPendingUnloadBackup(accId, accId)).toBeNull();

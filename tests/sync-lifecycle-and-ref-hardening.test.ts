@@ -810,9 +810,9 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
 
     // Seed non-zero orphan wallet cash (55 USD) + deletion marker before exercising empty-ledger reset
     const baseSettings = storageService.getSettings(uid, 'ONLINE');
-    storageService.saveSettings({ ...baseSettings, currentWalletCashUSD: 55, hasManualBaseCash: false }, uid, 'ONLINE');
+    storageService.saveSettings({ ...baseSettings, currentWalletCash: 55, hasManualBaseCash: false }, uid, 'ONLINE');
     storageService.addDeletedContact('c-online-local-stale-1', 'Deleted Peer', uid, 'ONLINE');
-    expect(storageService.getSettings(uid, 'ONLINE').currentWalletCashUSD).toBe(55);
+    expect(storageService.getSettings(uid, 'ONLINE').currentWalletCash).toBe(55);
 
     // Manual base cash pinned by user must NOT be reset even if ledger is empty
     const manualPinnedRes = reconcileEmptyLedgerCash({
@@ -830,7 +830,7 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
     const resetRes = reconcileEmptyLedgerCash({
       effectiveTransactionsCount: 0,
       effectiveContactsCount: emptyRestoreMerge.contacts.length,
-      currentCashUSD: storageService.getSettings(uid, 'ONLINE').currentWalletCashUSD,
+      currentCashUSD: storageService.getSettings(uid, 'ONLINE').currentWalletCash,
       hasManualBaseCash: Boolean(storageService.getSettings(uid, 'ONLINE').hasManualBaseCash),
       deletedTxKeys: storageService.getDeletedTransactionKeys(uid, 'ONLINE'),
       deletedContactKeys: storageService.getDeletedContactKeys(uid, 'ONLINE'),
@@ -840,11 +840,11 @@ describe('Sync Lifecycle, Keepalive, Flush Queue, Field Clearing & Account Isola
 
     storageService.saveWalletCash(resetRes.nextWalletCashUSD, uid, 'ONLINE');
     storageService.saveSettings(
-      { ...storageService.getSettings(uid, 'ONLINE'), currentWalletCashUSD: resetRes.nextWalletCashUSD },
+      { ...storageService.getSettings(uid, 'ONLINE'), currentWalletCash: resetRes.nextWalletCashUSD },
       uid,
       'ONLINE'
     );
-    expect(storageService.getSettings(uid, 'ONLINE').currentWalletCashUSD).toBe(0);
+    expect(storageService.getSettings(uid, 'ONLINE').currentWalletCash).toBe(0);
     expect(storageService.getSettings(uid, 'ONLINE').hasManualBaseCash).toBeFalsy();
   });
 

@@ -312,8 +312,8 @@ export default function App() {
   );
   const inFlightMutationsRef = useRef<number>(0);
   const mutationCooldownUntilRef = useRef<number>(0);
-  const currentWalletCashRef = useRef<number>(settings.currentWalletCashUSD ?? 0);
-  currentWalletCashRef.current = settings.currentWalletCashUSD ?? 0;
+  const currentWalletCashRef = useRef<number>(settings.currentWalletCash ?? 0);
+  currentWalletCashRef.current = settings.currentWalletCash ?? 0;
   const lastLocalWalletCashMutationRef = useRef<number>(0);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
@@ -1243,7 +1243,7 @@ export default function App() {
         const curTxs = transactionsRef.current || [];
         const curCash = typeof currentWalletCashRef.current === 'number'
           ? currentWalletCashRef.current
-          : (settingsRef.current?.currentWalletCashUSD ?? 0);
+          : (settingsRef.current?.currentWalletCash ?? 0);
         const hasLocalChangesToPush = Boolean(
           pendingUnloadOnline ||
           curContacts.length > 0 ||
@@ -1335,7 +1335,7 @@ export default function App() {
         const nextStorageSettings = {
           ...settingsRef.current,
           ...freshSettings,
-          currentWalletCashUSD: freshCash,
+          currentWalletCash: freshCash,
         };
         settingsRef.current = nextStorageSettings;
         setSettings(nextStorageSettings);
@@ -1403,7 +1403,7 @@ export default function App() {
     setFriendRequestsCount(0);
     setNotifications([]);
     currentWalletCashRef.current = 0;
-    const nextForcedLogoutSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+    const nextForcedLogoutSettings = { ...settingsRef.current, currentWalletCash: 0 };
     settingsRef.current = nextForcedLogoutSettings;
     setSettings(nextForcedLogoutSettings);
     setAuthUser(null);
@@ -1544,7 +1544,7 @@ export default function App() {
               {
                 ...targetSettings,
                 hasManualBaseCash: true,
-                currentWalletCashUSD: targetCash === 0 && orphanCash > 0 ? orphanCash : targetSettings.currentWalletCashUSD,
+                currentWalletCash: targetCash === 0 && orphanCash > 0 ? orphanCash : targetSettings.currentWalletCash,
               },
               authUser.id,
               'ONLINE'
@@ -1709,7 +1709,7 @@ export default function App() {
     currentWalletCashRef.current = loadedWalletCash;
     const initialMountSettings: AppSettings = {
       ...loadedSettings,
-      currentWalletCashUSD: loadedWalletCash,
+      currentWalletCash: loadedWalletCash,
     };
     settingsRef.current = initialMountSettings;
     setSettings(initialMountSettings);
@@ -1847,7 +1847,7 @@ export default function App() {
             storageService.saveWalletCash(0, fresh.id, 'ONLINE');
             if (currentAcc.mode === 'ONLINE') {
               currentWalletCashRef.current = 0;
-              const nextClearedSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+              const nextClearedSettings = { ...settingsRef.current, currentWalletCash: 0 };
               settingsRef.current = nextClearedSettings;
               setSettings(nextClearedSettings);
             }
@@ -1860,7 +1860,7 @@ export default function App() {
             storageService.saveWalletCash(fresh.walletCash, fresh.id, 'ONLINE');
             if (currentAcc.mode === 'ONLINE') {
               currentWalletCashRef.current = fresh.walletCash ?? 0;
-              const nextFreshCashSettings = { ...settingsRef.current, currentWalletCashUSD: fresh.walletCash ?? 0 };
+              const nextFreshCashSettings = { ...settingsRef.current, currentWalletCash: fresh.walletCash ?? 0 };
               settingsRef.current = nextFreshCashSettings;
               setSettings(nextFreshCashSettings);
             }
@@ -2180,7 +2180,7 @@ export default function App() {
 
           nextSettingsForRestore = {
             ...nextSettingsForRestore,
-            currentWalletCashUSD: resolvedCash,
+            currentWalletCash: resolvedCash,
             ...(resolvedHasManualBaseCash ? { hasManualBaseCash: true } : {}),
           };
           settingsRef.current = nextSettingsForRestore;
@@ -2239,7 +2239,7 @@ export default function App() {
   useEffect(() => {
     const effectiveTxs = transactions.filter(isTransactionOnline);
     const effectiveContacts = contacts.filter(isContactOnline);
-    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
 
     if (initialRestoreCompletedRef.current && inFlightMutationsRef.current === 0) {
       const deletedTxKeys = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
@@ -2257,7 +2257,7 @@ export default function App() {
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
-        const nextSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+        const nextSettings = { ...settingsRef.current, currentWalletCash: 0 };
         settingsRef.current = nextSettings;
         setSettings(nextSettings);
         storageService.saveSettings(nextSettings, activeAccount.id, activeAccount.mode);
@@ -2276,7 +2276,7 @@ export default function App() {
         syncCurrentLedger([], [], 0, nextSettings);
       }
     }
-  }, [contacts.length, transactions.length, settings.currentWalletCashUSD, activeAccount.id, activeAccount.mode]);
+  }, [contacts.length, transactions.length, settings.currentWalletCash, activeAccount.id, activeAccount.mode]);
 
 
 
@@ -2402,7 +2402,7 @@ export default function App() {
       ...settingsRef.current,
       ...accSettings,
       ...(accHasManualBase ? { hasManualBaseCash: true } : {}),
-      currentWalletCashUSD: accCash,
+      currentWalletCash: accCash,
     };
     settingsRef.current = initialNextAccSettings;
     setSettings(initialNextAccSettings);
@@ -2575,7 +2575,7 @@ export default function App() {
             currentWalletCashRef.current = freshCash;
             finalNextSettings = {
               ...finalNextSettings,
-              currentWalletCashUSD: freshCash,
+              currentWalletCash: freshCash,
             };
           } else {
             if (resolvedHasManualBase && currentWalletCashRef.current > 0 && (typeof res.walletCash !== 'number' || res.walletCash === 0)) {
@@ -2583,7 +2583,7 @@ export default function App() {
             }
             finalNextSettings = {
               ...finalNextSettings,
-              currentWalletCashUSD: currentWalletCashRef.current,
+              currentWalletCash: currentWalletCashRef.current,
             };
           }
           settingsRef.current = finalNextSettings;
@@ -2730,14 +2730,14 @@ export default function App() {
             if (isClearedState) {
               currentWalletCashRef.current = 0;
               storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
-              const nextClearedPollSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+              const nextClearedPollSettings = { ...settingsRef.current, currentWalletCash: 0 };
               settingsRef.current = nextClearedPollSettings;
               setSettings(nextClearedPollSettings);
               apiService.syncWalletCash({ userId: authUser.id, walletCash: 0, mode: activeAccount.mode }).catch(() => {});
             } else if (!(resolvedPollManualBase && res.walletCash === 0 && currentWalletCashRef.current > 0)) {
               currentWalletCashRef.current = res.walletCash;
               storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
-              const nextPollCashSettings = { ...settingsRef.current, currentWalletCashUSD: res.walletCash! };
+              const nextPollCashSettings = { ...settingsRef.current, currentWalletCash: res.walletCash! };
               settingsRef.current = nextPollCashSettings;
               setSettings(nextPollCashSettings);
             }
@@ -2988,12 +2988,12 @@ export default function App() {
                       walletCurr
                     );
                     const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
-                    const rawCash = (currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0) + borrowedAmt;
+                    const rawCash = (currentWalletCashRef.current ?? settingsRef.current.currentWalletCash ?? 0) + borrowedAmt;
                     const newCash = isZeroDecWallet ? Math.round(rawCash) : Math.round(rawCash * 100) / 100;
                     currentWalletCashRef.current = newCash;
                     lastLocalWalletCashMutationRef.current = Date.now();
                     storageService.saveWalletCash(newCash, activeAccount.id, activeAccount.mode);
-                    const nextLoanConfSettings = { ...settingsRef.current, currentWalletCashUSD: newCash };
+                    const nextLoanConfSettings = { ...settingsRef.current, currentWalletCash: newCash };
                     settingsRef.current = nextLoanConfSettings;
                     setSettings(nextLoanConfSettings);
                   }
@@ -3577,7 +3577,7 @@ export default function App() {
     const rawEffectiveTransactions = updatedTransactions || transactionsRef.current || transactions;
     const effectiveTransactions = (rawEffectiveTransactions || []).filter((tx) => isTransactionOnline(tx));
     const effectiveSettings = currentSettings || settingsRef.current;
-    const effectiveCash = updatedCash !== undefined ? updatedCash : (typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (effectiveSettings.currentWalletCashUSD ?? 0));
+    const effectiveCash = updatedCash !== undefined ? updatedCash : (typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (effectiveSettings.currentWalletCash ?? 0));
 
     const effectiveAuthUser = authUserRef.current || apiService.getCurrentSession()?.user || authUser;
     const targetAccId = activeAccountIdRef.current || activeAccountRef.current?.id || activeAccount.id;
@@ -4110,12 +4110,12 @@ export default function App() {
         cashDelta = -txCashAmt;
       }
     }
-    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
     const rawNextCash = currentCash + cashDelta;
     const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
       ? Math.round(rawNextCash)
       : Math.round(rawNextCash * 100) / 100;
-    const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+    const updatedSettings = { ...settings, currentWalletCash: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     if (cashDelta !== 0) {
       lastLocalWalletCashMutationRef.current = Date.now();
@@ -4146,7 +4146,7 @@ export default function App() {
         }
       }
       if (cashDelta !== 0) {
-        const revertedSettings = { ...updatedSettings, currentWalletCashUSD: currentCash };
+        const revertedSettings = { ...updatedSettings, currentWalletCash: currentCash };
         currentWalletCashRef.current = currentCash;
         setSettings(revertedSettings);
         storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
@@ -4198,7 +4198,7 @@ export default function App() {
             contactsRef.current = revertedContacts;
             storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
             if (cashDelta !== 0) {
-              const revertedSettings = { ...settings, currentWalletCashUSD: currentCash };
+              const revertedSettings = { ...settings, currentWalletCash: currentCash };
               currentWalletCashRef.current = currentCash;
               setSettings(revertedSettings);
               storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
@@ -4223,7 +4223,7 @@ export default function App() {
           contactsRef.current = revertedContacts;
           storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
           if (cashDelta !== 0) {
-            const revertedSettings = { ...settings, currentWalletCashUSD: currentCash };
+            const revertedSettings = { ...settings, currentWalletCash: currentCash };
             currentWalletCashRef.current = currentCash;
             setSettings(revertedSettings);
             storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
@@ -4387,7 +4387,7 @@ export default function App() {
     // Guard 4: Wallet Sufficiency Invariant (Strict Cash Deficit Prevention)
     // You cannot delete an income/inflow transaction or a debt on you if that cash was already spent!
     const walletCurr = settings.walletCurrency || 'USD';
-    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
     const delWalletCheck = computeDirectDeletionWalletCash({ tx, currentCash, walletCurrency: walletCurr });
     if (!delWalletCheck.allowed) {
       const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
@@ -4434,7 +4434,7 @@ export default function App() {
 
     // Direct Debt Deletion OR Pending/Rejected Bilateral Transaction Deletion
     if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL')) {
-      let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+      let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       let updatedSettings = settings;
       // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
       const isPendingSenderOutflow = Boolean(
@@ -4464,7 +4464,7 @@ export default function App() {
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
-        updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextCash };
+        updatedSettings = { ...settingsRef.current, currentWalletCash: nextCash };
         settingsRef.current = updatedSettings;
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         setSettings(updatedSettings);
@@ -4485,7 +4485,7 @@ export default function App() {
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
         storageService.saveWalletCash(nextCash, activeAccount.id, activeAccount.mode);
-        updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextCash };
+        updatedSettings = { ...settingsRef.current, currentWalletCash: nextCash };
         settingsRef.current = updatedSettings;
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         setSettings(updatedSettings);
@@ -4585,7 +4585,7 @@ export default function App() {
               if (typeof restored.walletCash === 'number') {
                 currentWalletCashRef.current = restored.walletCash;
                 storageService.saveWalletCash(restored.walletCash, activeAccount.id, activeAccount.mode);
-                const healedSettings = { ...updatedSettings, currentWalletCashUSD: restored.walletCash };
+                const healedSettings = { ...updatedSettings, currentWalletCash: restored.walletCash };
                 settingsRef.current = healedSettings;
                 storageService.saveSettings(healedSettings, activeAccount.id, activeAccount.mode);
                 setSettings(healedSettings);
@@ -4600,7 +4600,7 @@ export default function App() {
               if (nextCash !== currentCash) {
                 currentWalletCashRef.current = currentCash;
                 storageService.saveWalletCash(currentCash, activeAccount.id, activeAccount.mode);
-                const revertedSettings = { ...updatedSettings, currentWalletCashUSD: currentCash };
+                const revertedSettings = { ...updatedSettings, currentWalletCash: currentCash };
                 settingsRef.current = revertedSettings;
                 storageService.saveSettings(revertedSettings, activeAccount.id, activeAccount.mode);
                 setSettings(revertedSettings);
@@ -4717,7 +4717,7 @@ export default function App() {
     const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
       ? Math.max(0, Math.round(rawNextCash))
       : Math.max(0, Math.round(rawNextCash * 100) / 100);
-    const updatedSettings = { ...settings, currentWalletCashUSD: updatedWalletCash };
+    const updatedSettings = { ...settings, currentWalletCash: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     lastLocalWalletCashMutationRef.current = Date.now();
     mutationCooldownUntilRef.current = Date.now() + 4000;
@@ -4949,7 +4949,7 @@ export default function App() {
 
       // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
       if (isOnline && authUser && isPeerFriend) {
-        const netWalletCashSnap = currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0;
+        const netWalletCashSnap = currentWalletCashRef.current ?? settingsRef.current.currentWalletCash ?? 0;
         const netSettingsSnap = settingsRef.current;
         const rollbackNetting = (errMsg?: string) => {
           transactionsRef.current = prevTxsBeforeNetting;
@@ -4987,7 +4987,7 @@ export default function App() {
           })
         ).catch(() => {});
       } else {
-        syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, currentWalletCashRef.current ?? settingsRef.current.currentWalletCashUSD ?? 0, settingsRef.current);
+        syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, currentWalletCashRef.current ?? settingsRef.current.currentWalletCash ?? 0, settingsRef.current);
       }
 
       if (finalNet === 0) {
@@ -5074,7 +5074,7 @@ export default function App() {
       const requiredCash = Math.abs(deltaInWallet);
       const currentCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
-        : (settings.currentWalletCashUSD ?? 0);
+        : (settings.currentWalletCash ?? 0);
       if (currentCash - requiredCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
         const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
@@ -5269,7 +5269,7 @@ export default function App() {
       const requiredCash = Math.abs(deltaInWallet);
       const currentCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
-        : (settings.currentWalletCashUSD ?? 0);
+        : (settings.currentWalletCash ?? 0);
       if (currentCash - requiredCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
         const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
@@ -5287,7 +5287,7 @@ export default function App() {
     const prevTxsBeforeSettleB = transactionsRef.current || transactions;
     const prevWalletCashBeforeSettle = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCashUSD ?? 0);
+      : (settingsRef.current.currentWalletCash ?? 0);
     const prevSettingsBeforeSettle = settingsRef.current;
 
     const updatedContacts = contacts.map((c) => {
@@ -5312,12 +5312,12 @@ export default function App() {
 
     const baseWalletCashQuick = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCashUSD ?? 0);
+      : (settingsRef.current.currentWalletCash ?? 0);
     const activeWalletCurrQuick = settingsRef.current.walletCurrency || 'USD';
     const isZeroDecWalletQuick = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrQuick);
     const rawUpdatedQuick = baseWalletCashQuick + deltaInWallet;
     const updatedWalletCash = isZeroDecWalletQuick ? Math.round(rawUpdatedQuick) : Math.round(rawUpdatedQuick * 100) / 100;
-    const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: updatedWalletCash };
+    const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     if (deltaInWallet !== 0) {
       lastLocalWalletCashMutationRef.current = Date.now();
@@ -5712,7 +5712,7 @@ export default function App() {
       const requiredCashForClaim = Math.abs(convertBetweenCurrencies(payAmt, txCurr, claimWalletCurr));
       const currentCashForClaim = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
-        : (settings.currentWalletCashUSD ?? 0);
+        : (settings.currentWalletCash ?? 0);
       if (currentCashForClaim - requiredCashForClaim < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCashForClaim, claimWalletCurr, isArabic);
         const formattedRequired = formatRawInCurrency(requiredCashForClaim, claimWalletCurr, isArabic);
@@ -5908,7 +5908,7 @@ export default function App() {
       const requiredCash = Math.abs(repayDeltaInWallet);
       const currentCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
-        : (settings.currentWalletCashUSD ?? 0);
+        : (settings.currentWalletCash ?? 0);
       if (currentCash - requiredCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
         const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
@@ -5926,7 +5926,7 @@ export default function App() {
     const prevTxsBeforeSingle = transactionsRef.current || transactions;
     const prevWalletCashBeforeSingle = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCashUSD ?? 0);
+      : (settingsRef.current.currentWalletCash ?? 0);
     const prevSettingsBeforeSingle = settingsRef.current;
 
     let updatedContacts = [...contacts];
@@ -5952,12 +5952,12 @@ export default function App() {
 
     const baseWalletCashSingle = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCashUSD ?? 0);
+      : (settingsRef.current.currentWalletCash ?? 0);
     const activeWalletCurrSingle = settingsRef.current.walletCurrency || 'USD';
     const isZeroDecWalletSingle = ['LBP', 'IQD', 'JPY', 'IRR'].includes(activeWalletCurrSingle);
     const rawUpdatedSingle = baseWalletCashSingle + repayDeltaInWallet;
     const updatedWalletCash = isZeroDecWalletSingle ? Math.round(rawUpdatedSingle) : Math.round(rawUpdatedSingle * 100) / 100;
-    const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: updatedWalletCash };
+    const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     if (repayDeltaInWallet !== 0) {
       lastLocalWalletCashMutationRef.current = Date.now();
@@ -6139,7 +6139,7 @@ export default function App() {
     const oldWalletCurr = settingsRef.current.walletCurrency || 'USD';
     const currentCash = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCashUSD ?? 0);
+      : (settingsRef.current.currentWalletCash ?? 0);
     const convertedCash = convertBetweenCurrencies(currentCash, oldWalletCurr, code);
     const roundedCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(code) ? Math.round(convertedCash) : Math.round(convertedCash * 100) / 100;
 
@@ -6147,7 +6147,7 @@ export default function App() {
       ...settingsRef.current,
       currency: code,
       walletCurrency: code,
-      currentWalletCashUSD: roundedCash,
+      currentWalletCash: roundedCash,
       secondaryCurrency:
         settingsRef.current.secondaryCurrency === code ? oldCurr : settingsRef.current.secondaryCurrency,
     };
@@ -6197,14 +6197,14 @@ export default function App() {
 
     const currentCash = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCashUSD ?? 0);
+      : (settingsRef.current.currentWalletCash ?? 0);
     const convertedCash = convertBetweenCurrencies(currentCash, oldCurr, newCurr);
     const roundedCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(newCurr) ? Math.round(convertedCash) : Math.round(convertedCash * 100) / 100;
 
     const newSettings: AppSettings = {
       ...settingsRef.current,
       walletCurrency: newCurr,
-      currentWalletCashUSD: roundedCash,
+      currentWalletCash: roundedCash,
       secondaryCurrency:
         settingsRef.current.secondaryCurrency === newCurr ? oldCurr : settingsRef.current.secondaryCurrency,
     };
@@ -6247,7 +6247,7 @@ export default function App() {
     settingsRef.current = newSettings;
     setSettings(newSettings);
     storageService.saveSettings(newSettings, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(contactsRef.current, transactionsRef.current, currentWalletCashRef.current ?? newSettings.currentWalletCashUSD ?? 0, newSettings);
+    syncCurrentLedger(contactsRef.current, transactionsRef.current, currentWalletCashRef.current ?? newSettings.currentWalletCash ?? 0, newSettings);
   };
 
   const handleUpdateContact = (updatedContact: Contact) => {
@@ -6402,7 +6402,7 @@ export default function App() {
     syncCurrentLedger(
       updatedContacts,
       currentTxsSnapshot,
-      settings.currentWalletCashUSD,
+      settings.currentWalletCash,
       undefined,
       undefined,
       undefined,
@@ -6769,7 +6769,7 @@ export default function App() {
     const txIdsToDelete: string[] = [];
     const directTxsToDelete: Transaction[] = [];
     const walletCurr = settings.walletCurrency || 'USD';
-    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+    const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
     let contactCashDelta = 0;
 
     const updatedTxs = currentTxsSnapshot.filter((t) => {
@@ -6820,7 +6820,7 @@ export default function App() {
       ? Math.max(0, Math.round(rawNextCash))
       : Math.max(0, Math.round(rawNextCash * 100) / 100);
 
-    const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: updatedWalletCash };
+    const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
     currentWalletCashRef.current = updatedWalletCash;
     mutationCooldownUntilRef.current = Date.now() + 4000;
     if (contactCashDelta !== 0) {
@@ -6992,7 +6992,7 @@ export default function App() {
         : (targetCurrency === walletCurr
             ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
             : convertFromBase(nextSignedAmount, walletCurr));
-      const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0);
+      const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       const rawNextCash = currentCash - oldCashDelta + newCashDelta;
       if (rawNextCash < -0.001) {
         const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
@@ -7010,7 +7010,7 @@ export default function App() {
       const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
         ? Math.round(rawNextCash)
         : Math.round(rawNextCash * 100) / 100;
-      const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: updatedWalletCash };
+      const updatedSettings = { ...settingsRef.current, currentWalletCash: updatedWalletCash };
       currentWalletCashRef.current = updatedWalletCash;
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
@@ -7289,7 +7289,7 @@ export default function App() {
         const walletCurr = prevSettingsSnap.walletCurrency || 'USD';
         const currentCash = typeof currentWalletCashRef.current === 'number'
           ? currentWalletCashRef.current
-          : (prevSettingsSnap.currentWalletCashUSD ?? 0);
+          : (prevSettingsSnap.currentWalletCash ?? 0);
         const deltaCashInWallet = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, walletCurr);
 
         let rawNextCash = currentCash;
@@ -7340,7 +7340,7 @@ export default function App() {
         const updatedWalletCash = ['LBP', 'JPY', 'IRR', 'IQD'].includes(walletCurr)
           ? Math.round(rawNextCash)
           : Math.round(rawNextCash * 100) / 100;
-        const updatedSettings = { ...prevSettingsSnap, currentWalletCashUSD: updatedWalletCash };
+        const updatedSettings = { ...prevSettingsSnap, currentWalletCash: updatedWalletCash };
         currentWalletCashRef.current = updatedWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
         mutationCooldownUntilRef.current = Date.now() + 4000;
@@ -7553,7 +7553,7 @@ export default function App() {
       const onlineWalletCurr = settings.walletCurrency || 'USD';
       const onlineCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
-        : (settings.currentWalletCashUSD ?? 0);
+        : (settings.currentWalletCash ?? 0);
       const onlineDeltaCash = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, onlineWalletCurr);
 
       if (!isDatedRequestCashflow && isCreditor && deltaAmt > 0.001) {
@@ -7737,7 +7737,7 @@ export default function App() {
     const walletCurrPending = prevSettingsPendingSnap.walletCurrency || 'USD';
     const currentCashPending = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (prevSettingsPendingSnap.currentWalletCashUSD ?? 0);
+      : (prevSettingsPendingSnap.currentWalletCash ?? 0);
     let nextWalletCashPending = currentCashPending;
     let walletCashChangedPending = false;
 
@@ -7862,7 +7862,7 @@ export default function App() {
 
     let effectiveSettingsForSync = prevSettingsPendingSnap;
     if (walletCashChangedPending) {
-      effectiveSettingsForSync = { ...prevSettingsPendingSnap, currentWalletCashUSD: nextWalletCashPending };
+      effectiveSettingsForSync = { ...prevSettingsPendingSnap, currentWalletCash: nextWalletCashPending };
       currentWalletCashRef.current = nextWalletCashPending;
       lastLocalWalletCashMutationRef.current = Date.now();
       settingsRef.current = effectiveSettingsForSync;
@@ -7982,7 +7982,7 @@ export default function App() {
       const walletCurr = currentModSettingsSnap.walletCurrency || 'USD';
       const currentCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
-        : (currentModSettingsSnap.currentWalletCashUSD ?? 0);
+        : (currentModSettingsSnap.currentWalletCash ?? 0);
 
       const acceptWalletCheck = evaluateIncomingDebtModificationWalletSufficiency(
         tx,
@@ -8035,7 +8035,7 @@ export default function App() {
             : Math.round(rawNextCash * 100) / 100);
       const updatedSettings = isDatedRequestCashflow
         ? currentModSettingsSnap
-        : { ...currentModSettingsSnap, currentWalletCashUSD: updatedWalletCash };
+        : { ...currentModSettingsSnap, currentWalletCash: updatedWalletCash };
       if (!isDatedRequestCashflow) {
         currentWalletCashRef.current = updatedWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
@@ -8450,7 +8450,7 @@ export default function App() {
     const negWalletCurr = settings.walletCurrency || 'USD';
     const negCash = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settings.currentWalletCashUSD ?? 0);
+      : (settings.currentWalletCash ?? 0);
     const negWalletCheck = evaluateEditAmountWalletSufficiency(
       tx,
       proposedAmount,
@@ -8856,7 +8856,7 @@ export default function App() {
     // Credit cash to creditor upon confirming receipt of payment, OR to borrower upon confirming received loan/debt
     let nextWalletCash = typeof currentWalletCashRef.current === 'number'
       ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCashUSD ?? 0);
+      : (settingsRef.current.currentWalletCash ?? 0);
     let nextSettingsForSync = settingsRef.current;
     const isDatedRequestCashflow = Boolean(targetTx?.isRequestCashflow && targetTx?.dueDate);
     if (actionType === 'CONFIRM') {
@@ -8866,7 +8866,7 @@ export default function App() {
       if (isSettlementTx) {
         const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
         nextWalletCash = roundWallet(nextWalletCash + cashReceived);
-        const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
+        const updatedSettings = { ...settingsRef.current, currentWalletCash: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
@@ -8885,7 +8885,7 @@ export default function App() {
           ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
           : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
         nextWalletCash = roundWallet(nextWalletCash + borrowedAmt);
-        const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
+        const updatedSettings = { ...settingsRef.current, currentWalletCash: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
@@ -8913,7 +8913,7 @@ export default function App() {
           return;
         }
         nextWalletCash = Math.max(0, roundWallet(currentCash - outflowAmt));
-        const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
+        const updatedSettings = { ...settingsRef.current, currentWalletCash: nextWalletCash };
         nextSettingsForSync = updatedSettings;
         currentWalletCashRef.current = nextWalletCash;
         lastLocalWalletCashMutationRef.current = Date.now();
@@ -8952,7 +8952,7 @@ export default function App() {
       nextWalletCash = isZeroDecWallet
         ? Math.round(nextWalletCash + refundAmt)
         : Math.round((nextWalletCash + refundAmt) * 100) / 100;
-      const updatedSettings = { ...settingsRef.current, currentWalletCashUSD: nextWalletCash };
+      const updatedSettings = { ...settingsRef.current, currentWalletCash: nextWalletCash };
       nextSettingsForSync = updatedSettings;
       currentWalletCashRef.current = nextWalletCash;
       lastLocalWalletCashMutationRef.current = Date.now();
@@ -10432,7 +10432,7 @@ export default function App() {
         setUnfriendedPeers([]);
         unfriendedPeersRef.current = [];
         currentWalletCashRef.current = 0;
-        const nextDelCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+        const nextDelCashSettings = { ...settingsRef.current, currentWalletCash: 0 };
         settingsRef.current = nextDelCashSettings;
         setSettings(nextDelCashSettings);
         try {
@@ -10463,7 +10463,7 @@ export default function App() {
     setContacts([]);
     setTransactions([]);
     const initialCash = typeof user.walletCash === 'number' ? user.walletCash : 0;
-    const nextAuthInitSettings = { ...settingsRef.current, currentWalletCashUSD: initialCash };
+    const nextAuthInitSettings = { ...settingsRef.current, currentWalletCash: initialCash };
     settingsRef.current = nextAuthInitSettings;
     setSettings(nextAuthInitSettings);
 
@@ -10561,29 +10561,29 @@ export default function App() {
     if (isNewRegistration && targetAcc.mode === 'ONLINE') {
       storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
       currentWalletCashRef.current = 0;
-      const nextRegCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+      const nextRegCashSettings = { ...settingsRef.current, currentWalletCash: 0 };
       settingsRef.current = nextRegCashSettings;
       setSettings(nextRegCashSettings);
     } else if (typeof user.walletCash === 'number') {
       storageService.saveWalletCash(user.walletCash, targetAcc.id, targetAcc.mode);
       currentWalletCashRef.current = user.walletCash ?? 0;
-      const nextUserCashSettings = { ...settingsRef.current, currentWalletCashUSD: user.walletCash ?? 0 };
+      const nextUserCashSettings = { ...settingsRef.current, currentWalletCash: user.walletCash ?? 0 };
       settingsRef.current = nextUserCashSettings;
       setSettings(nextUserCashSettings);
     } else if (targetAcc.mode === 'ONLINE') {
       storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
       currentWalletCashRef.current = 0;
-      const nextOnlineCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+      const nextOnlineCashSettings = { ...settingsRef.current, currentWalletCash: 0 };
       settingsRef.current = nextOnlineCashSettings;
       setSettings(nextOnlineCashSettings);
     } else if (localCash > 0) {
       currentWalletCashRef.current = localCash;
-      const nextLocalCashSettings = { ...settingsRef.current, currentWalletCashUSD: localCash };
+      const nextLocalCashSettings = { ...settingsRef.current, currentWalletCash: localCash };
       settingsRef.current = nextLocalCashSettings;
       setSettings(nextLocalCashSettings);
     } else {
       currentWalletCashRef.current = 0;
-      const nextZeroCashSettings = { ...settingsRef.current, currentWalletCashUSD: 0 };
+      const nextZeroCashSettings = { ...settingsRef.current, currentWalletCash: 0 };
       settingsRef.current = nextZeroCashSettings;
       setSettings(nextZeroCashSettings);
     }
@@ -10748,7 +10748,7 @@ export default function App() {
         currency: chosenCurrency,
         walletCurrency: chosenWalletCurrency,
         secondaryCurrency: chosenSec,
-        currentWalletCashUSD: resolvedAuthCash,
+        currentWalletCash: resolvedAuthCash,
         ...(resolvedAuthHasManualBase ? { hasManualBaseCash: true } : {}),
       };
       settingsRef.current = nextAuthSettings;
@@ -10816,7 +10816,7 @@ export default function App() {
         }
       }
 
-      nextElseSettings = { ...nextElseSettings, currentWalletCashUSD: nextElseCash };
+      nextElseSettings = { ...nextElseSettings, currentWalletCash: nextElseCash };
       settingsRef.current = nextElseSettings;
       setSettings(nextElseSettings);
       storageService.saveSettings(nextElseSettings, targetAcc.id, targetAcc.mode);
@@ -10940,7 +10940,7 @@ export default function App() {
     setNotifications([]);
     currentWalletCashRef.current = 0;
     lastLocalWalletCashMutationRef.current = Date.now();
-    const nextLogoutSettings = { ...settingsRef.current, currentWalletCashUSD: 0, hasManualBaseCash: false };
+    const nextLogoutSettings = { ...settingsRef.current, currentWalletCash: 0, hasManualBaseCash: false };
     settingsRef.current = nextLogoutSettings;
     setSettings(nextLogoutSettings);
 
@@ -11122,7 +11122,7 @@ export default function App() {
             onToggleTheme={handleToggleTheme}
             transactions={transactions}
             contacts={contacts}
-            currentWalletCashUSD={settings.currentWalletCashUSD ?? 0}
+            currentWalletCash={settings.currentWalletCash ?? 0}
             onShowToast={showToast}
             hideBalances={!!settings.security?.hideBalances}
             onToggleHideBalances={handleToggleHideBalances}
@@ -11225,7 +11225,7 @@ export default function App() {
               authUser={authUser}
               activeAccount={activeAccount}
               currencyCode={currencyCode}
-              walletCash={settings.currentWalletCashUSD ?? 0}
+              walletCash={settings.currentWalletCash ?? 0}
               walletCurrency={settings.walletCurrency || 'USD'}
               lang={lang}
               highlightedTxId={deepLinkedTxId}
@@ -11273,7 +11273,7 @@ export default function App() {
               currentAccountName={activeAccount.name}
               currentUserEmail={authUser?.email || activeAccount.email}
               currentUserId={authUser?.id || activeAccount.id}
-              walletCash={settings.currentWalletCashUSD ?? 0}
+              walletCash={settings.currentWalletCash ?? 0}
               walletCurrency={settings.walletCurrency || 'USD'}
               viewCategory={contactsViewCategory}
               onViewCategoryChange={handleContactsViewCategoryChange}
@@ -11306,7 +11306,7 @@ export default function App() {
                 onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
                 externalEditingTx={externalEditPendingTx}
                 onClearExternalEditingTx={() => setExternalEditPendingTx(null)}
-                walletCash={settings.currentWalletCashUSD ?? 0}
+                walletCash={settings.currentWalletCash ?? 0}
                 walletCurrency={settings.walletCurrency || 'USD'}
               />
             </Suspense>
@@ -11402,7 +11402,7 @@ export default function App() {
                 onLogout={handleLogout}
                 contacts={contacts}
                 transactions={transactions}
-                walletCash={settings.currentWalletCashUSD ?? 0}
+                walletCash={settings.currentWalletCash ?? 0}
                 onShowToast={showToast}
                 lang={lang}
                 autoOpenVerifyEmail={autoOpenVerifyEmail}
@@ -11466,7 +11466,7 @@ export default function App() {
               setIsQuickInputOpen(false);
               setIsAddContactModalOpen(true);
             }}
-            walletCash={settings.currentWalletCashUSD ?? 0}
+            walletCash={settings.currentWalletCash ?? 0}
             walletCurrency={settings.walletCurrency || 'USD'}
           />
         </Suspense>
@@ -11639,7 +11639,7 @@ export default function App() {
             onExecute={handleExecuteVerification}
             currencyCode={currencyCode}
             lang={lang}
-            currentWalletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCashUSD ?? 0)}
+            currentWalletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0)}
             walletCurrency={settings.walletCurrency || currencyCode}
           />
         </Suspense>
@@ -11655,7 +11655,7 @@ export default function App() {
           lang={lang}
           activeSyncMode={activeAccount.mode}
           currentUsername={activeAccount.username || authUser?.username}
-          walletCash={settings.currentWalletCashUSD ?? 0}
+          walletCash={settings.currentWalletCash ?? 0}
           walletCurrency={settings.walletCurrency || 'USD'}
           onClose={() => setSingleTxToSettle(null)}
           onConfirm={(customAmt, paymentMeta) => {
@@ -11743,7 +11743,7 @@ export default function App() {
             lang={lang}
             currencyCode={currencyCode}
             onProposeNegotiation={handleProposeNegotiation}
-            walletCash={settings.currentWalletCashUSD ?? 0}
+            walletCash={settings.currentWalletCash ?? 0}
             walletCurrency={settings.walletCurrency || 'USD'}
           />
         </Suspense>

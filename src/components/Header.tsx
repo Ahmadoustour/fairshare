@@ -54,7 +54,9 @@ interface HeaderProps {
   onToggleTheme: () => void;
   transactions: Transaction[];
   contacts: Contact[];
-  currentWalletCashUSD: number;
+  currentWalletCash?: number;
+  /** @deprecated Use currentWalletCash instead */
+  currentWalletCashUSD?: number;
   onShowToast: (msg: string) => void;
   hideBalances?: boolean;
   onToggleHideBalances?: () => void;
@@ -82,6 +84,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   transactions = [],
   contacts,
+  currentWalletCash,
   currentWalletCashUSD,
   onShowToast,
   hideBalances = false,
@@ -337,7 +340,7 @@ export const Header: React.FC<HeaderProps> = ({
   });
 
   // 2. Active Wallet Cash (Physical cash in hand - stays raw and unaffected by top currency view!):
-  const activeWalletCash = currentWalletCashUSD;
+  const activeWalletCash = typeof currentWalletCash === 'number' ? currentWalletCash : (currentWalletCashUSD ?? 0);
   const walletCashInBaseUSD = convertToBase(activeWalletCash, walletCurrency);
 
   // 3. Real Net Worth = Cash in hand minus debts you owe to people

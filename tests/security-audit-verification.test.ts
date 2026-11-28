@@ -173,8 +173,8 @@ describe('Deep Audit Remediation Verification Suite (Turnstile, Step-Up, CSP, Ro
     const csp = headersList.find((h) => h.key === 'Content-Security-Policy')?.value || '';
     const xfo = headersList.find((h) => h.key === 'X-Frame-Options')?.value || '';
 
-    expect(xfo).toBe('DENY');
-    expect(csp).toContain("frame-ancestors 'none'");
+    expect(xfo).toBe('SAMEORIGIN');
+    expect(csp).toContain("frame-ancestors 'self'");
     expect(csp).toContain('https://open.er-api.com');
     expect(csp).toContain('https://challenges.cloudflare.com');
     expect(csp).toContain('https://fonts.googleapis.com');

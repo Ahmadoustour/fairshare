@@ -83,8 +83,9 @@ export interface AppSettings {
   walletCurrency?: CurrencyCode; // Currency of physical cash in pocket
   secondaryCurrency?: CurrencyCode; // Smart secondary currency to compare in wallet card!
   language: Language;
-  currentWalletCashUSD: number; // Exact current physical cash in hand (defaults to 0)
-  currentWalletCash?: number; // Non-USD-specific alias kept in sync for backward compatibility
+  currentWalletCash: number; // Exact current physical cash in hand in walletCurrency (defaults to 0)
+  /** @deprecated Legacy property retained only for backward-compatible migration */
+  currentWalletCashUSD?: number;
   hasManualBaseCash?: boolean; // Set to true when user explicitly sets base cash manually
   hapticsEnabled: boolean;
   theme: 'dark' | 'light';
@@ -105,7 +106,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   walletCurrency: 'USD',
   secondaryCurrency: 'LBP',
   language: 'ar',
-  currentWalletCashUSD: 0,
+  currentWalletCash: 0,
   hapticsEnabled: true,
   theme: 'dark',
   security: DEFAULT_SECURITY,
@@ -1633,9 +1634,9 @@ export const storageService = {
       const rawSettings = safeProtectedGet(STORAGE_KEYS.SETTINGS);
       if (rawSettings) {
         const s = JSON.parse(rawSettings);
-        if (s.currentWalletCashUSD !== cash || s.currentWalletCash !== cash) {
-          s.currentWalletCashUSD = cash;
+        if (s.currentWalletCash !== cash || 'currentWalletCashUSD' in s) {
           s.currentWalletCash = cash;
+          delete s.currentWalletCashUSD;
           safeProtectedSet(STORAGE_KEYS.SETTINGS, JSON.stringify(s));
         }
       }
@@ -1656,9 +1657,11 @@ export const storageService = {
     }
 
     let parsed: AppSettings;
+    let rawParsed: Record<string, any> | null = null;
     if (raw) {
       try {
-        parsed = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+        rawParsed = JSON.parse(raw);
+        parsed = { ...DEFAULT_SETTINGS, ...rawParsed };
       } catch {
         parsed = { ...DEFAULT_SETTINGS };
       }
@@ -1675,22 +1678,32 @@ export const storageService = {
       }
     }
 
-    const resolvedCash = this.getWalletCash(effectiveAccId, 'ONLINE');
-    parsed.currentWalletCashUSD = resolvedCash;
+    const legacyCash = typeof rawParsed?.currentWalletCash === 'number'
+      ? rawParsed.currentWalletCash
+      : (typeof rawParsed?.currentWalletCashUSD === 'number' ? rawParsed.currentWalletCashUSD : 0);
+    const walletKeyVal = safeProtectedGet(`fairshare_wallet_cash_${effectiveAccId}_ONLINE`);
+    const resolvedCash = walletKeyVal !== null
+      ? (parseFloat(walletKeyVal) || 0)
+      : (this.getWalletCash(effectiveAccId, 'ONLINE') || legacyCash);
     parsed.currentWalletCash = resolvedCash;
+    delete parsed.currentWalletCashUSD;
     return parsed;
   },
 
   saveSettings(settings: AppSettings, accountId?: string, _mode?: AppSyncMode): void {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const effectiveAccId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
-    const cashToSave = typeof settings.currentWalletCashUSD === 'number'
-      ? settings.currentWalletCashUSD
-      : settings.currentWalletCash;
+    const cashToSave = typeof settings.currentWalletCash === 'number'
+      ? settings.currentWalletCash
+      : settings.currentWalletCashUSD;
     if (typeof cashToSave === 'number') {
       this.saveWalletCash(cashToSave, effectiveAccId, 'ONLINE');
     }
-    let sanitizedSettings = settings;
+    let sanitizedSettings: AppSettings = {
+      ...settings,
+      currentWalletCash: typeof cashToSave === 'number' ? cashToSave : 0,
+    };
+    delete sanitizedSettings.currentWalletCashUSD;
     if (settings.security) {
       const cleanSec: SecurityConfig = { ...settings.security };
       if (!cleanSec.pinCode || cleanSec.pinHash) {
@@ -1699,7 +1712,7 @@ export const storageService = {
       if (!Array.isArray(cleanSec.patternPath) || cleanSec.patternPath.length === 0 || cleanSec.patternHash) {
         delete cleanSec.patternPath;
       }
-      sanitizedSettings = { ...settings, security: cleanSec };
+      sanitizedSettings = { ...sanitizedSettings, security: cleanSec };
     }
     const serialized = JSON.stringify(sanitizedSettings);
     safeProtectedSet(`fairshare_settings_${effectiveAccId}_ONLINE`, serialized);

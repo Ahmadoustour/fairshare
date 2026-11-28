@@ -969,7 +969,7 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
       storageService.saveWalletCash(0, 'acc_current', 'ONLINE');
       expect(storageService.getWalletCash('acc_current', 'ONLINE')).toBe(0);
       const settings = storageService.getSettings('acc_current', 'ONLINE');
-      expect(settings.currentWalletCashUSD).toBe(0);
+      expect(settings.currentWalletCash).toBe(0);
     });
 
     it('Rapid reload after deleting direct income, direct expense, and 2 contacts: wallet cash stays 0 and never resurrects income', async () => {
