@@ -279,7 +279,7 @@ export default function App() {
   const [unfriendedPeers, setUnfriendedPeers] = useState<string[]>([]);
   const unfriendedPeersRef = useRef<string[]>([]);
   unfriendedPeersRef.current = unfriendedPeers;
-  const forcedLogoutHandlerRef = useRef<(msg?: string) => void>(() => {});
+  const forcedLogoutHandlerRef = useRef<(msg?: string, expectedUserId?: string) => void>(() => {});
   const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
   const [contactsViewCategory, setContactsViewCategory] = useState<ContactsViewCategory>(() => {
     try {
@@ -300,6 +300,7 @@ export default function App() {
   const activeAccountRef = useRef<UserAccount>(activeAccount);
   activeAccountRef.current = activeAccount;
   const deletedAccountIdsRef = useRef<Set<string>>(new Set());
+  const deletingAccountIdsRef = useRef<Set<string>>(new Set());
   const transactionsRef = useRef<Transaction[]>(transactions);
   transactionsRef.current = transactions;
   const contactsRef = useRef<Contact[]>(contacts);
@@ -816,6 +817,15 @@ export default function App() {
       if (isSyncingFriends) return;
       const syncUid = authUser.id;
       const syncAccId = activeAccount.id;
+      const syncEpoch = activeAccountEpochRef.current;
+      if (
+        deletingAccountIdsRef.current.has(syncUid) ||
+        deletedAccountIdsRef.current.has(syncUid) ||
+        deletingAccountIdsRef.current.has(syncAccId) ||
+        deletedAccountIdsRef.current.has(syncAccId)
+      ) {
+        return;
+      }
       isSyncingFriends = true;
       try {
         const [res, notifRes] = await Promise.all([
@@ -823,7 +833,15 @@ export default function App() {
           apiService.getServerNotifications(authUser.username, syncUid),
         ]);
 
-        if (activeAccountIdRef.current && activeAccountIdRef.current !== syncAccId && activeAccountIdRef.current !== syncUid) {
+        if (
+          syncEpoch !== activeAccountEpochRef.current ||
+          deletingAccountIdsRef.current.has(syncUid) ||
+          deletedAccountIdsRef.current.has(syncUid) ||
+          deletingAccountIdsRef.current.has(syncAccId) ||
+          deletedAccountIdsRef.current.has(syncAccId) ||
+          (authUserRef.current?.id && authUserRef.current.id !== syncUid) ||
+          (activeAccountIdRef.current && activeAccountIdRef.current !== syncAccId && activeAccountIdRef.current !== syncUid)
+        ) {
           return;
         }
 
@@ -831,7 +849,7 @@ export default function App() {
           (res && (res.accountDeleted || res.sessionRevoked)) ||
           (notifRes && (notifRes.accountDeleted || notifRes.sessionRevoked))
         ) {
-          forcedLogoutHandlerRef.current((res?.accountDeleted || res?.sessionRevoked) ? res?.error : notifRes?.error);
+          forcedLogoutHandlerRef.current((res?.accountDeleted || res?.sessionRevoked) ? res?.error : notifRes?.error, syncUid);
           return;
         }
 
@@ -1368,7 +1386,15 @@ export default function App() {
     }, 3500);
   };
 
-  forcedLogoutHandlerRef.current = (reason?: string) => {
+  forcedLogoutHandlerRef.current = (reason?: string, expectedUserId?: string) => {
+    if (
+      expectedUserId &&
+      (deletingAccountIdsRef.current.has(expectedUserId) ||
+        deletedAccountIdsRef.current.has(expectedUserId) ||
+        (authUserRef.current?.id && authUserRef.current.id !== expectedUserId))
+    ) {
+      return;
+    }
     const curAuthId = authUserRef.current?.id || authUser?.id;
     const curAccId = activeAccountIdRef.current || activeAccount?.id;
     cancelPendingBackupsForAccount(curAuthId, curAccId);
@@ -1419,13 +1445,25 @@ export default function App() {
   useEffect(() => {
     if (!authUser) return;
     const interval = setInterval(() => {
+      const valUid = authUser.id;
+      const valEpoch = activeAccountEpochRef.current;
+      if (deletingAccountIdsRef.current.has(valUid) || deletedAccountIdsRef.current.has(valUid)) return;
       apiService.validateSession().then((valRes) => {
+        if (
+          valEpoch !== activeAccountEpochRef.current ||
+          deletingAccountIdsRef.current.has(valUid) ||
+          deletedAccountIdsRef.current.has(valUid) ||
+          (authUserRef.current?.id && authUserRef.current.id !== valUid)
+        ) {
+          return;
+        }
         if (valRes && (valRes.accountDeleted || valRes.sessionRevoked)) {
           forcedLogoutHandlerRef.current(
             valRes.error ||
               (valRes.accountDeleted
                 ? (settings.language === 'ar' ? 'تم حذف الحساب وإبطال الجلسة من كافة الأجهزة' : 'Account deleted and session revoked across all devices')
-                : (settings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'))
+                : (settings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again')),
+            valUid
           );
         }
       }).catch(() => {});
@@ -2421,7 +2459,7 @@ export default function App() {
           return;
         }
         if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
-          forcedLogoutHandlerRef.current(res.error);
+          forcedLogoutHandlerRef.current(res.error, effectiveUserId);
           return;
         }
         if (
@@ -2642,12 +2680,16 @@ export default function App() {
 
     let isSyncing = false;
     const pollLedger = async () => {
+      const pollUid = authUser.id;
+      const pollEpoch = activeAccountEpochRef.current;
       if (
         !initialRestoreCompletedRef.current ||
         !isNetworkOnline ||
         isSyncing ||
         inFlightMutationsRef.current > 0 ||
-        Date.now() < mutationCooldownUntilRef.current
+        Date.now() < mutationCooldownUntilRef.current ||
+        deletingAccountIdsRef.current.has(pollUid) ||
+        deletedAccountIdsRef.current.has(pollUid)
       ) {
         return;
       }
@@ -2655,15 +2697,22 @@ export default function App() {
       isSyncing = true;
       try {
         const res = await apiService.restoreLedger({
-          userId: authUser.id,
+          userId: pollUid,
           accountId: pollAccId,
           mode: 'ONLINE',
         });
-        if (!initialRestoreCompletedRef.current || activeAccountIdRef.current !== pollAccId) {
+        if (
+          !initialRestoreCompletedRef.current ||
+          pollEpoch !== activeAccountEpochRef.current ||
+          activeAccountIdRef.current !== pollAccId ||
+          deletingAccountIdsRef.current.has(pollUid) ||
+          deletedAccountIdsRef.current.has(pollUid) ||
+          (authUserRef.current?.id && authUserRef.current.id !== pollUid)
+        ) {
           return;
         }
         if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
-          forcedLogoutHandlerRef.current(res.error);
+          forcedLogoutHandlerRef.current(res.error, pollUid);
           return;
         }
         // Discard stale poll responses if a local mutation happened while restoreLedger was in flight
@@ -3644,9 +3693,13 @@ export default function App() {
 
       apiService.backupLedger(backupPayload)
         .then((res) => {
-          if (mutEpoch !== activeAccountEpochRef.current) return;
+          if (
+            mutEpoch !== activeAccountEpochRef.current ||
+            deletingAccountIdsRef.current.has(effectiveAuthUser.id) ||
+            deletedAccountIdsRef.current.has(effectiveAuthUser.id)
+          ) return;
           if (res && (res.accountDeleted || res.sessionRevoked || res.forceLogout)) {
-            forcedLogoutHandlerRef.current(res.error);
+            forcedLogoutHandlerRef.current(res.error, effectiveAuthUser.id);
             return;
           }
           if (res && res.success === false && res.contactQuotaExceeded) {
@@ -10307,6 +10360,9 @@ export default function App() {
     const targetUsername = targetToDelete?.username || (authUser?.id === id || activeAccount?.id === id ? authUser?.username : '');
     const serverUserId = (authUser && (authUser.id === id || activeAccount?.id === id)) ? authUser.id : (targetToDelete?.id || id);
 
+    deletingAccountIdsRef.current.add(id);
+    if (serverUserId) deletingAccountIdsRef.current.add(serverUserId);
+    try {
     // Call server first and confirm deletion before wiping local state (when deleting a server-backed account)
     if (targetEmail || targetUsername || (serverUserId && serverUserId !== 'acc_current' && serverUserId !== 'acc_main')) {
       const delRes = await apiService.deleteAccountSecurely({
@@ -10379,6 +10435,7 @@ export default function App() {
     setAccounts(updatedAccountsList);
 
     if (deletedWasActive) {
+      activeAccountEpochRef.current += 1;
       activeAccountRef.current = nextActive;
       setActiveAccount(nextActive);
       const nextSameUser =
@@ -10392,7 +10449,7 @@ export default function App() {
         nextActive.id !== 'acc_current' &&
         nextActive.id !== 'acc_main'
       ) {
-        await apiService.switchActiveSession(nextActive.id, lang);
+        const switchedSessionOk = await apiService.switchActiveSession(nextActive.id, lang);
         const nextAuth: AuthUser = {
           id: nextActive.id,
           username: nextActive.username || nextActive.name,
@@ -10408,7 +10465,7 @@ export default function App() {
         deletedAccountIdsRef.current.delete(nextActive.id);
         authUserRef.current = nextAuth;
         const keepDelSession = apiService.getCurrentSession();
-        if (keepDelSession?.user) {
+        if (switchedSessionOk || keepDelSession?.user) {
           apiService.saveSession(nextAuth);
         } else {
           apiService.clearSession();
@@ -10453,6 +10510,10 @@ export default function App() {
 
     showToast(isArabic ? 'تم حذف الحساب نهائياً بنجاح' : 'Account permanently deleted successfully');
     return { success: true };
+    } finally {
+      deletingAccountIdsRef.current.delete(id);
+      if (serverUserId) deletingAccountIdsRef.current.delete(serverUserId);
+    }
   };
 
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {

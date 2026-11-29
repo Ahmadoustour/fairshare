@@ -314,18 +314,74 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
             localStorage.setItem('__mig_bio_outcome', 'ALLOW');
           }
           window.__MIGRATED_BIO_CALLED__ = 0;
+          const toB64Url = (bytes) => {
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          };
+          const mockRawIdBytes = new Uint8Array([11, 22, 33, 44, 55, 66, 77, 88, 99, 110, 121, 132, 143, 154, 165, 176]);
+          const mockCredId = toB64Url(mockRawIdBytes);
           Object.defineProperty(navigator, 'credentials', {
             configurable: true,
             value: {
-              get: async () => {
+              get: async (opts) => {
                 window.__MIGRATED_BIO_CALLED__ += 1;
                 const outcome = window.__MIGRATED_BIO_OUTCOME__ || localStorage.getItem('__mig_bio_outcome') || 'ALLOW';
                 if (outcome === 'REJECT') {
                   throw new Error('User cancelled WebAuthn prompt');
                 }
-                return { id: 'mock-webauthn-cred', type: 'public-key' };
+                const chBytes = opts?.publicKey?.challenge
+                  ? new Uint8Array(opts.publicKey.challenge instanceof ArrayBuffer ? opts.publicKey.challenge : opts.publicKey.challenge.buffer)
+                  : new Uint8Array(32);
+                const clientDataBytes = new TextEncoder().encode(
+                  JSON.stringify({
+                    type: 'webauthn.get',
+                    challenge: toB64Url(chBytes),
+                    origin: window.location.origin,
+                    crossOrigin: false,
+                  })
+                );
+                const rpHash = new Uint8Array(
+                  await crypto.subtle.digest('SHA-256', new TextEncoder().encode(window.location.hostname || 'localhost'))
+                );
+                const authData = new Uint8Array(37);
+                authData.set(rpHash, 0);
+                authData[32] = 0x05; // UP (0x01) + UV (0x04)
+                const sigBytes = new Uint8Array(64).fill(7);
+                return {
+                  id: mockCredId,
+                  rawId: mockRawIdBytes.buffer.slice(0),
+                  type: 'public-key',
+                  response: {
+                    authenticatorData: authData.buffer,
+                    clientDataJSON: clientDataBytes.buffer,
+                    signature: sigBytes.buffer,
+                    userHandle: null,
+                  },
+                };
               },
-              create: async () => ({ id: 'mock-webauthn-cred', type: 'public-key' }),
+              create: async (opts) => {
+                const chBytes = opts?.publicKey?.challenge
+                  ? new Uint8Array(opts.publicKey.challenge instanceof ArrayBuffer ? opts.publicKey.challenge : opts.publicKey.challenge.buffer)
+                  : new Uint8Array(32);
+                const clientDataBytes = new TextEncoder().encode(
+                  JSON.stringify({
+                    type: 'webauthn.create',
+                    challenge: toB64Url(chBytes),
+                    origin: window.location.origin,
+                    crossOrigin: false,
+                  })
+                );
+                return {
+                  id: mockCredId,
+                  rawId: mockRawIdBytes.buffer.slice(0),
+                  type: 'public-key',
+                  response: {
+                    clientDataJSON: clientDataBytes.buffer,
+                    attestationObject: new Uint8Array(32).buffer,
+                  },
+                };
+              },
             },
           });
         } catch {}
@@ -1533,6 +1589,16 @@ async function runSuite() {
         await page.getByRole('button', { name: 'أمان وقفل الحساب' }).first().click();
         await page.locator('label input[type="checkbox"]').last().evaluate((el) => el.click());
 
+        const confirmSecurityPasswordIfVisible = async () => {
+          const pwdInput = page.getByPlaceholder('كلمة المرور الحالية').first();
+          try {
+            await pwdInput.waitFor({ state: 'visible', timeout: 3000 });
+            await pwdInput.fill(TEST_PASSWORD);
+            await pwdInput.locator('xpath=following-sibling::button[1]').click();
+            await pwdInput.waitFor({ state: 'hidden', timeout: 5000 });
+          } catch {}
+        };
+
         // Enter PIN 5678 twice
         for (const digit of ['5', '6', '7', '8']) {
           await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
@@ -1541,7 +1607,8 @@ async function runSuite() {
         for (const digit of ['5', '6', '7', '8']) {
           await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
         }
-        await page.waitForTimeout(350);
+        await confirmSecurityPasswordIfVisible();
+        await page.waitForTimeout(250);
 
         // Trigger window blur -> SecurityLockScreen appears
         await page.evaluate(() => window.dispatchEvent(new Event('blur')));
@@ -1568,7 +1635,8 @@ async function runSuite() {
         await drawPatternOnElement(page, setupGrid, [0, 1, 2, 5]);
         await page.waitForTimeout(200);
         await drawPatternOnElement(page, setupGrid, [0, 1, 2, 5]);
-        await page.waitForTimeout(350);
+        await confirmSecurityPasswordIfVisible();
+        await page.waitForTimeout(250);
 
         await page.evaluate(() => {
           Object.defineProperty(document, 'hidden', { value: true, configurable: true });
@@ -1597,10 +1665,12 @@ async function runSuite() {
         for (const digit of ['5', '6', '7', '8']) {
           await page.getByRole('button', { name: new RegExp(`^${digit}`) }).first().click();
         }
-        await page.waitForTimeout(300);
+        await confirmSecurityPasswordIfVisible();
+        await page.waitForTimeout(250);
 
         const bioToggle = page.getByLabel(/تفعيل فتح القفل بالبصمة|Enable biometric unlock/).first();
         await bioToggle.evaluate((el) => el.click());
+        await confirmSecurityPasswordIfVisible();
         await page.getByText(/مفعل \(بصمة الإصبع/).first().waitFor({ state: 'visible', timeout: 4000 });
 
         await page.evaluate(() => {

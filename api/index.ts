@@ -4513,7 +4513,7 @@ async function requireStepUpIfConfigured(
   action: string,
   options?: { forcePrimary?: boolean; targetAccountId?: string }
 ): Promise<boolean> {
-  const isPrimaryOnlyAction = Boolean(options?.forcePrimary) || PRIMARY_ONLY_STEP_UP_ACTION_SET.has(action);
+  const isPrimaryOnlyAction = PRIMARY_ONLY_STEP_UP_ACTION_SET.has(action);
   const isDirectSubAuthUser = Boolean((authUser as any)?.parentUserId || (authUser as any)?.isSubAccount);
   if (isPrimaryOnlyAction && isDirectSubAuthUser) {
     res.status(403).json({
@@ -4526,7 +4526,7 @@ async function requireStepUpIfConfigured(
     return false;
   }
   const primaryHasLock = hasUserLockConfiguredServer(authUser);
-  const subTarget = !isPrimaryOnlyAction
+  const subTarget = (!options?.forcePrimary && !isPrimaryOnlyAction && !isDirectSubAuthUser)
     ? await resolveOwnedSubAccountLockTargetServer(req, authUser, options?.targetAccountId)
     : null;
   const subHasLock = Boolean(subTarget && hasUserLockConfiguredServer(subTarget));
@@ -4547,7 +4547,7 @@ async function requireStepUpIfConfigured(
   }
 
   const expectedTargetId = subTarget && subHasLock ? String(subTarget.id) : String(authUser.id);
-  const actorParentId = subTarget && subHasLock ? String(authUser.id) : undefined;
+  const actorParentId = (subTarget && subHasLock) || isDirectSubAuthUser ? String(authUser.id) : undefined;
   const fallbackPrimaryId = subTarget && subHasLock && primaryHasLock ? String(authUser.id) : undefined;
   const consumed = await consumeStepUpTokenAtomic(
     providedStepUpToken,
