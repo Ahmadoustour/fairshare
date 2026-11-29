@@ -229,6 +229,7 @@ export default function App() {
     setActiveTabState(tab);
   };
   const [autoOpenVerifyEmail, setAutoOpenVerifyEmail] = useState(false);
+  const [accountSecuritySection, setAccountSecuritySection] = useState<'PROFILE' | 'ACCOUNTS' | 'SECURITY'>('PROFILE');
   const [isQuickInputOpen, setIsQuickInputOpen] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const interactiveAuthSessionRef = useRef<boolean>(false);
@@ -3762,7 +3763,19 @@ export default function App() {
 
   const syncUserAccounts = (updatedAccounts: UserAccount[], overrideUserId?: string) => {
     const effectiveUserId = overrideUserId || authUser?.id || activeAccount.id || 'acc_default';
-    apiService.saveUserAccounts(effectiveUserId, updatedAccounts).catch(() => {});
+    const effectiveLower = effectiveUserId.trim().toLowerCase();
+    const authLower = (authUser?.id || '').trim().toLowerCase();
+    const ownedAccounts = updatedAccounts.filter((a) => {
+      if (!a || !a.id) return false;
+      const aid = a.id.trim().toLowerCase();
+      const parentId = (a as any).parentUserId ? String((a as any).parentUserId).trim().toLowerCase() : '';
+      return (
+        aid === effectiveLower ||
+        (authLower && aid === authLower) ||
+        (parentId && (parentId === effectiveLower || (authLower && parentId === authLower)))
+      );
+    });
+    apiService.saveUserAccounts(effectiveUserId, ownedAccounts).catch(() => {});
   };
 
   const handleAddTransaction = async (
@@ -4177,6 +4190,7 @@ export default function App() {
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
     const formatted = formatCurrencyValue(Math.abs(txData.signedAmount), currencyCode, isArabic);
+    let directCreateSucceeded = false;
     const revertDirectRejection = (res: SyncResponse) => {
       const revertedTxs = transactionsRef.current.filter((t) => t.id !== newTx.id);
       const baseContactsForRevert = res?.contactQuotaExceeded && newlyCreatedLocalContactId
@@ -4207,15 +4221,16 @@ export default function App() {
         if (authUser && activeAccount.mode === 'ONLINE') {
           apiService.updateSessionUser({ walletCash: currentCash });
           saveRegisteredUser({ ...authUser, walletCash: currentCash });
-          apiService.syncWalletCash({
-            userId: authUser.id,
-            walletCash: currentCash,
-            currency: revertedSettings.currency,
-            walletCurrency: revertedSettings.walletCurrency,
-            secondaryCurrency: revertedSettings.secondaryCurrency,
-            mode: activeAccount.mode,
-          }).catch(() => {});
         }
+      }
+      if (directCreateSucceeded && authUser && activeAccount.mode === 'ONLINE') {
+        apiService.deleteDirectTransaction({
+          userId: authUser.id,
+          accountId: activeAccount.id,
+          username: authUser.username,
+          transactionId: newTx.id,
+          mode: activeAccount.mode,
+        }).catch(() => {});
       }
       if (res?.contactQuotaExceeded) {
         return;
@@ -4298,67 +4313,103 @@ export default function App() {
             : `Entry sent (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) and awaiting confirmation and accuracy verification from counterparty`
         );
       }
-    } else if (isDirectCashflow) {
+    } else if (isDirectCashflow || isDirectDebt) {
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
       if (authUser && activeAccount.mode === 'ONLINE') {
         apiService.updateSessionUser({ walletCash: updatedWalletCash });
         saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
-        runTrackedMutation(async () => {
-          await apiService.syncWalletCash({
+        const mutEpoch = activeAccountEpochRef.current;
+        inFlightMutationsRef.current += 1;
+        mutationCooldownUntilRef.current = Date.now() + 4000;
+        try {
+          const createRes = await apiService.createDirectTransaction({
             userId: authUser.id,
-            walletCash: updatedWalletCash,
-            currency: updatedSettings.currency,
-            walletCurrency: updatedSettings.walletCurrency,
-            secondaryCurrency: updatedSettings.secondaryCurrency,
+            accountId: activeAccount.id,
+            username: authUser.username,
+            transaction: newTx,
             mode: activeAccount.mode,
           });
-        }).catch(() => {});
-      }
-      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
-      if (txData.flowType === 'INCOME') {
-        showToast(
-          isArabic
-            ? `تم تسجيل العوائد بنجاح (+${formatted}) في رصيد الكاش`
-            : `Income recorded successfully (+${formatted}) in cash balance`
-        );
+          if (mutEpoch !== activeAccountEpochRef.current) return true;
+          if (createRes && (createRes.accountDeleted || createRes.sessionRevoked)) {
+            forcedLogoutHandlerRef.current(createRes.error);
+            return false;
+          }
+          if (!createRes || (!createRes.success && !createRes.networkError)) {
+            revertDirectRejection({
+              success: false,
+              quotaExceeded: Boolean(createRes?.quotaExceeded),
+              contactQuotaExceeded: Boolean(createRes?.contactQuotaExceeded),
+              error: createRes?.error || (isArabic ? '⚠️ تعذر حفظ المعاملة المباشرة على السيرفر' : '⚠️ Failed to save direct transaction on server'),
+            });
+            return false;
+          }
+          if (createRes.success) {
+            directCreateSucceeded = true;
+            const appliedTx: Transaction = {
+              ...newTx,
+              ...(createRes.transaction || {}),
+              serverWalletApplied: createRes.serverWalletApplied ?? createRes.transaction?.serverWalletApplied ?? true,
+              serverWalletDelta: createRes.serverWalletDelta ?? createRes.transaction?.serverWalletDelta,
+              serverWalletCurrency: createRes.serverWalletCurrency ?? createRes.transaction?.serverWalletCurrency,
+            };
+            const finalCash = typeof createRes.walletCash === 'number' ? createRes.walletCash : updatedWalletCash;
+            const stampedTxs = transactionsRef.current.map((t) => (t.id === newTx.id ? appliedTx : t));
+            transactionsRef.current = stampedTxs;
+            setTransactions(stampedTxs);
+            storageService.saveTransactions(stampedTxs, activeAccount.id, activeAccount.mode);
+
+            const syncedSettings = { ...settingsRef.current, currentWalletCash: finalCash };
+            currentWalletCashRef.current = finalCash;
+            settingsRef.current = syncedSettings;
+            setSettings(syncedSettings);
+            storageService.saveSettings(syncedSettings, activeAccount.id, activeAccount.mode);
+            storageService.saveWalletCash(finalCash, activeAccount.id, activeAccount.mode);
+            apiService.updateSessionUser({ walletCash: finalCash });
+            saveRegisteredUser({ ...authUser, walletCash: finalCash });
+
+            syncCurrentLedger(currentContacts, stampedTxs, finalCash, syncedSettings, undefined, undefined, revertDirectRejection);
+          } else {
+            syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
+          }
+        } finally {
+          if (mutEpoch === activeAccountEpochRef.current) {
+            inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+            mutationCooldownUntilRef.current = Date.now() + 2000;
+          }
+        }
       } else {
-        showToast(
-          isArabic
-            ? `تم تسجيل المصاريف بنجاح (-${formatted}) من رصيد الكاش`
-            : `Expense recorded successfully (-${formatted}) from cash balance`
-        );
+        syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
       }
-    } else if (isDirectDebt) {
-      lastLocalWalletCashMutationRef.current = Date.now();
-      mutationCooldownUntilRef.current = Date.now() + 4000;
-      if (authUser && activeAccount.mode === 'ONLINE') {
-        apiService.updateSessionUser({ walletCash: updatedWalletCash });
-        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
-        runTrackedMutation(async () => {
-          await apiService.syncWalletCash({
-            userId: authUser.id,
-            walletCash: updatedWalletCash,
-            currency: updatedSettings.currency,
-            walletCurrency: updatedSettings.walletCurrency,
-            secondaryCurrency: updatedSettings.secondaryCurrency,
-            mode: activeAccount.mode,
-          });
-        }).catch(() => {});
-      }
-      syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
-      if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
-        showToast(
-          isArabic
-            ? `تم تسجيل دين مباشر لك بنجاح (-${formatted}) على ${txData.contactName}`
-            : `Direct debt owed to you recorded successfully (-${formatted}) on ${txData.contactName}`
-        );
+
+      if (isDirectCashflow) {
+        if (txData.flowType === 'INCOME') {
+          showToast(
+            isArabic
+              ? `تم تسجيل العوائد بنجاح (+${formatted}) في رصيد الكاش`
+              : `Income recorded successfully (+${formatted}) in cash balance`
+          );
+        } else {
+          showToast(
+            isArabic
+              ? `تم تسجيل المصاريف بنجاح (-${formatted}) من رصيد الكاش`
+              : `Expense recorded successfully (-${formatted}) from cash balance`
+          );
+        }
       } else {
-        showToast(
-          isArabic
-            ? `تم تسجيل دين مباشر عليك بنجاح (+${formatted}) لـ ${txData.contactName}`
-            : `Direct debt you owe recorded successfully (+${formatted}) to ${txData.contactName}`
-        );
+        if (txData.flowType === 'YOU_PAID_THEM' || txData.signedAmount < 0) {
+          showToast(
+            isArabic
+              ? `تم تسجيل دين مباشر لك بنجاح (-${formatted}) على ${txData.contactName}`
+              : `Direct debt owed to you recorded successfully (-${formatted}) on ${txData.contactName}`
+          );
+        } else {
+          showToast(
+            isArabic
+              ? `تم تسجيل دين مباشر عليك بنجاح (+${formatted}) لـ ${txData.contactName}`
+              : `Direct debt you owe recorded successfully (+${formatted}) to ${txData.contactName}`
+          );
+        }
       }
     } else {
       syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings, undefined, undefined, revertDirectRejection);
@@ -4578,16 +4629,6 @@ export default function App() {
         if (activeAccount.mode === 'ONLINE' && nextCash !== currentCash) {
           apiService.updateSessionUser({ walletCash: nextCash });
           saveRegisteredUser({ ...authUser, walletCash: nextCash });
-          runTrackedMutation(async () => {
-            await apiService.syncWalletCash({
-              userId: authUser.id,
-              walletCash: nextCash,
-              currency: updatedSettings.currency,
-              walletCurrency: updatedSettings.walletCurrency,
-              secondaryCurrency: updatedSettings.secondaryCurrency,
-              mode: activeAccount.mode,
-            });
-          }).catch(() => {});
         }
         if (isPendingBilateralRequest) {
           const counterUser = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@+/, '');
@@ -4710,8 +4751,21 @@ export default function App() {
               forcedLogoutHandlerRef.current(delRes.error);
               return;
             }
-          }).catch(() => {});
-          syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
+            const resolvedCash = typeof delRes?.walletCash === 'number' ? delRes.walletCash : nextCash;
+            const resolvedSettings = { ...updatedSettings, currentWalletCash: resolvedCash };
+            if (resolvedCash !== nextCash) {
+              currentWalletCashRef.current = resolvedCash;
+              settingsRef.current = resolvedSettings;
+              setSettings(resolvedSettings);
+              storageService.saveSettings(resolvedSettings, activeAccount.id, activeAccount.mode);
+              storageService.saveWalletCash(resolvedCash, activeAccount.id, activeAccount.mode);
+              apiService.updateSessionUser({ walletCash: resolvedCash });
+              saveRegisteredUser({ ...authUser, walletCash: resolvedCash });
+            }
+            syncCurrentLedger(updatedContacts, remainingTxs, resolvedCash, resolvedSettings, [id]);
+          }).catch(() => {
+            syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
+          });
         }
       } else {
         syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
@@ -4786,7 +4840,6 @@ export default function App() {
     storageService.saveContacts(updatedContactsAfterDirect, activeAccount.id, activeAccount.mode);
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
-    syncCurrentLedger(updatedContactsAfterDirect, updated, updatedWalletCash, updatedSettings, [id]);
 
     if (authUser) {
       if (activeAccount.mode === 'ONLINE') {
@@ -4805,17 +4858,23 @@ export default function App() {
           forcedLogoutHandlerRef.current(delRes.error);
           return;
         }
-        if (activeAccount.mode === 'ONLINE') {
-          await apiService.syncWalletCash({
-            userId: authUser.id,
-            walletCash: updatedWalletCash,
-            currency: updatedSettings.currency,
-            walletCurrency: updatedSettings.walletCurrency,
-            secondaryCurrency: updatedSettings.secondaryCurrency,
-            mode: activeAccount.mode,
-          });
+        const resolvedCash = typeof delRes?.walletCash === 'number' ? delRes.walletCash : updatedWalletCash;
+        const resolvedSettings = { ...updatedSettings, currentWalletCash: resolvedCash };
+        if (resolvedCash !== updatedWalletCash) {
+          currentWalletCashRef.current = resolvedCash;
+          settingsRef.current = resolvedSettings;
+          setSettings(resolvedSettings);
+          storageService.saveSettings(resolvedSettings, activeAccount.id, activeAccount.mode);
+          storageService.saveWalletCash(resolvedCash, activeAccount.id, activeAccount.mode);
+          apiService.updateSessionUser({ walletCash: resolvedCash });
+          saveRegisteredUser({ ...authUser, walletCash: resolvedCash });
         }
-      }).catch(() => {});
+        syncCurrentLedger(updatedContactsAfterDirect, updated, resolvedCash, resolvedSettings, [id]);
+      }).catch(() => {
+        syncCurrentLedger(updatedContactsAfterDirect, updated, updatedWalletCash, updatedSettings, [id]);
+      });
+    } else {
+      syncCurrentLedger(updatedContactsAfterDirect, updated, updatedWalletCash, updatedSettings, [id]);
     }
 
     showToast(
@@ -5661,17 +5720,80 @@ export default function App() {
           })
         ).catch(() => {});
       } else {
-        syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
-        runTrackedMutation(async () => {
-          await apiService.syncWalletCash({
-            userId: authUser.id,
-            walletCash: updatedWalletCash,
-            currency: updatedSettings.currency,
-            walletCurrency: updatedSettings.walletCurrency,
-            secondaryCurrency: updatedSettings.secondaryCurrency,
-            mode: activeAccount.mode,
+        const directSettlements = Array.from(txUpdatesMap.values()).map((updTx) => {
+          const lastRep = Array.isArray(updTx.repaymentHistory) && updTx.repaymentHistory.length > 0
+            ? updTx.repaymentHistory[updTx.repaymentHistory.length - 1]
+            : undefined;
+          return {
+            transactionId: updTx.id,
+            debtAmount: lastRep?.amount,
+            paymentAmount: lastRep?.paidAmount,
+            paymentCurrency: lastRep?.paymentCurrency,
+            exchangeRate: lastRep?.exchangeRate,
+            clientRepaymentId: lastRep?.repaymentId,
+            note: lastRep?.note,
+          };
+        });
+        if (directSettlements.length > 0) {
+          runTrackedMutation(async () => {
+            const settleRes = await apiService.settleDirectTransaction({
+              userId: authUser.id,
+              accountId: activeAccount.id,
+              username: authUser.username,
+              settlements: directSettlements,
+              mode: activeAccount.mode,
+            });
+            if (settleRes && (settleRes.accountDeleted || settleRes.sessionRevoked)) {
+              forcedLogoutHandlerRef.current(settleRes.error);
+              return;
+            }
+            if (!settleRes || (!settleRes.success && !settleRes.networkError)) {
+              contactsRef.current = prevContactsBeforeSettle;
+              setContacts(prevContactsBeforeSettle);
+              storageService.saveContacts(prevContactsBeforeSettle, activeAccount.id, activeAccount.mode);
+
+              transactionsRef.current = prevTxsBeforeSettleB;
+              setTransactions(prevTxsBeforeSettleB);
+              storageService.saveTransactions(prevTxsBeforeSettleB, activeAccount.id, activeAccount.mode);
+
+              currentWalletCashRef.current = prevWalletCashBeforeSettle;
+              settingsRef.current = prevSettingsBeforeSettle;
+              setSettings(prevSettingsBeforeSettle);
+              storageService.saveSettings(prevSettingsBeforeSettle, activeAccount.id, activeAccount.mode);
+              storageService.saveWalletCash(prevWalletCashBeforeSettle, activeAccount.id, activeAccount.mode);
+              apiService.updateSessionUser({ walletCash: prevWalletCashBeforeSettle });
+              saveRegisteredUser({ ...authUser, walletCash: prevWalletCashBeforeSettle });
+
+              syncCurrentLedger(
+                prevContactsBeforeSettle,
+                prevTxsBeforeSettleB,
+                prevWalletCashBeforeSettle,
+                prevSettingsBeforeSettle
+              );
+              showToast(
+                translateServerMessage(settleRes?.error, settingsRef.current.language) ||
+                  (isArabic
+                    ? '⚠️ تعذر تأكيد تسوية الديون في السيرفر، تم التراجع عن التحديث المحلي'
+                    : '⚠️ Server rejected debt settlement; local changes reverted')
+              );
+              return;
+            }
+            const serverCash = typeof settleRes.walletCash === 'number' ? settleRes.walletCash : updatedWalletCash;
+            const nextSettleSettings = { ...updatedSettings, currentWalletCash: serverCash };
+            currentWalletCashRef.current = serverCash;
+            settingsRef.current = nextSettleSettings;
+            setSettings(nextSettleSettings);
+            storageService.saveSettings(nextSettleSettings, activeAccount.id, activeAccount.mode);
+            storageService.saveWalletCash(serverCash, activeAccount.id, activeAccount.mode);
+            apiService.updateSessionUser({ walletCash: serverCash });
+            saveRegisteredUser({ ...authUser, walletCash: serverCash });
+            syncCurrentLedger(contactsRef.current || updatedContacts, transactionsRef.current || updated, serverCash, nextSettleSettings);
+          }).catch(() => {
+            syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
           });
-        }).catch(() => {});
+        } else {
+          syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
+        }
       }
     } else {
       syncCurrentLedger(updatedContacts, updated, updatedWalletCash, updatedSettings);
@@ -6086,38 +6208,38 @@ export default function App() {
         !tx.contactId?.startsWith('c-online-local-')
       );
 
+      const rollbackSingleRepay = (errMsg?: string) => {
+        contactsRef.current = prevContactsBeforeSingle;
+        setContacts(prevContactsBeforeSingle);
+        storageService.saveContacts(prevContactsBeforeSingle, activeAccount.id, activeAccount.mode);
+
+        transactionsRef.current = prevTxsBeforeSingle;
+        setTransactions(prevTxsBeforeSingle);
+        storageService.saveTransactions(prevTxsBeforeSingle, activeAccount.id, activeAccount.mode);
+
+        currentWalletCashRef.current = prevWalletCashBeforeSingle;
+        settingsRef.current = prevSettingsBeforeSingle;
+        setSettings(prevSettingsBeforeSingle);
+        storageService.saveSettings(prevSettingsBeforeSingle, activeAccount.id, activeAccount.mode);
+        storageService.saveWalletCash(prevWalletCashBeforeSingle, activeAccount.id, activeAccount.mode);
+        apiService.updateSessionUser({ walletCash: prevWalletCashBeforeSingle });
+        saveRegisteredUser({ ...authUser, walletCash: prevWalletCashBeforeSingle });
+
+        syncCurrentLedger(
+          prevContactsBeforeSingle,
+          prevTxsBeforeSingle,
+          prevWalletCashBeforeSingle,
+          prevSettingsBeforeSingle
+        );
+        showToast(
+          translateServerMessage(errMsg, settingsRef.current.language) ||
+            (isArabic
+              ? '⚠️ تعذر تسجيل الدفعة في السيرفر، تم التراجع عن التحديث المحلي'
+              : '⚠️ Server rejected repayment; local changes reverted')
+        );
+      };
+
       if (isBilateralPeerSingle) {
-        const rollbackSingleRepay = (errMsg?: string) => {
-          contactsRef.current = prevContactsBeforeSingle;
-          setContacts(prevContactsBeforeSingle);
-          storageService.saveContacts(prevContactsBeforeSingle, activeAccount.id, activeAccount.mode);
-
-          transactionsRef.current = prevTxsBeforeSingle;
-          setTransactions(prevTxsBeforeSingle);
-          storageService.saveTransactions(prevTxsBeforeSingle, activeAccount.id, activeAccount.mode);
-
-          currentWalletCashRef.current = prevWalletCashBeforeSingle;
-          settingsRef.current = prevSettingsBeforeSingle;
-          setSettings(prevSettingsBeforeSingle);
-          storageService.saveSettings(prevSettingsBeforeSingle, activeAccount.id, activeAccount.mode);
-          storageService.saveWalletCash(prevWalletCashBeforeSingle, activeAccount.id, activeAccount.mode);
-          apiService.updateSessionUser({ walletCash: prevWalletCashBeforeSingle });
-          saveRegisteredUser({ ...authUser, walletCash: prevWalletCashBeforeSingle });
-
-          syncCurrentLedger(
-            prevContactsBeforeSingle,
-            prevTxsBeforeSingle,
-            prevWalletCashBeforeSingle,
-            prevSettingsBeforeSingle
-          );
-          showToast(
-            translateServerMessage(errMsg, settingsRef.current.language) ||
-              (isArabic
-                ? '⚠️ تعذر تسجيل الدفعة في السيرفر، تم التراجع عن التحديث المحلي'
-                : '⚠️ Server rejected repayment; local changes reverted')
-          );
-        };
-
         runTrackedMutation(
           apiService.partialRepayDebt({
             debtTransactionId: tx.id,
@@ -6145,16 +6267,40 @@ export default function App() {
         ).catch(() => {});
       } else {
         runTrackedMutation(async () => {
-          await apiService.syncWalletCash({
+          const settleRes = await apiService.settleDirectTransaction({
             userId: authUser.id,
-            walletCash: updatedWalletCash,
-            currency: updatedSettings.currency,
-            walletCurrency: updatedSettings.walletCurrency,
-            secondaryCurrency: updatedSettings.secondaryCurrency,
+            accountId: activeAccount.id,
+            username: authUser.username,
+            transactionId: tx.id,
+            debtAmount: payAmt,
+            paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
+            paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
+            exchangeRate: isCrossCurrency ? paymentMeta!.exchangeRate : undefined,
+            clientRepaymentId: repaymentRecord.repaymentId,
+            note: repaymentRecord.note,
             mode: activeAccount.mode,
           });
-        }).catch(() => {});
-        syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
+          if (settleRes && (settleRes.accountDeleted || settleRes.sessionRevoked)) {
+            forcedLogoutHandlerRef.current(settleRes.error);
+            return;
+          }
+          if (!settleRes || (!settleRes.success && !settleRes.networkError)) {
+            rollbackSingleRepay(settleRes?.error);
+            return;
+          }
+          const serverCash = typeof settleRes.walletCash === 'number' ? settleRes.walletCash : updatedWalletCash;
+          const nextSettleSettings = { ...updatedSettings, currentWalletCash: serverCash };
+          currentWalletCashRef.current = serverCash;
+          settingsRef.current = nextSettleSettings;
+          setSettings(nextSettleSettings);
+          storageService.saveSettings(nextSettleSettings, activeAccount.id, activeAccount.mode);
+          storageService.saveWalletCash(serverCash, activeAccount.id, activeAccount.mode);
+          apiService.updateSessionUser({ walletCash: serverCash });
+          saveRegisteredUser({ ...authUser, walletCash: serverCash });
+          syncCurrentLedger(contactsRef.current || updatedContacts, transactionsRef.current || updatedTxs, serverCash, nextSettleSettings);
+        }).catch(() => {
+          syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
+        });
       }
     } else {
       syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
@@ -6921,18 +7067,6 @@ export default function App() {
             mode: activeAccount.mode,
           })
         );
-        if (activeAccount.mode === 'ONLINE') {
-          requests.push(
-            apiService.syncWalletCash({
-              userId: authUser.id,
-              walletCash: updatedWalletCash,
-              currency: updatedSettings.currency,
-              walletCurrency: updatedSettings.walletCurrency,
-              secondaryCurrency: updatedSettings.secondaryCurrency,
-              mode: activeAccount.mode,
-            })
-          );
-        }
         const results = await Promise.allSettled(requests);
         for (const r of results) {
           if (r.status === 'fulfilled' && r.value && typeof r.value === 'object' && (r.value.accountDeleted || r.value.sessionRevoked)) {
@@ -10209,6 +10343,7 @@ export default function App() {
     }).catch(() => {});
 
     setNotifications(notificationService.getNotifications(finalSwitched.id));
+    setAccountSecuritySection('PROFILE');
 
     showToast(
       isArabic
@@ -10613,6 +10748,7 @@ export default function App() {
     activeAccountRef.current = targetAcc;
     activeAccountIdRef.current = targetAcc.id;
     setActiveAccount(targetAcc);
+    setAccountSecuritySection('PROFILE');
     syncUserAccounts(uniqueAccounts);
 
     const localContacts = storageService.getContacts(targetAcc.id, targetAcc.mode);
@@ -11009,6 +11145,7 @@ export default function App() {
     const nextLogoutSettings = { ...settingsRef.current, currentWalletCash: 0, hasManualBaseCash: false };
     settingsRef.current = nextLogoutSettings;
     setSettings(nextLogoutSettings);
+    setAccountSecuritySection('PROFILE');
 
     showToast(isArabic ? 'تم تسجيل الخروج وتطهير الخزنة الأونلاين بنجاح ✓' : 'Logged out and online vault purged successfully ✓');
   };
@@ -11472,6 +11609,8 @@ export default function App() {
                 onShowToast={showToast}
                 lang={lang}
                 autoOpenVerifyEmail={autoOpenVerifyEmail}
+                initialSection={accountSecuritySection}
+                onSectionChange={setAccountSecuritySection}
               />
             </Suspense>
           )}

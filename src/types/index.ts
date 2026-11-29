@@ -168,6 +168,9 @@ export interface Transaction {
   isFormerFriendTx?: boolean; // Transaction with an unfriended peer, preserved & locked in transaction log
   formerFriendPeerUserId?: string; // Authoritative peer userId for restoring history if re-friended
   formerFriendUsername?: string; // Former friend handle at time of unfriend
+  serverWalletApplied?: boolean;
+  serverWalletDelta?: number;
+  serverWalletCurrency?: string;
   createdAt?: string;
   updatedAt?: string;
 }

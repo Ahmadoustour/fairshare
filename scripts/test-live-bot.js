@@ -3252,6 +3252,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(valNewLiveSub.status === 200, 'New sub-account token is valid (HTTP 200)');
 
     // 6. Sub-Account Online Financial Transactions (Create, Confirm, and Reject)
+    await ensureMutualFriends(liveSubUser, testUser);
     const liveSubTx1Id = `live_sub_tx1_${liveSubTs}`;
     const createSubTx1 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: liveSubUser.id,
@@ -3667,6 +3668,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(p1NewPassAfterReset.status === 200, 'Permutation 1: Login succeeds with reset password (HTTP 200)');
 
     // Online Financial Transaction for Permutation 1 target account
+    await ensureMutualFriends(liveSubFromOld1, testUser);
     const p1TxId = `p1_tx_${pLiveTs}`;
     const p1CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: liveSubFromOld1.id,
@@ -3863,6 +3865,10 @@ export async function runLiveBotSuite(options = {}) {
     assert(p2NewPassAfterReset.status === 200, 'Permutation 2: Login succeeds with reset password (HTTP 200)');
 
     // Online Financial Transaction for Permutation 2 target account
+    await ensureMutualFriends(
+      { id: p2RegUserId, username: `reg_p2_${pLiveSuffix}`, name: 'Perm 2 User', email: liveSubUser2.email },
+      testUser
+    );
     const p2TxId = `p2_tx_${pLiveTs}`;
     const p2CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: p2RegUserId,
@@ -4047,6 +4053,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(p3NewPassAfterReset.status === 200, 'Permutation 3: Login succeeds with reset password (HTTP 200)');
 
     // Online Financial Transaction for Permutation 3 target account
+    await ensureMutualFriends(liveSubUser3B, testUser);
     const p3TxId = `p3_tx_${pLiveTs}`;
     const p3CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: liveSubUser3B.id,
@@ -4222,6 +4229,10 @@ export async function runLiveBotSuite(options = {}) {
     assert(p4NewPassAfterReset.status === 200, 'Permutation 4: Login succeeds with reset password (HTTP 200)');
 
     // Online Financial Transaction for Permutation 4 target account
+    await ensureMutualFriends(
+      { id: p4RegUserId, username: `p4_ben_${pLiveSuffix}`, name: 'Perm 4 User', email: liveRegUser4A.email },
+      testUser
+    );
     const p4TxId = `p4_tx_${pLiveTs}`;
     const p4CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: p4RegUserId,
@@ -4897,6 +4908,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Way 3 - Suggestion 6: Financial Resolutions (CONFIRM, REJECT, and Immutable Guard)
     // 1. Transaction 1: Sub A ➡️ Sub B (CONFIRMED)
+    await ensureMutualFriends(subGridUser, subGridUserB);
     const sub2subTxId = `tx_sub2sub_${gridTs}`;
     const createSub2Sub = await api('/api/transactions/create-online', 'POST', {
       senderUserId: subGridUser.id,
@@ -5106,6 +5118,10 @@ export async function runLiveBotSuite(options = {}) {
 
     // Way 4 - Suggestion 6: Financial Resolutions (CONFIRM, REJECT, and Immutable Guard)
     // A. New Reg ➡️ Sub-Account (CONFIRMED)
+    await ensureMutualFriends(
+      { id: regGridId, username: regGridUser.username, name: 'Updated Reg Display Name', email: regGridUser.email },
+      subGridUser
+    );
     const reg2subTxId = `tx_reg2sub_${gridTs}`;
     const createReg2Sub = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regGridId,
@@ -5537,6 +5553,11 @@ export async function runLiveBotSuite(options = {}) {
 
     // 1. Race Condition & Double-Action: Concurrent CONFIRM and REJECT via Promise.all
     // Test in P4 (Reg A -> Reg B)
+    await ensureMutualFriends(
+      { id: regInitRA.body?.user?.id || secRegA.username, username: secRegA.username, name: secRegA.name, email: secRegA.email },
+      { id: regInitRB.body?.user?.id || secRegB.username, username: secRegB.username, name: secRegB.name, email: secRegB.email }
+    );
+    await ensureMutualFriends(secSubA, secSubB);
     const raceTxP4Id = `tx_live_race_p4_${secSfx}`;
     const createRaceP4 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRA.body?.user?.id || secRegA.username,

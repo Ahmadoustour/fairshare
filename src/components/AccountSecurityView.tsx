@@ -76,6 +76,7 @@ interface AccountSecurityViewProps {
   lang: Language;
   autoOpenVerifyEmail?: boolean;
   initialSection?: 'PROFILE' | 'ACCOUNTS' | 'SECURITY';
+  onSectionChange?: (section: 'PROFILE' | 'ACCOUNTS' | 'SECURITY') => void;
   initialEditingPassword?: boolean;
   initialEditingProfile?: boolean;
 }
@@ -99,13 +100,21 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   lang,
   autoOpenVerifyEmail,
   initialSection = 'PROFILE',
+  onSectionChange,
   initialEditingPassword = false,
   initialEditingProfile = false,
 }) => {
   const isArabic = lang === 'ar';
 
   // Sub-tabs inside Account & Security
-  const [activeSection, setActiveSection] = useState<'PROFILE' | 'ACCOUNTS' | 'SECURITY'>(initialSection);
+  const [activeSection, setActiveSectionState] = useState<'PROFILE' | 'ACCOUNTS' | 'SECURITY'>(initialSection);
+  useEffect(() => {
+    setActiveSectionState(initialSection);
+  }, [initialSection]);
+  const setActiveSection = (sec: 'PROFILE' | 'ACCOUNTS' | 'SECURITY') => {
+    setActiveSectionState(sec);
+    onSectionChange?.(sec);
+  };
 
   // Profile Edit State
   const [showLogoutModal, setShowLogoutModal] = useState(false);
