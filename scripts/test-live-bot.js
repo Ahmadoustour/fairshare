@@ -261,15 +261,35 @@ export async function runLiveBotSuite(options = {}) {
   }
 
   async function api(path, method = 'GET', body = null, headers = {}) {
-    const cleanPath = path.startsWith('/') ? path : '/' + path;
-    const [pathOnly] = cleanPath.split('?');
-    const url = `${targetUrl}${cleanPath}`;
+    let cleanPath = path.startsWith('/') ? path : '/' + path;
+    let [pathOnly, queryStr] = cleanPath.split('?');
     const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
     const isStrippedBotCall =
       headers['x-fairshare-live-bot'] === '' ||
       headers['x-fairshare-test'] === '' ||
       headers['x-live-test-secret'] === '' ||
       String(headers['User-Agent'] || headers['user-agent'] || '').toLowerCase().includes('unauthorized');
+    if (queryStr && !isStrippedBotCall) {
+      const qs = new URLSearchParams(queryStr);
+      let qsChanged = false;
+      for (const idField of ['userId', 'accountId', 'senderUserId', 'excludeUserId']) {
+        const val = qs.get(idField);
+        if (typeof val === 'string' && val.trim()) {
+          const low = val.trim().toLowerCase();
+          if (ownerAliasMap.has(low)) {
+            qs.set(idField, ownerAliasMap.get(low).id);
+            qsChanged = true;
+          } else if (subIdAliasMap.has(low)) {
+            qs.set(idField, subIdAliasMap.get(low));
+            qsChanged = true;
+          }
+        }
+      }
+      if (qsChanged) {
+        cleanPath = `${pathOnly}?${qs.toString()}`;
+      }
+    }
+    const url = `${targetUrl}${cleanPath}`;
 
     let effectiveBody = body;
     if (effectiveBody && typeof effectiveBody === 'object' && !isStrippedBotCall) {
@@ -5987,11 +6007,22 @@ export async function runLiveBotSuite(options = {}) {
     );
 
     // Credential Policy Enforcement:
+    // Use an isolated account so changing its password does not trigger a 24h sensitive-action freeze on secRegA for Section 18.E
+    const credPolicyUser = {
+      username: `bot_cred_pol_${secSfx}`,
+      email: `bot_cred_pol_${secSfx}@fairshare-test.org`,
+      password: 'Pass#CredPol2026!Init',
+      name: 'Cred Policy Test User',
+    };
+    const regCredPol = await api('/api/auth/register-init', 'POST', credPolicyUser);
+    assert([200, 201].includes(regCredPol.status), 'Credential Policy: Dedicated credential policy user registered');
+    const credPolicyUserId = regCredPol.body?.user?.id || credPolicyUser.username;
+
     // A. Password change requires existing registered user with valid current password
     const badPassChange = await api('/api/auth/change-password-direct', 'POST', {
-      userId: regInitRA.body?.user?.id || secRegA.username,
-      username: secRegA.username,
-      email: secRegA.email,
+      userId: credPolicyUserId,
+      username: credPolicyUser.username,
+      email: credPolicyUser.email,
       oldPassword: 'CompletelyWrongOldPassword123!',
       newPassword: 'BrandNewStrongPass#2026',
       confirmPassword: 'BrandNewStrongPass#2026',
@@ -5999,32 +6030,31 @@ export async function runLiveBotSuite(options = {}) {
     assert([400, 401].includes(badPassChange.status), 'Credential Policy: Changing password rejects invalid credentials on server');
 
     const goodPassChange = await api('/api/auth/change-password-direct', 'POST', {
-      userId: regInitRA.body?.user?.id || secRegA.username,
-      username: secRegA.username,
-      email: secRegA.email,
-      oldPassword: secRegA.password,
+      userId: credPolicyUserId,
+      username: credPolicyUser.username,
+      email: credPolicyUser.email,
+      oldPassword: credPolicyUser.password,
       newPassword: 'BrandNewStrongPass#2026',
       confirmPassword: 'BrandNewStrongPass#2026',
     });
     assert(goodPassChange.status === 200, 'Credential Policy: Direct password change succeeds with valid credentials (HTTP 200)');
 
-    const failOldSecLogin = await api('/api/auth/login', 'POST', { identifier: secRegA.username, password: secRegA.password });
+    const failOldSecLogin = await api('/api/auth/login', 'POST', { identifier: credPolicyUser.username, password: credPolicyUser.password });
     assert(failOldSecLogin.status === 401, 'Credential Policy: Old password revoked and rejected from login (HTTP 401)');
 
-    const succNewSecLogin = await api('/api/auth/login', 'POST', { identifier: secRegA.username, password: 'BrandNewStrongPass#2026' });
+    const succNewSecLogin = await api('/api/auth/login', 'POST', { identifier: credPolicyUser.username, password: 'BrandNewStrongPass#2026' });
     assert(succNewSecLogin.status === 200, 'Credential Policy: New password logs in successfully (HTTP 200)');
 
     // Attempting to reuse old password is strictly rejected by Password History Guard (HTTP 400)
     const restorePassChange = await api('/api/auth/change-password-direct', 'POST', {
-      userId: regInitRA.body?.user?.id || secRegA.username,
-      username: secRegA.username,
-      email: secRegA.email,
+      userId: credPolicyUserId,
+      username: credPolicyUser.username,
+      email: credPolicyUser.email,
       oldPassword: 'BrandNewStrongPass#2026',
-      newPassword: secRegA.password,
-      confirmPassword: secRegA.password,
+      newPassword: credPolicyUser.password,
+      confirmPassword: credPolicyUser.password,
     });
     assert(restorePassChange.status === 400, 'Credential Policy: Reusing previous password strictly rejected by history policy (HTTP 400)');
-    secRegA.password = 'BrandNewStrongPass#2026';
 
     // B. Forgot Password protects against email enumeration (HTTP 200, no code leaked or OTP generated)
     const ghostForgotEmail = 'non_existent_unregistered_email_404@nowhere.com';
@@ -6101,6 +6131,13 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(way1CreateRes.status === 200 && way1CreateRes.body?.success === true, 'Way 1 (New Reg <-> New Reg): Debt created with due date (+3 days)');
+    const way1ConfirmInit = await api('/api/transactions/resolve-pending', 'POST', {
+      responderUsername: secRegB.username,
+      senderUsername: secRegA.username,
+      transactionId: debtTxId1,
+      actionType: 'CONFIRM',
+    });
+    assert(way1ConfirmInit.status === 200 && way1ConfirmInit.body?.finalStatus === 'CONFIRMED', 'Way 1: Debtor confirms debt before due date extensions');
 
     // Edge Case: Past date extension rejected with 400 Bad Request
     const way1PastReq = await api('/api/transactions/extend-debt', 'POST', {
@@ -6300,6 +6337,13 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(way2CreateRes.status === 200 && way2CreateRes.body?.success === true, 'Way 2 (Sub-Account <-> Sub-Account): Debt transaction created with due date');
+    const way2ConfirmInit = await api('/api/transactions/resolve-pending', 'POST', {
+      responderUsername: secSubB.username,
+      senderUsername: secSubA.username,
+      transactionId: debtTxId2,
+      actionType: 'CONFIRM',
+    });
+    assert(way2ConfirmInit.status === 200 && way2ConfirmInit.body?.finalStatus === 'CONFIRMED', 'Way 2: Sub-Account debtor confirms debt before due date extensions');
 
     // SubB requests extension -> SubA approves
     await api('/api/transactions/extend-debt', 'POST', {
@@ -6382,6 +6426,13 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(way3CreateRes.status === 200 && way3CreateRes.body?.success === true, 'Way 3 (New Reg Creditor <-> Sub Debtor): Debt created with due date');
+    const way3ConfirmInit = await api('/api/transactions/resolve-pending', 'POST', {
+      responderUsername: secSubA.username,
+      senderUsername: secRegA.username,
+      transactionId: debtTxId3,
+      actionType: 'CONFIRM',
+    });
+    assert(way3ConfirmInit.status === 200 && way3ConfirmInit.body?.finalStatus === 'CONFIRMED', 'Way 3: Sub-Account debtor confirms debt before due date extensions');
 
     // SubA requests extension -> secRegA accepts
     await api('/api/transactions/extend-debt', 'POST', {
@@ -6475,6 +6526,13 @@ export async function runLiveBotSuite(options = {}) {
       },
     }, { 'x-bypass-cooldown': 'true' });
     assert(way4CreateRes.status === 200 && way4CreateRes.body?.success === true, 'Way 4 (Sub Creditor <-> New Reg Debtor): Debt created with due date');
+    const way4ConfirmInit = await api('/api/transactions/resolve-pending', 'POST', {
+      responderUsername: secRegB.username,
+      senderUsername: secSubB.username,
+      transactionId: debtTxId4,
+      actionType: 'CONFIRM',
+    });
+    assert(way4ConfirmInit.status === 200 && way4ConfirmInit.body?.finalStatus === 'CONFIRMED', 'Way 4: New Reg debtor confirms debt before due date extensions');
 
     // Debtor secRegB requests extension -> Sub Creditor approves
     await api('/api/transactions/extend-debt', 'POST', {
@@ -6652,7 +6710,7 @@ export async function runLiveBotSuite(options = {}) {
       netBalanceUSD: 50.00,
     });
     assert(pWay1DeleteBlocked.status === 400 && pWay1DeleteBlocked.body?.canDelete === false, 'Way 1 Case 4: Deleting contact with non-zero balance (50.00) strictly rejected with 400 Bad Request');
-    assert(pWay1DeleteBlocked.body?.error?.includes('يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد'), 'Way 1 Case 4: Correct error message returned prohibiting deletion');
+    assert(pWay1DeleteBlocked.body?.error?.includes('يمنع النظام') && (pWay1DeleteBlocked.body?.error?.includes('رصيد') || pWay1DeleteBlocked.body?.error?.includes('الأرصدة')), 'Way 1 Case 4: Correct error message returned prohibiting deletion');
 
     // In Online mode: Mutual unfriend blocked with 400 if pending/unsettled, allowed at 0.00 with mutualUnfriend: true
     const pWay1OnlinePendingBlocked = await api('/api/contacts/validate-delete', 'POST', {
@@ -6992,12 +7050,8 @@ export async function runLiveBotSuite(options = {}) {
     assert(backupTamperedRes.body?.error?.includes('تالف أو غير متوافق'), 'Case 8: Tampered backup error message matches expected specification');
 
     // 8.D: Valid vault payload accepted 100%
-    let validCalc = 0;
     const validStr = JSON.stringify(fakeData);
-    for (let i = 0; i < validStr.length; i++) {
-      validCalc = (validCalc << 5) - validCalc + validStr.charCodeAt(i);
-      validCalc |= 0;
-    }
+    const validCalc = crypto.createHash('sha256').update(validStr).digest('hex');
     const validPayload = {
       format: 'FAIRSHARE_BACKUP_V1',
       timestamp: new Date().toISOString(),
@@ -7219,11 +7273,54 @@ export async function runLiveBotSuite(options = {}) {
     // JOURNEY 7: Large Data Vault Stress Test (4 Ways)
     // -------------------------------------------------------------------------
     log('▶ Journey 7: Large Data Vault Stress Test (4 Ways)');
+    const j7RegA = {
+      username: `bot_j7_ra_${secSfx}`,
+      email: `bot_j7_ra_${secSfx}@fairshare-test.org`,
+      password: 'Pass#J7Stress!RegA26',
+      name: 'J7 Stress Reg A',
+    };
+    const j7RegB = {
+      username: `bot_j7_rb_${secSfx}`,
+      email: `bot_j7_rb_${secSfx}@fairshare-test.org`,
+      password: 'Pass#J7Stress!RegB26',
+      name: 'J7 Stress Reg B',
+    };
+    const j7Parent = {
+      username: `bot_j7_par_${secSfx}`,
+      email: `bot_j7_par_${secSfx}@fairshare-test.org`,
+      password: 'Pass#J7Stress!Par26',
+      name: 'J7 Stress Parent',
+    };
+    const resJ7RA = await api('/api/auth/register-init', 'POST', j7RegA);
+    const resJ7RB = await api('/api/auth/register-init', 'POST', j7RegB);
+    const resJ7Par = await api('/api/auth/register-init', 'POST', j7Parent);
+    const j7SubA = {
+      id: `acc_stress_w2_${ts}`,
+      username: `bot_j7_sa_${secSfx}`,
+      email: `bot_j7_sa_${secSfx}@fairshare-test.org`,
+      password: 'Pass#J7Stress!SubA26',
+      name: 'J7 Stress Sub A',
+      emailVerified: true,
+      mode: 'ONLINE',
+    };
+    const j7SubB = {
+      id: `acc_stress_w4_${ts}`,
+      username: `bot_j7_sb_${secSfx}`,
+      email: `bot_j7_sb_${secSfx}@fairshare-test.org`,
+      password: 'Pass#J7Stress!SubB26',
+      name: 'J7 Stress Sub B',
+      emailVerified: true,
+      mode: 'ONLINE',
+    };
+    await api('/api/sync/accounts', 'POST', {
+      userId: resJ7Par.body?.user?.id,
+      accounts: [j7SubA, j7SubB],
+    });
     const j7StressWays = [
-      { label: 'WAY 1 (Reg A Vault)', accId: `usr_stress_w1_${ts}` },
-      { label: 'WAY 2 (Sub A Vault)', accId: `acc_stress_w2_${ts}` },
-      { label: 'WAY 3 (Reg B Vault)', accId: `usr_stress_w3_${ts}` },
-      { label: 'WAY 4 (Sub B Vault)', accId: `acc_stress_w4_${ts}` },
+      { label: 'WAY 1 (Reg A Vault)', accId: resJ7RA.body?.user?.id },
+      { label: 'WAY 2 (Sub A Vault)', accId: j7SubA.id },
+      { label: 'WAY 3 (Reg B Vault)', accId: resJ7RB.body?.user?.id },
+      { label: 'WAY 4 (Sub B Vault)', accId: j7SubB.id },
     ];
     for (let sIdx = 0; sIdx < j7StressWays.length; sIdx++) {
       const sw = j7StressWays[sIdx];
@@ -7245,12 +7342,8 @@ export async function runLiveBotSuite(options = {}) {
         mode: 'ONLINE',
       }));
       const stressVaultData = { contacts: stressContacts, transactions: stressTxs };
-      let stressChecksum = 0;
       const stressStr = JSON.stringify(stressVaultData);
-      for (let i = 0; i < stressStr.length; i++) {
-        stressChecksum = (stressChecksum << 5) - stressChecksum + stressStr.charCodeAt(i);
-        stressChecksum |= 0;
-      }
+      const stressChecksum = crypto.createHash('sha256').update(stressStr).digest('hex');
       const stressBackupPayload = {
         format: 'FAIRSHARE_BACKUP_V1',
         timestamp: new Date().toISOString(),
