@@ -2877,6 +2877,151 @@ export const apiService = {
     }
   },
 
+  /**
+   * Authoritatively create a direct cashflow or direct debt on the server and apply wallet delta
+   */
+  async createDirectTransaction(params: {
+    userId: string;
+    accountId?: string;
+    username?: string;
+    transaction: Transaction;
+    mode?: AppSyncMode;
+    stepUpToken?: string;
+  }): Promise<{
+    success: boolean;
+    idempotent?: boolean;
+    transaction?: Transaction;
+    walletCash?: number;
+    serverWalletApplied?: boolean;
+    serverWalletDelta?: number;
+    serverWalletCurrency?: string;
+    insufficientWalletCash?: boolean;
+    duplicateBlocked?: boolean;
+    quotaExceeded?: boolean;
+    activeLimitReached?: boolean;
+    contactQuotaExceeded?: boolean;
+    networkError?: boolean;
+    error?: string;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+  }> {
+    try {
+      const sendReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const res = await fetch('/api/transactions/create-direct', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(extraHeaders),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = params.userId || this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'CREATE_TRANSACTION', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await sendReq(autoTok));
+        }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return {
+        ...(data || {}),
+        success: Boolean(res.ok && data?.success),
+      };
+    } catch {
+      return { success: false, networkError: true, error: 'تعذر حفظ المعاملة المباشرة على السيرفر' };
+    }
+  },
+
+  /**
+   * Authoritatively settle direct debts or dated direct cashflows on the server
+   */
+  async settleDirectTransaction(params: {
+    userId: string;
+    accountId?: string;
+    username?: string;
+    transactionId?: string;
+    debtAmount?: number;
+    paymentAmount?: number;
+    paymentCurrency?: string;
+    exchangeRate?: number;
+    clientRepaymentId?: string;
+    note?: string;
+    settlements?: Array<{
+      transactionId: string;
+      debtAmount?: number;
+      paymentAmount?: number;
+      paymentCurrency?: string;
+      exchangeRate?: number;
+      clientRepaymentId?: string;
+      note?: string;
+    }>;
+    mode?: AppSyncMode;
+    stepUpToken?: string;
+  }): Promise<{
+    success: boolean;
+    settledCount?: number;
+    walletCash?: number;
+    insufficientWalletCash?: boolean;
+    peerSettleRequired?: boolean;
+    immutableError?: boolean;
+    networkError?: boolean;
+    error?: string;
+    stepUpRequired?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+  }> {
+    try {
+      const sendReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const res = await fetch('/api/transactions/settle-direct', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(extraHeaders),
+          credentials: 'include',
+          body: bodyStr,
+          ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+      let { res, data } = await sendReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = params.userId || this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'SETTLE_DEBT', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await sendReq(autoTok));
+        }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return {
+        ...(data || {}),
+        success: Boolean(res.ok && data?.success),
+      };
+    } catch {
+      return { success: false, networkError: true, error: 'تعذر تسوية المعاملة المباشرة على السيرفر' };
+    }
+  },
+
 
 
 

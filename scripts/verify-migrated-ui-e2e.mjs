@@ -222,6 +222,49 @@ async function seedLedger(u, patch) {
   return backupRes;
 }
 
+async function seedOnlinePeerTxWithStatus(senderAuth, responderAuth, actionType, contactCard, txPayload, reason) {
+  const cRes = await apiReq(
+    '/api/transactions/create-online',
+    'POST',
+    {
+      senderUserId: senderAuth.user.id,
+      accountId: senderAuth.user.id,
+      senderUsername: senderAuth.user.username,
+      senderName: senderAuth.user.name,
+      targetUsername: responderAuth.user.username,
+      transaction: {
+        ...txPayload,
+        contactId: contactCard?.id || txPayload.contactId,
+        contactName: responderAuth.user.username,
+        targetUsername: responderAuth.user.username,
+        senderUsername: senderAuth.user.username,
+        mode: 'ONLINE',
+      },
+    },
+    { token: senderAuth.token, bypassCooldown: true }
+  );
+  assert(cRes.status === 200 && cRes.body?.success, `Seed peer tx ${txPayload.id} create-online (${cRes.body?.error || cRes.status})`);
+
+  const rRes = await apiReq(
+    '/api/transactions/respond-online',
+    'POST',
+    {
+      responderUserId: responderAuth.user.id,
+      accountId: responderAuth.user.id,
+      responderUsername: responderAuth.user.username,
+      senderUsername: senderAuth.user.username,
+      actionType,
+      transactionId: txPayload.id,
+      amount: txPayload.originalAmount,
+      currency: txPayload.originalCurrency || 'USD',
+      ...(reason ? { reason } : {}),
+    },
+    { token: responderAuth.token, bypassCooldown: true }
+  );
+  assert(rRes.status === 200 && rRes.body?.success, `Seed peer tx ${txPayload.id} respond-online ${actionType} (${rRes.body?.error || rRes.status})`);
+  return rRes;
+}
+
 async function openAuthenticatedPage(browser, authSession, options = {}) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
@@ -736,23 +779,20 @@ async function runSuite() {
         await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
         await page.evaluate(() => localStorage.removeItem('fs_cd_anti_spam_online'));
 
-        // 7. 3-Rejection Shield UI check: seed 3 rejected friend requests to Bob in last 24h & open QuickInput/Requests check
-        const rejectedSeed = [1, 2, 3].map((idx) => ({
-          id: `tx-rej-${u}-${idx}`,
-          contactName: bob.user.username,
-          targetUsername: bob.user.username,
-          senderUsername: alice.user.username,
-          signedAmount: -20,
-          originalAmount: 20,
-          originalCurrency: 'USD',
-          flowType: 'YOU_PAID_THEM',
-          category: 'General',
-          date: new Date(Date.now() - idx * 60000).toISOString(),
-          settled: false,
-          mode: 'ONLINE',
-          status: 'REJECTED',
-        }));
-        await seedLedger(alice, { transactions: rejectedSeed });
+        // 7. 3-Rejection Shield UI check: create & reject 3 friend requests to Bob via bilateral APIs & open QuickInput/Requests check
+        const m3Rest = await restoreLedger(alice);
+        const m3BobCard = (m3Rest.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase());
+        for (const idx of [1, 2, 3]) {
+          await seedOnlinePeerTxWithStatus(alice, bob, 'REJECT', m3BobCard, {
+            id: `tx-rej-${u}-${idx}`,
+            signedAmount: -20,
+            originalAmount: 20,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            date: new Date(Date.now() - idx * 60000).toISOString(),
+          }, 'Rejected shield seed');
+        }
         await page.reload({ waitUntil: 'domcontentloaded' });
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
@@ -817,25 +857,6 @@ async function runSuite() {
         ],
         transactions: [
           {
-            id: overdueTxId,
-            contactId: bobFriendCard.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: alice.user.username,
-            signedAmount: -250,
-            originalAmount: 250,
-            originalCurrency: 'USD',
-            remainingAmount: 250,
-            flowType: 'YOU_PAID_THEM',
-            category: 'Housing',
-            note: 'RentOverdueSearch_M4',
-            date: new Date(Date.now() - 6 * 86400000).toISOString(),
-            dueDate: pastDue,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
             id: borrowedOverdueTxId,
             contactId: searchLocalCid,
             contactName: 'SearchByNameTarget_M4',
@@ -850,25 +871,6 @@ async function runSuite() {
             dueDate: pastDue,
             settled: false,
             isDirectDebt: true,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: futureEurTxId,
-            contactId: bobFriendCard.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: alice.user.username,
-            signedAmount: -1087,
-            originalAmount: 1000,
-            originalCurrency: 'EUR',
-            remainingAmount: 1000,
-            flowType: 'YOU_PAID_THEM',
-            category: 'Office',
-            note: 'FutureOfficeEUR_M4',
-            date: new Date(Date.now() - 3600000).toISOString(),
-            dueDate: futureDue,
-            settled: false,
             mode: 'ONLINE',
             status: 'CONFIRMED',
           },
@@ -890,6 +892,28 @@ async function runSuite() {
             status: 'CONFIRMED',
           },
         ],
+      });
+      await seedOnlinePeerTxWithStatus(alice, bob, 'CONFIRM', bobFriendCard, {
+        id: overdueTxId,
+        signedAmount: -250,
+        originalAmount: 250,
+        originalCurrency: 'USD',
+        flowType: 'YOU_PAID_THEM',
+        category: 'Housing',
+        note: 'RentOverdueSearch_M4',
+        date: new Date(Date.now() - 6 * 86400000).toISOString(),
+        dueDate: pastDue,
+      });
+      await seedOnlinePeerTxWithStatus(alice, bob, 'CONFIRM', bobFriendCard, {
+        id: futureEurTxId,
+        signedAmount: -1087,
+        originalAmount: 1000,
+        originalCurrency: 'EUR',
+        flowType: 'YOU_PAID_THEM',
+        category: 'Office',
+        note: 'FutureOfficeEUR_M4',
+        date: new Date(Date.now() - 3600000).toISOString(),
+        dueDate: futureDue,
       });
 
       const { context, page } = await openAuthenticatedPage(browser, alice);
@@ -1386,26 +1410,32 @@ async function runSuite() {
             mode: 'ONLINE',
             status: 'CONFIRMED',
           },
-          {
-            id: onlineTxId,
-            contactId: bobFriend.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: alice.user.username,
-            signedAmount: -80,
-            originalAmount: 80,
-            originalCurrency: 'USD',
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'ImmutableOnlineTx_M8',
-            date: new Date().toISOString(),
-            settled: true,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-            isImmutable: true,
-          },
         ],
       });
+      await seedOnlinePeerTxWithStatus(alice, bob, 'CONFIRM', bobFriend, {
+        id: onlineTxId,
+        signedAmount: -80,
+        originalAmount: 80,
+        originalCurrency: 'USD',
+        flowType: 'YOU_PAID_THEM',
+        category: 'General',
+        note: 'ImmutableOnlineTx_M8',
+        date: new Date().toISOString(),
+      });
+      const m8Repay = await apiReq(
+        '/api/transactions/partial-repayment',
+        'POST',
+        {
+          debtTransactionId: onlineTxId,
+          payerUsername: bob.user.username,
+          recipientUsername: alice.user.username,
+          paymentAmount: 80,
+          currency: 'USD',
+          note: 'Settled M8',
+        },
+        { token: alice.token, bypassCooldown: true }
+      );
+      assert(m8Repay.status === 200 && m8Repay.body?.success, 'M8 settled onlineTxId via partial-repayment');
 
       const { context, page } = await openAuthenticatedPage(browser, alice);
       try {
@@ -2038,241 +2068,32 @@ async function runSuite() {
       const w2GraceDebtId = `tx-${u}-w2-grace`;
       const w2OverdueDebtId = `tx-${u}-w2-past`;
 
-      await seedLedger(alice, {
-        walletCash: 1000,
-        transactions: [
-          {
-            id: eurDebtId,
-            contactId: bobCard.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: alice.user.username,
-            signedAmount: -108.7,
-            originalAmount: 100,
-            originalCurrency: 'EUR',
-            remainingAmount: 100,
-            flowType: 'YOU_PAID_THEM',
-            category: 'Travel',
-            note: 'M13_W1_EUR_Settled_Cash_Inc',
-            date: new Date(Date.now() - 3600000).toISOString(),
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: graceDebtId,
-            contactId: bobCard.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: alice.user.username,
-            signedAmount: -50,
-            originalAmount: 50,
-            originalCurrency: 'USD',
-            remainingAmount: 50,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W1_UTC_Today_Grace_Shield',
-            date: new Date(Date.now() - 3600000).toISOString(),
-            dueDate: todayEndUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: overdueDebtId,
-            contactId: bobCard.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: alice.user.username,
-            signedAmount: -30,
-            originalAmount: 30,
-            originalCurrency: 'USD',
-            remainingAmount: 30,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W1_UTC_Yesterday_Overdue',
-            date: new Date(Date.now() - 4 * 86400000).toISOString(),
-            dueDate: yesterdayUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: w3EurDebtId,
-            contactId: subBobCard.id,
-            contactName: subBobUsername,
-            targetUsername: subBobUsername,
-            senderUsername: alice.user.username,
-            signedAmount: -108.7,
-            originalAmount: 100,
-            originalCurrency: 'EUR',
-            remainingAmount: 100,
-            flowType: 'YOU_PAID_THEM',
-            category: 'Travel',
-            note: 'M13_W3_EUR_Settled_Cash_Inc',
-            date: new Date(Date.now() - 3500000).toISOString(),
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: w3GraceDebtId,
-            contactId: subBobCard.id,
-            contactName: subBobUsername,
-            targetUsername: subBobUsername,
-            senderUsername: alice.user.username,
-            signedAmount: -50,
-            originalAmount: 50,
-            originalCurrency: 'USD',
-            remainingAmount: 50,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W3_UTC_Today_Grace_Shield',
-            date: new Date(Date.now() - 3500000).toISOString(),
-            dueDate: todayEndUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: w3OverdueDebtId,
-            contactId: subBobCard.id,
-            contactName: subBobUsername,
-            targetUsername: subBobUsername,
-            senderUsername: alice.user.username,
-            signedAmount: -30,
-            originalAmount: 30,
-            originalCurrency: 'USD',
-            remainingAmount: 30,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W3_UTC_Yesterday_Overdue',
-            date: new Date(Date.now() - 4 * 86400000).toISOString(),
-            dueDate: yesterdayUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-        ],
-      });
+      await seedLedger(alice, { walletCash: 1000 });
+      await seedLedger(subAuth, { walletCash: 1000 });
 
-      await seedLedger(subAuth, {
-        walletCash: 1000,
-        transactions: [
-          {
-            id: subEurDebtId,
-            contactId: bobCardSub.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: subUsername,
-            signedAmount: -108.7,
-            originalAmount: 100,
-            originalCurrency: 'EUR',
-            remainingAmount: 100,
-            flowType: 'YOU_PAID_THEM',
-            category: 'Travel',
-            note: 'M13_W4_EUR_Settled_Cash_Inc',
-            date: new Date(Date.now() - 3600000).toISOString(),
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: subGraceDebtId,
-            contactId: bobCardSub.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: subUsername,
-            signedAmount: -50,
-            originalAmount: 50,
-            originalCurrency: 'USD',
-            remainingAmount: 50,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W4_UTC_Today_Grace_Shield',
-            date: new Date(Date.now() - 3600000).toISOString(),
-            dueDate: todayEndUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: subOverdueDebtId,
-            contactId: bobCardSub.id,
-            contactName: bob.user.username,
-            targetUsername: bob.user.username,
-            senderUsername: subUsername,
-            signedAmount: -30,
-            originalAmount: 30,
-            originalCurrency: 'USD',
-            remainingAmount: 30,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W4_UTC_Yesterday_Overdue',
-            date: new Date(Date.now() - 4 * 86400000).toISOString(),
-            dueDate: yesterdayUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: w2EurDebtId,
-            contactId: subBobCardSub.id,
-            contactName: subBobUsername,
-            targetUsername: subBobUsername,
-            senderUsername: subUsername,
-            signedAmount: -108.7,
-            originalAmount: 100,
-            originalCurrency: 'EUR',
-            remainingAmount: 100,
-            flowType: 'YOU_PAID_THEM',
-            category: 'Travel',
-            note: 'M13_W2_EUR_Settled_Cash_Inc',
-            date: new Date(Date.now() - 3500000).toISOString(),
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: w2GraceDebtId,
-            contactId: subBobCardSub.id,
-            contactName: subBobUsername,
-            targetUsername: subBobUsername,
-            senderUsername: subUsername,
-            signedAmount: -50,
-            originalAmount: 50,
-            originalCurrency: 'USD',
-            remainingAmount: 50,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W2_UTC_Today_Grace_Shield',
-            date: new Date(Date.now() - 3500000).toISOString(),
-            dueDate: todayEndUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-          {
-            id: w2OverdueDebtId,
-            contactId: subBobCardSub.id,
-            contactName: subBobUsername,
-            targetUsername: subBobUsername,
-            senderUsername: subUsername,
-            signedAmount: -30,
-            originalAmount: 30,
-            originalCurrency: 'USD',
-            remainingAmount: 30,
-            flowType: 'YOU_PAID_THEM',
-            category: 'General',
-            note: 'M13_W2_UTC_Yesterday_Overdue',
-            date: new Date(Date.now() - 4 * 86400000).toISOString(),
-            dueDate: yesterdayUtcIso,
-            settled: false,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-          },
-        ],
-      });
+      const m13AliceTxs = [
+        [bob, bobCard, { id: eurDebtId, signedAmount: -108.7, originalAmount: 100, originalCurrency: 'EUR', flowType: 'YOU_PAID_THEM', category: 'Travel', note: 'M13_W1_EUR_Settled_Cash_Inc', date: new Date(Date.now() - 3600000).toISOString() }],
+        [bob, bobCard, { id: graceDebtId, signedAmount: -50, originalAmount: 50, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W1_UTC_Today_Grace_Shield', date: new Date(Date.now() - 3600000).toISOString(), dueDate: todayEndUtcIso }],
+        [bob, bobCard, { id: overdueDebtId, signedAmount: -30, originalAmount: 30, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W1_UTC_Yesterday_Overdue', date: new Date(Date.now() - 4 * 86400000).toISOString(), dueDate: yesterdayUtcIso }],
+        [subBobAuth, subBobCard, { id: w3EurDebtId, signedAmount: -108.7, originalAmount: 100, originalCurrency: 'EUR', flowType: 'YOU_PAID_THEM', category: 'Travel', note: 'M13_W3_EUR_Settled_Cash_Inc', date: new Date(Date.now() - 3500000).toISOString() }],
+        [subBobAuth, subBobCard, { id: w3GraceDebtId, signedAmount: -50, originalAmount: 50, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W3_UTC_Today_Grace_Shield', date: new Date(Date.now() - 3500000).toISOString(), dueDate: todayEndUtcIso }],
+        [subBobAuth, subBobCard, { id: w3OverdueDebtId, signedAmount: -30, originalAmount: 30, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W3_UTC_Yesterday_Overdue', date: new Date(Date.now() - 4 * 86400000).toISOString(), dueDate: yesterdayUtcIso }],
+      ];
+      for (const [respAuth, card, payload] of m13AliceTxs) {
+        await seedOnlinePeerTxWithStatus(alice, respAuth, 'CONFIRM', card, payload);
+      }
+
+      const m13SubTxs = [
+        [bob, bobCardSub, { id: subEurDebtId, signedAmount: -108.7, originalAmount: 100, originalCurrency: 'EUR', flowType: 'YOU_PAID_THEM', category: 'Travel', note: 'M13_W4_EUR_Settled_Cash_Inc', date: new Date(Date.now() - 3600000).toISOString() }],
+        [bob, bobCardSub, { id: subGraceDebtId, signedAmount: -50, originalAmount: 50, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W4_UTC_Today_Grace_Shield', date: new Date(Date.now() - 3600000).toISOString(), dueDate: todayEndUtcIso }],
+        [bob, bobCardSub, { id: subOverdueDebtId, signedAmount: -30, originalAmount: 30, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W4_UTC_Yesterday_Overdue', date: new Date(Date.now() - 4 * 86400000).toISOString(), dueDate: yesterdayUtcIso }],
+        [subBobAuth, subBobCardSub, { id: w2EurDebtId, signedAmount: -108.7, originalAmount: 100, originalCurrency: 'EUR', flowType: 'YOU_PAID_THEM', category: 'Travel', note: 'M13_W2_EUR_Settled_Cash_Inc', date: new Date(Date.now() - 3500000).toISOString() }],
+        [subBobAuth, subBobCardSub, { id: w2GraceDebtId, signedAmount: -50, originalAmount: 50, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W2_UTC_Today_Grace_Shield', date: new Date(Date.now() - 3500000).toISOString(), dueDate: todayEndUtcIso }],
+        [subBobAuth, subBobCardSub, { id: w2OverdueDebtId, signedAmount: -30, originalAmount: 30, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'General', note: 'M13_W2_UTC_Yesterday_Overdue', date: new Date(Date.now() - 4 * 86400000).toISOString(), dueDate: yesterdayUtcIso }],
+      ];
+      for (const [respAuth, card, payload] of m13SubTxs) {
+        await seedOnlinePeerTxWithStatus(subAuth, respAuth, 'CONFIRM', card, payload);
+      }
 
       const parseNumText = (txt) => {
         const s = String(txt || '')

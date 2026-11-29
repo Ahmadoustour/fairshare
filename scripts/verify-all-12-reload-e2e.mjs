@@ -11,6 +11,7 @@
 
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 
 const require = createRequire(import.meta.url);
 function loadChromium() {
@@ -337,9 +338,50 @@ async function solveAntiBotChallenge(page, scope = page) {
 }
 
 function buildLargeDataUrl(minBytes = 70000) {
-  const pad = 'X'.repeat(minBytes);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><!-- ${pad} --><rect width="120" height="120" fill="#10b981"/></svg>`;
-  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const makeChunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crcBuf]);
+  };
+  const dim = Math.max(160, Math.ceil(Math.sqrt(minBytes / 3)) + 10);
+  const raw = Buffer.alloc(dim * (1 + dim * 3));
+  for (let y = 0; y < dim; y++) {
+    const rowOff = y * (1 + dim * 3);
+    raw[rowOff] = 0;
+    for (let x = 0; x < dim; x++) {
+      const pxOff = rowOff + 1 + x * 3;
+      raw[pxOff] = (x * 73 + y * 139) & 0xff;
+      raw[pxOff + 1] = 185;
+      raw[pxOff + 2] = 129;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(dim, 0);
+  ihdr.writeUInt32BE(dim, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const idat = zlib.deflateSync(raw, { level: 0 });
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makeChunk('IHDR', ihdr),
+    makeChunk('IDAT', idat),
+    makeChunk('IEND', Buffer.alloc(0)),
+  ]);
+  return `data:image/png;base64,${png.toString('base64')}`;
 }
 
 /**
