@@ -2022,7 +2022,7 @@ async function runSuite() {
       const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob M13');
       await makeFriends(alice, bob);
 
-      const subAccId = `acc_sub_${u}`;
+      let subAccId = `acc_sub_${u}`;
       const subUsername = `${u}_sub`;
       const subEmail = `${subUsername}@fairshare-test.org`;
       const syncSubRes = await apiReq(
@@ -2038,6 +2038,10 @@ async function runSuite() {
         { token: alice.token, bypassCooldown: true }
       );
       assert(syncSubRes.status === 200, 'M13: Creditor Sub-account synced on server');
+      const syncedSubM13 = (syncSubRes.body?.accounts || []).find(
+        (a) => String(a.username || '').toLowerCase() === subUsername.toLowerCase()
+      );
+      if (syncedSubM13?.id) subAccId = syncedSubM13.id;
       const subOtpRes = await apiReq(
         '/api/auth/send-verify-email-otp',
         'POST',
@@ -2058,7 +2062,7 @@ async function runSuite() {
       );
       assert(subVerify.status === 200 && subVerify.body?.success, 'M13: Verified email for Creditor Sub-account');
 
-      const subBobId = `acc_sub_bob_${u}`;
+      let subBobId = `acc_sub_bob_${u}`;
       const subBobUsername = `${u}_sub_bob`;
       const subBobEmail = `${subBobUsername}@fairshare-test.org`;
       const syncSubBobRes = await apiReq(
@@ -2074,6 +2078,10 @@ async function runSuite() {
         { token: bob.token, bypassCooldown: true }
       );
       assert(syncSubBobRes.status === 200, 'M13: Debtor Sub-account synced on server');
+      const syncedSubBobM13 = (syncSubBobRes.body?.accounts || []).find(
+        (a) => String(a.username || '').toLowerCase() === subBobUsername.toLowerCase()
+      );
+      if (syncedSubBobM13?.id) subBobId = syncedSubBobM13.id;
       const subBobOtpRes = await apiReq(
         '/api/auth/send-verify-email-otp',
         'POST',
@@ -2331,7 +2339,7 @@ async function runSuite() {
       const subHost = await registerVerifyAndLogin(`${u}_host`, `${u}_host@fairshare-test.org`, TEST_PASSWORD, 'SubHost M14');
       await seedLedger(alice, { walletCash: 1000 });
 
-      const subAccId = `acc_sub_${u}`;
+      let subAccId = `acc_sub_${u}`;
       const subUsername = `${u}_sub`;
       const subEmail = `${subUsername}@fairshare-test.org`;
       const syncSubRes = await apiReq(
@@ -2347,6 +2355,10 @@ async function runSuite() {
         { token: alice.token, bypassCooldown: true }
       );
       assert(syncSubRes.status === 200, 'M14: Creditor Sub-account synced on server');
+      const syncedSubM14 = (syncSubRes.body?.accounts || []).find(
+        (a) => String(a.username || '').toLowerCase() === subUsername.toLowerCase()
+      );
+      if (syncedSubM14?.id) subAccId = syncedSubM14.id;
 
       const subOtpRes = await apiReq(
         '/api/auth/send-verify-email-otp',
@@ -2429,13 +2441,13 @@ async function runSuite() {
         const dynRegW1 = await registerVerifyAndLogin(`${u}_dw1`, `${u}_dw1@fairshare-test.org`, TEST_PASSWORD, 'Dyn Reg W1');
         await makeFriends(alice, dynRegW1);
 
-        const dynSubW3Id = `acc_dw3_${u}`;
+        let dynSubW3Id = `acc_dw3_${u}`;
         const dynSubW3User = `${u}_dsub3`;
         const dynSubW3Email = `${dynSubW3User}@fairshare-test.org`;
-        const dynSubW2Id = `acc_dw2_${u}`;
+        let dynSubW2Id = `acc_dw2_${u}`;
         const dynSubW2User = `${u}_dsub2`;
         const dynSubW2Email = `${dynSubW2User}@fairshare-test.org`;
-        await apiReq(
+        const syncDynRes = await apiReq(
           '/api/sync/accounts',
           'POST',
           {
@@ -2448,6 +2460,14 @@ async function runSuite() {
           },
           { token: subHost.token, bypassCooldown: true }
         );
+        const syncedDynW3 = (syncDynRes.body?.accounts || []).find(
+          (a) => String(a.username || '').toLowerCase() === dynSubW3User.toLowerCase()
+        );
+        if (syncedDynW3?.id) dynSubW3Id = syncedDynW3.id;
+        const syncedDynW2 = (syncDynRes.body?.accounts || []).find(
+          (a) => String(a.username || '').toLowerCase() === dynSubW2User.toLowerCase()
+        );
+        if (syncedDynW2?.id) dynSubW2Id = syncedDynW2.id;
         for (const [sid, semail, suser] of [
           [dynSubW3Id, dynSubW3Email, dynSubW3User],
           [dynSubW2Id, dynSubW2Email, dynSubW2User],

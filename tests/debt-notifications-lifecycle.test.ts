@@ -10171,6 +10171,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }),
         request(app).post('/api/ledger/settle').send({
           transactionId: txIdConfirmed,
+          creditorUsername: reg1A.username,
           payerUsername: reg1B.username,
           amount: 500,
         }),
@@ -10272,6 +10273,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }),
         request(app).post('/api/ledger/settle').send({
           transactionId: txIdConfirmed,
+          creditorUsername: sub2A.username,
           payerUsername: sub2B.username,
           amount: 400,
         }),
@@ -10373,6 +10375,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         }),
         request(app).post('/api/ledger/settle').send({
           transactionId: txIdConfirmed,
+          creditorUsername: reg1A.username,
           payerUsername: sub2A.username,
           amount: 300,
         }),

@@ -1677,9 +1677,22 @@ async function main() {
           await page.getByPlaceholder('أدخل اسمك أو بريدك...').fill(alice.user.username);
           await page.getByPlaceholder('••••••••').fill(TEST_PASSWORD);
           await solveAntiBotChallenge(page);
+          const loginRespPromise = page
+            .waitForResponse(
+              (r) => r.url().includes('/api/auth/login') && r.request().method() === 'POST',
+              { timeout: 15000 }
+            )
+            .catch(() => null);
           await triggerAndWaitApi(page, '/api/sync/restore', () =>
             page.locator('form button[type="submit"]').click()
           );
+          const loginResp = await loginRespPromise;
+          if (loginResp) {
+            const loginJson = await loginResp.json().catch(() => null);
+            if (loginJson?.token) {
+              alice.token = loginJson.token;
+            }
+          }
           await waitForAuthenticatedShell(page);
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);

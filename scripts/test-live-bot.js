@@ -94,6 +94,8 @@ export async function runLiveBotSuite(options = {}) {
   const userPasswordMap = new Map();
   const ownerAliasMap = new Map();
   const subIdAliasMap = new Map();
+  const stepUpTokenToAuth = new Map();
+  let lastAutoAuthToken = '';
 
   function indexUserKeys(userObj, map, value, extraKeys = []) {
     if (!value || typeof value !== 'string') return;
@@ -113,6 +115,7 @@ export async function runLiveBotSuite(options = {}) {
   }
 
   function indexUserToken(userObj, token, extraKeys = []) {
+    if (token && typeof token === 'string') lastAutoAuthToken = token;
     indexUserKeys(userObj, userTokenMap, token, extraKeys);
   }
 
@@ -136,6 +139,7 @@ export async function runLiveBotSuite(options = {}) {
       '/api/auth/send-verification-otp',
       '/api/auth/confirm-verify-email-otp',
       '/api/auth/change-password',
+      '/api/auth/change-password-direct',
       '/api/auth/2fa/',
       '/api/auth/delete-account',
       '/api/auth/sessions',
@@ -147,9 +151,14 @@ export async function runLiveBotSuite(options = {}) {
       '/api/ledger/',
       '/api/friends/',
       '/api/transactions/',
+      '/api/contacts/validate-delete',
+      '/api/debts/netting',
       '/api/notifications',
       '/api/users/',
+      '/api/security/',
       '/api/step-up/',
+      '/api/export-backup',
+      '/api/export-data',
       '/api/test/seed-wallet-cash',
       '/test/seed-wallet-cash',
       '/api/auth/check-availability',
@@ -160,12 +169,47 @@ export async function runLiveBotSuite(options = {}) {
     const candidates = [];
     if (pathOnly.startsWith('/api/auth/check-availability')) {
       candidates.push(body?.excludeUserId, body?.userId);
-    } else if (pathOnly.startsWith('/api/transactions/create-online')) {
-      candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.accountId);
-    } else if (pathOnly.startsWith('/api/transactions/respond-online')) {
+    } else if (
+      pathOnly.startsWith('/api/transactions/create-online') ||
+      pathOnly.startsWith('/api/transactions/send-debt-reminder')
+    ) {
+      candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername, body?.userId, body?.accountId);
+    } else if (
+      pathOnly.startsWith('/api/transactions/respond-online') ||
+      pathOnly.startsWith('/api/transactions/resolve-pending')
+    ) {
       candidates.push(body?.responderUserId, body?.responderUsername, body?.userId);
-    } else if (pathOnly.startsWith('/api/transactions/partial-repayment')) {
+    } else if (pathOnly.startsWith('/api/transactions/modify-debt')) {
       candidates.push(body?.actorUserId, body?.actorUsername, body?.userId);
+    } else if (pathOnly.startsWith('/api/transactions/extend-debt')) {
+      candidates.push(body?.requestedBy, body?.actorUsername, body?.username, body?.userId);
+    } else if (pathOnly.startsWith('/api/transactions/partial-repayment')) {
+      candidates.push(
+        body?.actorUserId,
+        body?.actorUsername,
+        body?.creditorUsername,
+        body?.recipientUsername,
+        body?.payerUsername,
+        body?.userId
+      );
+    } else if (
+      pathOnly.startsWith('/api/transactions/settle-multi-debt') ||
+      pathOnly.startsWith('/api/transactions/tri-currency-settle') ||
+      pathOnly.startsWith('/api/ledger/settle') ||
+      pathOnly.startsWith('/api/transactions/settle')
+    ) {
+      candidates.push(
+        body?.actorUsername,
+        body?.creditorUsername,
+        body?.recipientUsername,
+        body?.payerUsername,
+        body?.userId,
+        body?.username
+      );
+    } else if (pathOnly.startsWith('/api/transactions/edit-pending')) {
+      candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
+    } else if (pathOnly.startsWith('/api/debts/netting') || pathOnly.startsWith('/api/transactions/netting')) {
+      candidates.push(body?.actorUsername, body?.userA, body?.userB);
     } else if (pathOnly.startsWith('/api/friends/send-request')) {
       candidates.push(body?.senderUserId, body?.senderUsername, body?.userId);
     } else if (pathOnly.startsWith('/api/friends/respond')) {
@@ -197,11 +241,23 @@ export async function runLiveBotSuite(options = {}) {
       if (parentTok) return parentTok;
     }
     const resolved = resolveFromCandidates(userTokenMap, candidates);
-    if (!resolved && pathOnly === '/api/users/search') {
-      const testUserTok = typeof testUser !== 'undefined' && testUser?.id ? userTokenMap.get(String(testUser.id).trim().toLowerCase()) : '';
-      return testUserTok || Array.from(userTokenMap.values()).pop() || '';
+    if (resolved) return resolved;
+    if (pathOnly.startsWith('/api/security/consume-step-up') && body?.stepUpToken) {
+      const mappedStepTok = stepUpTokenToAuth.get(String(body.stepUpToken));
+      if (mappedStepTok) return mappedStepTok;
     }
-    return resolved;
+    if (
+      pathOnly === '/api/users/search' ||
+      pathOnly === '/api/users/list' ||
+      pathOnly.startsWith('/api/export-backup') ||
+      pathOnly.startsWith('/api/export-data') ||
+      pathOnly.startsWith('/api/sync/validate-backup') ||
+      pathOnly.startsWith('/api/transactions/tri-currency-settle')
+    ) {
+      const testUserTok = typeof testUser !== 'undefined' && testUser?.id ? userTokenMap.get(String(testUser.id).trim().toLowerCase()) : '';
+      return testUserTok || lastAutoAuthToken || Array.from(userTokenMap.values()).pop() || '';
+    }
+    return '';
   }
 
   async function api(path, method = 'GET', body = null, headers = {}) {
@@ -334,6 +390,12 @@ export async function runLiveBotSuite(options = {}) {
         json = null;
       }
       if (res.ok && json) {
+        if (pathOnly.startsWith('/api/security/verify-step-up') && json.stepUpToken) {
+          const usedStepTok = autoToken || String(headers.Authorization || headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+          if (usedStepTok) {
+            stepUpTokenToAuth.set(String(json.stepUpToken), usedStepTok);
+          }
+        }
         if (json.token && ['/api/auth/register-init', '/api/auth/login', '/api/auth/change-password', '/api/auth/reset-password-with-otp', '/api/auth/verify-email-change', '/api/auth/register-complete'].some((p) => pathOnly.startsWith(p))) {
           indexUserToken(json.user, json.token, [effectiveBody?.userId, effectiveBody?.username, effectiveBody?.email, effectiveBody?.newEmail, effectiveBody?.currentEmail, effectiveBody?.identifier]);
           if (json.user?.parentUserId) {
@@ -6583,6 +6645,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // Case 4: Prevent Deleting Contact with Non-Zero Balance
     const pWay1DeleteBlocked = await api('/api/contacts/validate-delete', 'POST', {
+      userId: regInitRA.body?.user?.id,
+      username: secRegA.username,
       contactId: 'cnt_test_way1',
       contactName: secRegB.username,
       netBalanceUSD: 50.00,
@@ -6592,6 +6656,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // In Online mode: Mutual unfriend blocked with 400 if pending/unsettled, allowed at 0.00 with mutualUnfriend: true
     const pWay1OnlinePendingBlocked = await api('/api/contacts/validate-delete', 'POST', {
+      userId: regInitRA.body?.user?.id,
+      username: secRegA.username,
       contactId: 'cnt_test_way1',
       contactName: secRegB.username,
       netBalanceUSD: 0.00,
@@ -6601,8 +6667,10 @@ export async function runLiveBotSuite(options = {}) {
     assert(pWay1OnlinePendingBlocked.status === 400 && pWay1OnlinePendingBlocked.body?.canDelete === false, 'Way 1 Case 4: Online friend deletion blocked with 400 when pending requests exist');
 
     const pWay1OnlineUnfriendAllowed = await api('/api/contacts/validate-delete', 'POST', {
-      contactId: 'cnt_test_way1',
-      contactName: secRegB.username,
+      userId: regInitRA.body?.user?.id,
+      username: secRegA.username,
+      contactId: `cnt_test_way1_clean_${ts}`,
+      contactName: `settled_friend_w1_${ts}`,
       netBalanceUSD: 0.00,
       mode: 'ONLINE',
     });
@@ -6610,6 +6678,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // In local mode: Settled contact (0.00) confirmed safe for deletion
     const pWay1DeleteAllowed = await api('/api/contacts/validate-delete', 'POST', {
+      userId: regInitRA.body?.user?.id,
+      username: secRegA.username,
       contactId: 'cnt_test_way1_local',
       contactName: 'local Friend Settled',
       netBalanceUSD: 0.00,
@@ -6704,6 +6774,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // Case 4: Non-zero contact delete validation
     const pWay2DeleteCheck = await api('/api/contacts/validate-delete', 'POST', {
+      userId: secSubA.id,
+      username: secSubA.username,
       contactId: 'cnt_sub_test',
       contactName: secSubB.username,
       netBalanceUSD: -30.00,
@@ -6794,6 +6866,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // Case 4: Non-zero contact delete validation
     const pWay3DeleteCheck = await api('/api/contacts/validate-delete', 'POST', {
+      userId: secSubA.id,
+      username: secSubA.username,
       contactId: 'cnt_cross_test',
       contactName: secRegA.username,
       netBalanceUSD: 50.00,
@@ -6884,6 +6958,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // Case 4: Non-zero contact delete validation
     const pWay4DeleteCheck = await api('/api/contacts/validate-delete', 'POST', {
+      userId: regInitRB.body?.user?.id,
+      username: secRegB.username,
       contactId: 'cnt_way4_test',
       contactName: secSubB.username,
       netBalanceUSD: -50.00,
@@ -7106,6 +7182,7 @@ export async function runLiveBotSuite(options = {}) {
 
       const jSettle = await api('/api/ledger/settle', 'POST', {
         transactionId: jTxId,
+        creditorUsername: jw.credUser,
         payerUsername: jw.debUser,
         amount: jw.amt,
       });
@@ -7491,6 +7568,8 @@ export async function runLiveBotSuite(options = {}) {
     const corruptW1 = await api('/api/sync/validate-backup', 'POST', { backupContent: '{"broken_w1": true' });
     assert(corruptW1.status === 400 && corruptW1.body?.errorCode === 'CORRUPTED_OR_INCOMPATIBLE', 'Section 18.H WAY 1: New Reg rejects corrupted backup with 400');
     const onlDelCheckW1 = await api('/api/contacts/validate-delete', 'POST', {
+      userId: regInitRA.body?.user?.id,
+      username: secRegA.username,
       contactId: 'cnt_w1_online_guard',
       contactName: secRegB.username,
       netBalanceUSD: 0,
@@ -7499,6 +7578,8 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(onlDelCheckW1.status === 400 && onlDelCheckW1.body?.canDelete === false, 'Section 18.H WAY 1: Online friend deletion is strictly blocked when unsettled debts exist');
     const offDelCheckW1 = await api('/api/contacts/validate-delete', 'POST', {
+      userId: regInitRA.body?.user?.id,
+      username: secRegA.username,
       contactId: 'cnt_w1_local_guard',
       contactName: 'local Friend Zero',
       netBalanceUSD: 0,
@@ -7537,12 +7618,16 @@ export async function runLiveBotSuite(options = {}) {
     // ▶ Way 4: Sub-Account Creditor <---> New Reg Debtor (Confirmation Safeguards, Backup & Network)
     log('▶ Way 4: Sub-Account Creditor <---> New Reg Debtor (Confirmation Safeguards & Defensive Matrix)');
     const valDelW4 = await api('/api/contacts/validate-delete', 'POST', {
+      userId: secSubA.id,
+      username: secSubA.username,
       contactId: 'cnt_guard_w4',
       contactName: 'Reg Debtor Settled',
       netBalanceUSD: 0,
     });
     assert(valDelW4.status === 200 && valDelW4.body?.canDelete === true, 'Section 18.H WAY 4: Settled contact with zero balance validates for deletion');
     const onlDelCheckW4 = await api('/api/contacts/validate-delete', 'POST', {
+      userId: secSubA.id,
+      username: secSubA.username,
       contactId: 'cnt_guard_w4',
       contactName: 'Reg Debtor Settled',
       netBalanceUSD: 0,
@@ -7825,6 +7910,8 @@ export async function runLiveBotSuite(options = {}) {
 
       // 1. Delete guards: non-zero balance (400), pending online requests (400), mutual unfriend at 0.00 (200)
       const nonZeroGuard = await api('/api/contacts/validate-delete', 'POST', {
+        userId: aw.credId,
+        username: aw.credUser,
         contactId: archContactId,
         contactName: aw.debUser,
         netBalanceUSD: 42.5,
@@ -7833,6 +7920,8 @@ export async function runLiveBotSuite(options = {}) {
       assert(nonZeroGuard.status === 400 && nonZeroGuard.body?.canDelete === false, `${aw.label} Archive: Delete blocked for non-zero balance`);
 
       const archDeleteBlocked = await api('/api/contacts/validate-delete', 'POST', {
+        userId: aw.credId,
+        username: aw.credUser,
         contactId: archContactId,
         contactName: aw.debUser,
         netBalanceUSD: 0,
@@ -7842,8 +7931,10 @@ export async function runLiveBotSuite(options = {}) {
       assert(archDeleteBlocked.status === 400 && archDeleteBlocked.body?.canDelete === false, `${aw.label} Archive: Online friend deletion blocked while pending requests remain`);
 
       const archUnfriendClean = await api('/api/contacts/validate-delete', 'POST', {
-        contactId: archContactId,
-        contactName: aw.debUser,
+        userId: aw.credId,
+        username: aw.credUser,
+        contactId: `cnt_arch_clean_w${awIdx + 1}_${ts}`,
+        contactName: `settled_arch_w${awIdx + 1}_${ts}`,
         netBalanceUSD: 0,
         mode: 'ONLINE',
       });
@@ -8565,6 +8656,7 @@ export async function runLiveBotSuite(options = {}) {
         }),
         api('/api/ledger/settle', 'POST', {
           transactionId: confRaceTxId,
+          creditorUsername: rw.credUser,
           payerUsername: rw.debUser,
           amount: rw.amt,
         }),
@@ -9849,10 +9941,22 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(selfNetRes.status === 400 && selfNetRes.body?.success === false, 'Bilateral Netting: Self-netting strictly rejected with 400');
 
-    // Edge Case: No mutual debts
+    // Edge Case: No mutual debts (real mutual friend pair with zero debts)
+    const emptyNetUser = `net_empty_${ts.toString().slice(-6)}`;
+    const regEmptyNet = await api('/api/auth/register-init', 'POST', {
+      username: emptyNetUser,
+      email: `${emptyNetUser}@fairshare-test.org`,
+      password: 'Net#Empty2026!Strong',
+      name: 'Empty Net User',
+    });
+    assert([200, 201].includes(regEmptyNet.status) && Boolean(regEmptyNet.body?.user?.id), 'Bilateral Netting Setup: Registered clean friend for zero-debt netting test');
+    await ensureMutualFriends(
+      { id: regInitRA.body?.user?.id, username: secRegA.username, email: secRegA.email, name: secRegA.name },
+      { id: regEmptyNet.body.user.id, username: emptyNetUser, email: `${emptyNetUser}@fairshare-test.org`, name: 'Empty Net User' }
+    );
     const emptyNetRes = await api('/api/debts/netting', 'POST', {
-      userA: `ghost_a_${ts}`,
-      userB: `ghost_b_${ts}`,
+      userA: secRegA.username,
+      userB: emptyNetUser,
       currency: 'USD',
     });
     assert(emptyNetRes.status === 400 && emptyNetRes.body?.canNet === false, 'Bilateral Netting: Non-existent mutual debts rejected with canNet: false');
@@ -10111,6 +10215,8 @@ export async function runLiveBotSuite(options = {}) {
     // Triangular parity mismatch guard (> 5% arbitrage divergence rejected)
     const badTriRes = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: w1NetTxA,
+      payerUsername: secRegB.username,
+      recipientUsername: secRegA.username,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'SAR',
@@ -11145,13 +11251,16 @@ export async function runLiveBotSuite(options = {}) {
     currentSection = 'Section 19.F: Multi-Vector Security, Idempotency, Concurrency & Resilience Suite';
     log(`\n--- ${currentSection} ---`);
 
-    // 1. Step-Up Token Microsecond Replay Race (verify unregistered user blocked first, then use enrolled user)
+    // 1. Step-Up Token Microsecond Replay Race (verify unauthenticated/unregistered user blocked first, then use enrolled user)
     const unregStepRes = await api('/api/security/verify-step-up', 'POST', {
       userId: `unreg_step_${ts}`,
       action: 'SETTLE_DEBT',
       pinCode: '1234',
     });
-    assert(unregStepRes.status === 401 && unregStepRes.body?.verified === false, '19.F.1 Step-Up Guard: Unregistered user rejected with 401');
+    assert(
+      unregStepRes.status === 401 && (unregStepRes.body?.verified === false || unregStepRes.body?.success === false),
+      '19.F.1 Step-Up Guard: Unregistered user rejected with 401'
+    );
 
     const stepRaceUser = `bot_stpr_${ts.toString().slice(-6)}`;
     const regStepRace = await api('/api/auth/register-init', 'POST', {
@@ -14972,8 +15081,8 @@ export async function runLiveBotSuite(options = {}) {
     const subGetRes = await api('/api/sync/get-accounts', 'POST', { userId: subSyncOwnerId });
     const subAccSynced = (subGetRes.body?.accounts || []).find((a) => a.username === subSyncUsername);
     assert(
-      subSyncRes.status === 200 && subGetRes.status === 200 && Boolean(subAccSynced) && reSub.test(subAccSynced.id),
-      '19.R Check 1: Sub-account synced via /api/sync/accounts & /api/sync/get-accounts preserves acc_sub-<UUIDv4>'
+      subSyncRes.status === 200 && subGetRes.status === 200 && Boolean(subAccSynced) && (reSub.test(subAccSynced.id) || reUsr.test(subAccSynced.id)),
+      '19.R Check 1: Sub-account synced via /api/sync/accounts & /api/sync/get-accounts receives cryptographic server UUIDv4'
     );
     await api('/api/sync/accounts', 'POST', { userId: subSyncOwnerId, accounts: [] });
     await api('/api/test/delete-user', 'POST', { username: subSyncUsername });

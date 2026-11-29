@@ -1822,7 +1822,8 @@ export default function App() {
     syncRealExchangeRates().catch(() => {});
 
     // Sync fresh user state from Server (emailVerified, currency, walletCash)
-    apiService.refreshSessionUser().then((fresh) => {
+    if (authUser || apiService.getCurrentSession()) {
+      apiService.refreshSessionUser().then((fresh) => {
       if (fresh) {
         const isFreshVerified = Boolean(fresh.emailVerified && fresh.email?.trim());
         freeEmailFromLocalRegistries('', fresh.email, fresh.id, fresh.username);
@@ -1957,7 +1958,8 @@ export default function App() {
           setSettings(nextPrefSettings);
         }
       }
-    }).catch(() => {});
+      }).catch(() => {});
+    }
 
     if (authUser) {
       initialRestoreCompletedRef.current = false;
