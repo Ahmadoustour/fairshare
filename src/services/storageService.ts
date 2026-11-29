@@ -121,11 +121,17 @@ const vaultWriteVersion = new Map<string, number>();
 const knownProtectedKeys = new Set<string>();
 const pendingVaultUpgradePromises = new Set<Promise<void>>();
 const pendingAesKeys = new Set<string>();
+const hydratingVaultEntries = new Map<string, { raw: string; promise: Promise<void> }>();
+
+export function isVaultKeyHydrating(key: string): boolean {
+  return hydratingVaultEntries.has(key);
+}
 
 export function clearVaultCacheForTest(): void {
   vaultPlaintextCache.clear();
   vaultAesCipherCache.clear();
   vaultWriteVersion.clear();
+  hydratingVaultEntries.clear();
 }
 
 export function resetQuotaExceededState(): void {
@@ -136,6 +142,7 @@ export function resetQuotaExceededState(): void {
   vaultWriteVersion.clear();
   knownProtectedKeys.clear();
   pendingAesKeys.clear();
+  hydratingVaultEntries.clear();
 }
 
 export function safeLocalStorageSet(key: string, value: string): boolean {
@@ -517,6 +524,11 @@ async function hydrateSingleVaultKeyAsync(key: string, rawAesCipher: string): Pr
   if (plain !== null && safeLocalStorageGet(key) === rawAesCipher) {
     vaultPlaintextCache.set(key, plain);
     vaultAesCipherCache.set(key, rawAesCipher);
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try {
+        window.dispatchEvent(new CustomEvent('fairshare:vault-hydrated', { detail: { key } }));
+      } catch {}
+    }
   }
   return plain;
 }
@@ -630,9 +642,21 @@ export function safeProtectedGet(key: string): string | null {
     if (vaultAesCipherCache.get(key) === raw && vaultPlaintextCache.has(key)) {
       return vaultPlaintextCache.get(key) ?? null;
     }
-    const p = hydrateSingleVaultKeyAsync(key, raw).then(() => undefined);
-    pendingVaultUpgradePromises.add(p);
-    void p.finally(() => pendingVaultUpgradePromises.delete(p));
+    const existingHydration = hydratingVaultEntries.get(key);
+    if (!existingHydration || existingHydration.raw !== raw) {
+      let p!: Promise<void>;
+      p = hydrateSingleVaultKeyAsync(key, raw)
+        .then(() => undefined)
+        .finally(() => {
+          pendingVaultUpgradePromises.delete(p);
+          const cur = hydratingVaultEntries.get(key);
+          if (cur && cur.promise === p) {
+            hydratingVaultEntries.delete(key);
+          }
+        });
+      hydratingVaultEntries.set(key, { raw, promise: p });
+      pendingVaultUpgradePromises.add(p);
+    }
     return null;
   }
   return unprotectLocalStorageValue(key, raw);
@@ -691,6 +715,19 @@ export const storageService = {
     const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
     const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
     return `${prefix}_${activeId}_ONLINE`;
+  },
+
+  isSliceHydrating(prefix: string, accountId?: string): boolean {
+    const rawActive = accountId || safeLocalStorageGet(STORAGE_KEYS.ACTIVE_ACCOUNT_ID);
+    const activeId = (!rawActive || rawActive === 'acc_main') ? 'acc_current' : rawActive;
+    if (isVaultKeyHydrating(`${prefix}_${activeId}_ONLINE`)) return true;
+    const isAlias = !accountId || accountId === 'acc_main' || accountId === 'acc_current';
+    if (isAlias) {
+      if (isVaultKeyHydrating(`${prefix}_acc_current_ONLINE`) || isVaultKeyHydrating(`${prefix}_acc_main_ONLINE`)) {
+        return true;
+      }
+    }
+    return false;
   },
 
   getDeletedContactKeys(accountId?: string, mode?: AppSyncMode): string[] {

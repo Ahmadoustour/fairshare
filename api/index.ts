@@ -22349,10 +22349,18 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           const isConfirmedTx = Boolean(found.isImmutable || found.status === 'CONFIRMED');
 
           if (isConfirmedTx) {
+            const txSenderNorm = sanitizeUsername(found.senderUsername || '');
+            const isActualSender = !txSenderNorm || txSenderNorm === cleanResponder;
+            const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+            const isDefaultCancelReason =
+              !cleanReason ||
+              cleanReason === 'ملغاة بواسطة صاحب المعاملة' ||
+              cleanReason === 'Cancelled by sender';
             const isSenderWithdrawCancel =
               actionType === 'CANCEL' &&
               cleanSender === cleanResponder &&
-              !reason;
+              isActualSender &&
+              isDefaultCancelReason;
             const isImmutabilityProbe =
               !isSenderWithdrawCancel && (
                 actionType === 'CANCEL' ||
@@ -32674,6 +32682,30 @@ app.post('/api/sync/validate-backup', async (req, res) => {
 });
 
 // 9b. TWO-FACTOR AUTHENTICATION (TOTP / Authenticator App - Authenticated, Password-Verified & Replay-Protected)
+async function requireStepUpFor2FA(
+  req: express.Request,
+  res: express.Response,
+  authUser: ServerUser,
+  cleanTargetId: string
+): Promise<boolean> {
+  const isDirectSub = Boolean((authUser as any)?.parentUserId || (authUser as any)?.isSubAccount);
+  const authIdLow = String(authUser.id || '').trim().toLowerCase();
+  const authUnameLow = sanitizeUsername(authUser.username);
+  const authEmailLow = String(authUser.email || '').trim().toLowerCase();
+  const cleanTargetLow = String(cleanTargetId || '').trim().toLowerCase().replace(/^@+/, '');
+  const isSubActingStrictlySelf =
+    isDirectSub &&
+    (!cleanTargetLow ||
+      cleanTargetLow === authIdLow ||
+      (authUnameLow && sanitizeUsername(cleanTargetLow) === authUnameLow) ||
+      (authEmailLow && areEmailsEqual(cleanTargetLow, authEmailLow)));
+  const providedStepUpToken = String(req.body?.stepUpToken || req.headers['x-step-up-token'] || req.query?.stepUpToken || '').trim();
+  if (isSubActingStrictlySelf && !hasUserLockConfiguredServer(authUser) && !providedStepUpToken) {
+    return true;
+  }
+  return await requireStepUpIfConfigured(req, res, authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true });
+}
+
 app.post('/api/auth/2fa/setup', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
@@ -32702,12 +32734,22 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
       return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية إعداد المصادقة الثنائية لحساب آخر' : 'Forbidden' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
-    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true }))) return;
+    if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
     const user = users.find((u) => (cleanId && u.id && u.id.toLowerCase() === cleanId) || (cleanId && u.username && u.username.toLowerCase() === cleanId) || (cleanId && u.email && areEmailsEqual(u.email, cleanId)));
     if (!user) {
       return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
+    }
+    const isDirectSubSetup = Boolean((auth.authUser as any)?.parentUserId || (auth.authUser as any)?.isSubAccount);
+    if (isDirectSubSetup && String(user.id || '').trim().toLowerCase() !== String(auth.authUser.id || '').trim().toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        subAccountForbidden: true,
+        subAccountPrivilegeEscalationBlocked: true,
+        action: 'UPDATE_SECURITY_LOCK',
+        error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+      });
     }
 
     const suppliedPwd = currentPassword !== undefined ? String(currentPassword) : (password !== undefined ? String(password) : '');
@@ -32771,13 +32813,23 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
       return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تفعيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
-    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true }))) return;
+    if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
 
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
     const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
     if (!user) {
       return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
+    }
+    const isDirectSubEnable = Boolean((auth.authUser as any)?.parentUserId || (auth.authUser as any)?.isSubAccount);
+    if (isDirectSubEnable && String(user.id || '').trim().toLowerCase() !== String(auth.authUser.id || '').trim().toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        subAccountForbidden: true,
+        subAccountPrivilegeEscalationBlocked: true,
+        action: 'UPDATE_SECURITY_LOCK',
+        error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+      });
     }
 
     // Require password verification before enabling 2FA
@@ -32849,13 +32901,23 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
       return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تعطيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
-    if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'UPDATE_SECURITY_LOCK', { forcePrimary: true }))) return;
+    if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
 
     if (cleanId) await getUserRecord(cleanId);
     const users = getUsers();
     const user = users.find((u) => cleanId && u.id && u.id.toLowerCase() === cleanId);
     if (!user) {
       return res.status(404).json({ success: false, error: isAr ? 'الحساب غير موجود' : 'Account not found' });
+    }
+    const isDirectSubDisable = Boolean((auth.authUser as any)?.parentUserId || (auth.authUser as any)?.isSubAccount);
+    if (isDirectSubDisable && String(user.id || '').trim().toLowerCase() !== String(auth.authUser.id || '').trim().toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        subAccountForbidden: true,
+        subAccountPrivilegeEscalationBlocked: true,
+        action: 'UPDATE_SECURITY_LOCK',
+        error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+      });
     }
 
     // Require BOTH valid hashed password AND replay-proof TOTP code (when 2FA is active) before disabling

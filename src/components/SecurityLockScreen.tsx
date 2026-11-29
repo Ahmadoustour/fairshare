@@ -33,6 +33,7 @@ const LOCK_IDB_KEY_ID = 'lock_hmac_v1';
 let inMemoryLockGuardSalt = '';
 let cachedLockHmacKey: CryptoKey | null = null;
 const pendingLockHmacKeys = new Set<string>();
+const sessionSignedLockKeys = new Set<string>();
 
 function hasIndexedDbHmacSupport(): boolean {
   return typeof indexedDB !== 'undefined' && typeof crypto !== 'undefined' && Boolean(crypto.subtle);
@@ -160,7 +161,12 @@ export const loadLockState = (userId?: string): LockThrottleState => {
     const failCount = typeof parsed?.failCount === 'number' && parsed.failCount >= 0 ? parsed.failCount : 0;
     const lockedUntil = typeof parsed?.lockedUntil === 'number' && parsed.lockedUntil > 0 ? parsed.lockedUntil : 0;
     const tagValid = parsed?.tag === computeLockStateTag(key, failCount, lockedUntil);
-    if (!tagValid || failCount < memState.failCount || lockedUntil < memState.lockedUntil) {
+    const hasValidFormatIdbHmac =
+      hasIndexedDbHmacSupport() &&
+      typeof parsed?.hmacTag === 'string' &&
+      /^[0-9a-f]{64}$/i.test(parsed.hmacTag);
+    const deferTagToIdbHmac = !tagValid && hasValidFormatIdbHmac && !sessionSignedLockKeys.has(key);
+    if ((!tagValid && !deferTagToIdbHmac) || failCount < memState.failCount || lockedUntil < memState.lockedUntil) {
       const nextFails = Math.max(failCount, memState.failCount) + 1;
       const nextLock = Math.max(lockedUntil, memState.lockedUntil, Date.now() + 60000);
       return { failCount: nextFails, lockedUntil: nextLock, tampered: true };
@@ -183,6 +189,7 @@ export const saveLockState = (userId: string | undefined, state: LockThrottleSta
     lockedUntil: Math.max(0, state.lockedUntil),
   };
   inMemoryLockThrottle.set(key, cleanState);
+  sessionSignedLockKeys.add(key);
   try {
     if (typeof localStorage === 'undefined') return;
     const tag = computeLockStateTag(key, cleanState.failCount, cleanState.lockedUntil);
@@ -208,6 +215,7 @@ export const saveLockState = (userId: string | undefined, state: LockThrottleSta
 export const clearLockState = (userId?: string) => {
   const key = getLockStorageKey(userId);
   inMemoryLockThrottle.delete(key);
+  sessionSignedLockKeys.delete(key);
   try {
     if (typeof localStorage === 'undefined') return;
     localStorage.removeItem(key);
@@ -256,11 +264,25 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
           }
           return;
         }
-        const expected = await computeLockHmacAsync(key, Number(parsed.failCount || 0), Number(parsed.lockedUntil || 0));
-        if (active && expected && parsed.hmacTag !== expected) {
+        const verifiedFails = Math.max(0, Number(parsed.failCount || 0));
+        const verifiedLock = Math.max(0, Number(parsed.lockedUntil || 0));
+        const expected = await computeLockHmacAsync(key, verifiedFails, verifiedLock);
+        if (!active) return;
+        if (expected && parsed.hmacTag !== expected) {
           const nextLock = Date.now() + 60000;
-          saveLockState(userId, { failCount: Math.max(5, Number(parsed.failCount || 0) + 1), lockedUntil: nextLock });
+          saveLockState(userId, { failCount: Math.max(5, verifiedFails + 1), lockedUntil: nextLock });
           setLockedUntilMs(nextLock);
+        } else if (expected && parsed.hmacTag === expected) {
+          const freshTag = computeLockStateTag(key, verifiedFails, verifiedLock);
+          sessionSignedLockKeys.add(key);
+          try {
+            if (localStorage.getItem(key) === raw) {
+              localStorage.setItem(
+                key,
+                JSON.stringify({ failCount: verifiedFails, lockedUntil: verifiedLock, tag: freshTag, hmacTag: parsed.hmacTag })
+              );
+            }
+          } catch {}
         }
       } catch {}
     };

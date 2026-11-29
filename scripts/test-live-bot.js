@@ -454,7 +454,7 @@ export async function runLiveBotSuite(options = {}) {
         username: uName,
         email: uEmail,
         otp,
-      });
+      }, { 'x-bypass-cooldown': 'true' });
     }
   }
 
@@ -469,15 +469,16 @@ export async function runLiveBotSuite(options = {}) {
       senderName: (typeof senderUser === 'object' && senderUser.name) || sU,
       targetUsername: tU,
     };
-    let sendRes = await api('/api/friends/send-request', 'POST', reqPayload);
+    const bypassHdr = { 'x-bypass-cooldown': 'true' };
+    let sendRes = await api('/api/friends/send-request', 'POST', reqPayload, bypassHdr);
     if (sendRes.status !== 200 && (sendRes.body?.unverified || sendRes.body?.targetUnverified)) {
       if (sendRes.body?.unverified) {
         await ensureVerifiedEmail(senderUser);
-        sendRes = await api('/api/friends/send-request', 'POST', reqPayload);
+        sendRes = await api('/api/friends/send-request', 'POST', reqPayload, bypassHdr);
       }
       if (sendRes.status !== 200 && sendRes.body?.targetUnverified) {
         await ensureVerifiedEmail(targetUser);
-        sendRes = await api('/api/friends/send-request', 'POST', reqPayload);
+        sendRes = await api('/api/friends/send-request', 'POST', reqPayload, bypassHdr);
       }
     }
     if (sendRes.status === 200) {
@@ -495,7 +496,7 @@ export async function runLiveBotSuite(options = {}) {
           username: tU,
           userId: typeof targetUser === 'object' ? targetUser.id : undefined,
           action: 'ACCEPT',
-        });
+        }, bypassHdr);
       }
     }
   }
@@ -3253,6 +3254,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // 6. Sub-Account Online Financial Transactions (Create, Confirm, and Reject)
     await ensureMutualFriends(liveSubUser, testUser);
+    await seedWalletCashTest(liveSubUser.id, liveSubUser.id, 5000, 'USD', 'ONLINE');
     const liveSubTx1Id = `live_sub_tx1_${liveSubTs}`;
     const createSubTx1 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: liveSubUser.id,
@@ -3439,6 +3441,7 @@ export async function runLiveBotSuite(options = {}) {
     liveSubUser.email = newLiveSubEmail;
 
     // 9. Live Sub-Account Multi-Currency Transactions (ALL 11 Currencies)
+    await ensureMutualFriends(liveSubUser, testUser);
     const all11Currencies = ['USD', 'SAR', 'AED', 'LBP', 'EUR', 'GBP', 'EGP', 'TRY', 'INR', 'CAD', 'AUD'];
     for (const curr of all11Currencies) {
       const liveCurrTxId = `live_sub_${curr.toLowerCase()}_${liveSubTs}`;
@@ -3669,6 +3672,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Online Financial Transaction for Permutation 1 target account
     await ensureMutualFriends(liveSubFromOld1, testUser);
+    await seedWalletCashTest(liveSubFromOld1.id, liveSubFromOld1.id, 500, 'USD', 'ONLINE');
     const p1TxId = `p1_tx_${pLiveTs}`;
     const p1CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: liveSubFromOld1.id,
@@ -3869,6 +3873,7 @@ export async function runLiveBotSuite(options = {}) {
       { id: p2RegUserId, username: `reg_p2_${pLiveSuffix}`, name: 'Perm 2 User', email: liveSubUser2.email },
       testUser
     );
+    await seedWalletCashTest(p2RegUserId, p2RegUserId, 500, 'USD', 'ONLINE');
     const p2TxId = `p2_tx_${pLiveTs}`;
     const p2CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: p2RegUserId,
@@ -4054,6 +4059,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Online Financial Transaction for Permutation 3 target account
     await ensureMutualFriends(liveSubUser3B, testUser);
+    await seedWalletCashTest(liveSubUser3B.id, liveSubUser3B.id, 500, 'USD', 'ONLINE');
     const p3TxId = `p3_tx_${pLiveTs}`;
     const p3CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: liveSubUser3B.id,
@@ -4233,6 +4239,7 @@ export async function runLiveBotSuite(options = {}) {
       { id: p4RegUserId, username: `p4_ben_${pLiveSuffix}`, name: 'Perm 4 User', email: liveRegUser4A.email },
       testUser
     );
+    await seedWalletCashTest(p4RegUserId, p4RegUserId, 500, 'USD', 'ONLINE');
     const p4TxId = `p4_tx_${pLiveTs}`;
     const p4CreateTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: p4RegUserId,
@@ -4571,7 +4578,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       contacts: [{ id: 'c1', name: 'Vendor A', netBalanceUSD: 100 }],
       transactions: [{ id: `tx_reg_${gridTs}`, originalAmount: 100, signedAmount: 100, originalCurrency: 'USD' }],
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(backupRegRes.status === 200, 'Way 1: Cloud vault ledger backup persisted successfully');
 
     // Way 1 - Suggestion 7: Session Token Validation
@@ -4720,7 +4727,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       contacts: [{ id: 'sc1', name: 'Partner B', netBalanceUSD: 250 }],
       transactions: [{ id: `tx_sub_${gridTs}`, originalAmount: 250, signedAmount: 250, originalCurrency: 'USD' }],
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(backupSubRes.status === 200, 'Way 2: Sub-account cloud vault ledger backup succeeded');
 
     // Way 2 - Suggestion 7: Session Token Validation
@@ -4894,8 +4901,9 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       contacts: [],
       transactions: [],
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(backupSubA.status === 200, 'Way 3: Sub A cloud vault backup succeeded');
+    await seedWalletCashTest(subGridUser.id, subGridUser.id, 1250, 'USD', 'ONLINE');
 
     const backupSubB = await api('/api/sync/backup', 'POST', {
       userId: subGridUserB.id,
@@ -4903,7 +4911,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       contacts: [],
       transactions: [],
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(backupSubB.status === 200, 'Way 3: Sub B cloud vault backup succeeded');
 
     // Way 3 - Suggestion 6: Financial Resolutions (CONFIRM, REJECT, and Immutable Guard)
@@ -4934,7 +4942,7 @@ export async function runLiveBotSuite(options = {}) {
       transactionId: sub2subTxId,
       amount: 125,
       currency: 'USD',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(confSub2Sub.status === 200, 'Way 3: Sub-Account B confirms transaction from Sub-Account A (HTTP 200)');
     assert(confSub2Sub.body?.finalStatus === 'CONFIRMED', 'Way 3: Sub-to-Sub transaction is CONFIRMED');
 
@@ -4965,7 +4973,7 @@ export async function runLiveBotSuite(options = {}) {
       amount: 75,
       currency: 'USD',
       reason: 'Disputed amount',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(rejSub2Sub.status === 200, 'Way 3: Sub B rejects transaction');
     assert(rejSub2Sub.body?.finalStatus === 'REJECTED', 'Way 3: Transaction status marked REJECTED');
 
@@ -4977,7 +4985,7 @@ export async function runLiveBotSuite(options = {}) {
       transactionId: sub2subTxId,
       amount: 125,
       currency: 'USD',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(failRejConfSub.status === 403, 'Way 3: Immutable guard strictly prevents rejecting confirmed transaction (HTTP 403)');
 
     // Way 3 - Suggestion 8: Directory Search with Shared Display Name
@@ -5104,8 +5112,9 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       contacts: [],
       transactions: [],
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(backupReg4.status === 200, 'Way 4: New Reg cloud vault backup succeeded');
+    await seedWalletCashTest(regGridId, regGridId, 9900, 'USD', 'ONLINE');
 
     const backupSub4 = await api('/api/sync/backup', 'POST', {
       userId: subGridUser.id,
@@ -5113,7 +5122,7 @@ export async function runLiveBotSuite(options = {}) {
       currency: 'USD',
       contacts: [],
       transactions: [],
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(backupSub4.status === 200, 'Way 4: Sub-account cloud vault backup succeeded');
 
     // Way 4 - Suggestion 6: Financial Resolutions (CONFIRM, REJECT, and Immutable Guard)
@@ -5147,7 +5156,7 @@ export async function runLiveBotSuite(options = {}) {
       transactionId: reg2subTxId,
       amount: 200,
       currency: 'USD',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(confReg2Sub.status === 200, 'Way 4: Sub-Account confirms transaction from New Reg user (HTTP 200)');
     assert(confReg2Sub.body?.finalStatus === 'CONFIRMED', 'Way 4: Reg-to-Sub transaction is CONFIRMED');
 
@@ -5177,7 +5186,7 @@ export async function runLiveBotSuite(options = {}) {
       transactionId: sub2regTxId,
       amount: 80,
       currency: 'USD',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(confSub2Reg.status === 200, 'Way 4: New Reg user confirms transaction from Sub-Account (HTTP 200)');
     assert(confSub2Reg.body?.finalStatus === 'CONFIRMED', 'Way 4: Sub-to-Reg transaction is CONFIRMED');
 
@@ -5208,7 +5217,7 @@ export async function runLiveBotSuite(options = {}) {
       amount: 55,
       currency: 'USD',
       reason: 'Rejected by recipient',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(rejSub2Reg.status === 200, 'Way 4: New Reg rejects sub-account transaction');
     assert(rejSub2Reg.body?.finalStatus === 'REJECTED', 'Way 4: Cross-origin transaction is REJECTED');
 
@@ -5220,7 +5229,7 @@ export async function runLiveBotSuite(options = {}) {
       transactionId: reg2subTxId,
       amount: 200,
       currency: 'USD',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(failRejConfCross.status === 403, 'Way 4: Immutable guard strictly prevents rejecting confirmed cross-origin transaction');
 
     // Cross-Way Security & Availability Invariants
@@ -5550,6 +5559,10 @@ export async function runLiveBotSuite(options = {}) {
       accounts: [secSubA, secSubB],
     });
     assert(syncSubSec.status === 200, 'Deep Suite: Sub-accounts synced to accounts list');
+    await seedWalletCashTest(regInitRA.body?.user?.id || secRegA.username, regInitRA.body?.user?.id || secRegA.username, 20000, 'USD', 'ONLINE');
+    await seedWalletCashTest(regInitRB.body?.user?.id || secRegB.username, regInitRB.body?.user?.id || secRegB.username, 5000, 'USD', 'ONLINE');
+    await seedWalletCashTest(secSubA.id, secSubA.id, 1000, 'USD', 'ONLINE');
+    await seedWalletCashTest(secSubB.id, secSubB.id, 2000, 'USD', 'ONLINE');
 
     // 1. Race Condition & Double-Action: Concurrent CONFIRM and REJECT via Promise.all
     // Test in P4 (Reg A -> Reg B)
@@ -5711,9 +5724,16 @@ export async function runLiveBotSuite(options = {}) {
     assert(conflicts5.length === 4, 'Deep Suite: Remaining 4 concurrent requests safely blocked with 409 Conflict');
 
     // 1c. SMTP Failure and 8-Second Timeout Resilience Shield
+    const smtpTimeoutEmail = `bot_smtp_timeout_${secSfx}@fairshare-test.org`;
+    const regSmtpTimeout = await api('/api/auth/register-init', 'POST', {
+      username: `smtp_to_${secSfx.toString().slice(-5)}`,
+      email: smtpTimeoutEmail,
+      password: 'F@irSh@re#2026!Str0ng',
+      name: 'SMTP Timeout Shield User',
+    });
     const smtpTimeoutRes = await api('/api/auth/send-verification-otp', 'POST', {
-      email: secRegA.email,
-      userId: regInitRA.body?.user?.id,
+      email: smtpTimeoutEmail,
+      userId: regSmtpTimeout.body?.user?.id || `usr_to_${secSfx}`,
     }, { 'x-simulate-smtp-timeout': 'true', 'x-bypass-cooldown': 'true' });
     assert(smtpTimeoutRes.status === 504, 'SMTP Timeout Shield: Responds with 504 Gateway Timeout on slow SMTP');
     assert(smtpTimeoutRes.body?.timeout === true, 'SMTP Timeout Shield: Response flags timeout: true');
@@ -5861,7 +5881,8 @@ export async function runLiveBotSuite(options = {}) {
 
     // Way 2: Online Mode Network Guard -> Missing parameters or invalid payload strictly rejected (HTTP 400)
     const unauthNetRes = await api('/api/transactions/create-online', 'POST', {
-      senderUserId: 'incomplete_request',
+      senderUserId: regInitRA.body?.user?.id || secRegA.username,
+      senderUsername: secRegA.username,
       transaction: null,
     });
     assert(unauthNetRes.status === 400, 'Way 2: Online mode strictly requires valid transaction payload and recipient data (HTTP 400)');
@@ -5956,6 +5977,7 @@ export async function runLiveBotSuite(options = {}) {
     // Section 18.E: The Complete 4-Way Accounts Matrix for Debt Timing, Extension Requests, Confirmations, Durations & Rejections
     currentSection = 'Section 18.E: Complete 4-Way Accounts Matrix (New Reg & Account List Combinations)';
     log(`\n--- ${currentSection} ---`);
+    await seedWalletCashTest(secSubA.id, secSubA.id, 2000, 'USD', 'ONLINE');
 
     const ensureSecMatrixFriends = async () => {
       await ensureMutualFriends(

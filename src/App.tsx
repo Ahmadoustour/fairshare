@@ -5,7 +5,7 @@
 
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Contact, Transaction, CurrencyCode, NetBalance, Language, UserAccount, AppSyncMode, AppNotification } from './types';
-import { storageService, AppSettings, SecurityConfig } from './services/storageService';
+import { storageService, AppSettings, SecurityConfig, isVaultKeyHydrating } from './services/storageService';
 import { generateWhatsAppSummary } from './utils/smartParser';
 import {
   formatCurrencyValue,
@@ -1331,39 +1331,72 @@ export default function App() {
     };
   }, [settings.security?.isEnabled]);
 
-  // Point 5: Cross-Tab Storage Sync (window 'storage' event)
+  // Point 5: Cross-Tab Storage Sync (window 'storage' event + async IDB vault hydration completion)
   useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (!e.key || e.key.startsWith('fairshare_')) {
-        const curAcc = storageService.getActiveAccount() || activeAccount;
-        if (!curAcc) return;
-        const freshContacts = storageService.getContacts(curAcc.id, curAcc.mode);
-        const freshTxs = storageService.getTransactions(curAcc.id, curAcc.mode);
-        const freshCash = storageService.getWalletCash(curAcc.id, curAcc.mode);
-        const freshSettings = storageService.getSettings(curAcc.id, curAcc.mode);
-        const freshAccounts = storageService.getAccounts();
-        const freshFriends = storageService.getFriends(curAcc.id);
+    const syncFromLocalVault = () => {
+      const freshAccounts = storageService.getAccounts();
+      if (isVaultKeyHydrating('fairshare_user_accounts_v1')) return;
+      const curAcc = (freshAccounts.length > 0 ? storageService.getActiveAccount() : null) || activeAccount;
+      if (!curAcc) return;
 
+      setAccounts(freshAccounts);
+
+      const freshContacts = storageService.getContacts(curAcc.id, curAcc.mode);
+      if (!storageService.isSliceHydrating('fairshare_contacts', curAcc.id)) {
         contactsRef.current = freshContacts;
-        transactionsRef.current = freshTxs;
         setContacts(freshContacts);
+      }
+
+      const freshTxs = storageService.getTransactions(curAcc.id, curAcc.mode);
+      if (!storageService.isSliceHydrating('fairshare_txs', curAcc.id)) {
+        transactionsRef.current = freshTxs;
         setTransactions(freshTxs);
-        setAccounts(freshAccounts);
-        setAcceptedFriends(freshFriends);
+      }
+
+      const freshCash = storageService.getWalletCash(curAcc.id, curAcc.mode);
+      const freshSettings = storageService.getSettings(curAcc.id, curAcc.mode);
+      const cashHydrating = storageService.isSliceHydrating('fairshare_wallet_cash', curAcc.id);
+      const settingsHydrating = storageService.isSliceHydrating('fairshare_settings', curAcc.id);
+
+      if (!cashHydrating) {
         currentWalletCashRef.current = freshCash;
+      }
+      if (!settingsHydrating || !cashHydrating) {
         const nextStorageSettings = {
           ...settingsRef.current,
-          ...freshSettings,
-          currentWalletCash: freshCash,
+          ...(settingsHydrating ? {} : freshSettings),
+          currentWalletCash: cashHydrating ? settingsRef.current.currentWalletCash : freshCash,
         };
         settingsRef.current = nextStorageSettings;
         setSettings(nextStorageSettings);
-        setNotifications(notificationService.getNotifications(curAcc.id));
+      }
+
+      const freshFriends = storageService.getFriends(curAcc.id);
+      if (!isVaultKeyHydrating(`fairshare_friends_${curAcc.id}`)) {
+        setAcceptedFriends(freshFriends);
+      }
+      setNotifications(notificationService.getNotifications(curAcc.id));
+    };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.startsWith('fairshare_')) {
+        syncFromLocalVault();
+      }
+    };
+
+    const handleVaultHydrated = (e: Event) => {
+      const hydratedKey = (e as CustomEvent<{ key?: string }>)?.detail?.key;
+      if (!hydratedKey || hydratedKey.startsWith('fairshare_')) {
+        syncFromLocalVault();
       }
     };
 
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    window.addEventListener('fairshare:vault-hydrated', handleVaultHydrated);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('fairshare:vault-hydrated', handleVaultHydrated);
+    };
   }, [activeAccount?.id, activeAccount?.mode]);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
