@@ -5964,11 +5964,14 @@ export async function runLiveBotSuite(options = {}) {
     assert(restorePassChange.status === 400, 'Credential Policy: Reusing previous password strictly rejected by history policy (HTTP 400)');
     secRegA.password = 'BrandNewStrongPass#2026';
 
-    // B. Forgot Password strictly requires valid registered email
+    // B. Forgot Password protects against email enumeration (HTTP 200, no code leaked or OTP generated)
+    const ghostForgotEmail = 'non_existent_unregistered_email_404@nowhere.com';
     const badForgotRes = await api('/api/auth/send-reset-otp', 'POST', {
-      email: 'non_existent_unregistered_email_404@nowhere.com',
+      email: ghostForgotEmail,
     });
-    assert([400, 404].includes(badForgotRes.status), 'Credential Policy: Forgot Password strictly requires registered email');
+    assert(badForgotRes.status === 200 && badForgotRes.body?.success === true && !badForgotRes.body?.code, 'Credential Policy: Forgot Password responds cleanly without enumerating unregistered email (HTTP 200, no OTP leaked)');
+    const badForgotOtpCheck = await api(`/api/test/get-otp?email=${encodeURIComponent(ghostForgotEmail)}`);
+    assert(!badForgotOtpCheck.body?.otp, 'Credential Policy: Forgot Password does NOT generate or expose OTP for unregistered email');
 
     // C. Registration strictly requires complete unique credentials on server
     const dupRegisterAttempt = await api('/api/auth/register-init', 'POST', testUser);

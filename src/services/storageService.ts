@@ -524,6 +524,10 @@ async function hydrateSingleVaultKeyAsync(key: string, rawAesCipher: string): Pr
   if (plain !== null && safeLocalStorageGet(key) === rawAesCipher) {
     vaultPlaintextCache.set(key, plain);
     vaultAesCipherCache.set(key, rawAesCipher);
+    const activeHydration = hydratingVaultEntries.get(key);
+    if (activeHydration && activeHydration.raw === rawAesCipher) {
+      hydratingVaultEntries.delete(key);
+    }
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       try {
         window.dispatchEvent(new CustomEvent('fairshare:vault-hydrated', { detail: { key } }));

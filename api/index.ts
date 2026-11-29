@@ -17887,7 +17887,10 @@ app.post(['/api/test/seed-wallet-cash', '/test/seed-wallet-cash'], async (req, r
           if (!doesLedgerKeyBelongToKeys(key, lEntry, seedOwnerKeySet)) continue;
           if (isSubAccountLedgerEntryServer(key, lEntry, user)) continue;
         }
+        const seedHasManualBase =
+          typeof req.body?.hasManualBaseCash === 'boolean' ? req.body.hasManualBaseCash : walletCash > 0;
         lEntry.walletCash = walletCash;
+        lEntry.hasManualBaseCash = seedHasManualBase;
         if (cleanCurr) lEntry.currency = cleanCurr;
         if (cleanWalletCurr) lEntry.walletCurrency = cleanWalletCurr;
         if (cleanSecCurr) lEntry.secondaryCurrency = cleanSecCurr;
@@ -17896,12 +17899,15 @@ app.post(['/api/test/seed-wallet-cash', '/test/seed-wallet-cash'], async (req, r
         updatedAny = true;
       }
       if (!updatedAny) {
+        const seedHasManualBase =
+          typeof req.body?.hasManualBaseCash === 'boolean' ? req.body.hasManualBaseCash : walletCash > 0;
         const effAcc = seedIsSubAccount && targetAccountId ? targetAccountId : targetUserId;
         const defaultKey = `${targetUserId}_${effAcc}_${targetMode}`;
         ledgers[defaultKey] = {
           contacts: [],
           transactions: [],
           walletCash,
+          hasManualBaseCash: seedHasManualBase,
           currency: cleanCurr || user?.preferredCurrency || 'USD',
           walletCurrency: cleanWalletCurr || user?.walletCurrency || cleanCurr || 'USD',
           secondaryCurrency: cleanSecCurr || user?.secondaryCurrency || 'LBP',
@@ -26705,6 +26711,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
     const {
       transactionId,
+      accountId: rawModAccIdInput,
       actorUsername,
       counterpartyUsername,
       actionType, // 'PROPOSE_OR_APPLY' | 'ACCEPT' | 'REJECT' | 'CANCEL'
@@ -26718,6 +26725,8 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     } = req.body || {};
 
     const cleanTxId = String(transactionId || '').trim();
+    const rawModAccId = String(rawModAccIdInput || '').trim();
+    const cleanModAccLower = rawModAccId.toLowerCase().replace(/^@+/, '');
     const cleanActor = String(actorUsername || auth.authUser.username || '').trim().toLowerCase().replace(/^@+/, '');
     const cleanCounter = String(counterpartyUsername || '').trim().toLowerCase().replace(/^@+/, '');
 
@@ -26732,6 +26741,16 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
       return res.status(403).json({
         success: false,
         error: 'لا تملك صلاحية تعديل مبلغ دين نيابةً عن مستخدم آخر',
+      });
+    }
+    if (
+      rawModAccId &&
+      !['acc_current', 'acc_main', 'default'].includes(cleanModAccLower) &&
+      !(await canActForUser(auth.authUser, rawModAccId))
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'لا تملك صلاحية تعديل مبلغ دين على هذا الحساب الفرعي',
       });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArMod)) return;
@@ -26764,11 +26783,23 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         error: 'تعارض لحظي: المعاملة قيد التصفية في هذه اللحظة (409 Conflict)',
       });
     }
-    return await withUserLocks([cleanActor, cleanCounter, ...modTxAliases].filter(Boolean), async () => {
-    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanActor, cleanCounter].filter(Boolean));
+    return await withUserLocks([cleanActor, cleanCounter, rawModAccId, ...modTxAliases].filter(Boolean), async () => {
+    const ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, [cleanActor, cleanCounter, rawModAccId].filter(Boolean));
     const beforeSnap = snapshotLedgerEntries(ledgers);
     const users = getUsers();
     const actorUser = users.find((u) => u.username?.toLowerCase() === cleanActor);
+    const genericModAccs = new Set(['', 'acc_current', 'acc_main', 'default']);
+    const isModSubTarget = Boolean(
+      rawModAccId &&
+      !genericModAccs.has(cleanModAccLower) &&
+      cleanModAccLower !== cleanActor &&
+      (!actorUser?.id || cleanModAccLower !== String(actorUser.id).trim().toLowerCase()) &&
+      (!actorUser?.username || cleanModAccLower !== sanitizeUsername(actorUser.username))
+    );
+    const modSubLockObj = isModSubTarget
+      ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, rawModAccId)
+      : null;
+    const modSubUname = modSubLockObj?.username ? String(modSubLockObj.username) : undefined;
 
     // Find actor's perspective copy of this debt transaction first (to accurately determine actor's role: CREDITOR vs DEBTOR)
     let actorTx: any = null;
@@ -26778,9 +26809,12 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     const modActorKeys = new Set([cleanActor, actorUser?.id?.toLowerCase()].filter(Boolean) as string[]);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
-      const isActorLedger =
-        doesLedgerKeyBelongToKeys(key, entry, modActorKeys) &&
-        (!actorUser || isUserRecordSubAccountServer(actorUser) || !isSubAccountLedgerEntryServer(key, entry, actorUser));
+      const isActorLedger = isModSubTarget
+        ? doesLedgerEntryMatchSubAccountOnlyServer(key, entry, rawModAccId, modSubUname)
+        : (
+            doesLedgerKeyBelongToKeys(key, entry, modActorKeys) &&
+            (!actorUser || isUserRecordSubAccountServer(actorUser) || !isSubAccountLedgerEntryServer(key, entry, actorUser))
+          );
 
       for (const tx of entry.transactions) {
         if (!tx || isServerSettlementTx(tx)) continue;
@@ -27097,18 +27131,119 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
         // CASE A: CREDITOR DECREASES DEBT (or updates note/tags with same amount & currency as creditor) -> IMMEDIATE UNILATERAL APPLICATION!
         // Changing currency, confirmed dated request cashflows, and explicit Negotiation button requests ALWAYS require counterparty approval!
+        const isSinglePartyDirectDebt = Boolean(
+          refTx.isDirectDebt &&
+          !refTx.targetUsername &&
+          !refTx.senderUsername &&
+          !refTx.targetUserId &&
+          !refTx.senderUserId
+        );
         const forceRequireApproval = Boolean(
           req.body?.requireApproval === true ||
           req.body?.fromNegotiation === true ||
           req.body?.isNegotiation === true
         );
-        if (!forceRequireApproval && !isCurrencyChange && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow && ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR'))) {
+        const isCaseAEligible = isSinglePartyDirectDebt
+          ? Boolean(actorTx && !forceRequireApproval && !isCurrencyChange && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow)
+          : Boolean(!forceRequireApproval && !isCurrencyChange && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow && ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR')));
+
+        if (isCaseAEligible) {
+          const shouldApplyAmountChange = isDecrease || (isSinglePartyDirectDebt && !metadataOnly);
+          let computedDirectModWalletCash: number | undefined;
+          let directModWalletDelta: number | undefined;
+          let directModWalletCurrency: string | undefined;
+          let walletOwnerUser: any;
+          let canUpdateUserWallet = false;
+
+          if (isSinglePartyDirectDebt && shouldApplyAmountChange && actorTx) {
+            walletOwnerUser = isModSubTarget && modSubLockObj?.id
+              ? users.find((u) => String(u.id || '').trim().toLowerCase() === String(modSubLockObj.id).trim().toLowerCase())
+              : actorUser;
+            canUpdateUserWallet = Boolean(
+              walletOwnerUser &&
+              (!isModSubTarget ||
+                isUserRecordSubAccountServer(walletOwnerUser) ||
+                String(walletOwnerUser.id || '').trim().toLowerCase() === cleanModAccLower)
+            );
+            const modWalletScopeKeys = isModSubTarget
+              ? new Set([cleanModAccLower, String(modSubUname || '').trim().toLowerCase()].filter(Boolean))
+              : modActorKeys;
+            const canonWallet = resolveCanonicalOnlineWalletServer(
+              ledgers,
+              walletOwnerUser,
+              modWalletScopeKeys,
+              baseCurr
+            );
+            const hasExplicitWallet = Boolean(
+              (actorLedgerEntry && typeof actorLedgerEntry.walletCash === 'number') ||
+              canonWallet.hasExplicitCash
+            );
+            if (hasExplicitWallet) {
+              const walletCurr = String(
+                actorLedgerEntry?.walletCurrency ||
+                canonWallet.currency ||
+                (canUpdateUserWallet ? walletOwnerUser?.walletCurrency : undefined) ||
+                'USD'
+              ).toUpperCase();
+              const baseCash = (actorLedgerEntry && typeof actorLedgerEntry.walletCash === 'number')
+                ? actorLedgerEntry.walletCash
+                : canonWallet.cash;
+              const isCreditorDirect = (actorTx.signedAmount || 0) < 0;
+              const hasTrackedWallet = Boolean(
+                actorTx.serverWalletApplied === true &&
+                typeof actorTx.serverWalletDelta === 'number' &&
+                Number.isFinite(actorTx.serverWalletDelta)
+              );
+              const prevAppliedDelta = hasTrackedWallet
+                ? serverConvertBetweenCurrencies(
+                    Number(actorTx.serverWalletDelta),
+                    String(actorTx.serverWalletCurrency || refOrigCurr).toUpperCase(),
+                    walletCurr
+                  )
+                : 0;
+              const prevInWallet = serverConvertBetweenCurrencies(currentOrig, refOrigCurr, walletCurr);
+              const newInWallet = serverConvertBetweenCurrencies(normalizedNew, baseCurr, walletCurr);
+              const prevNominalSigned = isCreditorDirect ? -prevInWallet : prevInWallet;
+              const newNominalSigned = isCreditorDirect ? -newInWallet : newInWallet;
+              const rawProposedNewDelta = prevAppliedDelta + (newNominalSigned - prevNominalSigned);
+              // Anti-minting guard: unbacked direct debts cannot mint positive cash on amount edits
+              const nextAppliedDelta = isCreditorDirect
+                ? Math.min(rawProposedNewDelta, prevAppliedDelta > 0 ? prevAppliedDelta : 0)
+                : hasTrackedWallet
+                  ? Math.max(0, rawProposedNewDelta)
+                  : Math.min(rawProposedNewDelta, 0);
+              const walletChange = roundServerCurrency(nextAppliedDelta - prevAppliedDelta, walletCurr);
+              const nextWalletCash = roundServerCurrency(baseCash + walletChange, walletCurr);
+              if (walletChange < -0.0001 && nextWalletCash < -0.001) {
+                return res.status(400).json({
+                  success: false,
+                  insufficientWalletCash: true,
+                  error: isAr
+                    ? `رصيد المحفظة (${baseCash} ${walletCurr}) غير كافٍ لتغطية هذا التعديل`
+                    : `Insufficient wallet balance (${baseCash} ${walletCurr}) for this modification`,
+                });
+              }
+              computedDirectModWalletCash = nextWalletCash;
+              directModWalletDelta = roundServerCurrency(nextAppliedDelta, walletCurr);
+              directModWalletCurrency = walletCurr;
+            }
+          }
+
           let updatedCount = 0;
           let responseRemaining = Math.max(0, roundServerCurrency(normalizedNew - getTotalRepaidServer({ ...refTx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr), baseCurr));
           let responseSettled = responseRemaining <= 0;
 
-          for (const [, entry] of Object.entries(ledgers)) {
+          for (const [key, entry] of Object.entries(ledgers)) {
             if (!Array.isArray(entry?.transactions)) continue;
+            if (isSinglePartyDirectDebt) {
+              const belongsToDirectActor = isModSubTarget
+                ? doesLedgerEntryMatchSubAccountOnlyServer(key, entry, rawModAccId, modSubUname)
+                : (
+                    doesLedgerKeyBelongToKeys(key, entry, modActorKeys) &&
+                    (!actorUser || isUserRecordSubAccountServer(actorUser) || !isSubAccountLedgerEntryServer(key, entry, actorUser))
+                  );
+              if (!belongsToDirectActor) continue;
+            }
             let modified = false;
 
             for (const tx of entry.transactions) {
@@ -27130,7 +27265,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
               const prevDueDate = tx.dueDate;
               const prevReasons = Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined);
 
-              if (isDecrease) {
+              if (shouldApplyAmountChange) {
                 const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr);
                 tx.originalAmount = normalizedNew;
                 tx.remainingAmount = Math.max(0, roundServerCurrency(normalizedNew - actualRepaid, baseCurr));
@@ -27138,10 +27273,16 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 responseRemaining = tx.remainingAmount;
                 responseSettled = tx.settled;
                 if (tx.settled && !tx.settledAt) tx.settledAt = nowIso;
+                else if (!tx.settled && tx.settledAt) delete tx.settledAt;
                 tx.originalCurrency = baseCurr;
                 const rawNewBaseUsd = normalizedNew / rateFromUsd;
                 const newBaseUsd = baseCurr !== 'USD' ? Math.round(rawNewBaseUsd * 1e6) / 1e6 : Math.round(rawNewBaseUsd * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
+                if (isSinglePartyDirectDebt && computedDirectModWalletCash !== undefined && directModWalletDelta !== undefined && directModWalletCurrency) {
+                  tx.serverWalletApplied = true;
+                  tx.serverWalletDelta = directModWalletDelta;
+                  tx.serverWalletCurrency = directModWalletCurrency;
+                }
 
                 // Deterministically recalculate contact balance on this ledger
                 if (Array.isArray(entry.contacts)) {
@@ -27172,17 +27313,17 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 (newDueDate !== undefined && newDueDate && (tx.dueDate || '') !== (prevDueDate || '')) ||
                 (Array.isArray(newReasons) && newReasons.length > 0 && JSON.stringify(tx.reasons || []) !== JSON.stringify(prevReasons || []));
 
-              if (isDecrease || metaChanged) {
+              if (shouldApplyAmountChange || metaChanged) {
                 if (!Array.isArray(tx.amountModificationHistory)) tx.amountModificationHistory = [];
                 const alreadyRecorded = tx.amountModificationHistory.some((h: any) => h && h.modId === effModId);
                 if (!alreadyRecorded) {
                   tx.amountModificationHistory.push({
                     modId: effModId,
                     modifiedBy: cleanActor,
-                    modifiedByRole: 'CREDITOR',
+                    modifiedByRole: isSinglePartyDirectDebt ? 'OWNER' : 'CREDITOR',
                     previousAmount: prevEffective,
-                    newAmount: isDecrease ? normalizedNew : prevEffective,
-                    deltaAmount: isDecrease ? deltaAmt : 0,
+                    newAmount: shouldApplyAmountChange ? normalizedNew : prevEffective,
+                    deltaAmount: shouldApplyAmountChange ? deltaAmt : 0,
                     currency: baseCurr,
                     previousCurrency: prevCurr,
                     previousNote: prevNote,
@@ -27191,7 +27332,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                     newDueDate: tx.dueDate,
                     previousReasons: prevReasons,
                     newReasons: tx.reasons,
-                    editKind: isDecrease ? 'AMOUNT' : 'METADATA',
+                    editKind: isSinglePartyDirectDebt ? 'DIRECT_EDIT' : (shouldApplyAmountChange ? 'AMOUNT' : 'METADATA'),
                     modifiedAt: nowIso,
                     reason: reason ? sanitizeSafeText(String(reason)) : undefined,
                     status: 'APPLIED_DIRECTLY',
@@ -27200,7 +27341,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
               }
 
               delete tx.pendingAmountModification;
-              if (isDecrease) {
+              if (shouldApplyAmountChange && !isSinglePartyDirectDebt) {
                 tx.negotiationCount = getNegotiationCountIn24h(tx);
               }
               tx.updatedAt = nowIso;
@@ -27210,6 +27351,27 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
             if (modified) {
               entry.updatedAt = nowIso;
+            }
+          }
+
+          if (isSinglePartyDirectDebt && computedDirectModWalletCash !== undefined) {
+            for (const [key, entry] of Object.entries(ledgers)) {
+              if (!entry || key.endsWith('_accounts_list') || !key.endsWith('_ONLINE')) continue;
+              const matchesWalletUpdateScope = isModSubTarget
+                ? doesLedgerEntryMatchSubAccountOnlyServer(key, entry, rawModAccId, modSubUname)
+                : (
+                    doesLedgerKeyBelongToKeys(key, entry, modActorKeys) &&
+                    (!actorUser || isUserRecordSubAccountServer(actorUser) || !isSubAccountLedgerEntryServer(key, entry, actorUser))
+                  );
+              if (!matchesWalletUpdateScope) continue;
+              if (typeof entry.walletCash === 'number' || (Array.isArray(entry.transactions) && entry.transactions.length > 0)) {
+                entry.walletCash = computedDirectModWalletCash;
+                entry.updatedAt = nowIso;
+              }
+            }
+            if (walletOwnerUser && canUpdateUserWallet) {
+              walletOwnerUser.walletCash = computedDirectModWalletCash;
+              await saveUserRecord(walletOwnerUser);
             }
           }
 
@@ -27261,10 +27423,15 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             settled: responseSettled,
             deltaAmount: deltaAmt,
             currency: baseCurr,
+            ...(computedDirectModWalletCash !== undefined
+              ? { walletCash: computedDirectModWalletCash, serverWalletApplied: true }
+              : {}),
             updatedCount,
-            message: isDecrease
-              ? `✓ تم تخفيض مبلغ الدين فوراً من ${currentEffective} إلى ${normalizedNew} ${baseCurr} دون الحاجة لطلب موافقة المدين`
-              : '✓ تم تحديث تفاصيل المعاملة بنجاح',
+            message: isSinglePartyDirectDebt
+              ? '✓ تم تحديث مبلغ وتفاصيل الدين الشخصي ورصيد المحفظة بنجاح'
+              : isDecrease
+                ? `✓ تم تخفيض مبلغ الدين فوراً من ${currentEffective} إلى ${normalizedNew} ${baseCurr} دون الحاجة لطلب موافقة المدين`
+                : '✓ تم تحديث تفاصيل المعاملة بنجاح',
           });
         }
         // CASE B: DEBT INCREASE (by Creditor OR Debtor) OR DEBTOR DECREASE OR CURRENCY CHANGE OR ANY DATED REQUEST CASHFLOW MODIFICATION -> REQUIRES COUNTERPARTY APPROVAL!

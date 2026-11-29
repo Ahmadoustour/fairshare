@@ -2343,12 +2343,13 @@ export const apiService = {
    */
   async syncWalletCash(params: {
     userId: string;
-    walletCash: number;
+    accountId?: string;
+    walletCash?: number;
     currency?: CurrencyCode;
     walletCurrency?: CurrencyCode;
     secondaryCurrency?: CurrencyCode;
     mode?: AppSyncMode;
-  }): Promise<boolean> {
+  }): Promise<{ success: boolean; walletCash?: number; walletCurrency?: CurrencyCode }> {
     try {
       const res = await fetch('/api/sync/wallet-cash', {
         method: 'POST',
@@ -2358,9 +2359,13 @@ export const apiService = {
         keepalive: true,
       });
       const data = await res.json();
-      return Boolean(data?.success);
+      return {
+        success: Boolean(data?.success),
+        ...(typeof data?.walletCash === 'number' ? { walletCash: data.walletCash } : {}),
+        ...(data?.walletCurrency ? { walletCurrency: data.walletCurrency } : {}),
+      };
     } catch {
-      return false;
+      return { success: false };
     }
   },
 
@@ -2740,6 +2745,7 @@ export const apiService = {
    */
   async modifyConfirmedDebt(params: {
     transactionId: string;
+    accountId?: string;
     actorUsername: string;
     counterpartyUsername?: string;
     actionType: 'PROPOSE_OR_APPLY' | 'ACCEPT' | 'REJECT' | 'CANCEL';
@@ -2764,6 +2770,8 @@ export const apiService = {
     newAmount?: number;
     deltaAmount?: number;
     currency?: string;
+    walletCash?: number;
+    serverWalletApplied?: boolean;
     pendingAmountModification?: any;
     message?: string;
     error?: string;
