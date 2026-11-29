@@ -7265,6 +7265,11 @@ export async function runLiveBotSuite(options = {}) {
       );
     }
 
+    // Re-seed generous wallet liquidity after Journey 1's baseCash=500 round-trip check
+    // so Journey 8+ and subsequent multi-way matrices respect wallet sufficiency invariants.
+    await seedWalletCashTest(regInitRA.body?.user?.id, regInitRA.body?.user?.id, 20000, 'USD', 'ONLINE');
+    await seedWalletCashTest(secSubA.id, secSubA.id, 10000, 'USD', 'ONLINE');
+
     // Note: Journeys 2–6 (Screen lock, Rename cascade, Smart parser/categories, Currency switcher, WhatsApp summary)
     // moved to tests/migrated-logic-and-parsing.test.ts (Jest) and scripts/verify-migrated-ui-e2e.mjs (Playwright)
 
@@ -8265,7 +8270,7 @@ export async function runLiveBotSuite(options = {}) {
     // ▶ WAY 3: New Reg Creditor <---> Sub-Account Debtor (Cross-Origin Dynamic)
     // =========================================================================
     log('▶ WAY 3: New Reg Creditor <---> Sub-Account Debtor (Cross-Origin Dynamic)');
-    const dynW3DebUsername = `dyn_cross_w3_${ts}`;
+    const dynW3DebUsername = `dyn_crs_w3_${ts}`;
     const dynW3DebId = `acc_dyn_cross_w3_${ts}`;
 
     // 1. Initial attempt fails cleanly
@@ -9301,43 +9306,43 @@ export async function runLiveBotSuite(options = {}) {
     const subBadName1 = await api('/api/auth/update-profile', 'POST', {
       userId: subAccTest.id,
       name: 'A', // 1 char
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(subBadName1.status === 400, 'Sub-account rejects name < 2 characters (HTTP 400)');
 
     const subBadName2 = await api('/api/auth/update-profile', 'POST', {
       userId: subAccTest.id,
       name: 'B'.repeat(51), // 51 chars
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(subBadName2.status === 400, 'Sub-account rejects name > 50 characters (HTTP 400)');
 
     const subBadAge1 = await api('/api/auth/update-profile', 'POST', {
       userId: subAccTest.id,
       age: 7, // < 8
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(subBadAge1.status === 400, 'Sub-account rejects age < 8 (HTTP 400)');
 
     const subBadAge2 = await api('/api/auth/update-profile', 'POST', {
       userId: subAccTest.id,
       age: 101, // > 100
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(subBadAge2.status === 400, 'Sub-account rejects age > 100 (HTTP 400)');
 
     const subBadPhone1 = await api('/api/auth/update-profile', 'POST', {
       userId: subAccTest.id,
       phone: '123456', // 6 digits (< 7)
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(subBadPhone1.status === 400, 'Sub-account rejects phone < 7 digits (HTTP 400)');
 
     const subBadPhone2 = await api('/api/auth/update-profile', 'POST', {
       userId: subAccTest.id,
       phone: '1234567890123456', // 16 digits (> 15)
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(subBadPhone2.status === 400, 'Sub-account rejects phone > 15 digits (HTTP 400)');
 
     const subBadPhone3 = await api('/api/auth/update-profile', 'POST', {
       userId: subAccTest.id,
       phone: '+123456789012345678901', // > 20 chars
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert(subBadPhone3.status === 400, 'Sub-account rejects phone > 20 characters (HTTP 400)');
 
     log('✅ 4-Way Strict Field Validation & Boundary Invariants (Name, Age, Phone, Username, Email, Password across all 7 actions and both account creation methods) validated 100% on live bot!');
@@ -11741,6 +11746,9 @@ export async function runLiveBotSuite(options = {}) {
       ],
     });
     assert(gSubCred.status === 200 && gSubDeb.status === 200, '19.G Setup: Real parent-synced Sub-Accounts provisioned for Ways 2/3/4');
+    await seedWalletCashTest(regGCred.body?.user?.id, regGCred.body?.user?.id, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(`usr_gsub1_${ts}`, `usr_gsub1_${ts}`, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(`usr_gsub4_${ts}`, `usr_gsub4_${ts}`, 10000, 'USD', 'ONLINE');
 
     const gWays = [
       { name: 'WAY 1 (Online <-> Online)', sender: gCred, target: gDeb, senderId: regGCred.body?.user?.id, targetId: regGDeb.body?.user?.id, mode: 'ONLINE' },
@@ -11898,6 +11906,9 @@ export async function runLiveBotSuite(options = {}) {
       ],
     });
     assert(fSubCred.status === 200 && fSubDeb.status === 200, '19.G.3 Setup: Real parent-synced Sub-Accounts provisioned for FIFO Ways 2/3/4');
+    await seedWalletCashTest(regFCred.body?.user?.id, regFCred.body?.user?.id, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(`usr_gfc2_${ts}`, `usr_gfc2_${ts}`, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(`usr_gfc4_${ts}`, `usr_gfc4_${ts}`, 10000, 'USD', 'ONLINE');
 
     const gFifoWays = [
       { name: 'WAY 1 (Online <-> Online)', cred: gFifoCred, deb: gFifoDeb, credId: regFCred.body?.user?.id, debId: regFDeb.body?.user?.id, mode: 'ONLINE' },
@@ -13432,6 +13443,9 @@ export async function runLiveBotSuite(options = {}) {
       sec19M_userIds.push(sp.id);
       sec19M_usernames.push(sp.username);
     }
+    for (const acc19M of Object.values(sec19M_accs)) {
+      await seedWalletCashTest(acc19M.id, acc19M.id, 50000, 'USD', 'ONLINE');
+    }
 
     const sec19M_ways = [
       { name: 'WAY 1 (Online <-> Online)', cred: 'w1c', deb: 'w1d' },
@@ -13494,6 +13508,7 @@ export async function runLiveBotSuite(options = {}) {
 
       const settleRes = await api('/api/transactions/settle', 'POST', {
         transactionId: txId,
+        creditorUsername: cred.username,
         payerUsername: deb.username,
         amount: amt,
       });
@@ -13557,6 +13572,7 @@ export async function runLiveBotSuite(options = {}) {
 
       const settleRes = await api('/api/transactions/settle', 'POST', {
         transactionId: txId,
+        creditorUsername: cred.username,
         payerUsername: deb.username,
         amount: amt,
       });
@@ -14035,6 +14051,7 @@ export async function runLiveBotSuite(options = {}) {
       // Installment 1: Pay 30 EUR -> 70 remaining
       const p1 = await api('/api/transactions/partial-repayment', 'POST', {
         debtTransactionId: txId,
+        recipientUsername: cred.username,
         payerUsername: deb.username,
         paymentAmount: 30,
         currency: 'EUR',
@@ -14096,6 +14113,7 @@ export async function runLiveBotSuite(options = {}) {
       // Partial repayment 2,000,000 LBP at 100,000 rate -> remaining 8,000,000 LBP
       const payF = await api('/api/transactions/partial-repayment', 'POST', {
         debtTransactionId: txId,
+        recipientUsername: cred.username,
         payerUsername: deb.username,
         paymentAmount: 2000000,
         currency: 'LBP',
@@ -14116,6 +14134,7 @@ export async function runLiveBotSuite(options = {}) {
       await api('/api/test/set-rate', 'POST', { currency: 'LBP', rate: 50000 });
       const payF2 = await api('/api/transactions/partial-repayment', 'POST', {
         debtTransactionId: txId,
+        recipientUsername: cred.username,
         payerUsername: deb.username,
         paymentAmount: 1500000,
         currency: 'LBP',
@@ -14342,6 +14361,8 @@ export async function runLiveBotSuite(options = {}) {
 
     await ensureVerifiedEmail({ id: regLiveA.body?.user?.id, username: sec19N_userA, email: `${sec19N_userA}@test.org` });
     await ensureVerifiedEmail({ id: regLiveB.body?.user?.id, username: sec19N_userB, email: `${sec19N_userB}@test.org` });
+    await seedWalletCashTest(regLiveA.body?.user?.id, regLiveA.body?.user?.id, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(regLiveB.body?.user?.id, regLiveB.body?.user?.id, 10000, 'USD', 'ONLINE');
 
     // Send friend request
     const sendFriendRes = await api('/api/friends/send-request', 'POST', {
@@ -14494,6 +14515,8 @@ export async function runLiveBotSuite(options = {}) {
       { id: reg19OA.body?.user?.id, username: sec19O_userA, email: `${sec19O_userA}@test.com` },
       { id: reg19OB.body?.user?.id, username: sec19O_userB, email: `${sec19O_userB}@test.com` }
     );
+    await seedWalletCashTest(reg19OA.body?.user?.id, reg19OA.body?.user?.id, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(reg19OB.body?.user?.id, reg19OB.body?.user?.id, 10000, 'USD', 'ONLINE');
 
     // --- Scenario A: The 99 USD Settlement Lifecycle & Elimination of Opposite Phantom Debt ---
     const txSettle99Id = `tx_stl_99_${ts}`;
@@ -14730,6 +14753,8 @@ export async function runLiveBotSuite(options = {}) {
       { id: reg19PA.body?.user?.id, username: sec19P_userA, email: `${sec19P_userA}@test.com`, name: 'Creditor 19P' },
       { id: reg19PB.body?.user?.id, username: sec19P_userB, email: `${sec19P_userB}@test.com` }
     );
+    await seedWalletCashTest(reg19PA.body?.user?.id, reg19PA.body?.user?.id, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(reg19PB.body?.user?.id, reg19PB.body?.user?.id, 10000, 'USD', 'ONLINE');
 
     // 1. Create 110 USD debt from A to B
     const tx19PId = `tx_p_110_${ts}`;
@@ -14859,6 +14884,8 @@ export async function runLiveBotSuite(options = {}) {
       { id: sec19Q_idA, username: sec19Q_userA, email: `${sec19Q_userA}@test.com`, name: 'Expire7 Q A' },
       { id: sec19Q_idB, username: sec19Q_userB, email: `${sec19Q_userB}@test.com` }
     );
+    await seedWalletCashTest(sec19Q_idA, sec19Q_idA, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(sec19Q_idB, sec19Q_idB, 10000, 'USD', 'ONLINE');
 
     // 1. Create 2 confirmed base debts (200 USD for settlement request, 150 USD for mod + ext requests)
     const qBaseDebtId = `tx_q_base_${ts}`;
