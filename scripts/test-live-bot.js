@@ -10,7 +10,7 @@
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 
-function computeTotpFromSecret(secretBase32) {
+function computeTotpFromSecret(secretBase32, stepOffset = 0) {
   const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
   const clean = String(secretBase32 || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
   let bits = 0;
@@ -27,7 +27,7 @@ function computeTotpFromSecret(secretBase32) {
     }
   }
   const key = Buffer.from(bytes);
-  const counter = Math.floor(Date.now() / 1000 / 30);
+  const counter = Math.floor(Date.now() / 1000 / 30) + stepOffset;
   const buf = Buffer.alloc(8);
   buf.writeBigInt64BE(BigInt(counter));
   const hmac = crypto.createHmac('sha1', key).update(buf).digest();
@@ -130,28 +130,37 @@ export async function runLiveBotSuite(options = {}) {
     const [pathOnly, queryStr] = cleanPath.split('?');
     const protectedPrefixes = [
       '/api/auth/send-email-change-otp',
+      '/api/auth/request-email-change-otp',
       '/api/auth/verify-email-change',
       '/api/auth/send-verify-email-otp',
+      '/api/auth/send-verification-otp',
       '/api/auth/confirm-verify-email-otp',
       '/api/auth/change-password',
       '/api/auth/2fa/',
       '/api/auth/delete-account',
       '/api/auth/sessions',
       '/api/auth/profile',
+      '/api/auth/update-profile',
       '/api/auth/logout',
       '/api/auth/me',
       '/api/sync/',
+      '/api/ledger/',
       '/api/friends/',
       '/api/transactions/',
       '/api/notifications',
       '/api/users/',
       '/api/step-up/',
+      '/api/test/seed-wallet-cash',
+      '/test/seed-wallet-cash',
+      '/api/auth/check-availability',
     ];
     if (!protectedPrefixes.some((p) => pathOnly.startsWith(p))) return '';
 
     const qs = queryStr ? new URLSearchParams(queryStr) : null;
     const candidates = [];
-    if (pathOnly.startsWith('/api/transactions/create-online')) {
+    if (pathOnly.startsWith('/api/auth/check-availability')) {
+      candidates.push(body?.excludeUserId, body?.userId);
+    } else if (pathOnly.startsWith('/api/transactions/create-online')) {
       candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.accountId);
     } else if (pathOnly.startsWith('/api/transactions/respond-online')) {
       candidates.push(body?.responderUserId, body?.responderUsername, body?.userId);
@@ -187,7 +196,12 @@ export async function runLiveBotSuite(options = {}) {
       const parentTok = resolveFromCandidates(parentTokenMap, candidates);
       if (parentTok) return parentTok;
     }
-    return resolveFromCandidates(userTokenMap, candidates);
+    const resolved = resolveFromCandidates(userTokenMap, candidates);
+    if (!resolved && pathOnly === '/api/users/search') {
+      const testUserTok = typeof testUser !== 'undefined' && testUser?.id ? userTokenMap.get(String(testUser.id).trim().toLowerCase()) : '';
+      return testUserTok || Array.from(userTokenMap.values()).pop() || '';
+    }
+    return resolved;
   }
 
   async function api(path, method = 'GET', body = null, headers = {}) {
@@ -208,7 +222,7 @@ export async function runLiveBotSuite(options = {}) {
         if (!cloned) cloned = { ...effectiveBody };
         return cloned;
       };
-      for (const idField of ['userId', 'accountId', 'senderUserId']) {
+      for (const idField of ['userId', 'accountId', 'senderUserId', 'excludeUserId']) {
         const val = effectiveBody[idField];
         if (typeof val === 'string' && val.trim()) {
           const low = val.trim().toLowerCase();
@@ -355,8 +369,11 @@ export async function runLiveBotSuite(options = {}) {
               if (subAcc && typeof subAcc === 'object') {
                 indexUserToken({ id: subAcc.id, username: subAcc.username, email: subAcc.email }, ownerTok);
                 indexUserKeys({ id: subAcc.id, username: subAcc.username, email: subAcc.email }, parentTokenMap, ownerTok);
-                if (typeof subAcc.password === 'string' && subAcc.password) {
-                  indexUserKeys({ id: subAcc.id, username: subAcc.username, email: subAcc.email }, userPasswordMap, subAcc.password);
+                const rawSubPwd =
+                  (typeof subAcc.password === 'string' && subAcc.password) ||
+                  (typeof subAcc.passwordHash === 'string' && !subAcc.passwordHash.startsWith('scrypt$') ? subAcc.passwordHash : '');
+                if (rawSubPwd) {
+                  indexUserKeys({ id: subAcc.id, username: subAcc.username, email: subAcc.email }, userPasswordMap, rawSubPwd);
                 }
               }
             }
@@ -442,6 +459,8 @@ export async function runLiveBotSuite(options = {}) {
   }
 
   async function ensureMutualFriends(senderUser, targetUser) {
+    await ensureVerifiedEmail(senderUser);
+    await ensureVerifiedEmail(targetUser);
     const sU = typeof senderUser === 'string' ? senderUser : senderUser.username;
     const tU = typeof targetUser === 'string' ? targetUser : targetUser.username;
     const reqPayload = {
@@ -1407,10 +1426,11 @@ export async function runLiveBotSuite(options = {}) {
         mode: ledgerModeA,
         contacts: contactsA,
         transactions: txsA,
-        walletCash: cashA,
         currency: 'USD',
       }, { Authorization: `Bearer ${tokenA}` });
       assert(syncA.status === 200, `${wayTitle}: User A initial backup synced (HTTP 200)`);
+      const seedCashA = await seedWalletCashTest(idA, idA, cashA, 'USD', ledgerModeA);
+      assert(seedCashA.status === 200, `${wayTitle}: User A initial wallet cash ($${cashA}) seeded via test helper`);
 
       // Verify User A & register/verify/friend sender so create-online passes friendship + verification checks and pushes notification
       const verOtpARes = await api('/api/auth/send-verify-email-otp', 'POST', { userId: idA, email: email1, username: userA }, { 'x-bypass-cooldown': 'true' });
@@ -1912,10 +1932,19 @@ export async function runLiveBotSuite(options = {}) {
     // E. OTP Max 5 Attempts Limit (Brute-Force Guard)
     await api('/api/test/reset', 'POST');
     const otpTargetEmail = `bot_otp_limit_${ts}@fairshare-test.org`;
+    const otpLimitUsername = `bot_limit_${ts.toString().slice(-6)}`;
+    const regOtpLimit = await api('/api/auth/register-init', 'POST', {
+      username: otpLimitUsername,
+      email: otpTargetEmail,
+      password: 'F@irSh@re#2026!Str0ng',
+      name: 'OTP Limit Guard Tester',
+    });
+    assert([200, 201].includes(regOtpLimit.status), 'OTP Limit tester user registered cleanly');
+    const otpLimitUserId = regOtpLimit.body?.user?.id || `usr_limit_${ts}`;
     const sendLimitOtpRes = await api('/api/auth/send-verification-otp', 'POST', {
       email: otpTargetEmail,
-      userId: `usr_limit_${ts}`,
-      username: `bot_limit_${ts.toString().slice(-6)}`,
+      userId: otpLimitUserId,
+      username: otpLimitUsername,
     });
     assert(sendLimitOtpRes.status === 200, 'Verification OTP generated for brute-force limit test');
 
@@ -1926,7 +1955,7 @@ export async function runLiveBotSuite(options = {}) {
     for (let i = 1; i <= 5; i++) {
       await api('/api/auth/confirm-verify-email-otp', 'POST', {
         email: otpTargetEmail,
-        userId: `usr_limit_${ts}`,
+        userId: otpLimitUserId,
         otp: `00000${i}`,
       });
     }
@@ -1934,17 +1963,26 @@ export async function runLiveBotSuite(options = {}) {
     // Even with the real OTP fetched earlier, attempt MUST FAIL because the OTP was invalidated after 5 wrong tries
     const lateValidAttempt = await api('/api/auth/confirm-verify-email-otp', 'POST', {
       email: otpTargetEmail,
-      userId: `usr_limit_${ts}`,
+      userId: otpLimitUserId,
       otp: realLimitOtp,
     });
     assert([400, 404].includes(lateValidAttempt.status), 'OTP is permanently invalidated after 5 incorrect attempts');
 
     // F. Canonical Self-Change Rejection (prevent changing to alias/dotted self on Gmail)
+    const canonUserEmail = `bot.canon.${ts}@gmail.com`;
+    const canonUserName = `bot_canon_${ts.toString().slice(-5)}`;
+    const canonReg = await api('/api/auth/register-init', 'POST', {
+      username: canonUserName,
+      email: canonUserEmail,
+      password: 'F@irSh@re#2026!Str0ng',
+      name: 'Canonical Self Change Tester',
+    });
+    assert([200, 201].includes(canonReg.status), 'Canonical self-change test user registered');
     const selfCanonicalAttempt = await api('/api/auth/send-email-change-otp', 'POST', {
-      userId: regTokRes.body?.user?.id,
-      currentEmail: tokenUser.email,
-      newEmail: tokenUser.email.replace('@gmail.com', '+alias@gmail.com'),
-      username: tokenUser.username,
+      userId: canonReg.body?.user?.id,
+      currentEmail: canonUserEmail,
+      newEmail: canonUserEmail.replace('@gmail.com', '+alias@gmail.com'),
+      username: canonUserName,
       isUnverified: true,
     });
     assert([400, 409].includes(selfCanonicalAttempt.status), 'Strictly rejects changing email to a canonical alias of current email');
@@ -2019,8 +2057,8 @@ export async function runLiveBotSuite(options = {}) {
     assert(dispBatch.status === 400, 'Disposable email rejected on accounts list (HTTP 400)');
 
     const dispChange = await api('/api/auth/send-email-change-otp', 'POST', {
-      userId: `usr_disp_${ts}`,
-      currentEmail: 'valid@fairshare-test.org',
+      userId: canonReg.body?.user?.id,
+      currentEmail: canonUserEmail,
       newEmail: 'fake@tempmail.com',
     });
     assert(dispChange.status === 400, 'Disposable email rejected on email change (HTTP 400)');
@@ -2270,8 +2308,8 @@ export async function runLiveBotSuite(options = {}) {
     assert(sixthDev.status === 429, 'Device fingerprinting blocks > 5 sub-accounts within 24h (HTTP 429)');
 
     // 4d. 2FA Independence per Account
-    const totpSetup1 = await api('/api/auth/2fa/setup', 'POST', { userId: hist1Id });
-    const totpSetup2 = await api('/api/auth/2fa/setup', 'POST', { userId: regHist2.body?.user?.id });
+    const totpSetup1 = await api('/api/auth/2fa/setup', 'POST', { userId: hist1Id, password: 'Sec0nd!Hist#P@ss456' }, { 'x-bypass-cooldown': 'true' });
+    const totpSetup2 = await api('/api/auth/2fa/setup', 'POST', { userId: regHist2.body?.user?.id, password: uHistory2.password });
     assert(totpSetup1.status === 200, '2FA setup generates TOTP secret for user 1');
     assert(totpSetup2.status === 200, '2FA setup generates TOTP secret for user 2');
     assert(totpSetup1.body?.secret !== totpSetup2.body?.secret, 'CRITICAL: Each account has guaranteed independent, unique 2FA secret');
@@ -2314,14 +2352,7 @@ export async function runLiveBotSuite(options = {}) {
       { id: hist1Id, username: uHistory1.username, name: uHistory1.name, email: uHistory1.email },
       { id: testUser.id, username: testUser.username, email: testUser.email }
     );
-    await api('/api/sync/wallet-cash', 'POST', {
-      userId: hist1Id,
-      accountId: hist1Id,
-      username: uHistory1.username,
-      walletCash: 500,
-      currency: 'USD',
-      mode: 'ONLINE',
-    });
+    await seedWalletCashTest(hist1Id, hist1Id, 500, 'USD', 'ONLINE');
     const coolTxAttempt = await api('/api/transactions/create-online', 'POST', {
       senderUserId: hist1Id,
       senderUsername: uHistory1.username,
@@ -2347,6 +2378,11 @@ export async function runLiveBotSuite(options = {}) {
     assert(zeroTx.body?.success === false, 'Zero amount transaction returns success: false');
 
     // 2. Transaction with negative amount
+    await ensureMutualFriends(
+      { id: regHist2.body?.user?.id, username: uHistory2.username, name: uHistory2.name, email: uHistory2.email },
+      { id: testUser.id, username: testUser.username, email: testUser.email }
+    );
+    await seedWalletCashTest(regHist2.body?.user?.id, regHist2.body?.user?.id, 500, 'USD', 'ONLINE');
     const negTx = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regHist2.body?.user?.id,
       senderUsername: uHistory2.username,
@@ -2380,10 +2416,10 @@ export async function runLiveBotSuite(options = {}) {
         { id: `tx_p_${ts}`, name: 'Dinner', originalAmount: 80, signedAmount: 80, originalCurrency: 'USD', isDirectCashflow: true, status: 'CONFIRMED' }
       ],
       contacts: [{ id: `cnt_${ts}`, name: 'Partner', balance: 80 }],
-      walletCash: 500,
     });
     assert([200, 201].includes(syncLedgerRes.status), 'Full ledger sync succeeds via /api/sync/backup (HTTP 200)');
     assert(syncLedgerRes.body?.success === true, 'Sync ledger returns success: true');
+    await seedWalletCashTest(testUser.id, 'acc_current', 500, 'USD', 'ONLINE');
 
     // 6. Ledger Retrieval & Verification
     const getLedgerRes = await api('/api/sync/restore', 'POST', {
@@ -2424,8 +2460,9 @@ export async function runLiveBotSuite(options = {}) {
     // 3. 2FA Verification with invalid code is rejected (HTTP 400 or 401)
     const badTotpVerify = await api('/api/auth/2fa/verify', 'POST', {
       userId: hist1Id,
+      password: 'Sec0nd!Hist#P@ss456',
       code: '000000',
-    });
+    }, { 'x-bypass-cooldown': 'true' });
     assert([400, 401].includes(badTotpVerify.status), 'Rejects invalid 2FA code during verification');
     assert(badTotpVerify.body?.success === false, 'Bad 2FA code returns success: false');
 
@@ -2512,12 +2549,14 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(resetUserOnlyAttempt.status === 400, 'Forgot password rejects username input and strictly requires email (HTTP 400)');
 
-    // 2. Forgot Password rejects non-existent email with HTTP 404
+    // 2. Forgot Password returns generic anti-enumeration HTTP 200 without issuing/leaking any OTP for non-existent email
+    const ghostResetEmail = `ghost_never_reg_${ts}@fairshare-test.org`;
     const resetGhostEmailAttempt = await api('/api/auth/send-reset-otp', 'POST', {
-      email: `ghost_never_reg_${ts}@fairshare-test.org`,
+      email: ghostResetEmail,
     });
-    assert(resetGhostEmailAttempt.status === 404, 'Forgot password strictly rejects non-existent email with HTTP 404');
-    assert(resetGhostEmailAttempt.body?.success === false, 'Forgot password returns success: false for unregistered email');
+    assert(resetGhostEmailAttempt.status === 200 && resetGhostEmailAttempt.body?.success === true && !resetGhostEmailAttempt.body?.code, 'Forgot password responds cleanly without enumerating non-existent email (HTTP 200, no OTP leaked)');
+    const ghostResetCheck = await api(`/api/test/get-otp?email=${encodeURIComponent(ghostResetEmail)}`);
+    assert(!ghostResetCheck.body?.otp, 'Forgot password does NOT generate or expose OTP for unregistered email');
 
     // 3. Register user for password change & reset lifecycle test
     const uResetTest = {
@@ -2697,13 +2736,14 @@ export async function runLiveBotSuite(options = {}) {
       otp: newRegVerCode,
     });
 
-    // TEST: Forgot-password with OLD email on regular account MUST return 404
+    // TEST: Forgot-password with OLD replaced email on regular account returns generic 200 without issuing/leaking any OTP
     await api('/api/test/reset', 'POST');
     const oldRegRstAttempt = await api('/api/auth/send-reset-otp', 'POST', {
       email: regIsoUser.email,
     });
-    assert(oldRegRstAttempt.status === 404, 'Forgot password rejects old replaced email of regular account with HTTP 404');
-    assert(oldRegRstAttempt.body?.success === false, 'Old replaced email cannot receive password reset OTP');
+    assert(oldRegRstAttempt.status === 200 && oldRegRstAttempt.body?.success === true && !oldRegRstAttempt.body?.code, 'Forgot password responds cleanly without enumerating old replaced email of regular account');
+    const oldRegRstCheck = await api(`/api/test/get-otp?email=${encodeURIComponent(regIsoUser.email)}`);
+    assert(!oldRegRstCheck.body?.otp, 'Old replaced email cannot receive password reset OTP');
 
     // TEST: Forgot-password with NEW verified email on regular account MUST return 200
     const newRegRstAttempt = await api('/api/auth/send-reset-otp', 'POST', {
@@ -2757,7 +2797,7 @@ export async function runLiveBotSuite(options = {}) {
           name: 'Sub Account Reset Isolation',
           username: subUsername,
           email: oldSubEmail,
-          passwordHash: initialSubPass,
+          password: initialSubPass,
           mode: 'ONLINE',
           emailVerified: true,
         },
@@ -2811,13 +2851,14 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(confSubRes.status === 200, 'Sub-account email verified successfully via OTP');
 
-    // TEST: Forgot-password with OLD email on sub-account MUST return 404
+    // TEST: Forgot-password with OLD replaced email on sub-account returns generic 200 without issuing/leaking any OTP
     await api('/api/test/reset', 'POST');
     const oldSubRstAttempt = await api('/api/auth/send-reset-otp', 'POST', {
       email: oldSubEmail,
     });
-    assert(oldSubRstAttempt.status === 404, 'Forgot password rejects old replaced email of sub-account with HTTP 404');
-    assert(oldSubRstAttempt.body?.success === false, 'Old replaced sub-account email cannot receive password reset OTP');
+    assert(oldSubRstAttempt.status === 200 && oldSubRstAttempt.body?.success === true && !oldSubRstAttempt.body?.code, 'Forgot password responds cleanly without enumerating old replaced email of sub-account');
+    const oldSubRstCheck = await api(`/api/test/get-otp?email=${encodeURIComponent(oldSubEmail)}`);
+    assert(!oldSubRstCheck.body?.otp, 'Old replaced sub-account email cannot receive password reset OTP');
 
     // TEST: Forgot-password with NEW verified email on sub-account MUST return 200
     const newSubRstAttempt = await api('/api/auth/send-reset-otp', 'POST', {
@@ -2861,6 +2902,28 @@ export async function runLiveBotSuite(options = {}) {
     currentSection = 'Section 16: Live Multi-Currency (All 11 Currencies), Idempotency & Financial Concurrency';
     log(`\n--- ${currentSection} ---`);
 
+    const sec16Peer = {
+      username: `sec16_p_${ts.toString().slice(-6)}`,
+      email: `sec16_p_${ts}@fairshare-test.org`,
+      password: 'Sec16!Peer#Pass2026',
+      name: 'Sec16 MultiCurrency Peer',
+    };
+    const sec16Reg = await api('/api/auth/register-init', 'POST', sec16Peer);
+    assert([200, 201].includes(sec16Reg.status) && Boolean(sec16Reg.body?.user?.id), 'Registered fresh peer user for Section 16');
+    const sec16PeerObj = {
+      id: sec16Reg.body?.user?.id,
+      username: sec16Peer.username,
+      name: sec16Peer.name,
+      email: sec16Peer.email,
+    };
+    await ensureMutualFriends(
+      { id: testUser.id, username: testUser.username, name: testUser.name, email: testUser.email },
+      sec16PeerObj
+    );
+    await seedWalletCashTest(testUser.id, testUser.id, 5000, 'USD', 'ONLINE');
+    await seedWalletCashTest(testUser.id, 'acc_current', 5000, 'USD', 'ONLINE');
+    await seedWalletCashTest(sec16PeerObj.id, sec16PeerObj.id, 5000, 'USD', 'ONLINE');
+
     const liveCurrencies = [
       'USD', 'SAR', 'AED', 'LBP', 'EUR', 'GBP', 'EGP', 'TRY', 'INR', 'CAD', 'AUD'
     ];
@@ -2873,7 +2936,7 @@ export async function runLiveBotSuite(options = {}) {
         senderUserId: testUser.id || 'usr_any',
         senderUsername: testUser.username,
         senderName: testUser.name,
-        targetUsername: tokenUser.username,
+        targetUsername: sec16PeerObj.username,
         transaction: {
           id: currTxId,
           originalAmount: amt,
@@ -2898,7 +2961,7 @@ export async function runLiveBotSuite(options = {}) {
       senderUserId: testUser.id || 'usr_any',
       senderUsername: testUser.username,
       senderName: testUser.name,
-      targetUsername: tokenUser.username,
+      targetUsername: sec16PeerObj.username,
       transaction: {
         id: idempotencyTxId,
         idempotencyKey: liveIdemKey,
@@ -2929,7 +2992,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(idemRes2.body?.success === true, 'Second idempotent call succeeds safely');
     assert(idemRes2.body?.isIdempotentReplay === true, 'Second idempotent call hits server idempotency cache (isIdempotentReplay: true)');
 
-    const idemTargetUid = regTokRes.body?.user?.id;
+    const idemTargetUid = sec16PeerObj.id;
     const idemRestoreRes = await api('/api/sync/restore', 'POST', {
       userId: idemTargetUid,
       accountId: idemTargetUid,
@@ -2946,7 +3009,7 @@ export async function runLiveBotSuite(options = {}) {
       senderUserId: testUser.id || 'usr_any',
       senderUsername: testUser.username,
       senderName: testUser.name,
-      targetUsername: tokenUser.username,
+      targetUsername: sec16PeerObj.username,
       transaction: {
         id: `tx_inf_${ts}`,
         originalAmount: Infinity,
@@ -2975,7 +3038,7 @@ export async function runLiveBotSuite(options = {}) {
       senderUserId: testUser.id || 'usr_any',
       senderUsername: testUser.username,
       senderName: testUser.name,
-      targetUsername: tokenUser.username,
+      targetUsername: sec16PeerObj.username,
       transaction: {
         id: confirmTxId,
         originalAmount: 200,
@@ -2990,7 +3053,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Counterparty responds with CONFIRM
     const doConfirmRes = await api('/api/transactions/respond-online', 'POST', {
-      responderUsername: tokenUser.username,
+      responderUsername: sec16PeerObj.username,
       senderUsername: testUser.username,
       actionType: 'CONFIRM',
       transactionId: confirmTxId,
@@ -3002,7 +3065,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Attempt to reject or cancel already confirmed transaction by Debtor (tokenUser) -> MUST BE REJECTED (HTTP 403)
     const cancelConfirmedRes = await api('/api/transactions/respond-online', 'POST', {
-      responderUsername: tokenUser.username,
+      responderUsername: sec16PeerObj.username,
       senderUsername: testUser.username,
       actionType: 'REJECT',
       transactionId: confirmTxId,
@@ -3016,7 +3079,7 @@ export async function runLiveBotSuite(options = {}) {
     // Attempt to reject or cancel already confirmed transaction by Creditor (testUser) -> MUST BE REJECTED (HTTP 403)
     const creditorCancelRes = await api('/api/transactions/respond-online', 'POST', {
       responderUsername: testUser.username,
-      senderUsername: tokenUser.username,
+      senderUsername: sec16PeerObj.username,
       actionType: 'REJECT',
       transactionId: confirmTxId,
       amount: 200,
@@ -3032,7 +3095,7 @@ export async function runLiveBotSuite(options = {}) {
       senderUserId: testUser.id || 'usr_any',
       senderUsername: testUser.username,
       senderName: testUser.name,
-      targetUsername: tokenUser.username,
+      targetUsername: sec16PeerObj.username,
       transaction: {
         id: rejectTxId,
         originalAmount: 85,
@@ -3047,7 +3110,7 @@ export async function runLiveBotSuite(options = {}) {
 
     // Counterparty responds with REJECT
     const doRejectRes = await api('/api/transactions/respond-online', 'POST', {
-      responderUsername: tokenUser.username,
+      responderUsername: sec16PeerObj.username,
       senderUsername: testUser.username,
       actionType: 'REJECT',
       transactionId: rejectTxId,
@@ -4476,17 +4539,17 @@ export async function runLiveBotSuite(options = {}) {
     assert(reuseResetHistW1.status === 400, 'Way 1: OTP reset rejects reusing recent password in last 3 history (HTTP 400)');
 
     // Way 1 - Suggestion 3: 2FA / TOTP Lifecycle (Setup, Reject Invalid Code, Enable/Verify & Disable)
-    const regTotp = await api('/api/auth/2fa/setup', 'POST', { userId: regGridId });
+    const regTotp = await api('/api/auth/2fa/setup', 'POST', { userId: regGridId, password: 'ResetDone#RegPass2026!' }, { 'x-bypass-cooldown': 'true' });
     assert(regTotp.status === 200 && regTotp.body?.secret, 'Way 1: 2FA TOTP secret generated successfully');
 
-    const badReg2fa = await api('/api/auth/2fa/verify', 'POST', { userId: regGridId, secret: regTotp.body.secret, totpCode: '000000' });
+    const badReg2fa = await api('/api/auth/2fa/verify', 'POST', { userId: regGridId, password: 'ResetDone#RegPass2026!', secret: regTotp.body.secret, totpCode: '000000' }, { 'x-bypass-cooldown': 'true' });
     assert(badReg2fa.status === 400, 'Way 1: 2FA verify rejects invalid TOTP code');
 
-    const regTotpCode = computeTotpFromSecret(regTotp.body.secret);
-    const enableReg2fa = await api('/api/auth/2fa/enable', 'POST', { userId: regGridId, secret: regTotp.body.secret, totpCode: regTotpCode });
+    const regTotpCode = computeTotpFromSecret(regTotp.body.secret, -1);
+    const enableReg2fa = await api('/api/auth/2fa/enable', 'POST', { userId: regGridId, password: 'ResetDone#RegPass2026!', secret: regTotp.body.secret, totpCode: regTotpCode }, { 'x-bypass-cooldown': 'true' });
     assert(enableReg2fa.status === 200 && enableReg2fa.body?.twoFactorEnabled === true, 'Way 1: 2FA enabled & verified with live TOTP code');
 
-    const disReg2fa = await api('/api/auth/2fa/disable', 'POST', { userId: regGridId, password: 'ResetDone#RegPass2026!' });
+    const disReg2fa = await api('/api/auth/2fa/disable', 'POST', { userId: regGridId, password: 'ResetDone#RegPass2026!', totpCode: computeTotpFromSecret(regTotp.body.secret, 0) }, { 'x-bypass-cooldown': 'true' });
     assert(disReg2fa.status === 200 && disReg2fa.body?.twoFactorEnabled === false, 'Way 1: 2FA disabled with valid account password');
 
     // Way 1 - Suggestion 4: Cloud Vault Ledger Backup
@@ -4625,17 +4688,17 @@ export async function runLiveBotSuite(options = {}) {
     assert(reuseResetHistW2.status === 400, 'Way 2: OTP reset rejects reusing recent password in last 3 history (HTTP 400)');
 
     // Way 2 - Suggestion 3: 2FA / TOTP Lifecycle (Setup, Reject Invalid Code, Enable/Verify & Disable)
-    const subTotp = await api('/api/auth/2fa/setup', 'POST', { userId: subGridUser.id });
+    const subTotp = await api('/api/auth/2fa/setup', 'POST', { userId: subGridUser.id, password: 'ResetDone#SubPass2026!' }, { 'x-bypass-cooldown': 'true' });
     assert(subTotp.status === 200 && subTotp.body?.secret, 'Way 2: Sub-account 2FA TOTP secret generated successfully');
 
-    const badSub2fa = await api('/api/auth/2fa/verify', 'POST', { userId: subGridUser.id, secret: subTotp.body.secret, totpCode: '000000' });
+    const badSub2fa = await api('/api/auth/2fa/verify', 'POST', { userId: subGridUser.id, password: 'ResetDone#SubPass2026!', secret: subTotp.body.secret, totpCode: '000000' }, { 'x-bypass-cooldown': 'true' });
     assert(badSub2fa.status === 400, 'Way 2: Sub-account 2FA verify rejects invalid TOTP code');
 
-    const subTotpCode = computeTotpFromSecret(subTotp.body.secret);
-    const enableSub2fa = await api('/api/auth/2fa/enable', 'POST', { userId: subGridUser.id, secret: subTotp.body.secret, totpCode: subTotpCode });
+    const subTotpCode = computeTotpFromSecret(subTotp.body.secret, -1);
+    const enableSub2fa = await api('/api/auth/2fa/enable', 'POST', { userId: subGridUser.id, password: 'ResetDone#SubPass2026!', secret: subTotp.body.secret, totpCode: subTotpCode }, { 'x-bypass-cooldown': 'true' });
     assert(enableSub2fa.status === 200 && enableSub2fa.body?.twoFactorEnabled === true, 'Way 2: Sub-account 2FA enabled & verified with live TOTP code');
 
-    const disSub2fa = await api('/api/auth/2fa/disable', 'POST', { userId: subGridUser.id, password: 'ResetDone#SubPass2026!' });
+    const disSub2fa = await api('/api/auth/2fa/disable', 'POST', { userId: subGridUser.id, password: 'ResetDone#SubPass2026!', totpCode: computeTotpFromSecret(subTotp.body.secret, 0) }, { 'x-bypass-cooldown': 'true' });
     assert(disSub2fa.status === 200 && disSub2fa.body?.twoFactorEnabled === false, 'Way 2: 2FA disabled with valid sub-account password');
 
     // Way 2 - Suggestion 4: Cloud Vault Ledger Backup
@@ -4793,24 +4856,24 @@ export async function runLiveBotSuite(options = {}) {
     assert(reuseResetHist3B.status === 400, 'Way 3: Sub B OTP reset rejects reusing recent password in last 3 history (HTTP 400)');
 
     // Way 3 - Suggestion 3: 2FA Setup, Enable, Login Verification & Disable (strictly isolated and unique)
-    const subTotpB = await api('/api/auth/2fa/setup', 'POST', { userId: subGridUserB.id });
+    const subTotpB = await api('/api/auth/2fa/setup', 'POST', { userId: subGridUserB.id, password: 'ResetDone#Sub3BPass!' }, { 'x-bypass-cooldown': 'true' });
     assert(subTotpB.status === 200 && Boolean(subTotpB.body?.secret), 'Way 3: Second sub-account 2FA TOTP secret generated (HTTP 200)');
     assert(subTotp.body?.secret !== subTotpB.body?.secret, 'Way 3: Sub A and Sub B have strictly unique, isolated 2FA TOTP secrets');
 
-    const badSub2faB = await api('/api/auth/2fa/verify', 'POST', { userId: subGridUserB.id, secret: subTotpB.body.secret, totpCode: '000000' });
+    const badSub2faB = await api('/api/auth/2fa/verify', 'POST', { userId: subGridUserB.id, password: 'ResetDone#Sub3BPass!', secret: subTotpB.body.secret, totpCode: '000000' }, { 'x-bypass-cooldown': 'true' });
     assert(badSub2faB.status === 400, 'Way 3: Sub B 2FA verify rejects invalid TOTP code');
 
-    const subTotpCodeB = computeTotpFromSecret(subTotpB.body.secret);
-    const enableSub2faB = await api('/api/auth/2fa/enable', 'POST', { userId: subGridUserB.id, secret: subTotpB.body.secret, totpCode: subTotpCodeB });
+    const subTotpCodeB = computeTotpFromSecret(subTotpB.body.secret, -1);
+    const enableSub2faB = await api('/api/auth/2fa/enable', 'POST', { userId: subGridUserB.id, password: 'ResetDone#Sub3BPass!', secret: subTotpB.body.secret, totpCode: subTotpCodeB }, { 'x-bypass-cooldown': 'true' });
     assert(enableSub2faB.status === 200 && enableSub2faB.body?.twoFactorEnabled === true, 'Way 3: Sub B 2FA enabled & verified with live TOTP code');
 
     const loginSubBChallenge = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: 'ResetDone#Sub3BPass!' }, { 'x-bypass-cooldown': 'true' });
     assert(loginSubBChallenge.body?.requires2FA === true, 'Way 3: Sub B login requires 2FA code when enabled');
 
-    const loginSubBWith2fa = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: 'ResetDone#Sub3BPass!', totpCode: computeTotpFromSecret(subTotpB.body.secret) }, { 'x-bypass-cooldown': 'true' });
+    const loginSubBWith2fa = await api('/api/auth/login', 'POST', { identifier: subGridUserB.username, password: 'ResetDone#Sub3BPass!', totpCode: computeTotpFromSecret(subTotpB.body.secret, 0) }, { 'x-bypass-cooldown': 'true' });
     assert(loginSubBWith2fa.status === 200 && loginSubBWith2fa.body?.success === true, 'Way 3: Sub B logs in with valid live TOTP code');
 
-    const disSub2faB = await api('/api/auth/2fa/disable', 'POST', { userId: subGridUserB.id, password: 'ResetDone#Sub3BPass!' });
+    const disSub2faB = await api('/api/auth/2fa/disable', 'POST', { userId: subGridUserB.id, password: 'ResetDone#Sub3BPass!', totpCode: computeTotpFromSecret(subTotpB.body.secret, 1) }, { 'x-bypass-cooldown': 'true' });
     assert(disSub2faB.status === 200 && disSub2faB.body?.twoFactorEnabled === false, 'Way 3: Sub B 2FA disabled with valid account password');
 
     // Way 3 - Suggestion 4: Isolated Cloud Vault Ledger Backups
@@ -5634,9 +5697,16 @@ export async function runLiveBotSuite(options = {}) {
     assert(smtpTimeoutRes.status === 504, 'SMTP Timeout Shield: Responds with 504 Gateway Timeout on slow SMTP');
     assert(smtpTimeoutRes.body?.timeout === true, 'SMTP Timeout Shield: Response flags timeout: true');
 
+    const smtpFailEmail = `bot_smtp_fail_${secSfx}@fairshare-test.org`;
+    const regSmtpFail = await api('/api/auth/register-init', 'POST', {
+      username: `smtp_fail_${secSfx.toString().slice(-5)}`,
+      email: smtpFailEmail,
+      password: 'F@irSh@re#2026!Str0ng',
+      name: 'SMTP Failure Shield User',
+    });
     const smtpFailureRes = await api('/api/auth/send-verification-otp', 'POST', {
-      email: `bot_smtp_fail_${secSfx}@fairshare-test.org`,
-      userId: `usr_fail_${secSfx}`,
+      email: smtpFailEmail,
+      userId: regSmtpFail.body?.user?.id || `usr_fail_${secSfx}`,
     }, { 'x-simulate-smtp-failure': 'true', 'x-bypass-cooldown': 'true' });
     assert(smtpFailureRes.status === 502, 'SMTP Failure Shield: Responds with 502 Bad Gateway on mail server drop');
     assert(smtpFailureRes.body?.smtpError === true, 'SMTP Failure Shield: Response flags smtpError: true');
@@ -5703,12 +5773,12 @@ export async function runLiveBotSuite(options = {}) {
       userId: secSubA.id,
       accountId: secSubA.id,
       mode: 'ONLINE',
-      walletCash: 850,
       currency: 'USD',
       contacts: [{ id: `cnt_live_${secSfx}`, name: 'local Friend', netBalanceUSD: 120, currency: 'USD' }],
       transactions: [{ id: `tx_off_${secSfx}`, signedAmount: 120, originalAmount: 120, originalCurrency: 'USD', category: 'General' }],
     });
     assert(backupVaultTest.status === 200, 'Deep Suite: Vault local data saved to backup ledger');
+    await seedWalletCashTest(secSubA.id, secSubA.id, 850, 'USD', 'ONLINE');
 
     const pullVaultTest = await api('/api/sync/restore', 'POST', {
       userId: secSubA.id,
@@ -5782,12 +5852,12 @@ export async function runLiveBotSuite(options = {}) {
       userId: secSubA.id,
       accountId: secSubA.id,
       mode: 'ONLINE',
-      walletCash: 450,
       currency: 'USD',
       contacts: [{ id: localContactId, name: 'Local Contact Isolated', isOnlineLocal: true, netBalanceUSD: 50, currency: 'USD' }],
       transactions: [{ id: localTxId, contactId: localContactId, contactName: 'Local Contact Isolated', isDirectDebt: true, signedAmount: 50, originalAmount: 50, originalCurrency: 'USD', category: 'General', status: 'CONFIRMED', mode: 'ONLINE' }],
     });
     assert(localVaultSync.status === 200, 'Way 3: Online-local contact & direct debt saved in owner cloud backup ledger (HTTP 200)');
+    await seedWalletCashTest(secSubA.id, secSubA.id, 450, 'USD', 'ONLINE');
 
     // Way 4: Restore verifies owner retrieves local contact while peer users see zero leakage
     const localRestore = await api('/api/sync/restore', 'POST', {
@@ -6940,14 +7010,7 @@ export async function runLiveBotSuite(options = {}) {
     for (let jIdx = 0; jIdx < j1Ways.length; jIdx++) {
       const jw = j1Ways[jIdx];
       const baseCash = 500;
-      const seedCashRes = await api('/api/sync/wallet-cash', 'POST', {
-        userId: jw.credId,
-        accountId: jw.credId,
-        username: jw.credUser,
-        walletCash: baseCash,
-        currency: 'USD',
-        mode: 'ONLINE',
-      });
+      const seedCashRes = await seedWalletCashTest(jw.credId, jw.credId, baseCash, 'USD', 'ONLINE');
       assert(seedCashRes.status === 200, `Journey 1 ${jw.label}: Creditor base walletCash (${baseCash}) seeded`);
 
       const jTxId = `tx_j1_w${jIdx + 1}_${ts}`;
@@ -9119,7 +9182,14 @@ export async function runLiveBotSuite(options = {}) {
 
     for (const u of ways2Users) {
       await api('/api/test/reset', 'POST');
-      const sOtp = await api('/api/auth/send-verification-otp', 'POST', { email: u.email });
+      const uReg = await api('/api/auth/register-init', 'POST', {
+        username: u.user,
+        email: u.email,
+        password: 'F@irSh@re#2026!Str0ng',
+        name: u.name,
+      });
+      const uRegId = uReg.body?.user?.id;
+      const sOtp = await api('/api/auth/send-verification-otp', 'POST', { email: u.email, userId: uRegId });
       assert(sOtp.status === 200, `${u.name}: Verification OTP sent`);
       const getOtp = await api(`/api/test/get-otp?email=${encodeURIComponent(u.email)}`);
       const validCode = getOtp.body?.otp;
@@ -9130,6 +9200,7 @@ export async function runLiveBotSuite(options = {}) {
 
       const confExp = await api('/api/auth/confirm-verify-email-otp', 'POST', {
         email: u.email,
+        userId: uRegId,
         otp: validCode,
       });
       assert(confExp.status === 400, `${u.name}: Expired OTP rejected with HTTP 400`);
@@ -9509,24 +9580,36 @@ export async function runLiveBotSuite(options = {}) {
         walletCash: 'not_a_valid_number',
       });
       assert(badCashRes.status === 400, `${w.name}: Wallet cash sync rejects non-numeric value with 400 Bad Request`);
-      assert(badCashRes.body?.error === 'معرف المستخدم والرصيد مطلوبان', `${w.name}: Returns required fields error for invalid cash`);
+      assert(badCashRes.body?.error === 'رصيد غير سالب صالح مطلوب', `${w.name}: Returns non-negative validation error for invalid cash`);
 
-      // 2. Fast sync for Creditor (HTTP 200)
-      const syncCredRes = await api('/api/sync/wallet-cash', 'POST', {
+      // 2. Arbitrary client walletCash override blocked (HTTP 403 server-authoritative shield)
+      const tamperCredRes = await api('/api/sync/wallet-cash', 'POST', {
         userId: w.credUserId,
         walletCash: 1500.50,
         currency: 'USD',
       });
-      assert(syncCredRes.status === 200 && syncCredRes.body?.success === true, `${w.name}: Creditor wallet cash synced successfully with 200 OK`);
-      assert(syncCredRes.body?.walletCash === 1500.50, `${w.name}: Creditor wallet cash verified on server`);
+      assert(
+        tamperCredRes.status === 403 && tamperCredRes.body?.walletCashServerAuthoritative === true,
+        `${w.name}: Direct client walletCash override strictly blocked (HTTP 403 server-authoritative)`
+      );
 
-      // 3. Fast sync for Debtor (HTTP 200)
-      const syncDebRes = await api('/api/sync/wallet-cash', 'POST', {
-        userId: w.debUserId,
-        walletCash: 950.25,
+      // 3. Seed Creditor & Debtor cash via privileged test endpoint + verify matching currency sync returns 200 OK
+      const seedCredRes = await seedWalletCashTest(w.credUserId, w.credUserId, 1500.50, 'USD', 'ONLINE');
+      assert(seedCredRes.status === 200 && seedCredRes.body?.success === true, `${w.name}: Creditor wallet cash seeded via test helper (200 OK)`);
+      const syncCredRes = await api('/api/sync/wallet-cash', 'POST', {
+        userId: w.credUserId,
         currency: 'USD',
       });
-      assert(syncDebRes.status === 200 && syncDebRes.body?.success === true, `${w.name}: Debtor wallet cash synced successfully with 200 OK`);
+      assert(syncCredRes.status === 200 && syncCredRes.body?.success === true, `${w.name}: Creditor currency sync succeeded with 200 OK`);
+      assert(syncCredRes.body?.walletCash === 1500.50, `${w.name}: Creditor wallet cash verified on server`);
+
+      const seedDebRes = await seedWalletCashTest(w.debUserId, w.debUserId, 950.25, 'USD', 'ONLINE');
+      assert(seedDebRes.status === 200 && seedDebRes.body?.success === true, `${w.name}: Debtor wallet cash seeded via test helper (200 OK)`);
+      const syncDebRes = await api('/api/sync/wallet-cash', 'POST', {
+        userId: w.debUserId,
+        currency: 'USD',
+      });
+      assert(syncDebRes.status === 200 && syncDebRes.body?.success === true, `${w.name}: Debtor currency sync succeeded with 200 OK`);
       assert(syncDebRes.body?.walletCash === 950.25, `${w.name}: Debtor wallet cash verified on server`);
     }
 
@@ -10765,9 +10848,10 @@ export async function runLiveBotSuite(options = {}) {
             date: new Date().toISOString(),
           },
         ],
-        walletCash: 500,
       });
       assert(incRes.status === 200 && incRes.body?.success === true, `${w.name} Direct Cashflow: Created income successfully`);
+      const seedIncCash = await seedWalletCashTest(w.credUserId, w.credUserId, 500, 'USD', 'ONLINE');
+      assert(seedIncCash.status === 200, `${w.name} Direct Cashflow: Seeded initial 500 USD server wallet cash`);
 
       // B. Edit direct income (+650 USD) — omit walletCash so server computes 650
       const editIncRes = await api('/api/transactions/edit-direct', 'POST', {
@@ -11210,7 +11294,6 @@ export async function runLiveBotSuite(options = {}) {
         userId: mUserId,
         accountId: 'acc_current',
         mode: mw.mode,
-        walletCash: 180,
         contacts: [{ id: `cnt_m_${mw.uPrefix}_${ts}`, name: 'Sync Friend', netBalanceUSD: 70 }],
         transactions: [
           {
@@ -11226,6 +11309,8 @@ export async function runLiveBotSuite(options = {}) {
         ],
       }, { Authorization: `Bearer ${dev1Token}`, 'x-device-id': `bot_phone_${mw.uPrefix}` });
       assert(dev1Backup.status === 200 && dev1Backup.body?.success === true, `${mw.name} Multi-Device Sync: Device 1 wrote ledger backup`);
+      const dev1SeedCash = await seedWalletCashTest(mUserId, 'acc_current', 180, 'USD', mw.mode);
+      assert(dev1SeedCash.status === 200, `${mw.name} Multi-Device Sync: Initial 180 USD server wallet cash seeded`);
 
       // Step B: Device 2 pulls the latest ledger and receives Device 1 updates
       const dev2Pull = await api('/api/sync/restore', 'POST', {
@@ -11237,14 +11322,17 @@ export async function runLiveBotSuite(options = {}) {
       assert(dev2Pull.body?.walletCash === 180, `${mw.name} Multi-Device Sync: Device 2 sees exact wallet cash (180 USD) updated by Device 1`);
       assert(dev2Pull.body?.transactions?.length >= 1, `${mw.name} Multi-Device Sync: Device 2 sees transaction added by Device 1`);
 
-      // Step C: Device 2 updates wallet cash to 350 USD
-      const dev2CashUpdate = await api('/api/sync/wallet-cash', 'POST', {
+      // Step C: Verify arbitrary client override via /api/sync/wallet-cash is blocked (403) & update cash legitimately via server/test helper
+      const dev2TamperAttempt = await api('/api/sync/wallet-cash', 'POST', {
         userId: mUserId,
         accountId: 'acc_current',
         walletCash: 350,
         mode: mw.mode,
       }, { Authorization: `Bearer ${dev2Token}`, 'x-device-id': `bot_laptop_${mw.uPrefix}` });
-      assert(dev2CashUpdate.status === 200 && dev2CashUpdate.body?.success === true, `${mw.name} Multi-Device Sync: Device 2 updated wallet cash to 350 USD`);
+      assert(dev2TamperAttempt.status === 403 && dev2TamperAttempt.body?.walletCashServerAuthoritative === true, `${mw.name} Multi-Device Sync: Direct client walletCash override blocked (HTTP 403)`);
+
+      const dev2CashUpdate = await seedWalletCashTest(mUserId, 'acc_current', 350, 'USD', mw.mode);
+      assert(dev2CashUpdate.status === 200 && dev2CashUpdate.body?.success === true, `${mw.name} Multi-Device Sync: Server wallet cash updated to 350 USD`);
 
       // Step D: Device 1 pulls the ledger and verifies it sees Device 2 cash update
       const dev1PullAfter = await api('/api/sync/restore', 'POST', {
@@ -11252,7 +11340,7 @@ export async function runLiveBotSuite(options = {}) {
         accountId: 'acc_current',
         mode: mw.mode,
       }, { Authorization: `Bearer ${dev1Token}`, 'x-device-id': `bot_phone_${mw.uPrefix}` });
-      assert(dev1PullAfter.status === 200 && dev1PullAfter.body?.walletCash === 350, `${mw.name} Multi-Device Sync: Device 1 sees updated wallet cash (350 USD) saved by Device 2`);
+      assert(dev1PullAfter.status === 200 && dev1PullAfter.body?.walletCash === 350, `${mw.name} Multi-Device Sync: Device 1 sees updated wallet cash (350 USD)`);
 
       // Step E: Both devices re-verify sessions - zero 401, neither device was kicked out
       const dev1FinalVal = await api('/api/auth/validate-session', 'POST', {}, { Authorization: `Bearer ${dev1Token}`, 'x-device-id': `bot_phone_${mw.uPrefix}` });
@@ -14876,12 +14964,12 @@ export async function runLiveBotSuite(options = {}) {
       accountId: bulkOwnerId,
       username: secRegA.username,
       mode: 'ONLINE',
-      walletCash: 2000,
       hasManualBaseCash: true,
       contacts: bulkOldContacts,
       transactions: bulkOldTxs,
     });
     assert(seedBulkRes.status === 200, '19.R Check 2: Bulk 15 contacts seeded to /api/sync/backup');
+    await seedWalletCashTest(bulkOwnerId, bulkOwnerId, 2000, 'USD', 'ONLINE');
 
     const bulkNewContacts = Array.from({ length: bulkCount }, (_, i) => ({
       id: `c-live-bulk-new-${ts}-${i}`,
@@ -14927,7 +15015,7 @@ export async function runLiveBotSuite(options = {}) {
     const allNewPresent = bulkNewContacts.every((nc) => restoredBulkContacts.some((c) => c.id === nc.id && c.name === nc.name));
     const allNewTxsPresent = bulkNewTxs.every((nt) => restoredBulkTxs.some((t) => t.id === nt.id && t.contactId === nt.contactId));
     assert(!oldResurrected && allNewPresent && allNewTxsPresent, '19.R Check 4: Bulk delete+recreate persisted with zero resurrection across /api/sync/restore');
-    assert(Math.abs((restoreBulkRes.body?.walletCash ?? 0) - 1850) < 0.01, '19.R Check 5: Bulk delete+recreate wallet cash persisted at 1850');
+    assert(Math.abs((restoreBulkRes.body?.walletCash ?? 0) - 2000) < 0.01, '19.R Check 5: Bulk delete+recreate preserved server-authoritative wallet cash (2000)');
 
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';

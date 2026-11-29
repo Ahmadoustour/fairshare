@@ -119,8 +119,19 @@ function getSecureRandomHex(byteLen: number = 8): string {
 }
 
 let inMemoryAuthToken = '';
+const inMemoryTokensByUserId = new Map<string, string>();
 
-function getAuthHeadersSnapshot(extra?: Record<string, string>): Record<string, string> {
+function setInMemoryTokenForUser(userId?: string | null, token?: string | null): void {
+  const cleanTok = typeof token === 'string' ? token.trim() : '';
+  if (!cleanTok) return;
+  inMemoryAuthToken = cleanTok;
+  const cleanUid = String(userId || '').trim().toLowerCase();
+  if (cleanUid) {
+    inMemoryTokensByUserId.set(cleanUid, cleanTok);
+  }
+}
+
+function getAuthHeadersSnapshot(extra?: Record<string, string>, targetUserId?: string): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -128,6 +139,23 @@ function getAuthHeadersSnapshot(extra?: Record<string, string>): Record<string, 
     ...(extra || {}),
   };
   try {
+    const cleanTargetUid = String(targetUserId || '').trim().toLowerCase();
+    if (cleanTargetUid) {
+      const targetTok = inMemoryTokensByUserId.get(cleanTargetUid);
+      if (targetTok) {
+        headers.Authorization = `Bearer ${targetTok}`;
+        return headers;
+      }
+      // If active session matches cleanTargetUid, fall through to inMemoryAuthToken; otherwise omit Authorization so HttpOnly keyring cookie authorizes the target account
+      let currentActiveUid = '';
+      try {
+        const rawCur = typeof localStorage !== 'undefined' ? localStorage.getItem('fairshare_auth_session_v1') : null;
+        if (rawCur) currentActiveUid = String(JSON.parse(rawCur)?.user?.id || '').trim().toLowerCase();
+      } catch {}
+      if (currentActiveUid && currentActiveUid !== cleanTargetUid) {
+        return headers;
+      }
+    }
     if (inMemoryAuthToken) {
       headers.Authorization = `Bearer ${inMemoryAuthToken}`;
     } else if (typeof localStorage !== 'undefined') {
@@ -135,7 +163,7 @@ function getAuthHeadersSnapshot(extra?: Record<string, string>): Record<string, 
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed.token === 'string' && parsed.token) {
-          inMemoryAuthToken = parsed.token;
+          setInMemoryTokenForUser(parsed.user?.id, parsed.token);
           headers.Authorization = `Bearer ${inMemoryAuthToken}`;
           if (parsed.user) {
             localStorage.setItem('fairshare_auth_session_v1', JSON.stringify({ user: parsed.user }));
@@ -996,7 +1024,7 @@ export const apiService = {
       const parsed = JSON.parse(raw);
       if (!parsed || !parsed.user) return null;
       if (typeof parsed.token === 'string' && parsed.token) {
-        inMemoryAuthToken = parsed.token;
+        setInMemoryTokenForUser(parsed.user?.id, parsed.token);
         try {
           localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user: parsed.user }));
         } catch {}
@@ -1011,10 +1039,44 @@ export const apiService = {
     if (user?.id) {
       clearBackupCancellationForAccount(user.id, user.id);
     }
+    const cleanUid = String(user?.id || '').trim().toLowerCase();
     if (typeof token === 'string' && token) {
-      inMemoryAuthToken = token;
+      setInMemoryTokenForUser(user?.id, token);
+    } else if (cleanUid) {
+      inMemoryAuthToken = inMemoryTokensByUserId.get(cleanUid) || '';
     }
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ user }));
+  },
+
+  async switchActiveSession(targetUserId: string, lang?: string): Promise<boolean> {
+    const cleanTargetUid = String(targetUserId || '').trim().toLowerCase();
+    if (!cleanTargetUid) return false;
+    inMemoryAuthToken = inMemoryTokensByUserId.get(cleanTargetUid) || '';
+    try {
+      const res = await fetch('/api/auth/switch-session', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(undefined, targetUserId),
+        credentials: 'include',
+        body: JSON.stringify({ targetUserId, ...(lang ? { lang } : {}) }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  forgetInMemorySession(userId?: string | null) {
+    const cleanUid = String(userId || '').trim().toLowerCase();
+    if (cleanUid) {
+      const tok = inMemoryTokensByUserId.get(cleanUid);
+      inMemoryTokensByUserId.delete(cleanUid);
+      if (tok && inMemoryAuthToken === tok) {
+        inMemoryAuthToken = '';
+      }
+    } else {
+      inMemoryAuthToken = '';
+      inMemoryTokensByUserId.clear();
+    }
   },
 
   updateSessionUser(updates: Partial<AuthUser>) {
@@ -1061,6 +1123,7 @@ export const apiService = {
 
   clearSession() {
     inMemoryAuthToken = '';
+    inMemoryTokensByUserId.clear();
     localStorage.removeItem(AUTH_STORAGE_KEY);
   },
 
@@ -3824,7 +3887,7 @@ export const apiService = {
     try {
       const res = await fetch('/api/auth/delete-account/preflight', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: getAuthHeadersSnapshot(undefined, params.userId),
         credentials: 'include',
         body: JSON.stringify(params),
       });
@@ -3906,7 +3969,7 @@ export const apiService = {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/auth/delete-account/request-otp', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
+          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined, params.userId),
           credentials: 'include',
           body: JSON.stringify(stepUpToken ? { ...params, stepUpToken } : params),
         });
@@ -3965,7 +4028,7 @@ export const apiService = {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/auth/delete-account', {
           method: 'POST',
-          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined),
+          headers: getAuthHeadersSnapshot(stepUpToken ? { 'x-step-up-token': stepUpToken } : undefined, params.userId),
           credentials: 'include',
           body: JSON.stringify({ ...params, ...(stepUpToken ? { stepUpToken } : {}), secureDelete: true }),
         });

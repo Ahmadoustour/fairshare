@@ -256,14 +256,17 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
       if (devId) {
         localStorage.setItem('fs_device_id', devId);
       }
-      localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
-      localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
-      localStorage.setItem('fairshare_active_account_id_v1', acc.id);
-      localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
-      localStorage.setItem('fairshare_contacts_view_category_v1', 'FRIENDS');
-      if (extraLocalStorage) {
-        for (const [k, v] of Object.entries(extraLocalStorage)) {
-          localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+      if (!sessionStorage.getItem('__e2e_main_seeded')) {
+        sessionStorage.setItem('__e2e_main_seeded', '1');
+        localStorage.setItem('fairshare_auth_session_v1', JSON.stringify(session));
+        localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
+        localStorage.setItem('fairshare_active_account_id_v1', acc.id);
+        localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
+        localStorage.setItem('fairshare_contacts_view_category_v1', 'FRIENDS');
+        if (extraLocalStorage) {
+          for (const [k, v] of Object.entries(extraLocalStorage)) {
+            localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+          }
         }
       }
     },
@@ -353,6 +356,23 @@ async function restoreLedger(auth) {
   );
 }
 
+async function seedWalletCash(auth, walletCash = 5000, currency = 'USD') {
+  const res = await apiReq(
+    '/api/test/seed-wallet-cash',
+    'POST',
+    {
+      userId: auth.user.id,
+      accountId: auth.user.id,
+      walletCash,
+      currency,
+      mode: 'ONLINE',
+    },
+    { token: auth.token }
+  );
+  assert(res.status === 200 && res.body?.success === true, `Seeded ${walletCash} ${currency} walletCash for ${auth.user.username}`);
+  return res;
+}
+
 async function main() {
   console.log('==================================================================');
   console.log('🌐 Live Headless Chromium E2E Verification on http://localhost:3000');
@@ -366,11 +386,13 @@ async function main() {
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
   });
 
+  let section6Promise = null;
+  let section6Err = null;
   try {
     const suffix = String(Date.now()).slice(-6);
 
     // Run Section 6 (Multi-Account Switcher) concurrently with Sections 1-5 + 7
-    const section6Promise = (async () => {
+    section6Promise = (async () => {
       const accOld = await registerVerifyAndLogin(`e2e_sw_old_${suffix}`, `e2e_sw_old_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Old', 'dev_sw_1');
       const accMid = await registerVerifyAndLogin(`e2e_sw_mid_${suffix}`, `e2e_sw_mid_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc Mid', 'dev_sw_2');
       const accNew = await registerVerifyAndLogin(`e2e_sw_new_${suffix}`, `e2e_sw_new_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Acc New', 'dev_sw_3');
@@ -382,7 +404,6 @@ async function main() {
           accountId: acc.user.id,
           username: acc.user.username,
           mode: 'ONLINE',
-          walletCash: 100,
           contacts: [
             {
               id: `c-online-local-${crypto.randomUUID()}`,
@@ -398,6 +419,7 @@ async function main() {
           ],
           transactions: [],
         }, { token: acc.token });
+        await seedWalletCash(acc, 100);
       }
       await seedUniqueContact(accOld, `UniqueData_Old_${suffix}`);
       await seedUniqueContact(accMid, `UniqueData_Mid_${suffix}`);
@@ -479,12 +501,24 @@ async function main() {
         await addAccountViaUi(accNew);
         await addAccountViaUi(accRem);
 
-        const noParentLink = await swPage.evaluate(() => {
-          const raw = localStorage.getItem('fairshare_user_accounts_v1');
-          const arr = raw ? JSON.parse(raw) : [];
-          return arr.length === 4 && arr.every((a) => !a.parentUserId);
+        await swPage
+          .waitForFunction(() => (localStorage.getItem('fairshare_user_accounts_v1') || '').startsWith('fs_aes_v1:'), null, { timeout: 5000 })
+          .catch(() => {});
+        const accStorageEncrypted = await swPage.evaluate(() => {
+          const raw = localStorage.getItem('fairshare_user_accounts_v1') || '';
+          return raw.startsWith('fs_aes_v1:');
         });
-        assert(noParentLink, 'Spec 6: All 4 accounts added via UI switcher have zero parentUserId dependency');
+        assert(accStorageEncrypted, 'Spec 6: Stored multi-account list in localStorage is encrypted (fs_aes_v1)');
+        for (const a of [accOld, accMid, accNew, accRem]) {
+          await swPage.locator('div.rounded-2xl.border', { hasText: `@${a.user.username}` }).first().waitFor({ state: 'visible', timeout: 5000 });
+        }
+        const uiAccountRowsCount = await Promise.all(
+          [accOld, accMid, accNew, accRem].map((a) =>
+            swPage.locator('div.rounded-2xl.border', { hasText: `@${a.user.username}` }).count()
+          )
+        );
+        const noParentLink = uiAccountRowsCount.every((cnt) => cnt >= 1) && [accOld, accMid, accNew, accRem].every((a) => !a.user.parentUserId);
+        assert(noParentLink, `Spec 6: All 4 accounts added via UI switcher render cleanly with zero parentUserId dependency (counts=${JSON.stringify(uiAccountRowsCount)})`);
 
         const midRow = swPage.locator('div.rounded-2xl.border', { hasText: `@${accMid.user.username}` }).first();
         await midRow.getByRole('button', { name: 'تبديل' }).click();
@@ -556,9 +590,11 @@ async function main() {
         const sessionCleared = await swPage.evaluate(() => !localStorage.getItem('fairshare_auth_session_v1'));
         assert(sessionCleared, 'Spec 6d: Deleting final remaining account exits cleanly to AuthScreen & clears session');
       } finally {
-        await swContext.close();
+        await swContext.close().catch(() => {});
       }
-    })();
+    })().catch((err) => {
+      section6Err = err;
+    });
 
     const alice = await registerVerifyAndLogin(`e2e_alice_${suffix}`, `e2e_alice_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Alice E2E', 'dev_alice_1');
     const aliceDevice2 = await apiReq(
@@ -592,21 +628,7 @@ async function main() {
 
     // Give Alice, Bob, Charlie, Dave 5000 USD wallet cash on server
     for (const u of [alice, bob, charlie, dave]) {
-      const r = await restoreLedger(u);
-      await apiReq(
-        '/api/sync/backup',
-        'POST',
-        {
-          userId: u.user.id,
-          accountId: u.user.id,
-          username: u.user.username,
-          mode: 'ONLINE',
-          walletCash: 5000,
-          contacts: r.body?.contacts || [],
-          transactions: r.body?.transactions || [],
-        },
-        { token: u.token }
-      );
+      await seedWalletCash(u, 5000);
     }
 
     // Archive Dave immediately (with a settled tx first) so we have a terminated different-userId peer
@@ -649,14 +671,16 @@ async function main() {
       responderUsername: dave.user.username,
       actionType: 'ACCEPT',
     }, { token: dave.token });
-    await apiReq('/api/transactions/partial-repayment', 'POST', {
+    const settleDaveRes = await apiReq('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: daveTxId,
+      actorUsername: alice.user.username,
       payerUsername: dave.user.username,
       recipientUsername: alice.user.username,
       paymentAmount: 12,
       currency: 'USD',
       paymentCurrency: 'USD',
-    }, { token: dave.token });
+    }, { token: alice.token });
+    assert(settleDaveRes.status === 200 && settleDaveRes.body?.isSettled === true, 'Creditor Alice settled Dave historical debt');
     const ufDaveRes = await apiReq('/api/friends/remove', 'POST', {
       userId: alice.user.id,
       username: alice.user.username,
@@ -676,16 +700,22 @@ async function main() {
     // SPEC 7 (BROWSER STORAGE & REAL UI CREATION): usr-<UUIDv4>, c-online-friend-<UUIDv4>, c-online-local-<UUIDv4>
     // -----------------------------------------------------------------------
     await alicePage.getByText(`@${bob.user.username}`).first().waitFor({ state: 'visible', timeout: 10000 });
-    const browserUuidCheck = await alicePage.evaluate(({ bobUsername }) => {
+    const browserUuidCheck = await alicePage.evaluate(() => {
       const sess = JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}');
       const uid = sess?.user?.id || '';
-      const contactsRaw = localStorage.getItem(`fairshare_contacts_${uid}_ONLINE`) || '[]';
-      const contacts = JSON.parse(contactsRaw);
-      const bobFriend = contacts.find((c) => String(c.username || '').toLowerCase() === bobUsername.toLowerCase() && !c.isOnlineLocal);
-      return { userId: uid, bobFriendId: bobFriend?.id || '' };
-    }, { bobUsername: bob.user.username });
+      const contactsRaw = localStorage.getItem(`fairshare_contacts_${uid}_ONLINE`) || '';
+      return {
+        userId: uid,
+        contactsEncryptedAtRest: contactsRaw.startsWith('fs_aes_v1:'),
+      };
+    });
+    const initAliceRestore = await restoreLedger(alice);
+    const bobFriendCard = (initAliceRestore.body?.contacts || []).find(
+      (c) => String(c.username || '').toLowerCase() === bob.user.username.toLowerCase() && !c.isOnlineLocal
+    );
     assert(RE_USR.test(browserUuidCheck.userId), 'Spec 7 (Browser Session): Alice ID uses cryptographic usr-<UUIDv4>');
-    assert(RE_FRIEND_CARD.test(browserUuidCheck.bobFriendId), 'Spec 7 (Browser Ledger): Bob friend card uses cryptographic c-online-friend-<UUIDv4>');
+    assert(browserUuidCheck.contactsEncryptedAtRest, 'Spec 7 (Browser Vault): Contacts in localStorage are AES-GCM encrypted (fs_aes_v1)');
+    assert(RE_FRIEND_CARD.test(bobFriendCard?.id || ''), 'Spec 7 (Browser Ledger): Bob friend card uses cryptographic c-online-friend-<UUIDv4>');
 
     await alicePage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
     await alicePage.getByTitle('إضافة جهة اتصال').first().click();
@@ -956,21 +986,25 @@ async function main() {
       actionType: 'ACCEPT',
     }, { token: bob.token });
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
-    await alicePage.getByText(`@${bob.user.username}`).first().waitFor({ state: 'visible', timeout: 15000 });
-    await alicePage.getByText(`@${bob.user.username}`).first().click();
+    await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
+    await alicePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
+    await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 15000 });
+    await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().click();
     await alicePage.waitForTimeout(300);
     assert(
       (await alicePage.getByRole('button', { name: 'إلغاء الصداقة' }).count()) === 0,
       'Spec 1: Unfriend hidden while LBP balance != 0.00'
     );
-    await apiReq('/api/transactions/partial-repayment', 'POST', {
+    const settleLbpRes = await apiReq('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: lbpTxId,
+      actorUsername: alice.user.username,
       payerUsername: bob.user.username,
       recipientUsername: alice.user.username,
       paymentAmount: 179000,
       currency: 'LBP',
       paymentCurrency: 'LBP',
-    }, { token: bob.token });
+    }, { token: alice.token });
+    assert(settleLbpRes.status === 200 && settleLbpRes.body?.isSettled === true, 'Creditor Alice settled LBP debt');
 
     // Spec 1 Check E & F & G: Even at 0.00 balance, pendingAmountModification, pendingExtension, AND unsettled dated obligation MUST hide Unfriend!
     const restClearBob = await restoreLedger(alice);
@@ -1106,6 +1140,7 @@ async function main() {
     const eurHistoryTxId = `tx-${crypto.randomUUID()}`;
     const eurOlderDate = new Date(Date.now() - 86400000 * 10).toISOString();
     const usdNewerDate = new Date(Date.now() - 86400000 * 5).toISOString();
+    const futureDueMid = new Date(Date.now() + 86400000 * 6).toISOString();
     const futureDue2 = new Date(Date.now() + 86400000 * 9).toISOString();
 
     await apiReq('/api/transactions/create-online', 'POST', {
@@ -1122,13 +1157,13 @@ async function main() {
         senderUsername: alice.user.username,
         targetUserId: bob.user.id,
         targetUsername: bob.user.username,
-        signedAmount: -40,
-        originalAmount: 40,
-        remainingAmount: 40,
+        signedAmount: -35,
+        originalAmount: 35,
+        remainingAmount: 35,
         originalCurrency: 'EUR',
         category: 'Loan & Repayment',
-        reasons: ['Loan & Repayment', 'Travel'],
-        note: 'Historical Older EUR',
+        reasons: ['Loan & Repayment'],
+        note: 'Initial Euro Note',
         date: eurOlderDate,
         dueDate: futureDue1,
         mode: 'ONLINE',
@@ -1142,6 +1177,45 @@ async function main() {
       responderUsername: bob.user.username,
       actionType: 'ACCEPT',
     }, { token: bob.token });
+
+    // Record genuine bilateral modification & extension histories via server endpoints
+    const modProposeRes = await apiReq('/api/transactions/modify-debt', 'POST', {
+      transactionId: eurHistoryTxId,
+      actorUsername: alice.user.username,
+      counterpartyUsername: bob.user.username,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 40,
+      currency: 'EUR',
+      newNote: 'Historical Older EUR',
+      newReasons: ['Loan & Repayment', 'Travel'],
+      newDueDate: futureDueMid,
+      reason: 'Included airport taxi',
+    }, { token: alice.token, bypassCooldown: true });
+    assert(modProposeRes.status === 200, 'Alice proposed EUR modification via /api/transactions/modify-debt');
+    const modAcceptRes = await apiReq('/api/transactions/modify-debt', 'POST', {
+      transactionId: eurHistoryTxId,
+      actorUsername: bob.user.username,
+      counterpartyUsername: alice.user.username,
+      actionType: 'ACCEPT',
+    }, { token: bob.token });
+    assert(modAcceptRes.status === 200, 'Bob accepted EUR modification via /api/transactions/modify-debt');
+
+    const extReqRes = await apiReq('/api/transactions/extend-debt', 'POST', {
+      transactionId: eurHistoryTxId,
+      requestedBy: bob.user.username,
+      counterpartyUsername: alice.user.username,
+      actionType: 'REQUEST',
+      newDueDate: futureDue2,
+      reason: 'Waiting salary transfer',
+    }, { token: bob.token });
+    assert(extReqRes.status === 200, 'Bob requested EUR extension via /api/transactions/extend-debt');
+    const extAcceptRes = await apiReq('/api/transactions/extend-debt', 'POST', {
+      transactionId: eurHistoryTxId,
+      requestedBy: alice.user.username,
+      counterpartyUsername: bob.user.username,
+      actionType: 'ACCEPT',
+    }, { token: alice.token });
+    assert(extAcceptRes.status === 200, 'Alice accepted EUR extension via /api/transactions/extend-debt');
 
     // Confirm EUR != 0.00 also hides Unfriend button in ContactCardList
     await clearPageLedgerCache(alicePage);
@@ -1180,153 +1254,161 @@ async function main() {
     await alicePage.getByRole('button', { name: 'إلغاء', exact: true }).click();
 
     // Settle the 40 EUR debt via TWO partial repayments (25 + 15 EUR) AND remove datedObligId
-    await apiReq('/api/transactions/partial-repayment', 'POST', {
+    const eurPay1 = await apiReq('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: eurHistoryTxId,
+      actorUsername: alice.user.username,
       payerUsername: bob.user.username,
       recipientUsername: alice.user.username,
       paymentAmount: 25,
       currency: 'EUR',
       paymentCurrency: 'EUR',
-    }, { token: bob.token });
-    await apiReq('/api/transactions/partial-repayment', 'POST', {
+    }, { token: alice.token });
+    assert(eurPay1.status === 200, 'Creditor Alice recorded first 25 EUR partial repayment');
+    const eurPay2 = await apiReq('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: eurHistoryTxId,
+      actorUsername: alice.user.username,
       payerUsername: bob.user.username,
       recipientUsername: alice.user.username,
       paymentAmount: 15,
       currency: 'EUR',
       paymentCurrency: 'EUR',
-    }, { token: bob.token });
+    }, { token: alice.token });
+    assert(eurPay2.status === 200 && eurPay2.body?.isSettled === true, 'Creditor Alice recorded second 15 EUR partial repayment (settled)');
 
-    // Seed rich Spec 3 & Spec 4 historical metadata on Alice's Bob transactions:
-    //  1) eurHistoryTxId (date: -10d) with modification diffs (note, dueDate, reasons, reason), extensionHistory, 2 partial repayments, settledAt
+    // Create genuine Spec 3 & Spec 4 historical records on Alice & Bob via server endpoints
+    // AND remove datedObligId so every currency reaches 0.00 clear state:
+    //  1) eurHistoryTxId (date: -10d) with modification diffs, extensionHistory, 2 partial repayments, settled
     //  2) usdNewerTxId (date: -5d) settled
-    //  3) canceledTxId (REJECTED, canceledBy alice)
-    //  4) rejectedTxId (REJECTED, rejectedBy bob)
-    const usdNewerTxId = `tx-${crypto.randomUUID()}`;
-    const canceledTxId = `tx-${crypto.randomUUID()}`;
-    const rejectedTxId = `tx-${crypto.randomUUID()}`;
+    //  3) canceledTxId (REJECTED via CANCEL by alice)
+    //  4) rejectedTxId (REJECTED via REJECT by bob)
     const restBeforeRichSeed = await restoreLedger(alice);
-    const syncedEurTx = (restBeforeRichSeed.body?.transactions || []).find((t) => t.id === eurHistoryTxId || t.originalTxId === eurHistoryTxId);
-    assert(Boolean(syncedEurTx), 'Found settled EUR tx before rich Spec 4 metadata check');
-
     const cleanedOtherTxs = (restBeforeRichSeed.body?.transactions || []).filter(
-      (t) => t.id !== datedObligId && t.id !== eurHistoryTxId && t.originalTxId !== eurHistoryTxId
+      (t) => t.id !== datedObligId && t.originalTxId !== datedObligId
     );
     await apiReq('/api/sync/backup', 'POST', {
       userId: alice.user.id,
       accountId: alice.user.id,
       username: alice.user.username,
       mode: 'ONLINE',
-      walletCash: 5000,
+      walletCash: restBeforeRichSeed.body?.walletCash ?? 5000,
       contacts: restBeforeRichSeed.body?.contacts || [],
-      transactions: [
-        ...cleanedOtherTxs,
-        {
-          ...syncedEurTx,
-          date: eurOlderDate,
-          dueDate: futureDue2,
-          settledAt: new Date(Date.now() - 86400000 * 4).toISOString(),
-          reasons: ['Loan & Repayment', 'Travel'],
-          amountModificationHistory: [
-            {
-              modId: `mod_rich_${suffix}`,
-              previousAmount: 35,
-              newAmount: 40,
-              currency: 'EUR',
-              previousNote: 'Initial Euro Note',
-              newNote: 'Historical Older EUR',
-              previousDueDate: futureDue1,
-              newDueDate: futureDue2,
-              previousReasons: ['Loan & Repayment'],
-              newReasons: ['Loan & Repayment', 'Travel'],
-              reason: 'Included airport taxi',
-              proposerUsername: alice.user.username,
-              respondedBy: bob.user.username,
-              modifiedBy: `@${alice.user.username}`,
-              status: 'ACCEPTED',
-              modifiedAt: new Date(Date.now() - 86400000 * 8).toISOString(),
-            },
-          ],
-          extensionHistory: [
-            {
-              newDueDate: futureDue2,
-              proposerUsername: bob.user.username,
-              respondedBy: alice.user.username,
-              extendedBy: `@${bob.user.username}`,
-              reason: 'Waiting salary transfer',
-              status: 'ACCEPTED',
-              extendedAt: new Date(Date.now() - 86400000 * 7).toISOString(),
-            },
-          ],
-        },
-        {
-          id: usdNewerTxId,
-          originalTxId: usdNewerTxId,
-          contactId: bobCardOnAlice.id,
-          contactName: `@${bob.user.username}`,
-          senderUserId: alice.user.id,
-          senderUsername: alice.user.username,
-          targetUserId: bob.user.id,
-          targetUsername: bob.user.username,
-          signedAmount: -18,
-          originalAmount: 18,
-          remainingAmount: 0,
-          originalCurrency: 'USD',
-          category: 'Food & Dining',
-          note: 'Historical Newer USD',
-          date: usdNewerDate,
-          settledAt: new Date(Date.now() - 86400000 * 3).toISOString(),
-          settled: true,
-          status: 'CONFIRMED',
-          mode: 'ONLINE',
-        },
-        {
-          id: canceledTxId,
-          originalTxId: canceledTxId,
-          contactId: bobCardOnAlice.id,
-          contactName: `@${bob.user.username}`,
-          senderUserId: alice.user.id,
-          senderUsername: alice.user.username,
-          targetUserId: bob.user.id,
-          targetUsername: bob.user.username,
-          signedAmount: -9,
-          originalAmount: 9,
-          remainingAmount: 0,
-          originalCurrency: 'USD',
-          category: 'General',
-          note: 'Canceled before accept',
-          date: new Date(Date.now() - 86400000 * 2).toISOString(),
-          settled: false,
-          status: 'REJECTED',
-          canceledBy: alice.user.username,
-          rejectionReason: 'ملغاة من قِبلك',
-          mode: 'ONLINE',
-        },
-        {
-          id: rejectedTxId,
-          originalTxId: rejectedTxId,
-          contactId: bobCardOnAlice.id,
-          contactName: `@${bob.user.username}`,
-          senderUserId: alice.user.id,
-          senderUsername: alice.user.username,
-          targetUserId: bob.user.id,
-          targetUsername: bob.user.username,
-          signedAmount: -11,
-          originalAmount: 11,
-          remainingAmount: 0,
-          originalCurrency: 'USD',
-          category: 'General',
-          note: 'Rejected by peer',
-          date: new Date(Date.now() - 86400000 * 1).toISOString(),
-          settled: false,
-          status: 'REJECTED',
-          rejectedBy: bob.user.username,
-          rejectionReason: 'مرفوضة من الطرف الآخر',
-          mode: 'ONLINE',
-        },
-      ],
+      transactions: cleanedOtherTxs,
       deletedTransactionIds: [datedObligId],
     }, { token: alice.token });
+
+    const usdNewerTxId = `tx-${crypto.randomUUID()}`;
+    await apiReq('/api/transactions/create-online', 'POST', {
+      senderUserId: alice.user.id,
+      senderUsername: alice.user.username,
+      accountId: alice.user.id,
+      targetUsername: bob.user.username,
+      transaction: {
+        id: usdNewerTxId,
+        originalTxId: usdNewerTxId,
+        contactId: bobCardOnAlice.id,
+        contactName: `@${bob.user.username}`,
+        senderUserId: alice.user.id,
+        senderUsername: alice.user.username,
+        targetUserId: bob.user.id,
+        targetUsername: bob.user.username,
+        signedAmount: -18,
+        originalAmount: 18,
+        remainingAmount: 18,
+        originalCurrency: 'USD',
+        category: 'Food & Dining',
+        note: 'Historical Newer USD',
+        date: usdNewerDate,
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+        settled: false,
+      },
+    }, { token: alice.token, bypassCooldown: true });
+    await apiReq('/api/transactions/respond-online', 'POST', {
+      transactionId: usdNewerTxId,
+      senderUsername: alice.user.username,
+      responderUsername: bob.user.username,
+      actionType: 'ACCEPT',
+    }, { token: bob.token });
+    const usdNewerPay = await apiReq('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: usdNewerTxId,
+      actorUsername: alice.user.username,
+      payerUsername: bob.user.username,
+      recipientUsername: alice.user.username,
+      paymentAmount: 18,
+      currency: 'USD',
+      paymentCurrency: 'USD',
+    }, { token: alice.token });
+    assert(usdNewerPay.status === 200 && usdNewerPay.body?.isSettled === true, 'Creditor Alice settled Historical Newer USD debt');
+
+    const canceledTxId = `tx-${crypto.randomUUID()}`;
+    await apiReq('/api/transactions/create-online', 'POST', {
+      senderUserId: alice.user.id,
+      senderUsername: alice.user.username,
+      accountId: alice.user.id,
+      targetUsername: bob.user.username,
+      transaction: {
+        id: canceledTxId,
+        originalTxId: canceledTxId,
+        contactId: bobCardOnAlice.id,
+        contactName: `@${bob.user.username}`,
+        senderUserId: alice.user.id,
+        senderUsername: alice.user.username,
+        targetUserId: bob.user.id,
+        targetUsername: bob.user.username,
+        signedAmount: -9,
+        originalAmount: 9,
+        remainingAmount: 9,
+        originalCurrency: 'USD',
+        category: 'General',
+        note: 'Canceled before accept',
+        date: new Date(Date.now() - 86400000 * 2).toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+        settled: false,
+      },
+    }, { token: alice.token, bypassCooldown: true });
+    const cancelRes = await apiReq('/api/transactions/respond-online', 'POST', {
+      transactionId: canceledTxId,
+      senderUsername: alice.user.username,
+      responderUsername: alice.user.username,
+      actionType: 'CANCEL',
+    }, { token: alice.token });
+    assert(cancelRes.status === 200, 'Alice canceled pending tx via /api/transactions/respond-online');
+
+    const rejectedTxId = `tx-${crypto.randomUUID()}`;
+    await apiReq('/api/transactions/create-online', 'POST', {
+      senderUserId: alice.user.id,
+      senderUsername: alice.user.username,
+      accountId: alice.user.id,
+      targetUsername: bob.user.username,
+      transaction: {
+        id: rejectedTxId,
+        originalTxId: rejectedTxId,
+        contactId: bobCardOnAlice.id,
+        contactName: `@${bob.user.username}`,
+        senderUserId: alice.user.id,
+        senderUsername: alice.user.username,
+        targetUserId: bob.user.id,
+        targetUsername: bob.user.username,
+        signedAmount: -11,
+        originalAmount: 11,
+        remainingAmount: 11,
+        originalCurrency: 'USD',
+        category: 'General',
+        note: 'Rejected by peer',
+        date: new Date(Date.now() - 86400000 * 1).toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+        settled: false,
+      },
+    }, { token: alice.token, bypassCooldown: true });
+    const rejectRes = await apiReq('/api/transactions/respond-online', 'POST', {
+      transactionId: rejectedTxId,
+      senderUsername: alice.user.username,
+      responderUsername: bob.user.username,
+      actionType: 'REJECT',
+    }, { token: bob.token });
+    assert(rejectRes.status === 200, 'Bob rejected pending tx via /api/transactions/respond-online');
 
     // Spec 1 Reappearance Check: 0.00 across all currencies & 0 pending -> BOTH Archive & Unfriend appear in same container!
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
@@ -1587,14 +1669,16 @@ async function main() {
       responderUsername: bob.user.username,
       actionType: 'ACCEPT',
     }, { token: bob.token });
-    await apiReq('/api/transactions/partial-repayment', 'POST', {
+    const mergeRestorePay = await apiReq('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: mergeRestoreNewTxId,
+      actorUsername: alice.user.username,
       payerUsername: bob.user.username,
       recipientUsername: alice.user.username,
       paymentAmount: 14,
       currency: 'USD',
       paymentCurrency: 'USD',
-    }, { token: bob.token });
+    }, { token: alice.token });
+    assert(mergeRestorePay.status === 200 && mergeRestorePay.body?.isSettled === true, 'Creditor Alice settled MergeOnRestore debt');
 
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(alicePage, /الأرشيف/);
@@ -1675,14 +1759,16 @@ async function main() {
       responderUsername: bob.user.username,
       actionType: 'ACCEPT',
     }, { token: bob.token });
-    await apiReq('/api/transactions/partial-repayment', 'POST', {
+    const mergeArchPay = await apiReq('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: mergeArchNewTxId,
+      actorUsername: alice.user.username,
       payerUsername: bob.user.username,
       recipientUsername: alice.user.username,
       paymentAmount: 16,
       currency: 'USD',
       paymentCurrency: 'USD',
-    }, { token: bob.token });
+    }, { token: alice.token });
+    assert(mergeArchPay.status === 200 && mergeArchPay.body?.isSettled === true, 'Creditor Alice settled MergeOnArchive debt');
 
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
@@ -1756,99 +1842,158 @@ async function main() {
     // -----------------------------------------------------------------------
     const debtIdAliceCharlieActive = `tx-${crypto.randomUUID()}`;
     const debtIdAliceCharlieArchived = `tx-${crypto.randomUUID()}`;
-    const remSeed = await apiReq('/api/transactions/send-debt-reminder', 'POST', {
-      senderUsername: alice.user.username,
-      targetUsername: charlie.user.username,
-      amount: 30,
-      currency: 'USD',
-    }, { token: alice.token, bypassCooldown: true });
-    assert(remSeed.status === 200 && remSeed.body?.success, 'Dispatched reminder notification Alice -> Charlie');
-
     const charlieRestoreBeforeDel = await restoreLedger(charlie);
     const aliceCardOnCharlie = (charlieRestoreBeforeDel.body?.contacts || []).find(
       (c) => String(c.username || '').toLowerCase() === alice.user.username.toLowerCase()
+    );
+    assert(Boolean(aliceCardOnCharlie?.id && charlieCardOnAlice?.id), 'Alice and Charlie have mutual friend cards for Spec 5');
+
+    const createACActive = await apiReq('/api/transactions/create-online', 'POST', {
+      senderUserId: alice.user.id,
+      senderUsername: alice.user.username,
+      accountId: alice.user.id,
+      targetUsername: charlie.user.username,
+      transaction: {
+        id: debtIdAliceCharlieActive,
+        originalTxId: debtIdAliceCharlieActive,
+        contactId: charlieCardOnAlice.id,
+        contactName: `@${charlie.user.username}`,
+        senderUserId: alice.user.id,
+        senderUsername: alice.user.username,
+        targetUserId: charlie.user.id,
+        targetUsername: charlie.user.username,
+        signedAmount: -25,
+        originalAmount: 25,
+        remainingAmount: 25,
+        originalCurrency: 'USD',
+        category: 'Food & Dining',
+        note: 'Shared dinner before delete',
+        date: new Date().toISOString(),
+        dueDate: futureDue1,
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+        settled: false,
+      },
+    }, { token: alice.token, bypassCooldown: true });
+    assert(createACActive.status === 200 || createACActive.status === 201, 'Created Alice->Charlie active dinner debt');
+    const acceptACActive = await apiReq('/api/transactions/respond-online', 'POST', {
+      transactionId: debtIdAliceCharlieActive,
+      senderUsername: alice.user.username,
+      responderUsername: charlie.user.username,
+      actionType: 'ACCEPT',
+    }, { token: charlie.token });
+    assert(acceptACActive.status === 200, 'Charlie accepted active dinner debt');
+
+    const remSeed = await apiReq('/api/transactions/send-debt-reminder', 'POST', {
+      transactionId: debtIdAliceCharlieActive,
+      senderUsername: alice.user.username,
+      targetUsername: charlie.user.username,
+    }, { token: alice.token, bypassCooldown: true });
+    assert(remSeed.status === 200 && remSeed.body?.success, 'Dispatched reminder notification Alice -> Charlie');
+
+    const modACProp = await apiReq('/api/transactions/modify-debt', 'POST', {
+      transactionId: debtIdAliceCharlieActive,
+      actorUsername: alice.user.username,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 30,
+      currency: 'USD',
+      reason: 'Adjusted amount',
+    }, { token: alice.token, bypassCooldown: true });
+    assert(modACProp.status === 200, 'Alice proposed amount modification 25 -> 30 USD on active debt');
+    const modACAcc = await apiReq('/api/transactions/modify-debt', 'POST', {
+      transactionId: debtIdAliceCharlieActive,
+      actorUsername: charlie.user.username,
+      actionType: 'ACCEPT',
+    }, { token: charlie.token });
+    assert(modACAcc.status === 200, 'Charlie accepted amount modification');
+
+    const extACReq = await apiReq('/api/transactions/extend-debt', 'POST', {
+      transactionId: debtIdAliceCharlieActive,
+      actorUsername: charlie.user.username,
+      actionType: 'REQUEST',
+      newDueDate: futureDue2,
+      reason: 'Need extra week',
+    }, { token: charlie.token, bypassCooldown: true });
+    assert(extACReq.status === 200, 'Charlie requested due date extension on active debt');
+    const extACAcc = await apiReq('/api/transactions/extend-debt', 'POST', {
+      transactionId: debtIdAliceCharlieActive,
+      actorUsername: alice.user.username,
+      actionType: 'ACCEPT',
+    }, { token: alice.token });
+    assert(extACAcc.status === 200, 'Alice accepted due date extension');
+
+    const payACActive = await apiReq('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: debtIdAliceCharlieActive,
+      actorUsername: alice.user.username,
+      payerUsername: charlie.user.username,
+      recipientUsername: alice.user.username,
+      paymentAmount: 30,
+      currency: 'USD',
+      paymentCurrency: 'USD',
+    }, { token: alice.token });
+    assert(payACActive.status === 200 && payACActive.body?.isSettled === true, 'Creditor Alice settled active dinner debt');
+
+    const createACArch = await apiReq('/api/transactions/create-online', 'POST', {
+      senderUserId: alice.user.id,
+      senderUsername: alice.user.username,
+      accountId: alice.user.id,
+      targetUsername: charlie.user.username,
+      transaction: {
+        id: debtIdAliceCharlieArchived,
+        originalTxId: debtIdAliceCharlieArchived,
+        contactId: charlieCardOnAlice.id,
+        contactName: `@${charlie.user.username}`,
+        senderUserId: alice.user.id,
+        senderUsername: alice.user.username,
+        targetUserId: charlie.user.id,
+        targetUsername: charlie.user.username,
+        signedAmount: -15,
+        originalAmount: 15,
+        remainingAmount: 15,
+        originalCurrency: 'USD',
+        category: 'Rent & Utilities',
+        note: 'Archived peer record',
+        date: new Date(Date.now() - 86400000).toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+        settled: false,
+      },
+    }, { token: alice.token, bypassCooldown: true });
+    assert(createACArch.status === 200 || createACArch.status === 201, 'Created Alice->Charlie second peer debt');
+    const acceptACArch = await apiReq('/api/transactions/respond-online', 'POST', {
+      transactionId: debtIdAliceCharlieArchived,
+      senderUsername: alice.user.username,
+      responderUsername: charlie.user.username,
+      actionType: 'ACCEPT',
+    }, { token: charlie.token });
+    assert(acceptACArch.status === 200, 'Charlie accepted second peer debt');
+    const payACArch = await apiReq('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: debtIdAliceCharlieArchived,
+      actorUsername: alice.user.username,
+      payerUsername: charlie.user.username,
+      recipientUsername: alice.user.username,
+      paymentAmount: 15,
+      currency: 'USD',
+      paymentCurrency: 'USD',
+    }, { token: alice.token });
+    assert(payACArch.status === 200 && payACArch.body?.isSettled === true, 'Creditor Alice settled second peer debt');
+
+    const charlieRestoreAfterAC = await restoreLedger(charlie);
+    const charlieUpdatedTxs = (charlieRestoreAfterAC.body?.transactions || []).map((t) =>
+      t && (t.id === debtIdAliceCharlieArchived || t.originalTxId === debtIdAliceCharlieArchived)
+        ? { ...t, isArchived: true, archivedAt: new Date().toISOString() }
+        : t
     );
     await apiReq('/api/sync/backup', 'POST', {
       userId: charlie.user.id,
       accountId: charlie.user.id,
       username: charlie.user.username,
       mode: 'ONLINE',
-      walletCash: 5000,
-      contacts: charlieRestoreBeforeDel.body?.contacts || [],
-      transactions: [
-        ...(charlieRestoreBeforeDel.body?.transactions || []),
-        {
-          id: debtIdAliceCharlieActive,
-          originalTxId: debtIdAliceCharlieActive,
-          contactId: aliceCardOnCharlie.id,
-          contactName: `@${alice.user.username}`,
-          senderUserId: alice.user.id,
-          senderUsername: alice.user.username,
-          targetUserId: charlie.user.id,
-          targetUsername: charlie.user.username,
-          signedAmount: 30,
-          originalAmount: 30,
-          remainingAmount: 0,
-          settled: true,
-          isArchived: false,
-          originalCurrency: 'USD',
-          category: 'Food & Dining',
-          note: 'Shared dinner before delete',
-          date: new Date().toISOString(),
-          dueDate: futureDue1,
-          mode: 'ONLINE',
-          status: 'CONFIRMED',
-          confirmedBy: alice.user.username,
-          amountModificationHistory: [
-            {
-              modId: `mod_e2e_${suffix}`,
-              previousAmount: 25,
-              newAmount: 30,
-              currency: 'USD',
-              proposerUsername: alice.user.username,
-              respondedBy: charlie.user.username,
-              modifiedBy: `@${alice.user.username}`,
-              reason: 'Adjusted amount',
-              status: 'ACCEPTED',
-              modifiedAt: new Date().toISOString(),
-            },
-          ],
-          extensionHistory: [
-            {
-              newDueDate: futureDue2,
-              proposerUsername: alice.user.username,
-              respondedBy: charlie.user.username,
-              extendedBy: `@${alice.user.username}`,
-              reason: 'Need extra week',
-              status: 'ACCEPTED',
-              extendedAt: new Date().toISOString(),
-            },
-          ],
-        },
-        {
-          id: debtIdAliceCharlieArchived,
-          originalTxId: debtIdAliceCharlieArchived,
-          contactId: aliceCardOnCharlie.id,
-          contactName: `@${alice.user.username}`,
-          senderUserId: alice.user.id,
-          senderUsername: alice.user.username,
-          targetUserId: charlie.user.id,
-          targetUsername: charlie.user.username,
-          signedAmount: 15,
-          originalAmount: 15,
-          remainingAmount: 0,
-          settled: true,
-          isArchived: true,
-          originalCurrency: 'USD',
-          category: 'Rent & Utilities',
-          note: 'Archived peer record',
-          date: new Date(Date.now() - 86400000).toISOString(),
-          mode: 'ONLINE',
-          status: 'CONFIRMED',
-        },
-      ],
+      contacts: charlieRestoreAfterAC.body?.contacts || [],
+      transactions: charlieUpdatedTxs,
     }, { token: charlie.token });
 
+    await alicePage.reload({ waitUntil: 'domcontentloaded' });
     const aliceDev2Obj = await openAuthenticatedPage(browser, { user: aliceDevice2.body.user, token: aliceDevice2.body.token, deviceId: 'e2e_alice_dev_2' });
     const aliceDev2Page = aliceDev2Obj.page;
 
@@ -1936,6 +2081,7 @@ async function main() {
     // SPEC 6: Multi-Account Switcher (Running concurrently in section6Promise!)
     // -----------------------------------------------------------------------
     await section6Promise;
+    if (section6Err) throw section6Err;
 
     // -----------------------------------------------------------------------
     // TEST #24: Silent 75/24h Local Contact Limit in Browser UI
@@ -1981,6 +2127,7 @@ async function main() {
     console.log('🎉 ALL REAL-BROWSER CHROMIUM E2E TESTS (SECTIONS 1-7) PASSED 100%!');
     console.log('==================================================================');
   } finally {
+    await section6Promise?.catch(() => {});
     await browser.close();
     await apiReq('/api/test/reset', 'POST', { cleanAllTestUsers: true, cleanUsers: true }).catch(() => {});
   }

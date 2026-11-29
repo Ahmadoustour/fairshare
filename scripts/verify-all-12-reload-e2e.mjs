@@ -199,18 +199,20 @@ async function restoreLedger(auth) {
   );
 }
 
-async function seedWalletCash(auth, walletCash = 5000) {
-  const r = await restoreLedger(auth);
-  await apiReq('/api/sync/backup', 'POST', {
-    userId: auth.user.id,
-    accountId: auth.user.id,
-    username: auth.user.username,
-    mode: 'ONLINE',
-    walletCash,
-    hasManualBaseCash: true,
-    contacts: r.body?.contacts || [],
-    transactions: r.body?.transactions || [],
-  }, { token: auth.token });
+async function seedWalletCash(auth, walletCash = 5000, currency = 'USD') {
+  const res = await apiReq(
+    '/api/test/seed-wallet-cash',
+    'POST',
+    {
+      userId: auth.user.id,
+      accountId: auth.user.id,
+      walletCash,
+      currency,
+      mode: 'ONLINE',
+    },
+    { token: auth.token }
+  );
+  assert(res.status === 200 && res.body?.success === true, `Seeded ${walletCash} ${currency} walletCash for ${auth.user.username}`);
 }
 
 async function openAuthenticatedPage(browser, authSession, label) {
@@ -1230,6 +1232,7 @@ async function main() {
           ],
           transactions: [],
         }, { token: alice.token });
+        await seedWalletCash(alice, 5000);
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
@@ -1348,6 +1351,7 @@ async function main() {
           ],
           transactions: [],
         }, { token: alice.token });
+        await seedWalletCash(alice, 5000);
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
@@ -1445,6 +1449,7 @@ async function main() {
           ],
           transactions: [],
         }, { token: alice.token });
+        await seedWalletCash(alice, 5000);
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
@@ -1501,6 +1506,7 @@ async function main() {
           ),
           transactions: restPre.body?.transactions || [],
         }, { token: alice.token });
+        await seedWalletCash(alice, 5000);
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
@@ -1604,8 +1610,11 @@ async function main() {
           await page.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
-            const stillPresent = await page.evaluate((cid) => JSON.parse(localStorage.getItem('fairshare_user_accounts_v1') || '[]').some((a) => a.id === cid), charlie.user.id);
-            assert(!stillPresent, `S11c round ${round}: Deleted account reappeared`);
+            await clickDesktopTab(page, /الحساب والأمان/);
+            await page.getByRole('button', { name: /الحسابات/ }).first().click();
+            const stillPresentInUi = await page.locator('div.rounded-2xl.border', { hasText: `@${charlie.user.username}` }).count();
+            const encryptedAccounts = await page.evaluate(() => (localStorage.getItem('fairshare_user_accounts_v1') || '').startsWith('fs_aes_v1:'));
+            assert(stillPresentInUi === 0 && encryptedAccounts, `S11c round ${round}: Deleted account reappeared or account list unencrypted`);
           }, 'Scenario 11c: Deleted account stayed removed across 4 reloads / 15s');
 
           // 11d. Logout
@@ -1758,6 +1767,7 @@ async function main() {
           contacts: [...preservedFriends, ...oldContacts],
           transactions: oldTxs,
         }, { token: alice.token });
+        await seedWalletCash(alice, 2000);
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
@@ -1937,6 +1947,7 @@ async function main() {
           ],
           transactions: [],
         }, { token: alice.token });
+        await seedWalletCash(alice, 5000);
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
@@ -2046,6 +2057,7 @@ async function main() {
           ],
           transactions: [],
         }, { token: alice.token });
+        await seedWalletCash(alice, 5000);
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;

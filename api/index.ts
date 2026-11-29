@@ -290,7 +290,7 @@ app.use((req, res, next) => {
   }
   const hasBearer = Boolean(String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim());
   const rawCookie = String(req.headers['cookie'] || '');
-  const hasSessionCookie = /(?:^|;\s*)fairshare_auth_token=([^;]+)/.test(rawCookie);
+  const hasSessionCookie = /(?:^|;\s*)(?:fairshare_auth_token|fairshare_account_keyring)=([^;]+)/.test(rawCookie);
   if (!hasBearer && hasSessionCookie) {
     const originHeader = req.headers.origin ? String(req.headers.origin) : '';
     let candidateOrigin = originHeader;
@@ -3633,6 +3633,161 @@ function extractRequestToken(req: any): string {
   return '';
 }
 
+function extractNamedCookie(req: any, name: string): string {
+  const rawCookie = String(req?.headers?.['cookie'] || '');
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = rawCookie.match(new RegExp(`(?:^|;\\s*)${escaped}=([^;]+)`));
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1].trim());
+  } catch {
+    return m[1].trim();
+  }
+}
+
+function parseAccountKeyringCookie(req: any): string[] {
+  const rawVal = extractNamedCookie(req, 'fairshare_account_keyring');
+  if (!rawVal) return [];
+  ensureRevokedDeletionsLoaded();
+  try {
+    const parsed = JSON.parse(rawVal);
+    if (!Array.isArray(parsed)) return [];
+    const bySub = new Map<string, string>();
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const tok = item.trim();
+      const verified = verifySessionToken(tok);
+      if (!verified) continue;
+      const cleanSub = String(verified.sub || '').trim().toLowerCase();
+      if (!cleanSub) continue;
+      const tokHash = hashSessionToken(tok);
+      if (
+        revokedSessionTokens.has(tok) ||
+        revokedSessionTokens.has(tokHash) ||
+        revokedDeletedUserIds.has(cleanSub) ||
+        purgedUserIds.has(cleanSub)
+      ) {
+        continue;
+      }
+      if (bySub.has(cleanSub)) bySub.delete(cleanSub);
+      bySub.set(cleanSub, tok);
+    }
+    return Array.from(bySub.values());
+  } catch {
+    return [];
+  }
+}
+
+function writeAccountKeyringCookie(res: express.Response, req: express.Request, tokens: string[]): void {
+  const dedup = new Map<string, string>();
+  for (const tok of tokens) {
+    if (typeof tok !== 'string' || !tok) continue;
+    const verified = verifySessionToken(tok);
+    if (!verified) continue;
+    const cleanSub = String(verified.sub || '').trim().toLowerCase();
+    if (!cleanSub) continue;
+    if (dedup.has(cleanSub)) dedup.delete(cleanSub);
+    dedup.set(cleanSub, tok);
+  }
+  const kept = Array.from(dedup.values()).slice(-8);
+  while (kept.length > 1 && encodeURIComponent(JSON.stringify(kept)).length > 3500) {
+    kept.shift();
+  }
+  if (kept.length === 0) {
+    setSecureAuthCookie(res, 'fairshare_account_keyring', '', 0, req);
+  } else {
+    setSecureAuthCookie(res, 'fairshare_account_keyring', JSON.stringify(kept), 30 * 24 * 3600 * 1000, req);
+  }
+}
+
+function enrollTokenInKeyringCookie(res: express.Response, req: express.Request, newToken: string): void {
+  const existingKeyring = parseAccountKeyringCookie(req);
+  const currentActiveCookieTok = extractNamedCookie(req, 'fairshare_auth_token');
+  const merged = [...existingKeyring];
+  if (currentActiveCookieTok && verifySessionToken(currentActiveCookieTok)) {
+    merged.push(currentActiveCookieTok);
+  }
+  merged.push(newToken);
+  writeAccountKeyringCookie(res, req, merged);
+}
+
+function removeUsersFromKeyringCookie(res: express.Response, req: express.Request, removeUserIds: Set<string>, extraTokenToRemove?: string): void {
+  const rawVal = extractNamedCookie(req, 'fairshare_account_keyring');
+  if (!rawVal) return;
+  const existing = parseAccountKeyringCookie(req);
+  const filtered = existing.filter((tok) => {
+    if (extraTokenToRemove && tok === extraTokenToRemove) return false;
+    const v = verifySessionToken(tok);
+    if (!v) return false;
+    return !removeUserIds.has(String(v.sub || '').trim().toLowerCase());
+  });
+  writeAccountKeyringCookie(res, req, filtered);
+}
+
+async function resolveVerifiedActiveToken(
+  token: string
+): Promise<{ authUser: ServerUser; session: VerifiedSessionPayload; token: string; tokenHash: string } | null> {
+  if (!token) return null;
+  const session = verifySessionToken(token);
+  if (!session) return null;
+  ensureRevokedDeletionsLoaded();
+  const tokenHash = hashSessionToken(token);
+  const cleanUid = String(session.sub || '').trim().toLowerCase();
+  if (
+    revokedSessionTokens.has(tokenHash) ||
+    revokedSessionTokens.has(token) ||
+    (cleanUid && (revokedDeletedUserIds.has(cleanUid) || purgedUserIds.has(cleanUid)))
+  ) {
+    return null;
+  }
+  await getUsersByKeys([session.sub]);
+  let authUser = getUsers().find((u) => u && String(u.id || '').trim().toLowerCase() === cleanUid);
+  if (!authUser) {
+    const cfUser = await getUserRecord(session.sub).catch(() => null);
+    if (cfUser) authUser = cfUser;
+  }
+  if (!authUser) return null;
+  if (authUser.emailVerified === false && authUser.createdAt) {
+    const age = Date.now() - new Date(authUser.createdAt).getTime();
+    if (age > UNVERIFIED_ACCOUNT_PURGE_MS) return null;
+  }
+  if (authUser.passwordChangedAt && session.iat < authUser.passwordChangedAt - 500) {
+    return null;
+  }
+  const sessionsList = Array.isArray(authUser.activeSessions) ? authUser.activeSessions : [];
+  const hasMatchingSession = sessionsList.some(
+    (s) => (s.sessionId && s.sessionId === session.sid) || (s.tokenHash && s.tokenHash === tokenHash)
+  );
+  if (!hasMatchingSession) return null;
+  return { authUser, session, token, tokenHash };
+}
+
+async function requireAuthForAccountDeletion(
+  req: express.Request,
+  res: express.Response,
+  identifiers: Array<string | null | undefined>
+): Promise<{ authUser: ServerUser; session: VerifiedSessionPayload; token: string; tokenHash: string; matchedViaKeyring?: boolean } | null> {
+  const auth = await requireAuth(req, res);
+  if (!auth) return null;
+  const allowedActive = await canActForAllIdentifiers(auth.authUser, identifiers);
+  if (allowedActive) {
+    return { ...auth, matchedViaKeyring: false };
+  }
+  const hasExplicitBearer = Boolean(String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim());
+  if (!hasExplicitBearer) {
+    const keyringTokens = parseAccountKeyringCookie(req);
+    for (let i = keyringTokens.length - 1; i >= 0; i--) {
+      const candidate = await resolveVerifiedActiveToken(keyringTokens[i]);
+      if (!candidate) continue;
+      const allowedKeyring = await canActForAllIdentifiers(candidate.authUser, identifiers);
+      if (allowedKeyring) {
+        return { ...candidate, matchedViaKeyring: true };
+      }
+    }
+  }
+  return { ...auth, matchedViaKeyring: false };
+}
+
 function createUserSession(
   user: ServerUser,
   res: express.Response,
@@ -3670,6 +3825,9 @@ function createUserSession(
   }
   user.currentDeviceId = deviceId;
   setSecureAuthCookie(res, 'fairshare_auth_token', token, 30 * 24 * 3600 * 1000, req);
+  if (req && req.headers) {
+    enrollTokenInKeyringCookie(res, req, token);
+  }
   return { token, sessionId, tokenHash };
 }
 
@@ -10222,9 +10380,54 @@ app.post(['/api/auth/logout', '/auth/logout'], async (req, res) => {
     }
 
     setSecureAuthCookie(res, 'fairshare_auth_token', '', 0, req);
+    removeUsersFromKeyringCookie(res, req, new Set([String(auth.authUser.id || '').trim().toLowerCase()]), auth.token);
     return res.json({ success: true, loggedOut: true, message: 'تم تسجيل الخروج وإبطال الجلسة بنجاح ✓' });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Logout error') });
+  }
+});
+
+// Switch active HttpOnly session cookie using verified keyring or primary ownership (never trusts localStorage)
+app.post(['/api/auth/switch-session', '/auth/switch-session'], async (req, res) => {
+  try {
+    const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
+    const targetId = String(req.body?.targetUserId || req.body?.userId || '').trim();
+    const cleanTargetId = targetId.toLowerCase();
+    if (!cleanTargetId) {
+      return res.status(400).json({ success: false, error: isAr ? 'معرف الحساب المطلوب مطلوب' : 'Target userId is required' });
+    }
+
+    const keyringTokens = parseAccountKeyringCookie(req);
+    for (let i = keyringTokens.length - 1; i >= 0; i--) {
+      const candidate = await resolveVerifiedActiveToken(keyringTokens[i]);
+      if (!candidate) continue;
+      const candId = String(candidate.authUser.id || '').trim().toLowerCase();
+      if (candId === cleanTargetId) {
+        setSecureAuthCookie(res, 'fairshare_auth_token', candidate.token, 30 * 24 * 3600 * 1000, req);
+        enrollTokenInKeyringCookie(res, req, candidate.token);
+        return res.json({ success: true, switched: true, user: sanitizeSafeUser(candidate.authUser) });
+      }
+    }
+
+    const activeToken = extractRequestToken(req);
+    const activeAuth = activeToken ? await resolveVerifiedActiveToken(activeToken) : null;
+    if (activeAuth) {
+      const allowedSub = await canActForUser(activeAuth.authUser, targetId);
+      if (allowedSub) {
+        await getUsersByKeys([targetId]);
+        const targetUser = getUsers().find((u) => u && String(u.id || '').trim().toLowerCase() === cleanTargetId);
+        if (targetUser) {
+          return res.json({ success: true, switched: true, user: sanitizeSafeUser(targetUser) });
+        }
+      }
+    }
+
+    return res.status(401).json({
+      success: false,
+      error: isAr ? 'تنتظر هذه الجلسة إعادة المصادقة للتبديل' : 'Active verified session required to switch accounts',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Session switch failed') });
   }
 });
 
@@ -14882,11 +15085,11 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
 // ACCOUNT DELETION PREFLIGHT (Requires Auth & Ownership Check)
 app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'], async (req, res) => {
   try {
-    const auth = await requireAuth(req, res);
-    if (!auth) return;
-
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username } = req.body || {};
+    const auth = await requireAuthForAccountDeletion(req, res, [userId, username, email]);
+    if (!auth) return;
+
     const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
@@ -14943,11 +15146,11 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
 // REQUEST EMAIL OTP FOR ACCOUNT DELETION (Requires Auth + password check + zero financial blockers)
 app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-otp'], async (req, res) => {
   try {
-    const auth = await requireAuth(req, res);
-    if (!auth) return;
-
     const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const { userId, email, username, password } = req.body || {};
+    const auth = await requireAuthForAccountDeletion(req, res, [userId, username, email]);
+    if (!auth) return;
+
     const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUser = String(username || '').trim().toLowerCase().replace(/^@+/, '');
@@ -15104,9 +15307,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       totpCode === undefined &&
       !req.headers['x-totp-code'];
 
-    let authContext: Awaited<ReturnType<typeof requireAuth>> = null;
+    let authContext: Awaited<ReturnType<typeof requireAuthForAccountDeletion>> = null;
     if (!isTestEnvCleanup) {
-      authContext = await requireAuth(req, res);
+      authContext = await requireAuthForAccountDeletion(req, res, [userId, username, email]);
       if (!authContext) return;
       const allowedTarget = await canActForAllIdentifiers(authContext.authUser, [
         userId || authContext.authUser.id,
@@ -15841,17 +16044,28 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     }
     await saveContactQuotas(affectedContactQuotaKeys);
 
-    const reqCookieMatch = String(req.headers['cookie'] || '').match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
-    const reqCookieTok = reqCookieMatch ? decodeURIComponent(reqCookieMatch[1].trim()) : '';
+    const reqCookieTok = extractNamedCookie(req, 'fairshare_auth_token');
     const reqCookieUid = extractUserIdFromSessionToken(reqCookieTok);
     const reqCookieHash = reqCookieTok ? hashSessionToken(reqCookieTok) : '';
-    if (reqCookieTok && (revokedSessionTokens.has(reqCookieTok) || revokedSessionTokens.has(reqCookieHash) || (reqCookieUid && (ownerInfo.ownerIds.has(reqCookieUid) || reqCookieUid === cleanId || reqCookieUid === targetUid)))) {
+    const deletedUidSet = new Set(
+      [...ownerInfo.ownerIds, cleanId, targetUid].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
+    );
+    if (reqCookieTok && (revokedSessionTokens.has(reqCookieTok) || revokedSessionTokens.has(reqCookieHash) || (reqCookieUid && deletedUidSet.has(reqCookieUid)))) {
       setSecureAuthCookie(res, 'fairshare_auth_token', '', 0, req);
     }
+    removeUsersFromKeyringCookie(res, req, deletedUidSet);
+
+    const deletedNonActiveKeyring = Boolean(
+      reqCookieUid &&
+      targetUid &&
+      reqCookieUid !== targetUid &&
+      !deletedUidSet.has(reqCookieUid)
+    );
 
     return res.json({
       success: true,
-      forceLogout: true,
+      forceLogout: !deletedNonActiveKeyring,
+      deletedNonActiveKeyringAccount: deletedNonActiveKeyring,
       accountDeleted: true,
       message: isAr ? 'تم حذف الحساب بالكامل وتسجيل الخروج من جميع الأجهزة مع حفظ السجلات المجمدة لدى الأطراف الأخرى ✓' : 'Account completely deleted and signed out from all devices with frozen records preserved for counterparties ✓',
     });

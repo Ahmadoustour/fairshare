@@ -418,7 +418,7 @@ async function runLiveSuite() {
         { id: uA.id, username: uA.username, email: uA.email, name: uA.name, mode: 'ONLINE' },
         { id: `${uA.id}_sub_live`, username: `${uA.username}_sub_live`, email: `${uA.username}_sub_live@fairshare-test.org`, name: 'Sub Live', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
       ],
-    }, { bypassCooldown: true, token: tokenA });
+    }, { botAuth: true, bypassCooldown: true, token: tokenA });
     assert(subLiveReg.status === 200, 'Registered A secondary sub-account cleanly');
     const subLiveAccId = String((subLiveReg.body?.accounts || []).find((a) => a.username === `${uA.username}_sub_live`)?.id || `${uA.id}_sub_live`);
 
@@ -636,7 +636,7 @@ async function runLiveSuite() {
         { id: subLiveAccId, username: `${uA.username}_sub_live`, email: `${uA.username}_sub_live@fairshare-test.org`, name: 'Sub Live', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
         { id: `${uA.id}_sub_block`, username: `${uA.username}_sub_block`, email: `${uA.username}_sub_block@fairshare-test.org`, name: 'Sub Block', parentUserId: uA.id, isSubAccount: true, mode: 'ONLINE' },
       ],
-    }, { bypassCooldown: true, token: tokenA });
+    }, { botAuth: true, bypassCooldown: true, token: tokenA });
     assert(subBlockReg.status === 200, 'Registered A secondary sub-account for deletion blocker check');
     const subBlockAccId = String((subBlockReg.body?.accounts || []).find((a) => a.username === `${uA.username}_sub_block`)?.id || `${uA.id}_sub_block`);
 

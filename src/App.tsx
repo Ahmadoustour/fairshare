@@ -10082,9 +10082,11 @@ export default function App() {
     );
   };
 
-  const handleSwitchAccount = (id: string) => {
+  const handleSwitchAccount = async (id: string) => {
     let target = storageService.getAccounts().find((a) => a.id === id);
     if (!target) return;
+
+    await apiService.switchActiveSession(id, lang);
 
     const hasEmail = Boolean(target.email && target.email.trim());
     const matchedUser = findLocalRegisteredUser(target.id) || (target.username ? findLocalRegisteredUser(target.username) : null) || (target.email ? findLocalRegisteredUser(target.email) : null);
@@ -10116,7 +10118,7 @@ export default function App() {
     deletedAccountIdsRef.current.delete(finalSwitched.id);
     const existingSwitchSession = apiService.getCurrentSession();
     if (existingSwitchSession?.user) {
-      apiService.saveSession(newAuth, existingSwitchSession.token || '');
+      apiService.saveSession(newAuth);
     }
     setAuthUser(newAuth);
     setActiveAccount(finalSwitched);
@@ -10335,6 +10337,7 @@ export default function App() {
 
     deletedAccountIdsRef.current.add(id);
     if (serverUserId) deletedAccountIdsRef.current.add(serverUserId);
+    apiService.forgetInMemorySession(serverUserId || id);
     cancelPendingBackupsForAccount(serverUserId, id);
 
     if (targetEmail) {
@@ -10359,6 +10362,7 @@ export default function App() {
       const sameEmail = Boolean(targetEmail && acc.email && areEmailsEqual(acc.email, targetEmail));
       if (sameUser || sameEmail) {
         deletedAccountIdsRef.current.add(acc.id);
+        apiService.forgetInMemorySession(acc.id);
         cancelPendingBackupsForAccount(acc.id, acc.id);
         notificationService.clearAccountNotifications(acc.id);
         storageService.purgeOnlineVault(acc.id);
@@ -10388,6 +10392,7 @@ export default function App() {
         nextActive.id !== 'acc_current' &&
         nextActive.id !== 'acc_main'
       ) {
+        await apiService.switchActiveSession(nextActive.id, lang);
         const nextAuth: AuthUser = {
           id: nextActive.id,
           username: nextActive.username || nextActive.name,
@@ -10404,7 +10409,7 @@ export default function App() {
         authUserRef.current = nextAuth;
         const keepDelSession = apiService.getCurrentSession();
         if (keepDelSession?.user) {
-          apiService.saveSession(nextAuth, keepDelSession.token || '');
+          apiService.saveSession(nextAuth);
         } else {
           apiService.clearSession();
         }

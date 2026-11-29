@@ -186,23 +186,40 @@ async function restoreLedger(u) {
 
 async function seedLedger(u, patch) {
   const cur = await restoreLedger(u);
-  const res = await apiReq(
-    '/api/sync/backup',
-    'POST',
-    {
-      userId: u.user.id,
-      accountId: u.user.id,
-      username: u.user.username,
-      mode: 'ONLINE',
-      walletCash: patch.walletCash ?? cur.body?.walletCash ?? 0,
-      hasManualBaseCash: true,
-      contacts: patch.contacts ?? cur.body?.contacts ?? [],
-      transactions: patch.transactions ?? cur.body?.transactions ?? [],
-    },
-    { token: u.token }
-  );
-  assert(res.status === 200 && res.body?.success, `Seeded ledger for ${u.user.username}`);
-  return res;
+  let backupRes = { status: 200, ok: true, body: { success: true } };
+  if (patch.contacts !== undefined || patch.transactions !== undefined || typeof patch.walletCash !== 'number') {
+    backupRes = await apiReq(
+      '/api/sync/backup',
+      'POST',
+      {
+        userId: u.user.id,
+        accountId: u.user.id,
+        username: u.user.username,
+        mode: 'ONLINE',
+        hasManualBaseCash: true,
+        contacts: patch.contacts ?? cur.body?.contacts ?? [],
+        transactions: patch.transactions ?? cur.body?.transactions ?? [],
+      },
+      { token: u.token }
+    );
+    assert(backupRes.status === 200 && backupRes.body?.success, `Seeded ledger for ${u.user.username}`);
+  }
+  if (typeof patch.walletCash === 'number') {
+    const seedCashRes = await apiReq(
+      '/api/test/seed-wallet-cash',
+      'POST',
+      {
+        userId: u.user.id,
+        accountId: u.user.id,
+        walletCash: patch.walletCash,
+        currency: patch.currency || cur.body?.currency || 'USD',
+        mode: 'ONLINE',
+      },
+      { token: u.token }
+    );
+    assert(seedCashRes.status === 200 && seedCashRes.body?.success, `Seeded walletCash (${patch.walletCash}) for ${u.user.username}`);
+  }
+  return backupRes;
 }
 
 async function openAuthenticatedPage(browser, authSession, options = {}) {

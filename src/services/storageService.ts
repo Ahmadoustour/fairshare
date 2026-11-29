@@ -507,6 +507,7 @@ export function safeLocalStorageGet(key: string): string | null {
 function evictVaultKeyCache(key: string): void {
   vaultPlaintextCache.delete(key);
   vaultAesCipherCache.delete(key);
+  pendingAesKeys.delete(key);
   vaultWriteVersion.set(key, (vaultWriteVersion.get(key) || 0) + 1);
 }
 
@@ -616,11 +617,11 @@ export async function hydrateVaultAesGcmCache(): Promise<void> {
 }
 
 export function safeProtectedGet(key: string): string | null {
+  if (pendingAesKeys.has(key) && vaultPlaintextCache.has(key)) {
+    return vaultPlaintextCache.get(key) ?? null;
+  }
   const raw = safeLocalStorageGet(key);
   if (raw === null || raw === undefined) {
-    if (pendingAesKeys.has(key) && vaultPlaintextCache.has(key)) {
-      return vaultPlaintextCache.get(key) ?? null;
-    }
     vaultPlaintextCache.delete(key);
     vaultAesCipherCache.delete(key);
     return null;
@@ -658,7 +659,9 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
       })
       .catch(() => {})
       .finally(() => {
-        pendingAesKeys.delete(key);
+        if (vaultWriteVersion.get(key) === nextVer) {
+          pendingAesKeys.delete(key);
+        }
       });
     pendingVaultUpgradePromises.add(aesPromise);
     void aesPromise.finally(() => pendingVaultUpgradePromises.delete(aesPromise));
