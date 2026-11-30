@@ -1441,7 +1441,7 @@ export const apiService = {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'يتطلب إنشاء حساب جديد اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لحجز المعرفات والمزامنة بالسيرفر',
+        error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
     const cleanParams = {
@@ -1486,7 +1486,7 @@ export const apiService = {
             ? safeString(data.message)
             : res.status === 409
             ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-            : 'تعذر إتمام عملية التسجيل، يرجى المحاولة لاحقاً',
+            : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
         };
       }
 
@@ -1512,7 +1512,7 @@ export const apiService = {
 
     return {
       success: false,
-      error: 'تعذر إتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
+      error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
     };
   },
 
@@ -1520,6 +1520,9 @@ export const apiService = {
    * Send Email Verification OTP (6-digit code via Gmail SMTP)
    */
   async sendVerifyEmailOtp(userId: string, email?: string, username?: string): Promise<{ success: boolean; message?: string; error?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     const cleanUserId = String(userId || '').trim();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUsername = String(username || '').trim().toLowerCase().replace(/^@+/, '');
@@ -1547,12 +1550,12 @@ export const apiService = {
           return {
             success: Boolean(result.data.success),
             message: result.data.message ? safeString(result.data.message) : undefined,
-            error: result.data.error ? safeString(result.data.error) : (result.data.success ? undefined : 'تعذر إرسال رمز التحقق'),
+            error: result.data.error ? safeString(result.data.error) : (result.data.success ? undefined : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'),
           };
         }
 
         if (!result.ok) {
-          const errMsg = result.data?.error || result.text || `خطأ في استجابة الخادم (${result.status})`;
+          const errMsg = result.data?.error || result.text || 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً';
           return { success: false, error: safeString(errMsg) };
         }
       } catch (err: any) {
@@ -1560,13 +1563,16 @@ export const apiService = {
       }
     }
 
-    return { success: false, error: 'تعذر إرسال رمز التحقق، يرجى المحاولة بعد قليل' };
+    return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
   },
 
   /**
    * Confirm Email Verification OTP (6-digit code) and mark verified in session & cloud storage
    */
   async confirmVerifyEmailOtp(userId: string, otp: string, email?: string, username?: string): Promise<AuthResponse> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     const endpoints = ['/api/auth/confirm-verify-email-otp'];
     const cleanUsername = String(username || '').trim().toLowerCase().replace(/^@+/, '');
     for (const endpoint of endpoints) {
@@ -1598,7 +1604,7 @@ export const apiService = {
 
             return {
               success: true,
-              message: safeString(data.message) || 'تم توثيق وتأكيد البريد الإلكتروني بنجاح ✓',
+              message: safeString(data.message) || 'تم تأكيد البريد الإلكتروني بنجاح ✓',
               user: updatedUser,
             };
           }
@@ -1608,7 +1614,7 @@ export const apiService = {
         console.warn(`[Auth] confirmVerifyEmailOtp error on ${endpoint}:`, err);
       }
     }
-    return { success: false, error: 'تعذر الاتصال بالسيرفر لتأكيد الرمز' };
+    return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
   },
 
   /**
@@ -1618,6 +1624,9 @@ export const apiService = {
     email: string;
     otp: string;
   }): Promise<AuthResponse> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     const cleanEmail = params.email.trim().toLowerCase();
     const cleanOtp = params.otp.trim();
 
@@ -1661,7 +1670,7 @@ export const apiService = {
 
     return {
       success: false,
-      error: 'تعذر التحقق من رمز التأكيد، يرجى التأكد من اتصال الإنترنت والمحاولة ثانية.',
+      error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
     };
   },
 
@@ -1669,6 +1678,9 @@ export const apiService = {
    * 3. Register: Resend OTP to user's email
    */
   async registerResendOtp(email: string): Promise<AuthResponse> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     const cleanEmail = email.trim().toLowerCase();
     const endpoints = ['/api/auth/register-resend-otp', '/api/auth/resend-otp'];
 
@@ -1712,7 +1724,7 @@ export const apiService = {
 
     return {
       success: false,
-      error: 'تعذر إعادة إرسال رمز التحقق حالياً. يرجى التأكد من اتصال الإنترنت والمحاولة بعد قليل.',
+      error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
     };
   },
 
@@ -1732,7 +1744,7 @@ export const apiService = {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'يتطلب تسجيل الدخول اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للمصادقة مع السيرفر',
+        error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
 
@@ -1768,7 +1780,7 @@ export const apiService = {
       }
 
       if (res.status === 403 || data?.isBot) {
-        return normalizeAuthResponse(data || { success: false, error: 'تم حظر الطلب بواسطة نظام الحماية' });
+        return normalizeAuthResponse(data || { success: false, error: 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' });
       }
 
       if (res.ok && data && data.success && data.user && data.token) {
@@ -1794,7 +1806,7 @@ export const apiService = {
 
     return {
       success: false,
-      error: 'تعذر الاتصال بالسيرفر للمصادقة، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى',
+      error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
     };
   },
 
@@ -1826,8 +1838,8 @@ export const apiService = {
       return {
         success: false,
         error: isEn
-          ? 'Changing password requires an active internet connection (4G or Wi-Fi) to update account security on the server'
-          : 'يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث أمان الحساب بالسيرفر',
+          ? 'No internet connection. Please check your network and try again.'
+          : 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
     try {
@@ -1874,8 +1886,8 @@ export const apiService = {
       return {
         success: false,
         error: isEn
-          ? 'Could not connect to server. Changing password requires an active internet connection (4G or Wi-Fi)'
-          : 'تعذر الاتصال بالسيرفر. يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
+          ? 'Weak internet connection or unable to reach the server. Please try again.'
+          : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
       };
     }
   },
@@ -1894,8 +1906,8 @@ export const apiService = {
       return {
         success: false,
         error: isEn
-          ? 'Sending password reset code requires an active internet connection (4G or Wi-Fi)'
-          : 'يتطلب إرسال رمز استعادة كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
+          ? 'No internet connection. Please check your network and try again.'
+          : 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
     try {
@@ -1917,8 +1929,8 @@ export const apiService = {
       return {
         success: false,
         error: isEn
-          ? 'Could not send reset code, please check your internet connection'
-          : 'تعذر إرسال رمز الاستعادة، يرجى التحقق من اتصال الإنترنت',
+          ? 'Weak internet connection or unable to reach the server. Please try again.'
+          : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
       };
     }
   },
@@ -1941,8 +1953,8 @@ export const apiService = {
       return {
         success: false,
         error: isEn
-          ? 'Changing or setting password requires an active internet connection (4G or Wi-Fi) to update the server'
-          : 'يتطلب تغيير أو تعيين كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث السيرفر',
+          ? 'No internet connection. Please check your network and try again.'
+          : 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
     try {
@@ -1962,19 +1974,21 @@ export const apiService = {
         return {
           ...data,
           success: true,
-          message: data.message ? safeString(data.message) : (isEn ? 'Password reset successfully ✓' : 'تم إعادة تعيين كلمة المرور بنجاح ✓'),
+          message: data.message ? safeString(data.message) : (isEn ? 'Password changed successfully ✓' : 'تم تغيير كلمة المرور بنجاح ✓'),
         };
       }
 
       return {
         ...data,
         success: false,
-        error: data?.error ? safeString(data.error) : (isEn ? 'Invalid or expired verification code' : 'رمز التحقق غير صحيح أو انتهت صلاحيته'),
+        error: data?.error ? safeString(data.error) : (isEn ? 'Invalid verification code. Please check and try again.' : 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً'),
       };
     } catch (err: any) {
       return {
         success: false,
-        error: isEn ? 'Could not reset password' : 'تعذر إعادة تعيين كلمة المرور',
+        error: isEn
+          ? 'Weak internet connection or unable to reach the server. Please try again.'
+          : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
       };
     }
   },
@@ -1997,7 +2011,7 @@ export const apiService = {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'يتطلب تغيير البريد الإلكتروني اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للتواصل مع السيرفر',
+        error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
     try {
@@ -2038,7 +2052,7 @@ export const apiService = {
         message: data?.message ? safeString(data.message) : undefined,
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر الاتصال بالسيرفر لإرسال رمز التحقق' };
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -2057,7 +2071,7 @@ export const apiService = {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'يتطلب تأكيد تغيير البريد الإلكتروني اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للتواصل مع السيرفر',
+        error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
     try {
@@ -2155,7 +2169,7 @@ export const apiService = {
         message: data?.message ? safeString(data.message) : undefined,
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر الاتصال بالسيرفر للتحقق من الرمز' };
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -2177,10 +2191,10 @@ export const apiService = {
     currentPassword?: string;
     stepUpToken?: string;
   }): Promise<{ success: boolean; user?: AuthUser; message?: string; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
-    if (params.avatarImage !== undefined && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تغيير صورة البروفايل اتصالاً نشطاً بالشبكة لحفظها في السيرفر.',
+        error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً',
       };
     }
 
@@ -2255,7 +2269,7 @@ export const apiService = {
     } catch {
       return {
         success: false,
-        error: 'فشل الاتصال بالسيرفر. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.',
+        error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
       };
     }
   },
@@ -3429,6 +3443,9 @@ export const apiService = {
     publicKeySpki: string,
     options?: { userId?: string; currentPassword?: string; stepUpToken?: string; challenge?: string; signature?: string }
   ): Promise<{ success: boolean; error?: string; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       let challenge = options?.challenge;
       let signature = options?.signature;
@@ -3481,7 +3498,7 @@ export const apiService = {
       }
       return data;
     } catch (err: any) {
-      return { success: false, error: err?.message || 'Error registering biometric key' };
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -3504,6 +3521,9 @@ export const apiService = {
     retryAfter?: number;
     error?: string;
   }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const res = await fetch('/api/security/verify-step-up', {
         method: 'POST',
@@ -3516,8 +3536,8 @@ export const apiService = {
         ...data,
         status: res.status,
       };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر التحقق الأمني' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -3615,6 +3635,9 @@ export const apiService = {
   },
 
   async setup2FA(userId: string, password?: string, stepUpToken?: string): Promise<{ success: boolean; secret?: string; otpauthUrl?: string; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const sendReq = async (tok?: string) => {
         const res = await fetch('/api/auth/2fa/setup', {
@@ -3645,12 +3668,15 @@ export const apiService = {
         };
       }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Error setting up 2FA' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
   async enable2FA(params: { userId: string; password: string; totpCode: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; requiresPassword?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const sendReq = async (tok?: string) => {
         const res = await fetch('/api/auth/2fa/enable', {
@@ -3677,12 +3703,15 @@ export const apiService = {
         };
       }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Error enabling 2FA' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
   async disable2FA(params: { userId: string; password?: string; totpCode?: string; stepUpToken?: string }): Promise<{ success: boolean; twoFactorEnabled?: boolean; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; error?: string }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const sendReq = async (tok?: string) => {
         const res = await fetch('/api/auth/2fa/disable', {
@@ -3709,8 +3738,8 @@ export const apiService = {
         };
       }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Error disabling 2FA' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -3751,7 +3780,7 @@ export const apiService = {
       }
       return data;
     } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر استهلاك رمز الأمان' };
+      return { success: false, error: err?.message || 'تعذر إتمام التحقق الأمني' };
     } finally {
       inFlightStepUpTokens.delete(stepUpToken);
     }
@@ -4085,6 +4114,9 @@ export const apiService = {
     };
     error?: string;
   }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, canDelete: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const res = await fetch('/api/auth/delete-account/preflight', {
         method: 'POST',
@@ -4136,8 +4168,8 @@ export const apiService = {
         blockers: summary,
         blockerSummary: summary,
       };
-    } catch (err: any) {
-      return { success: false, canDelete: false, error: err?.message || 'تعذر فحص متطلبات حذف الحساب' };
+    } catch {
+      return { success: false, canDelete: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -4166,6 +4198,9 @@ export const apiService = {
     message?: string;
     error?: string;
   }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/auth/delete-account/request-otp', {
@@ -4192,8 +4227,8 @@ export const apiService = {
         };
       }
       return current.data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر إرسال رمز التحقق لحذف الحساب' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -4225,6 +4260,9 @@ export const apiService = {
     message?: string;
     error?: string;
   }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const sendReq = async (stepUpToken?: string) => {
         const res = await fetch('/api/auth/delete-account', {
@@ -4251,8 +4289,8 @@ export const apiService = {
         };
       }
       return current.data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر حذف الحساب من الخادم' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 

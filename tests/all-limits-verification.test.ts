@@ -243,7 +243,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const s6BlockedHour = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
       expect(s6BlockedHour.body.success).toBe(false);
       expect(s6BlockedHour.body.rateLimitExceeded).toBe(true);
-      expect(String(s6BlockedHour.body.error)).toMatch(/5|الساعة|hour/i);
+      expect(String(s6BlockedHour.body.error)).toMatch(/تم استنفاذ الحد المسموح|دقيقة|limit reached|minute/i);
 
       // Advance +61 minutes -> Hour 1 slots roll off -> Sends #6, #7, #8 (301s apart) succeed!
       baseNow += 61 * 60 * 1000;
@@ -263,7 +263,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const s9BlockedDaily = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
       expect(s9BlockedDaily.body.success).toBe(false);
       expect(s9BlockedDaily.body.rateLimitExceeded).toBe(true);
-      expect(String(s9BlockedDaily.body.error)).toMatch(/8|اليومي|24 ساعة|24h/i);
+      expect(String(s9BlockedDaily.body.error)).toMatch(/تم استنفاذ الحد المسموح|ساعة|limit reached|hour/i);
 
       // Advance +24 hours from start -> Daily window expires -> Send #10 SUCCEEDS!
       baseNow += 24 * 60 * 60 * 1000;

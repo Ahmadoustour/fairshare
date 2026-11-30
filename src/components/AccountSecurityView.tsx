@@ -193,7 +193,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (!cancelled) {
           setDelPreflight({
             canDelete: false,
-            error: isArabic ? 'تعذر فحص حالة الحساب مع السيرفر' : 'Could not check account status with the server',
+            error: isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.',
           });
         }
       })
@@ -454,13 +456,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     const cleanPhone = phone.trim() || undefined;
     if (cleanPhone) {
-      if (cleanPhone.length > 20) {
-        onShowToast(isArabic ? 'رقم الهاتف يجب ألا يتجاوز 20 خانة' : 'Phone number cannot exceed 20 characters');
-        return;
-      }
       const digitsOnly = cleanPhone.replace(/\D/g, '');
       if (digitsOnly.length < 7 || digitsOnly.length > 15) {
-        onShowToast(isArabic ? 'رقم الهاتف يجب أن يتضمن بين 7 و 15 رقماً وفق المعايير الدولية' : 'Phone number must contain between 7 and 15 digits per international standards');
+        onShowToast(isArabic ? 'رقم الهاتف يجب أن يتكون من 7 إلى 15 رقماً' : 'Phone number must contain 7 to 15 digits.');
         return;
       }
     }
@@ -477,6 +475,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
     // 1. If user is logged in, sync to server first so server validation failures don't silently fake success
     if (authUser) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        onShowToast(
+          isArabic
+            ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+            : 'No internet connection. Please check your network and try again.'
+        );
+        return;
+      }
       const targetUid = activeAccount.id || authUser.id;
       const res = await apiService.updateProfile({
         userId: targetUid || '',
@@ -491,9 +497,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       if (!res.success) {
         onShowToast(
-          isArabic
-            ? `❌ فشل تحديث البيانات: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
-            : `❌ Failed to update profile: ${translateServerMessage(res.error, lang) || 'Unable to connect to server'}`
+          translateServerMessage(res.error, lang) ||
+            (isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.')
         );
         return;
       }
@@ -524,8 +531,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       onShowToast(
         isArabic
-          ? '⚠️ لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). لا يمكن تغيير صورة البروفايل بدون اتصال نشط بالشبكة لحفظها في السيرفر.'
-          : '⚠️ No internet connection (4G or Wi-Fi). Changing profile picture requires an active connection to save it to the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
@@ -540,8 +547,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       onShowToast(
         isArabic
-          ? '⚠️ لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). لا يمكن تغيير صورة البروفايل بدون اتصال نشط بالشبكة لحفظها في السيرفر.'
-          : '⚠️ No internet connection (4G or Wi-Fi). Changing profile picture requires an active connection to save it to the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
@@ -563,8 +570,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       onShowToast(
         isArabic
-          ? '⚠️ انقطع الاتصال بالإنترنت. تعذر إرسال الصورة وحفظها في السيرفر.'
-          : '⚠️ Internet connection dropped. Could not save photo to server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
@@ -589,9 +596,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
         if (!res.success) {
           onShowToast(
-            isArabic
-              ? `❌ فشل حفظ الصورة في السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
-              : `❌ Failed to save photo to server: ${translateServerMessage(res.error, lang) || 'Unable to connect to server'}`
+            translateServerMessage(res.error, lang) ||
+              (isArabic
+                ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+                : 'Weak internet connection or unable to reach the server. Please try again.')
           );
           return;
         }
@@ -622,7 +630,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         } else if (msg === 'FILE_READ_ERROR') {
           onShowToast(isArabic ? 'تعذر تحميل الصورة' : 'Could not load image');
         } else {
-          onShowToast(isArabic ? 'تعذر معالجة أو رفع الصورة إلى السيرفر' : 'Could not process or upload image to the server');
+          onShowToast(
+            isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.'
+          );
         }
       } finally {
         setIsUploadingPhoto(false);
@@ -638,8 +650,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       onShowToast(
         isArabic
-          ? '⚠️ لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). لا يمكن إزالة صورة البروفايل بدون اتصال نشط بالشبكة لتحديثها في السيرفر.'
-          : '⚠️ No internet connection (4G or Wi-Fi). Cannot remove profile picture without an active network connection to update it on the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
@@ -657,9 +669,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       if (!res.success) {
         onShowToast(
-          isArabic
-            ? `❌ فشل تحديث السيرفر: ${translateServerMessage(res.error, lang) || 'تعذر الاتصال بالسيرفر'}`
-            : `❌ Failed to update server: ${translateServerMessage(res.error, lang) || 'Unable to connect to server'}`
+          translateServerMessage(res.error, lang) ||
+            (isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.')
         );
         return;
       }
@@ -679,7 +692,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
       onShowToast(isArabic ? '✓ تمت إزالة صورة البروفايل من السيرفر والرجوع للشعار الملون' : '✓ Profile photo removed from the server and reverted to colored avatar');
     } catch {
-      onShowToast(isArabic ? 'فشل الاتصال بالسيرفر' : 'Failed to connect to server');
+      onShowToast(
+        isArabic
+          ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+          : 'Weak internet connection or unable to reach the server. Please try again.'
+      );
     }
   };
 
@@ -706,8 +723,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setEmailError(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تغيير البريد الإلكتروني اتصالاً نشطاً بالشبكة لإرسال رمز التحقق إلى بريدك.'
-          : 'No internet connection (4G or Wi-Fi). Changing email requires an active network connection to send the verification code to your email.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
@@ -744,7 +761,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     if (!isEmailChangeBotVerified) {
-      setEmailError(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue');
+      setEmailError(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue.');
       return;
     }
 
@@ -817,11 +834,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(
         isAccountVerified
           ? (isArabic
-              ? `تم إرسال رمز الأمان إلى بريدك الحالي (${recipient}) للموافقة على التغيير (تفقد الوارد وSpam)`
-              : `Security code sent to your current email (${recipient}) to approve the change (check Inbox & Spam)`)
+              ? `تم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${recipient}) بنجاح (تفقد الوارد وSpam)`
+              : `Verification code (6 digits) sent to your current email (${recipient}) successfully (check Inbox & Spam).`)
           : (isArabic
-              ? `تم إرسال رمز التحقق إلى بريدك الجديد (${recipient}) بنجاح (تفقد الوارد وSpam)`
-              : `Verification code sent to your new email (${recipient}) successfully (check Inbox & Spam)`)
+              ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+              : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).')
       );
     } else {
       setIsEmailChangeBotVerified(false);
@@ -833,17 +850,30 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
-      setEmailError(err || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Could not send verification code'));
+      setEmailError(
+        err ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
   // Handle Resend Email Change OTP (100% Server-Authoritative)
   const handleResendEmailChangeOtp = async () => {
+    setEmailError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setEmailError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
     const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
 
     if (emailResendCooldown > 0 || emailLoading) return;
-    setEmailError(null);
     const cleanNew = newEmailInput.trim().toLowerCase();
 
     setEmailLoading(true);
@@ -872,11 +902,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(
         isAccountVerified
           ? (isArabic
-              ? `تمت إعادة إرسال رمز الأمان إلى بريدك الحالي (${recipient}) بنجاح`
-              : `Security code resent to your current email (${recipient}) successfully`)
+              ? `تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${recipient}) بنجاح (تفقد الوارد وSpam)`
+              : `Verification code (6 digits) resent to your current email (${recipient}) successfully (check Inbox & Spam).`)
           : (isArabic
-              ? `تمت إعادة إرسال رمز التحقق إلى بريدك الجديد (${recipient}) بنجاح`
-              : `Verification code resent to your new email (${recipient}) successfully`)
+              ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+              : 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).')
       );
     } else {
       if ((res as any).remainingSeconds) {
@@ -885,7 +915,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         setEmailResendCooldown(rem);
       }
       const err = translateServerMessage(res.error, lang);
-      setEmailError(err || (isArabic ? 'تعذر إعادة إرسال رمز التحقق' : 'Could not resend verification code'));
+      setEmailError(
+        err ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
@@ -894,12 +929,21 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     e.preventDefault();
     setEmailError(null);
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setEmailError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
+
     const currentEmail = resolveActiveEmail();
     const currentUserId = (activeAccount?.id || authUser?.id || '').trim();
     const currentUsername = (activeAccount?.username || authUser?.username || '').trim();
 
-    if (!emailOtpInput.trim()) {
-      setEmailError(isArabic ? 'يرجى إدخال رمز التحقق' : 'Please enter verification code');
+    if (!emailOtpInput.trim() || emailOtpInput.trim().length < 6) {
+      setEmailError(isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.');
       return;
     }
 
@@ -982,16 +1026,27 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       );
     } else {
       const err = translateServerMessage(res.error, lang);
-      setEmailError(err || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
+      setEmailError(
+        err ||
+          (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.')
+      );
     }
   };
 
   // Post-Login Email Verification Handlers (100% Server-Authoritative for both New Account & Accounts List)
   const handleSendVerifyEmailOtp = async () => {
+    setVerifyError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setVerifyError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
     const targetUid = (activeAccount?.id || authUser?.id || '').trim();
     const targetUsername = (activeAccount?.username || authUser?.username || '').trim();
     if (!targetUid || verifyResendCooldown > 0 || getVerifyCd() > 0 || verifyLoading) return;
-    setVerifyError(null);
     setVerifyLoading(true);
     const serverUser = await apiService.fetchServerUser(targetUid, targetUsername);
     const targetEmail = (serverUser?.email || resolveActiveEmail()).trim().toLowerCase();
@@ -1005,8 +1060,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setVerifyResendCooldown(60);
       onShowToast(
         isArabic
-          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك بنجاح (يرجى مراجعة صندوق الوارد وSpam)'
-          : 'Verification code (6 digits) sent to your email successfully (please check Inbox & Spam)'
+          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+          : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'
       );
     } else {
       if ((res as any).remainingSeconds) {
@@ -1016,15 +1071,28 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (targetUsername) CooldownStorage.set('email_verify_' + targetUsername, rem);
         setVerifyResendCooldown(rem);
       }
-      setVerifyError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إرسال الرمز' : 'Could not send code'));
+      setVerifyError(
+        translateServerMessage(res.error, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
   const handleResendVerifyEmailOtp = async () => {
+    setVerifyError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setVerifyError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
     const targetUid = (activeAccount?.id || authUser?.id || '').trim();
     const targetUsername = (activeAccount?.username || authUser?.username || '').trim();
     if (!targetUid || verifyResendCooldown > 0 || getVerifyCd() > 0 || verifyLoading) return;
-    setVerifyError(null);
     setVerifyLoading(true);
     const serverUser = await apiService.fetchServerUser(targetUid, targetUsername);
     const targetEmail = (serverUser?.email || resolveActiveEmail()).trim().toLowerCase();
@@ -1037,8 +1105,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setVerifyResendCooldown(60);
       onShowToast(
         isArabic
-          ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك بنجاح (تفقد الوارد وSpam) ✓'
-          : 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam) ✓'
+          ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+          : 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).'
       );
     } else {
       if ((res as any).remainingSeconds) {
@@ -1048,16 +1116,33 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (targetUsername) CooldownStorage.set('email_verify_' + targetUsername, rem);
         setVerifyResendCooldown(rem);
       }
-      setVerifyError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend code'));
+      setVerifyError(
+        translateServerMessage(res.error, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
   const handleConfirmVerifyEmailOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    setVerifyError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setVerifyError(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
     const targetUid = (activeAccount?.id || authUser?.id || '').trim();
     const targetUsername = (activeAccount?.username || authUser?.username || '').trim();
-    if (!targetUid || !verifyOtpInput.trim()) return;
-    setVerifyError(null);
+    if (!targetUid) return;
+    if (!verifyOtpInput.trim() || verifyOtpInput.trim().length < 6) {
+      setVerifyError(isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.');
+      return;
+    }
     setVerifyLoading(true);
     const serverUser = await apiService.fetchServerUser(targetUid, targetUsername);
     const targetEmail = (serverUser?.email || resolveActiveEmail()).trim().toLowerCase();
@@ -1076,9 +1161,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setIsVerifyingEmail(false);
       setVerifyOtpSent(false);
       setVerifyOtpInput('');
-      onShowToast(isArabic ? 'تم توثيق وتأكيد بريدك الإلكتروني بنجاح ✓' : 'Email verified and confirmed successfully ✓');
+      onShowToast(isArabic ? 'تم تأكيد البريد الإلكتروني بنجاح ✓' : 'Email verified successfully ✓');
     } else {
-      setVerifyError(translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
+      setVerifyError(
+        translateServerMessage(res.error, lang) ||
+          (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.')
+      );
     }
   };
 
@@ -1091,8 +1179,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setPasswordError(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تغيير كلمة المرور اتصالاً نشطاً بالشبكة لتحديث أمان الحساب بالسيرفر.'
-          : 'No internet connection (4G or Wi-Fi). Changing password requires an active network connection to update account security on the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
@@ -1103,12 +1191,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     }
 
     if (!isPasswordChangeBotVerified) {
-      setPasswordError(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue');
+      setPasswordError(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue.');
       return;
     }
 
     if (newPasswordInput !== confirmPasswordInput) {
-      setPasswordError(isArabic ? 'كلمتا المرور الجديدة والتأكيد غير متطابقتين' : 'New passwords do not match');
+      setPasswordError(isArabic ? 'كلمة المرور وتأكيدها غير متطابقتين' : 'Passwords do not match.');
       return;
     }
 
@@ -1203,8 +1291,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setPasswordError(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). تتطلب استعادة كلمة المرور اتصالاً نشطاً بالشبكة لإرسال رمز التحقق إلى بريدك.'
-          : 'No internet connection (4G or Wi-Fi). Password reset requires an active network connection to send a verification code to your email.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
@@ -1228,7 +1316,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       if (targetEmail) CooldownStorage.set('password_reset_' + targetEmail, 60);
       if (targetUsername) CooldownStorage.set('password_reset_' + targetUsername, 60);
       setResetOtpCooldown(60);
-      onShowToast(isArabic ? 'تم إرسال رمز الاستعادة إلى بريدك المسجل بنجاح (تفقد الوارد وSpam)' : 'Reset code sent to your registered email successfully (check Inbox & Spam)');
+      onShowToast(
+        isArabic
+          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+          : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'
+      );
     } else {
       if ((res as any).remainingSeconds) {
         const rem = Number((res as any).remainingSeconds);
@@ -1237,7 +1329,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         if (targetUsername) CooldownStorage.set('password_reset_' + targetUsername, rem);
         setResetOtpCooldown(rem);
       }
-      setPasswordError(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إرسال رمز الاستعادة' : 'Could not send reset code'));
+      setPasswordError(
+        translateServerMessage(res.error, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
@@ -1250,19 +1347,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setPasswordError(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تعيين كلمة المرور الجديدة اتصالاً نشطاً بالشبكة لتحديث السيرفر.'
-          : 'No internet connection (4G or Wi-Fi). Setting the new password requires an active network connection to update the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
 
-    if (!forgotOtpInput.trim() || !newPasswordInput || !confirmPasswordInput) {
-      setPasswordError(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة' : 'Please enter the verification code and new password');
+    if (!forgotOtpInput.trim() || forgotOtpInput.trim().length < 6) {
+      setPasswordError(isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.');
+      return;
+    }
+
+    if (!newPasswordInput || !confirmPasswordInput) {
+      setPasswordError(isArabic ? 'يرجى إدخال كلمة المرور الجديدة وتأكيدها' : 'Please enter and confirm the new password.');
       return;
     }
 
     if (newPasswordInput !== confirmPasswordInput) {
-      setPasswordError(isArabic ? 'كلمتا المرور الجديدة والتأكيد غير متطابقتين' : 'Passwords do not match');
+      setPasswordError(isArabic ? 'كلمة المرور وتأكيدها غير متطابقتين' : 'Passwords do not match.');
       return;
     }
 
@@ -1317,9 +1419,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setForgotOtpInput('');
       setNewPasswordInput('');
       setConfirmPasswordInput('');
-      onShowToast(isArabic ? 'تمت استعادة وتعيين كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password reset successfully ✓ (24-hour sensitive actions freeze to protect your account)');
+      onShowToast(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully ✓ (24-hour sensitive actions freeze to protect your account)');
     } else {
-      setPasswordError(translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
+      setPasswordError(
+        translateServerMessage(res.error, lang) ||
+          (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.')
+      );
     }
   };
 
@@ -1348,7 +1453,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           setPatternAttemptKey(0);
           return;
         }
-        setErrorMsg(translateServerMessage(srvRes.error, lang) || (isArabic ? 'تعذر حفظ القفل على الخادم' : 'Could not sync security lock to server'));
+        setErrorMsg(
+          translateServerMessage(srvRes.error, lang) ||
+            (isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.')
+        );
         return;
       }
       if (srvRes.user) {
@@ -2107,9 +2217,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             ) : emailResendCooldown > 0 ? (
                               <span>{isArabic ? `إعادة الإرسال بعد (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})` : `Resend in (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`}</span>
                             ) : authUser.emailVerified ? (
-                              <span>{isArabic ? 'إرسال رمز الأمان للبريد الحالي الموثق' : 'Send Security Code to Current Verified Email'}</span>
+                              <span>{isArabic ? 'إرسال رمز التحقق للبريد الحالي' : 'Send Verification Code to Current Email'}</span>
                             ) : (
-                              <span>{isArabic ? 'إرسال كود التحقق للبريد الجديد' : 'Send Verification Code to New Email'}</span>
+                              <span>{isArabic ? 'إرسال رمز التحقق للبريد الجديد' : 'Send Verification Code to New Email'}</span>
                             )}
                           </button>
                           <button
@@ -2132,11 +2242,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <div>
                             {authUser.emailVerified
                               ? (isArabic
-                                  ? 'تم إرسال رمز الأمان للموافقة على التغيير إلى بريدك الحالي الموثق:'
-                                  : 'Security code sent to your current verified email:')
+                                  ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي:'
+                                  : 'Verification code (6 digits) sent to your current email:')
                               : (isArabic
-                                  ? 'تم إرسال رمز التحقق إلى بريدك الجديد:'
-                                  : 'Verification code sent to your new email:')}
+                                  ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الجديد:'
+                                  : 'Verification code (6 digits) sent to your new email:')}
                           </div>
                           <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
                             {emailSentToRecipient || (authUser.emailVerified ? authUser.email : newEmailInput)}
@@ -2149,7 +2259,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <div className="space-y-1">
                           <div className="flex items-center justify-between">
                             <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                              {isArabic ? 'أدخل الرمز المكون من 6 أرقام' : 'Enter the 6-digit code'}
+                              {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
                             </label>
                             {emailResendCooldown > 0 && (
                               <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
@@ -2227,7 +2337,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         {isArabic ? 'كلمة المرور' : 'Password'}
                       </h4>
                       <p className="text-[11px] text-slate-500">
-                        {isArabic ? 'تغيير أو استعادة كلمة المرور' : 'Change or reset password'}
+                        {isArabic ? 'تغيير كلمة المرور' : 'Change password'}
                       </p>
                     </div>
                   </div>
@@ -2242,7 +2352,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center gap-1 cursor-pointer"
                   >
                     <Edit2 className="w-3 h-3" />
-                    <span>{isArabic ? 'تعديل كلمة السر' : 'Edit Password'}</span>
+                    <span>{isArabic ? 'تغيير كلمة المرور' : 'Change Password'}</span>
                   </button>
                 </div>
 
@@ -2370,7 +2480,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         {(requiresPassword2FA || Boolean(authUser?.twoFactorEnabled)) && (
                           <div className="space-y-1">
                             <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                              {isArabic ? 'رمز التحقق الثنائي (6 أرقام من تطبيق المصادقة)' : '2FA Authenticator Code (6 digits)'}
+                              {isArabic ? 'رمز التحقق الثنائي (6 أرقام)' : 'Two-Factor Verification Code (6 digits)'}
                             </label>
                             <input
                               type="text"
@@ -2494,8 +2604,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <div className="space-y-3">
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               {isArabic
-                                ? `سيتم إرسال كود تحقق مؤلف من 6 أرقام إلى بريدك الإلكتروني المسجل (${authUser.email}) لتأكيد هويتك وتعيين كلمة سر جديدة.`
-                                : `A 6-digit verification code will be sent to your registered email (${authUser.email}) to verify your identity and set a new password.`}
+                                ? `سيتم إرسال رمز تحقق مكون من 6 أرقام إلى بريدك الإلكتروني المسجل (${authUser.email}) لتأكيد هويتك وتغيير كلمة المرور.`
+                                : `A 6-digit verification code will be sent to your registered email (${authUser.email}) to verify your identity and change your password.`}
                             </p>
 
                             <button
@@ -2510,7 +2620,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                   ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
                                   : resetOtpCooldown > 0
                                   ? (isArabic ? `إعادة الإرسال بعد (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})` : `Resend in (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})`)
-                                  : (isArabic ? 'إرسال كود التحقق للايميل' : 'Send Verification Code to Email')}
+                                  : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email')}
                               </span>
                             </button>
                           </div>
@@ -2518,7 +2628,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <form onSubmit={handleResetPasswordWithOtp} className="space-y-2.5 animate-in fade-in">
                             <div className="space-y-1">
                               <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                                {isArabic ? 'رمز التحقق (6 أرقام من بريدك)' : 'Verification Code (6 digits from your email)'}
+                                {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
                               </label>
                               <input
                                 type="text"
@@ -2606,12 +2716,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <div className="flex items-center gap-2 pt-1">
                               <button
                                 type="submit"
-                                disabled={passwordLoading || forgotOtpInput.trim().length < 4}
+                                disabled={passwordLoading || forgotOtpInput.trim().length < 6}
                                 className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs"
                               >
                                 {passwordLoading
                                   ? (isArabic ? 'جارٍ الحفظ...' : 'Saving...')
-                                  : (isArabic ? 'تأكيد وحفظ كلمة السر' : 'Confirm & Save Password')}
+                                  : (isArabic ? 'تغيير كلمة المرور' : 'Change Password')}
                               </button>
                               <button
                                 type="button"
@@ -2872,7 +2982,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            {isArabic ? 'رمز التحقق عبر البريد الإلكتروني (OTP)' : 'Email Verification Code (OTP)'}
+                            {isArabic ? 'رمز التحقق عبر البريد الإلكتروني (6 أرقام)' : 'Email Verification Code (6 digits)'}
                           </label>
                           <button
                             type="button"
@@ -2892,11 +3002,19 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                   setDelOtpSent(true);
                                   onShowToast(
                                     otpRes.otp
-                                      ? `${isArabic ? 'تم إرسال رمز الحذف: ' : 'Deletion OTP: '}${otpRes.otp}`
-                                      : (translateServerMessage(otpRes.message, lang) || (isArabic ? 'تم إرسال رمز التحقق لبريدك الإلكتروني' : 'Verification OTP sent to your email'))
+                                      ? `${isArabic ? 'تم إرسال رمز الحذف: ' : 'Deletion Code: '}${otpRes.otp}`
+                                      : (translateServerMessage(otpRes.message, lang) ||
+                                          (isArabic
+                                            ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+                                            : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'))
                                   );
                                 } else {
-                                  setDelError(translateServerMessage(otpRes.error, lang) || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Could not send verification OTP'));
+                                  setDelError(
+                                    translateServerMessage(otpRes.error, lang) ||
+                                      (isArabic
+                                        ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+                                        : 'Weak internet connection or unable to reach the server. Please try again.')
+                                  );
                                 }
                               } finally {
                                 setDelOtpLoading(false);
@@ -2907,8 +3025,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             {delOtpLoading
                               ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
                               : delOtpSent
-                              ? (isArabic ? 'إعادة إرسال الرمز' : 'Resend OTP')
-                              : (isArabic ? 'إرسال رمز التحقق' : 'Send OTP')}
+                              ? (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')
+                              : (isArabic ? 'إرسال رمز التحقق' : 'Send Code')}
                           </button>
                         </div>
                         <input
@@ -2917,7 +3035,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           maxLength={6}
                           value={delOtp}
                           onChange={(e) => setDelOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder={isArabic ? 'أدخل رمز OTP المكون من 6 أرقام' : 'Enter 6-digit email OTP'}
+                          placeholder={isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
                           className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
                         />
                       </div>
@@ -2926,7 +3044,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     {(delPreflight.twoFactorEnabled || delRequires2FA) && (
                       <div className="space-y-1">
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          {isArabic ? 'رمز التحقق الثنائي (2FA Authenticator)' : 'Two-Factor Authentication Code (2FA)'}
+                          {isArabic ? 'رمز التحقق الثنائي (6 أرقام)' : 'Two-Factor Verification Code (6 digits)'}
                         </label>
                         <input
                           type="text"
@@ -2934,7 +3052,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           maxLength={6}
                           value={delTotpCode}
                           onChange={(e) => setDelTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder={isArabic ? 'أدخل رمز المصادقة المكون من 6 أرقام' : 'Enter 6-digit 2FA code'}
+                          placeholder={isArabic ? 'أدخل رمز التحقق الثنائي (6 أرقام)' : 'Enter the 6-digit 2FA code'}
                           className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
                         />
                       </div>
@@ -3196,6 +3314,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           checked={Boolean(security.biometricsEnabled)}
                           onChange={async (e) => {
                             const enabled = e.target.checked;
+                            if (authUser && apiService.getCurrentSession()?.user && typeof navigator !== 'undefined' && navigator.onLine === false) {
+                              onShowToast(
+                                isArabic
+                                  ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+                                  : 'No internet connection. Please check your network and try again.'
+                              );
+                              return;
+                            }
                             if (enabled) {
                               const reg = await registerBiometricCredential(authUser?.id || activeAccount.id);
                               if (!reg) {
@@ -3212,7 +3338,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                     setBioPasswordError('');
                                     return;
                                   }
-                                  onShowToast(translateServerMessage(srvReg.error, lang) || (isArabic ? 'تعذر تسجيل مفتاح البصمة على الخادم' : 'Could not register biometric key on server'));
+                                  onShowToast(
+                                    translateServerMessage(srvReg.error, lang) ||
+                                      (isArabic
+                                        ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+                                        : 'Weak internet connection or unable to reach the server. Please try again.')
+                                  );
                                   return;
                                 }
                                 apiService.updateSessionUser({ biometricsEnabled: true });

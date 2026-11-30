@@ -4008,7 +4008,7 @@ async function requireAuth(
       success: false,
       sessionRevoked: true,
       accountDeleted: true,
-      error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه' : 'Unverified account expired and purged',
+      error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.' : 'Unverified account expired and was deleted automatically. Please create a new account.',
     });
     return null;
   }
@@ -4041,7 +4041,7 @@ async function requireAuth(
         success: false,
         sessionRevoked: true,
         accountDeleted: true,
-        error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً' : 'Unverified account expired and purged',
+        error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.' : 'Unverified account expired and was deleted automatically. Please create a new account.',
       });
       return null;
     }
@@ -4354,7 +4354,7 @@ async function consumeStepUpTokenAtomic(
       ok: false,
       status: 403,
       code: 'SUB_ACCOUNT_FORBIDDEN',
-      error: 'لا يُسمح للحساب الفرعي بتفويض عمليات الحساب الرئيسي الحساسة',
+      error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
     };
   }
 
@@ -4521,7 +4521,7 @@ async function requireStepUpIfConfigured(
       subAccountForbidden: true,
       subAccountPrivilegeEscalationBlocked: true,
       action,
-      error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+      error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
     });
     return false;
   }
@@ -8586,8 +8586,8 @@ function checkAndSetOtpRateLimit(
         allowed: false,
         remainingSec: maxRemaining,
         reason: 'DAILY_LIMIT',
-        errorAr: `تم بلوغ الحد اليومي لإرسال رموز التحقق (${OTP_DAILY_MAX} رموز خلال 24 ساعة). يرجى المحاولة بعد ${hrs} ساعة.`,
-        errorEn: `Daily OTP limit reached (${OTP_DAILY_MAX} codes per 24h). Please try again in ${hrs} hour(s).`,
+        errorAr: `تم استنفاذ الحد المسموح لإرسال رموز التحقق، يرجى المحاولة بعد ${hrs} ساعة.`,
+        errorEn: `Verification code sending limit exhausted. Please try again in ${hrs} hour(s).`,
       };
     }
     if (blockedReason === 'HOURLY_LIMIT') {
@@ -8596,8 +8596,8 @@ function checkAndSetOtpRateLimit(
         allowed: false,
         remainingSec: maxRemaining,
         reason: 'HOURLY_LIMIT',
-        errorAr: `تم بلوغ الحد الأقصى لطلب الرموز خلال الساعة (${OTP_HOURLY_MAX} رموز). يرجى الانتظار ${mins} دقيقة.`,
-        errorEn: `Hourly OTP limit reached (${OTP_HOURLY_MAX} codes per hour). Please wait ${mins} minute(s).`,
+        errorAr: `تم استنفاذ الحد المسموح لطلب الرموز حالياً، يرجى المحاولة بعد ${mins} دقيقة.`,
+        errorEn: `Code request limit exhausted. Please wait ${mins} minute(s).`,
       };
     }
     return {
@@ -8711,8 +8711,8 @@ function checkPasswordChangeRateLimit(
           remainingSec,
           newDeviceLimitExceeded: true,
           error: isAr
-            ? `تم رصد الدخول من متصفح أو عنوان IP جديد، لذلك يُسمح بتغيير كلمة المرور مرة واحدة فقط خلال 48 ساعة. يمكنك المحاولة مرة أخرى بعد ${remainingHours} ساعة.`
-            : `Sign-in from a new browser or IP address was detected, so changing the password is allowed only once within 48 hours. You can try again after ${remainingHours} hour(s).`,
+            ? `تم استنفاذ الحد المسموح لتغيير كلمة المرور من هذا الجهاز أو الشبكة، يرجى المحاولة بعد ${remainingHours} ساعة.`
+            : `Password change limit from this device or network has been exhausted. Please try again after ${remainingHours} hour(s).`,
         };
       }
     }
@@ -8727,8 +8727,8 @@ function checkPasswordChangeRateLimit(
         allowed: false,
         remainingSec,
         error: isAr
-          ? `تم بلوغ الحد الأقصى لتغيير كلمة المرور (${PASSWORD_CHANGE_DAILY_MAX} مرات خلال 24 ساعة). يرجى المحاولة بعد ${remainingHours} ساعة.`
-          : `Maximum password change limit reached (${PASSWORD_CHANGE_DAILY_MAX} times within 24 hours). Please try again after ${remainingHours} hour(s).`,
+          ? `تم استنفاذ الحد المسموح لتغيير كلمة المرور، يرجى المحاولة بعد ${remainingHours} ساعة.`
+          : `Password change limit exhausted. Please try again after ${remainingHours} hour(s).`,
       };
     }
   }
@@ -10129,18 +10129,15 @@ function validateAge(age: any, isAr = true): { valid: boolean; error?: string; v
 function validatePhone(phone: any, isAr = true): { valid: boolean; error?: string; value?: string } {
   if (phone === undefined || phone === null || String(phone).trim() === '') return { valid: true };
   const clean = String(phone).trim();
-  if (clean.length > 20) {
-    return { valid: false, error: isAr ? 'رقم الهاتف طويل جداً (الحد الأقصى 20 خانة)' : 'Phone number is too long (maximum 20 characters)' };
-  }
   if (!/^\+?[0-9\s\-()]+$/.test(clean)) {
     return { valid: false, error: isAr ? 'صيغة رقم الهاتف غير صالحة' : 'Invalid phone number format' };
   }
   const digits = clean.replace(/[^0-9]/g, '');
-  if (digits.length < 7) {
-    return { valid: false, error: isAr ? 'رقم الهاتف يجب أن يحتوي على 7 أرقام على الأقل' : 'Phone number must contain at least 7 digits' };
-  }
-  if (digits.length > 15) {
-    return { valid: false, error: isAr ? 'رقم الهاتف يجب ألا يتجاوز 15 رقماً وفق المعايير الدولية' : 'Phone number cannot exceed 15 digits' };
+  if (digits.length < 7 || digits.length > 15) {
+    return {
+      valid: false,
+      error: isAr ? 'رقم الهاتف يجب أن يتكون من 7 إلى 15 رقماً' : 'Phone number must contain 7 to 15 digits.',
+    };
   }
   return { valid: true, value: clean };
 }
@@ -10169,7 +10166,7 @@ async function dispatchRawEmail(
     return {
       sent: false,
       timeout: true,
-      error: 'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة (مهلة 8 ثوانٍ)',
+      error: 'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً',
     };
   }
   if (options?.simulateFailure) {
@@ -10231,7 +10228,7 @@ async function dispatchRawEmail(
         return {
           sent: false,
           timeout: true,
-          error: 'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة (مهلة 8 ثوانٍ)',
+          error: 'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً',
         };
       }
 
@@ -10289,7 +10286,7 @@ export function buildOtpEmailContent(
             </div>
 
             <p style="font-size: 12px; color: #64748B; line-height: 1.5; margin-bottom: 0;">
-              • مدة صلاحية هذا الرمز هي 15 دقيقة.<br/>
+              • صلاحية هذا الرمز مؤقتة.<br/>
               • لا تشارك هذا الرمز مع أي شخص لحماية أمان حسابك.<br/>
               • إذا لم تطلب هذا الإجراء، يمكنك تجاهل هذه الرسالة بأمان.
             </p>
@@ -11405,7 +11402,7 @@ const handleAuthHandshake = async (req: express.Request, res: express.Response) 
       const remSec = Math.max(1, Math.ceil((strike.bannedUntil - now) / 1000));
       return res.status(403).json({
         success: false,
-        error: `تم حجب المحاولة مؤقتاً بواسطة درع الأمان لمنع النشاط الآلي. يرجى المحاولة بعد ${remSec} ثانية.`,
+        error: `تم حظر المحاولة مؤقتاً، يرجى المحاولة بعد ${remSec} ثانية.`,
         botBlocked: true,
         quarantined: true,
         remainingSeconds: remSec,
@@ -11420,7 +11417,7 @@ const handleAuthHandshake = async (req: express.Request, res: express.Response) 
           success: false,
           botBlocked: true,
           isBot: true,
-          error: 'تم حجب الطلب بواسطة درع الأمان لمنع النشاط الآلي.',
+          error: 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً',
         });
       }
       const hsKvKey = `fairshare_bot_rate:hs:${encodeURIComponent(threat.ip)}`;
@@ -11585,7 +11582,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       if (!session) {
         return res.status(403).json({
           success: false,
-          error: 'تذكرة الفحص الأمني غير صالحة أو مزورة، يرجى إعادة المحاولة',
+          error: 'انتهت صلاحية التحقق، يرجى إعادة المحاولة',
           invalidToken: true,
           isBot: true,
           botBlocked: true,
@@ -11594,7 +11591,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       if (!isTestOrLiveRunner && session.ip && reqThreat.ip && session.ip !== reqThreat.ip) {
         return res.status(403).json({
           success: false,
-          error: 'تذكرة الفحص الأمني غير مطابقة لعنوان الشبكة (IP Mismatch)',
+          error: 'انتهت صلاحية التحقق، يرجى إعادة المحاولة',
           invalidToken: true,
           isBot: true,
           botBlocked: true,
@@ -11603,7 +11600,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       if (!isTestOrLiveRunner && session.userAgent && session.userAgent !== reqUaLow) {
         return res.status(403).json({
           success: false,
-          error: 'تذكرة الفحص الأمني غير مطابقة لمتصفح الجلسة',
+          error: 'انتهت صلاحية التحقق، يرجى إعادة المحاولة',
           invalidToken: true,
           isBot: true,
           botBlocked: true,
@@ -11616,7 +11613,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
         }
         return res.status(403).json({
           success: false,
-          error: 'انتهت صلاحية تذكرة الفحص الأمني، يرجى إعادة المحاولة',
+          error: 'انتهت صلاحية التحقق، يرجى إعادة المحاولة',
           tokenExpired: true,
           isBot: true,
           botBlocked: true,
@@ -11625,7 +11622,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       if (session.checksCount >= session.maxChecks) {
         return res.status(403).json({
           success: false,
-          error: 'تم استهلاك الحد الأقصى من الفحوصات لهذه الجلسة، يرجى إكمال الفحص البشري للمتابعة',
+          error: 'تم استنفاذ الحد المسموح لهذه الجلسة، يرجى إكمال التحقق البشري للمتابعة',
           limitExceeded: true,
           isBot: true,
           botBlocked: true,
@@ -11687,7 +11684,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
 
       return res.status(403).json({
         success: false,
-        error: 'تم حجب الطلب بواسطة درع الأمان لمنع النشاط الآلي (Automated Activity Blocked). يرجى إكمال فحص الأمان البشري للمتابعة.',
+        error: 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً',
         botBlocked: true,
         isBot: true,
         requiresCaptcha: true,
@@ -11833,8 +11830,8 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -11858,8 +11855,8 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم رفض التسجيل: تم رصد نشاط آلي غير مصرح به (Bot Detected). التحقق البشري إلزامي.'
-          : 'Registration rejected: Unauthorized bot detected. Human verification required.',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -12141,8 +12138,8 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       success: true,
       code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
-        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)'
-        : 'Verification code (6 digits) sent to your email successfully (please check your Inbox and Spam folder)',
+        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+        : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في معالجة طلب التأكيد') });
@@ -12157,7 +12154,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
 
     const { userId, email, otp, username } = req.body || {};
     if ((!userId && !email) || !otp) {
-      return res.status(400).json({ success: false, error: 'معرف المستخدم ورمز التحقق مطلوبان' });
+      return res.status(400).json({ success: false, error: !otp ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'معرف المستخدم أو البريد الإلكتروني مطلوب' });
     }
     const allowedTarget = await canActForAllIdentifiers(auth.authUser, [userId || auth.authUser.id, username, email]);
     if (!allowedTarget) {
@@ -12254,7 +12251,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
             success: false,
             ...(cloudAtt >= 5 ? { otpExhausted: true } : {}),
             error: cloudAtt >= 5
-              ? 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال الرمز لأسباب أمنية، يرجى طلب رمز جديد.'
+              ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد'
               : 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
           });
         }
@@ -12308,7 +12305,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
                 success: false,
                 ...(cloudAtt2 >= 5 ? { otpExhausted: true } : {}),
                 error: cloudAtt2 >= 5
-                  ? 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال الرمز لأسباب أمنية، يرجى طلب رمز جديد.'
+                  ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد'
                   : 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
               });
             }
@@ -12359,7 +12356,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       if (userId) deleteOtpFromFirestoreCloud(userId).catch(() => {});
       return res.status(400).json({
         success: false,
-        error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
+        error: 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
       });
     }
 
@@ -12386,7 +12383,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
         return res.status(400).json({
           success: false,
           otpExhausted: true,
-          error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال الرمز لأسباب أمنية، يرجى طلب رمز جديد.',
+          error: 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد',
         });
       }
       const verifSaveKeys = Array.from(new Set([
@@ -12412,7 +12409,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       }
       return res.status(400).json({
         success: false,
-        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز المكون من 6 أرقام وإعادة المحاولة',
+        error: 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً',
       });
     }
     clearSecurityVerifyFailures(resolvedEvOtpThrottleKeys);
@@ -12498,7 +12495,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     if (!email || !otp) {
       return res.status(400).json({
         success: false,
-        error: 'البريد الإلكتروني ورمز التحقق مطلوبان',
+        error: !otp ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'البريد الإلكتروني مطلوب',
       });
     }
 
@@ -12534,7 +12531,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       }
       return res.status(400).json({
         success: false,
-        error: 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد',
+        error: 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
       });
     }
 
@@ -12552,7 +12549,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
         return res.status(400).json({
           success: false,
           otpExhausted: true,
-          error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز التسجيل لأسباب أمنية، يرجى إعادة طلب رمز جديد.',
+          error: 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد',
         });
       }
       pendingRegistrations.set(cleanEmail, pending);
@@ -12563,7 +12560,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
       }
       return res.status(400).json({
         success: false,
-        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة',
+        error: 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً',
       });
     }
     clearSecurityVerifyFailures(regOtpThrottleKeys);
@@ -12645,8 +12642,8 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -12658,7 +12655,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       return res.status(403).json({
         success: false,
         isBot: true,
-        error: isAr ? 'تم رفض الطلب: تم رصد نشاط آلي غير مصرح به' : 'Request blocked: Unauthorized bot activity detected',
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -12702,8 +12699,8 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
           success: false,
           rateLimitExceeded: true,
           error: isAr
-            ? 'تم استنفاد الحد الأقصى لإعادة إرسال رمز التحقق لهذا الطلب. يرجى بدء طلب تسجيل جديد.'
-            : 'Maximum OTP resend attempts reached for this pending registration. Please start a new registration.',
+            ? 'تم استنفاذ الحد المسموح لإعادة إرسال رمز التحقق، يرجى بدء طلب تسجيل جديد.'
+            : 'Verification code resend limit exhausted. Please start a new registration.',
         });
       }
       ipTimestamps.push(now);
@@ -12748,7 +12745,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     return res.json({
       success: true,
       emailSent: true,
-      message: 'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)',
+      message: 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)',
     });
   } catch (err: any) {
     console.error('[Register Resend Error]', err);
@@ -12784,8 +12781,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -12802,8 +12799,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم رفض تسجيل الدخول: تم رصد نشاط آلي غير مصرح به (Bot Detected).'
-          : 'Login rejected: Unauthorized bot detected.',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -12841,8 +12838,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           requiresCaptcha: true,
           remainingSeconds: waitSec,
           error: isAr
-            ? `تم حظر محاولات الدخول من جهازك/شبكتك مؤقتاً لتكرار كلمات المرور الخاطئة. يرجى الانتظار ${waitSec} ثانية وحل اختبار التحقق البشري.`
-            : `Login attempts from your device/network have been temporarily blocked due to repeated incorrect passwords. Please wait ${waitSec} seconds and solve the human verification test.`,
+            ? `تم حظر المحاولات مؤقتاً، يرجى الانتظار ${waitSec} ثانية وإكمال التحقق البشري.`
+            : `Attempts temporarily blocked. Please wait ${waitSec} seconds and complete human verification.`,
         });
       }
 
@@ -12855,8 +12852,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           requiresCaptcha: true,
           remainingSeconds: waitSec,
           error: isAr
-            ? `يرجى الانتظار ${waitSec} ثانية لحماية الحساب من محاولات التخمين الآلي.`
-            : `Please wait ${waitSec} seconds to protect the account from automated guessing attempts.`,
+            ? `تم حظر المحاولات مؤقتاً، يرجى الانتظار ${waitSec} ثانية.`
+            : `Attempts temporarily blocked. Please wait ${waitSec} seconds.`,
         });
       }
     }
@@ -12896,8 +12893,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             requiresCaptcha: true,
             remainingSeconds: waitSec,
             error: isAr
-              ? `تم حظر محاولات الدخول لهذا الحساب مؤقتاً لتكرار المحاولات الخاطئة. يرجى الانتظار ${waitSec} ثانية وحل اختبار التحقق البشري.`
-              : `Login attempts for this account have been temporarily blocked due to repeated failed attempts. Please wait ${waitSec} seconds and solve the human verification test.`,
+              ? `تم حظر المحاولات مؤقتاً، يرجى الانتظار ${waitSec} ثانية وإكمال التحقق البشري.`
+              : `Attempts temporarily blocked. Please wait ${waitSec} seconds and complete human verification.`,
           });
         }
         if (userLoginRec.backoffDelayMs > 0 && (now - userLoginRec.lastAttemptAt) < userLoginRec.backoffDelayMs) {
@@ -12908,8 +12905,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             requiresCaptcha: true,
             remainingSeconds: waitSec,
             error: isAr
-              ? `يرجى الانتظار ${waitSec} ثانية لحماية الحساب من محاولات التخمين الآلي.`
-              : `Please wait ${waitSec} seconds to protect the account from automated guessing attempts.`,
+              ? `تم حظر المحاولات مؤقتاً، يرجى الانتظار ${waitSec} ثانية.`
+              : `Attempts temporarily blocked. Please wait ${waitSec} seconds.`,
           });
         }
       }
@@ -12924,8 +12921,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             success: false,
             accountDeleted: true,
             error: isAr
-              ? 'انتهت مهلة تفعيل الحساب (7 أيام) وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
-              : 'Account activation period (7 days) has expired and it was automatically deleted. Please create a new account.',
+              ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
+              : 'Account activation period has expired and it was automatically deleted. Please create a new account.',
           });
         }
       }
@@ -12935,8 +12932,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           success: false,
           accountDeleted: true,
           error: isAr
-            ? 'انتهت مهلة تفعيل الحساب (7 أيام) وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
-            : 'Account activation period (7 days) has expired and it was automatically deleted. Please create a new account.',
+            ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
+            : 'Account activation period has expired and it was automatically deleted. Please create a new account.',
         });
       }
 
@@ -13027,7 +13024,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             success: false,
             requires2FA: true,
             userId: matchedUser.id,
-            message: isAr ? 'يرجى إدخال رمز التحقق الثنائي (TOTP Code)' : 'Please enter 2FA TOTP code',
+            message: isAr ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).',
           });
         }
         const valid = await verifyTotpForUser(matchedUser, String(totpCode).trim(), false);
@@ -13083,7 +13080,7 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             success: false,
             requiresCaptcha: threatRec.requiresCaptcha,
             backoffDelaySeconds: Math.ceil(threatRec.backoffDelayMs / 1000),
-            error: isAr ? 'رمز التحقق الثنائي غير صحيح أو تم استخدامه مسبقاً' : 'Invalid or already used 2FA TOTP code',
+            error: isAr ? 'رمز التحقق الثنائي غير صحيح، يرجى المحاولة مجدداً' : 'Incorrect 2FA verification code. Please try again.',
           });
         }
       }
@@ -13248,8 +13245,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -13263,8 +13260,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم رفض تغيير كلمة المرور: تم رصد نشاط آلي غير مصرح به (Bot Detected).'
-          : 'Password change rejected: Unauthorized bot detected.',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -13290,7 +13287,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (!allowedTarget) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'غير مصرح لك بتغيير كلمة مرور مستخدم آخر' : 'Forbidden: cannot change password for another user',
+        error: isAr ? 'غير مصرح لك بتعديل حساب آخر' : 'Forbidden: cannot modify another account',
       });
     }
 
@@ -13312,8 +13309,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           subAccountPrivilegeEscalationBlocked: true,
           action: 'CHANGE_PASSWORD',
           error: isAr
-            ? 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة'
-            : 'Sub-account is not permitted to perform sensitive primary account actions',
+            ? 'غير مصرح بتنفيذ هذه العملية من هذا الحساب'
+            : 'Sub-account is not permitted to perform this action',
         });
       }
     } else {
@@ -13323,7 +13320,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (cleanNew !== cleanConfirm) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'كلمتا المرور الجديدة والتأكيد غير متطابقتين' : 'New passwords do not match',
+        error: isAr ? 'كلمة المرور وتأكيدها غير متطابقتين' : 'Passwords do not match.',
       });
     }
 
@@ -13410,7 +13407,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
         success: false,
         subAccountForbidden: true,
         subAccountPrivilegeEscalationBlocked: true,
-        error: isAr ? 'غير مصرح لك بتغيير كلمة مرور حساب آخر' : 'Forbidden: sub-account can only change its own password',
+        error: isAr ? 'غير مصرح لك بتعديل حساب آخر' : 'Forbidden: cannot modify another account',
       });
     }
     if (
@@ -13447,7 +13444,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (!singleTarget.passwordHash || !singleTarget.passwordHash.trim()) {
       return res.status(400).json({
         success: false,
-        error: 'هذا الحساب لا يملك كلمة مرور سابقة مسجلة، يرجى استخدام استعادة كلمة المرور عبر البريد الإلكتروني لتعيين كلمة مرور جديدة لأول مرة',
+        error: 'هذا الحساب لا يملك كلمة مرور سابقة مسجلة، يرجى استخدام تغيير كلمة المرور عبر البريد الإلكتروني لتعيين كلمة مرور جديدة',
       });
     }
 
@@ -13484,8 +13481,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           success: false,
           requires2FA: true,
           error: isAr
-            ? 'رمز التحقق الثنائي (2FA TOTP) مطلوب لتغيير كلمة المرور'
-            : '2FA TOTP code is required to change password',
+            ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)'
+            : 'Please enter the 2FA verification code (6 digits).',
         });
       }
       const totpOk = await verifyTotpForUser(twoFaChangeUser, String(providedChangeTotp).trim(), false);
@@ -13495,8 +13492,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           success: false,
           requires2FA: true,
           error: isAr
-            ? 'رمز التحقق الثنائي غير صحيح أو تم استخدامه مسبقاً'
-            : 'Invalid or already used 2FA TOTP code',
+            ? 'رمز التحقق الثنائي غير صحيح، يرجى المحاولة مجدداً'
+            : 'Incorrect 2FA verification code. Please try again.',
         });
       }
       clearSecurityVerifyFailures(changePass2FaKeys);
@@ -13614,8 +13611,8 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -13627,7 +13624,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       return res.status(403).json({
         success: false,
         isBot: true,
-        error: isAr ? 'تم رفض الطلب: تم رصد نشاط آلي غير مصرح به (Bot Detected).' : 'Request rejected: Unauthorized bot detected.',
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -13640,8 +13637,8 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       return res.status(400).json({
         success: false,
         error: isAr
-          ? 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)'
-          : 'Password recovery requires entering your registered email address only (username, ID, or name is not accepted)',
+          ? 'يرجى إدخال البريد الإلكتروني'
+          : 'Please enter your email address.',
       });
     }
 
@@ -13650,8 +13647,8 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       return res.status(400).json({
         success: false,
         error: isAr
-          ? 'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)'
-          : 'Password recovery requires entering a valid registered email address (between 6 and 128 characters)',
+          ? 'يرجى إدخال بريد إلكتروني صالح'
+          : 'Please enter a valid email address.',
       });
     }
 
@@ -13701,8 +13698,8 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         success: true,
         emailSent: true,
         message: isAr
-          ? 'إذا كان البريد الإلكتروني مسجلاً وموثقاً، فقد تم إرسال رمز استعادة كلمة المرور إليه'
-          : 'If this email is registered and verified, a password reset code has been sent.',
+          ? 'إذا كان البريد الإلكتروني مسجلاً وموثقاً، فقد تم إرسال رمز التحقق (6 أرقام) إليه'
+          : 'If this email is registered and verified, a 6-digit verification code has been sent.',
       });
     }
 
@@ -13750,16 +13747,16 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       targetEmail,
       `${otp} هو رمز تغيير كلمة المرور في FairShare`,
       otp,
-      'لقد تلقينا طلباً لإعادة تعيين وتغيير كلمة المرور الخاصة بحسابك في FairShare. يرجى إدخال رمز التحقق المكون من 6 أرقام التالي لإتمام العملية:',
-      'We received a request to reset and change your FairShare account password. Please enter the 6-digit verification code above to proceed.'
+      'لقد تلقينا طلباً لتغيير كلمة المرور الخاصة بحسابك في FairShare. يرجى إدخال رمز التحقق المكون من 6 أرقام التالي لإتمام العملية:',
+      'We received a request to change your FairShare account password. Please enter the 6-digit verification code above to proceed.'
     );
 
     if (!mailRes.sent) {
       return res.status(200).json({
         success: false,
         error: isAr
-          ? `تعذر إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني. ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى المحاولة لاحقاً'}`
-          : `Could not send password reset code to your email. ${mailRes.error ? `Reason: ${mailRes.error}` : 'Please try again later'}`,
+          ? `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني. ${mailRes.error ? mailRes.error : 'يرجى المحاولة مجدداً'}`
+          : `Could not send verification code to your email. ${mailRes.error ? mailRes.error : 'Please try again.'}`,
       });
     }
 
@@ -13768,12 +13765,12 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       emailSent: true,
       code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
-        ? 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam)'
-        : 'Password reset code sent to your email successfully (check Inbox & Spam)',
+        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+        : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
       email: targetEmail,
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في معالجة طلب الاستعادة') });
+    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في معالجة طلب تغيير كلمة المرور') });
   }
 });
 
@@ -13816,8 +13813,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -13831,15 +13828,15 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم رفض تعيين كلمة المرور: تم رصد نشاط آلي غير مصرح به (Bot Detected).'
-          : 'Password reset rejected: Unauthorized bot detected.',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
     if (cleanNew !== cleanConfirm) {
       return res.status(400).json({
         success: false,
-        error: 'كلمتا المرور الجديدة والتأكيد غير متطابقتين',
+        error: isAr ? 'كلمة المرور وتأكيدها غير متطابقتين' : 'Passwords do not match.',
       });
     }
 
@@ -13920,8 +13917,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
             success: false,
             ...(cloudResetAtt >= 5 ? { otpExhausted: true } : {}),
             error: cloudResetAtt >= 5
-              ? 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز الاستعادة لأسباب أمنية، يرجى طلب رمز جديد.'
-              : 'انتهت صلاحية رمز الاستعادة، يرجى طلب رمز جديد',
+              ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد'
+              : 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
           });
         }
         pending = {
@@ -13937,7 +13934,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (!pending) {
       return res.status(400).json({
         success: false,
-        error: 'طلب استعادة كلمة المرور غير موجود أو انتهت صلاحيته',
+        error: 'طلب تغيير كلمة المرور غير موجود أو انتهت صلاحيته',
       });
     }
 
@@ -13948,7 +13945,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     ) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'بيانات الحساب لا تطابق طلب رمز الاستعادة' : 'Account identifiers do not match the OTP reset record',
+        error: isAr ? 'بيانات الحساب لا تطابق طلب رمز التحقق' : 'Account identifiers do not match the verification request',
       });
     }
 
@@ -13974,7 +13971,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       }
       return res.status(400).json({
         success: false,
-        error: 'انتهت صلاحية رمز الاستعادة (15 دقيقة)، يرجى طلب رمز جديد',
+        error: 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد',
       });
     }
 
@@ -14016,7 +14013,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         return res.status(400).json({
           success: false,
           otpExhausted: true,
-          error: 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز الاستعادة لأسباب أمنية، يرجى طلب رمز جديد.',
+          error: 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد',
         });
       }
       const resetSaveKeys = Array.from(new Set([
@@ -14039,7 +14036,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       }
       return res.status(400).json({
         success: false,
-        error: 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة',
+        error: 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً',
       });
     }
     clearSecurityVerifyFailures(resolvedRstOtpThrottleKeys);
@@ -14063,8 +14060,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       return res.status(404).json({
         success: false,
         error: isAr
-          ? 'المستخدم غير مسجل بالسيرفر. لا يمكن إعادة تعيين كلمة المرور لحساب غير موجود.'
-          : 'User not found on server. Cannot reset password for non-existent account.',
+          ? 'المستخدم غير مسجل بالسيرفر، لا يمكن تغيير كلمة المرور لحساب غير موجود'
+          : 'User not found on server. Cannot change password for non-existent account.',
       });
     }
 
@@ -14073,7 +14070,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (cleanUsername && verifiedResetOwner.username && sanitizeUsername(verifiedResetOwner.username) !== cleanUsername) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'اسم المستخدم لا يطابق صاحب رمز الاستعادة' : 'Username does not match the OTP owner account',
+        error: isAr ? 'اسم المستخدم لا يطابق صاحب طلب التحقق' : 'Username does not match the verification request owner',
       });
     }
 
@@ -14103,7 +14100,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         return res.status(401).json({
           success: false,
           requires2FA: true,
-          error: isAr ? 'رمز التحقق الثنائي (2FA TOTP) مطلوب لإعادة تعيين كلمة المرور' : '2FA TOTP code is required to reset password',
+          error: isAr ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).',
         });
       }
       if (!(await checkSecurityVerifyThrottle(resetTwoFaThrottleKeys, res, isAr))) return;
@@ -14113,7 +14110,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         return res.status(401).json({
           success: false,
           requires2FA: true,
-          error: isAr ? 'رمز التحقق الثنائي غير صحيح أو تم استخدامه مسبقاً' : 'Invalid or already used 2FA TOTP code',
+          error: isAr ? 'رمز التحقق الثنائي غير صحيح، يرجى المحاولة مجدداً' : 'Incorrect 2FA verification code. Please try again.',
         });
       }
       clearSecurityVerifyFailures(resetTwoFaThrottleKeys);
@@ -14230,7 +14227,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       coolDownMinutes: 1440,
       coolDownHours: 24,
       freezeDurationDays: 1,
-      message: 'تم إعادة تعيين كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓',
+      message: 'تم تغيير كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -14248,8 +14245,8 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -14264,8 +14261,8 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم رفض تغيير البريد: تم رصد نشاط آلي غير مصرح به (Bot Detected).'
-          : 'Email change rejected: Unauthorized bot detected.',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -14536,10 +14533,8 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       return res.status(200).json({
         success: false,
         error: isAr
-          ? (isVerifiedAccount
-              ? `تعذر إرسال رمز الأمان إلى بريدك الحالي (${recipientEmail}). ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`
-              : `تعذر إرسال رمز التحقق إلى بريدك الإلكتروني الجديد (${recipientEmail}). ${mailResult.error ? `السبب: ${mailResult.error}` : 'يرجى المحاولة لاحقاً'}`)
-          : `Failed to send verification code to (${recipientEmail}). ${mailResult.error ? `Reason: ${mailResult.error}` : 'Please try again later'}`,
+          ? `تعذر إرسال رمز التحقق إلى (${recipientEmail}). ${mailResult.error || 'يرجى المحاولة مجدداً'}`
+          : `Failed to send verification code to (${recipientEmail}). ${mailResult.error || 'Please try again.'}`,
       });
     }
 
@@ -14549,11 +14544,11 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
         ? (isVerifiedAccount
-            ? `تم إرسال رمز الأمان إلى بريدك الحالي الموثق (${effectiveOldEmail}) للموافقة على التغيير (تفقد الوارد ومجلد Spam)`
-            : `تم إرسال رمز التحقق إلى بريدك الجديد (${cleanNewEmail}) بنجاح (تفقد الوارد ومجلد Spam)`)
+            ? `تم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${effectiveOldEmail}) بنجاح (تفقد الوارد وSpam)`
+            : 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)')
         : (isVerifiedAccount
-            ? `Security code sent to your current verified email (${effectiveOldEmail}) to approve the change (check Inbox and Spam folder)`
-            : `Verification code sent to your new email (${cleanNewEmail}) successfully (check Inbox and Spam folder)`),
+            ? `Verification code (6 digits) sent to your current email (${effectiveOldEmail}) successfully (check Inbox & Spam).`
+            : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'),
       currentEmail: effectiveOldEmail,
       recipientEmail,
       isOldEmail: isVerifiedAccount,
@@ -14575,8 +14570,8 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -14589,7 +14584,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       return res.status(403).json({
         success: false,
         isBot: true,
-        error: isAr ? 'رمز التحقق البشري غير صالح أو منتهي الصلاحية' : 'Invalid or expired bot verification token',
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -14605,7 +14600,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       req.body?.oldEmail,
     ]);
     if (!allowedTarget) {
-      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بتغيير بريد مستخدم آخر' : 'Forbidden: cannot change email for another user' });
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بتعديل حساب آخر' : 'Forbidden: cannot modify another account' });
     }
 
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
@@ -14623,7 +14618,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     if (!otp) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'رمز التحقق مطلوب' : 'Verification OTP is required',
+        error: isAr ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.',
       });
     }
 
@@ -14676,7 +14671,9 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
           return res.status(400).json({
             success: false,
             ...(cloudExhausted ? { otpExhausted: true } : {}),
-            error: isAr ? 'انتهت صلاحية رمز التحقق أو تم استنفاد المحاولات' : 'Verification code expired or attempts exhausted',
+            error: cloudExhausted
+              ? (isAr ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد' : 'Maximum attempts reached. Please request a new code.')
+              : (isAr ? 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد' : 'Verification code expired. Please request a new code.'),
           });
         }
         const srvOwner = cloudRecord.userId ? await getUserRecord(cloudRecord.userId) : auth.authUser;
@@ -14754,7 +14751,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       await cleanupPendingEmailChangeKeys();
       return res.status(400).json({
         success: false,
-        error: isAr ? 'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد' : 'Verification code expired (15 mins), please request a new code',
+        error: isAr ? 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد' : 'Verification code expired. Please request a new code.',
       });
     }
 
@@ -14774,8 +14771,8 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
           success: false,
           otpExhausted: true,
           error: isAr
-            ? 'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز التغيير لأسباب أمنية، يرجى طلب رمز جديد.'
-            : 'Max failed attempts exceeded (5 attempts). Verification code revoked for security, please request a new code.',
+            ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد'
+            : 'Maximum attempts reached. Please request a new code.',
         });
       }
       const saveKeys = Array.from(new Set([
@@ -14801,7 +14798,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       }
       return res.status(400).json({
         success: false,
-        error: isAr ? 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة' : 'Invalid verification code, please check and try again',
+        error: isAr ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.',
       });
     }
     clearSecurityVerifyFailures(emailChgThrottleKeys);
@@ -15424,8 +15421,8 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       success: true,
       code: isAuthorizedTest ? otp : undefined,
       message: isAr
-        ? 'تم إرسال رمز تأكيد حذف الحساب (6 أرقام) إلى بريدك الإلكتروني بنجاح'
-        : 'Account deletion confirmation code (6 digits) sent to your email successfully',
+        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+        : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -15578,7 +15575,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           return res.status(401).json({
             success: false,
             requires2FA: true,
-            error: isAr ? 'رمز التحقق الثنائي (2FA TOTP) مطلوب لتأكيد حذف الحساب نهائياً' : '2FA TOTP code is required to permanently delete this account',
+            error: isAr ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).',
           });
         }
         const delTotpOk = await verifyTotpForUser(targetUser, String(providedDelTotp).trim(), false);
@@ -15587,7 +15584,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           return res.status(401).json({
             success: false,
             requires2FA: true,
-            error: isAr ? 'رمز التحقق الثنائي غير صحيح أو تم استخدامه مسبقاً' : 'Invalid or already used 2FA TOTP code',
+            error: isAr ? 'رمز التحقق الثنائي غير صحيح، يرجى المحاولة مجدداً' : 'Incorrect 2FA verification code. Please try again.',
           });
         }
         clearSecurityVerifyFailures(del2FaThrottleKeys);
@@ -15620,7 +15617,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           return res.status(400).json({
             success: false,
             otpRequired: true,
-            error: isAr ? 'يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني' : 'Please enter the verification code sent to your email',
+            error: isAr ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.',
           });
         }
         if (Date.now() > delPending.expiresAt) {
@@ -15628,7 +15625,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           return res.status(400).json({
             success: false,
             otpExpired: true,
-            error: isAr ? 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد' : 'Verification code expired, please request a new code',
+            error: isAr ? 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد' : 'Verification code expired. Please request a new code.',
           });
         }
         if (!timingSafeEqualStrings(delPending.otp.trim(), cleanOtp)) {
@@ -15640,8 +15637,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
               success: false,
               otpLocked: true,
               error: isAr
-                ? 'تم تجاوز الحد الأقصى لمحاولات التحقق. يرجى طلب رمز حذف جديد.'
-                : 'Maximum verification attempts exceeded. Please request a new deletion code.',
+                ? 'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد'
+                : 'Maximum attempts reached. Please request a new code.',
             });
           }
           for (const dk of delLookupKeys) {
@@ -15651,7 +15648,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           return res.status(401).json({
             success: false,
             invalidOtp: true,
-            error: isAr ? 'رمز التحقق من البريد الإلكتروني غير صحيح' : 'Incorrect email verification code',
+            error: isAr ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.',
           });
         }
         clearSecurityVerifyFailures(delOtpThrottleKeys);
@@ -16474,8 +16471,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -18946,8 +18943,8 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)'
-          : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -18960,7 +18957,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
       return res.status(403).json({
         success: false,
         isBot: true,
-        error: isAr ? 'تم رفض الحفظ: تم رصد نشاط آلي غير مصرح به (Bot Detected).' : 'Sync accounts rejected: Unauthorized bot detected.',
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -19424,7 +19421,7 @@ const handleResolveIdentifier = async (req: express.Request, res: express.Respon
         return res.status(404).json({
           success: false,
           accountDeleted: true,
-          error: 'انتهت مهلة تفعيل الحساب (7 أيام) وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.',
+          error: 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.',
         });
       }
     }
@@ -25843,7 +25840,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           return res.status(403).json({
             success: false,
             subAccountForbidden: true,
-            error: 'لا يُسمح للحساب الفرعي بحذف معاملات الحساب الرئيسي',
+            error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
           });
         }
       } else if (!isSubAccDelTarget && locatedOwnerKey && !isUserRecordSubAccountServer(callerUser) && isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)) {
@@ -26133,7 +26130,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           return res.status(403).json({
             success: false,
             subAccountForbidden: true,
-            error: 'لا يُسمح للحساب الفرعي بتعديل معاملات الحساب الرئيسي',
+            error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
           });
         }
       } else if (!isSubAccEditTarget && locatedOwnerKey && !isUserRecordSubAccountServer(callerUser) && isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)) {
@@ -31533,8 +31530,8 @@ async function checkSecurityVerifyThrottle(keyOrKeys: string | string[], res: ex
         rateLimitExceeded: true,
         retryAfter: retryAfterSec,
         error: isAr
-          ? `تم حظر المحاولات مؤقتاً بسبب كثرة المحاولات الخاطئة. يرجى الانتظار ${retryAfterSec} ثانية.`
-          : `Too many failed verification attempts. Please wait ${retryAfterSec}s.`,
+          ? `تم حظر المحاولات مؤقتاً، يرجى الانتظار ${retryAfterSec} ثانية.`
+          : `Attempts temporarily blocked. Please wait ${retryAfterSec} seconds.`,
       });
       return false;
     }
@@ -31845,8 +31842,8 @@ app.post('/api/security/verify-step-up', async (req, res) => {
         verified: false,
         subAccountPrivilegeEscalationBlocked: true,
         error: isArStep
-          ? 'لا يُسمح للحساب الفرعي بتنفيذ أو تفويض عمليات الحساب الرئيسي الحساسة'
-          : 'Sub-accounts cannot authorize primary-account sensitive actions',
+          ? 'غير مصرح بتنفيذ هذه العملية من هذا الحساب'
+          : 'Sub-account is not permitted to perform this action',
       });
     }
 
@@ -32003,7 +32000,7 @@ app.post('/api/security/consume-step-up', async (req, res) => {
       message: 'تم استهلاك وتأكيد رمز التفويض بنجاح وإتلافه لمنع إعادة الاستخدام ✓',
     });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في استهلاك رمز الأمان') });
+    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'تعذر إتمام التحقق الأمني') });
   }
 });
 
@@ -32543,7 +32540,7 @@ const handleExportBackup = async (req: express.Request, res: express.Response) =
           success: false,
           inCooldown: true,
           remainingSeconds: rateLimit.remainingSec,
-          error: `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة تصدير البيانات لحماية الخادم من الاستنزاف والتكرار المفرط`,
+          error: `يرجى الانتظار ${rateLimit.remainingSec} ثانية قبل إعادة التصدير`,
         });
       }
     }
@@ -32919,7 +32916,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
       return res.status(403).json({
         success: false,
         isBot: true,
-        error: isAr ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)' : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -32950,7 +32947,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
         subAccountForbidden: true,
         subAccountPrivilegeEscalationBlocked: true,
         action: 'UPDATE_SECURITY_LOCK',
-        error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+        error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
       });
     }
 
@@ -32978,7 +32975,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
       secret,
       otpauthUrl,
       twoFactorEnabled: Boolean(user.twoFactorEnabled),
-      message: isAr ? 'تم إنشاء مفتاح التحقق الثنائي الفريد بنجاح' : 'TOTP 2FA secret generated successfully',
+      message: isAr ? 'تم إنشاء مفتاح التحقق الثنائي الفريد بنجاح' : '2FA secret generated successfully',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Server error') });
@@ -32996,7 +32993,7 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
       return res.status(403).json({
         success: false,
         isBot: true,
-        error: isAr ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)' : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -33030,7 +33027,7 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
         subAccountForbidden: true,
         subAccountPrivilegeEscalationBlocked: true,
         action: 'UPDATE_SECURITY_LOCK',
-        error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+        error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
       });
     }
 
@@ -33049,14 +33046,14 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
     if (!serverSecret || !totpCode) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'يرجى طلب مفتاح إعداد 2FA من الخادم وإدخال رمز التحقق الصحيح' : 'Server 2FA setup secret and TOTP code are required',
+        error: isAr ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).',
       });
     }
 
     const isValid = await verifyTotpForUser(user, String(totpCode).trim(), usePending);
     if (!isValid) {
       recordSecurityVerifyFailure(tfaEnableThrottleKeys);
-      return res.status(400).json({ success: false, error: isAr ? 'رمز التحقق الثنائي غير صحيح أو مُستخدم مسبقاً أو منتهي الصلاحية' : 'Invalid, replayed, or expired TOTP code' });
+      return res.status(400).json({ success: false, error: isAr ? 'رمز التحقق الثنائي غير صحيح، يرجى المحاولة مجدداً' : 'Incorrect 2FA verification code. Please try again.' });
     }
 
     clearSecurityVerifyFailures(tfaEnableThrottleKeys);
@@ -33086,7 +33083,7 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
       return res.status(403).json({
         success: false,
         isBot: true,
-        error: isAr ? 'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)' : 'Request blocked: Honeypot trap triggered (Bot Detected)',
+        error: isAr ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً' : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -33118,7 +33115,7 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
         subAccountForbidden: true,
         subAccountPrivilegeEscalationBlocked: true,
         action: 'UPDATE_SECURITY_LOCK',
-        error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+        error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
       });
     }
 
@@ -33136,7 +33133,7 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
       recordSecurityVerifyFailure(tfaDisableThrottleKeys);
       return res.status(401).json({
         success: false,
-        error: isAr ? 'يجب التحقق من كلمة المرور ورمز التحقق الثنائي معاً لتعطيل المصادقة الثنائية' : 'Valid password and TOTP code are both required to disable 2FA',
+        error: isAr ? 'كلمة المرور أو رمز التحقق الثنائي غير صحيح' : 'Valid password and 2FA code are both required to disable 2FA',
       });
     }
 
@@ -33244,7 +33241,7 @@ app.post('/api/auth/validate-session', async (req, res) => {
           success: false,
           sessionRevoked: true,
           accountDeleted: true,
-          error: 'انتهت مهلة تفعيل الحساب (7 أيام) وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.',
+          error: 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.',
         });
       }
     }
@@ -33520,8 +33517,8 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
         success: false,
         isBot: true,
         error: isAr
-          ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق وحظر المحاولة.'
-          : 'Unauthorized automated activity detected (Bot Detected). Verification rejected and attempt blocked.',
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.',
       });
     }
 
@@ -33536,7 +33533,7 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
         return res.status(403).json({
           success: false,
           isBot: true,
-          error: isAr ? 'رمز التحقق الأمني الخارجي (Turnstile) مطلوب' : 'Turnstile verification token is required',
+          error: isAr ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue.',
         });
       }
       try {
@@ -33556,13 +33553,13 @@ app.post('/api/auth/verify-bot-challenge', async (req, res) => {
           return res.status(403).json({
             success: false,
             isBot: true,
-            error: isAr ? 'فشل التحقق البشري عبر Turnstile' : 'Turnstile verification failed',
+            error: isAr ? 'فشل التحقق البشري، يرجى المحاولة مجدداً' : 'Human verification failed. Please try again.',
           });
         }
       } catch {
         return res.status(503).json({
           success: false,
-          error: isAr ? 'تعذر التحقق من خدمة الحماية مؤقتاً' : 'Turnstile verification service temporarily unavailable',
+          error: isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.',
         });
       }
     }

@@ -317,8 +317,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'البريد الإلكتروني يجب أن يكون بين 6 و 128 حرفاً': 'Email must be between 6 and 128 characters.',
     'يجب أن يتكون الاسم من حرفين على الأقل ولا يزيد عن 50 حرفاً': 'Name must be between 2 and 50 characters.',
     'يجب أن يكون العمر بين 8 و 100 سنة': 'Age must be between 8 and 100 years.',
-    'رقم الهاتف يجب أن يتكون من 7 إلى 15 رقماً': 'Phone number must be between 7 and 15 digits.',
-    'رقم الهاتف طويل جداً (الحد الأقصى 20 حرفاً)': 'Phone number is too long (maximum 20 characters).',
+    'رقم الهاتف يجب أن يتكون من 7 إلى 15 رقماً': 'Phone number must contain 7 to 15 digits.',
     'لا يمكن استخدام خدمات البريد المؤقت أو الوهمي': 'Disposable or temporary email services are not allowed.',
     'لا يمكن استخدام بريد إلكتروني مؤقت أو وهمي': 'Disposable or temporary email services are not allowed.',
     'لا يمكن إعادة استخدام آخر 3 كلمات مرور سابقة للحساب لأسباب أمنية': 'Cannot reuse any of the last 3 previous passwords for security.',
@@ -331,30 +330,33 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'المستخدم غير موجود': 'User not found.',
     'صيغة البريد الإلكتروني غير صالحة': 'Invalid email format.',
     'صيغة البريد الإلكتروني الجديد غير صحيحة': 'Invalid new email format.',
+    'يرجى إدخال البريد الإلكتروني': 'Please enter your email address.',
     'يرجى إدخال بريد إلكتروني صالح': 'Please enter a valid email address.',
     'البريد الجديد هو نفس البريد الحالي بالفعل!': 'New email is identical to current email!',
     'البريد الجديد هو نفس البريد الحالي بالفعل': 'New email is identical to current email.',
-    'كلمتا المرور الجديدة والتأكيد غير متطابقتين': 'New passwords do not match.',
+    'كلمة المرور وتأكيدها غير متطابقتين': 'Passwords do not match.',
     'يجب أن تتكون كلمة المرور من 8 خانات على الأقل وتتضمن أحرفاً وأرقاماً': 'Password must be at least 8 characters with both letters and numbers.',
     'كلمة المرور ضعيفة جداً، يرجى اختيار كلمة مرور أقوى (6 خانات على الأقل)': 'Password is too weak, please choose a stronger password (at least 6 characters).',
-    'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة': 'Invalid verification code, please check and try again.',
+    'يرجى إدخال رمز التحقق المكون من 6 أرقام': 'Please enter the 6-digit verification code.',
+    'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً': 'Incorrect verification code. Please check and try again.',
     'رمز التحقق غير صحيح أو انتهت صلاحيته': 'Invalid or expired verification code.',
-    'انتهت صلاحية رمز التحقق (15 دقيقة)، يرجى طلب رمز جديد': 'Verification code expired (15 mins), please request a new code.',
+    'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد': 'Verification code expired. Please request a new code.',
+    'تم استنفاذ الحد المسموح من المحاولات، يرجى طلب رمز جديد': 'Maximum attempts reached. Please request a new code.',
     'طلب تغيير البريد غير موجود أو انتهت صلاحيته': 'Email change request not found or expired.',
     'طلب التحقق غير موجود أو انتهت صلاحيته، يرجى طلب رمز جديد': 'Verification request not found or expired, please request a new code.',
     'تعذر إرسال رمز التحقق': 'Could not send verification code.',
     'تعذر إرسال رمز التحقق، يرجى المحاولة بعد قليل': 'Could not send verification code, please try again shortly.',
-    'تعذر إرسال رمز الاستعادة، يرجى التحقق من اتصال الإنترنت': 'Could not send reset code, please check network connection.',
-    'تعذر التحقق من رمز التأكيد، يرجى التأكد من اتصال الإنترنت والمحاولة ثانية.': 'Could not verify code, please check network and try again.',
-    'تعذر إعادة إرسال رمز التحقق حالياً. يرجى التأكد من اتصال الإنترنت والمحاولة بعد قليل.': 'Could not resend verification code right now. Please check your network.',
+    'تعذر إرسال رمز تغيير كلمة المرور، يرجى المحاولة مجدداً': 'Could not send password change code. Please try again.',
+    'تعذر التحقق من الرمز، يرجى المحاولة مجدداً': 'Could not verify code. Please try again.',
+    'تعذر إعادة إرسال رمز التحقق، يرجى المحاولة مجدداً': 'Could not resend verification code. Please try again.',
     'تعذر التحقق من الرمز': 'Could not verify code.',
-    'تعذر الاتصال بالسيرفر، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً': 'Network error, please check your internet connection and try again.',
-    'تعذر الاتصال بالسيرفر لتأكيد الرمز': 'Could not connect to server to verify code.',
+    'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً': 'No internet connection. Please check your network and try again.',
+    'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً': 'Weak internet connection or unable to reach the server. Please try again.',
+    'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً': 'Mail server connection timed out. Please try again.',
     'تعذر الاتصال بالسيرفر لتغيير كلمة المرور': 'Could not connect to server to change password.',
-    'تعذر إعادة تعيين كلمة المرور': 'Could not reset password.',
+    'تعذر تغيير كلمة المرور': 'Could not change password.',
     'تعذر مزامنة السجلات مع السيرفر': 'Could not sync records with server.',
     'تعذر استرجاع السجلات من السيرفر': 'Could not restore records from server.',
-    'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً': 'Could not start registration, please check details and try again.',
     'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.': 'Account already exists. Please login instead.',
     'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك': 'Account already exists. Please login instead.',
     'الحساب مسجل مسبقاً، يرجى تسجيل الدخول بدلاً من ذلك': 'Account already exists. Please login instead.',
@@ -362,7 +364,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم إنشاء الحساب بنجاح!': 'Account created successfully!',
     'تم إنشاء الحساب بنجاح والدخول مباشرة!': 'Account created successfully! Signed in directly.',
     'تم تغيير كلمة المرور بنجاح ✓': 'Password changed successfully ✓',
-    'تم إعادة تعيين كلمة المرور بنجاح ✓': 'Password reset successfully ✓',
+    'تمت العملية بنجاح': 'Operation completed successfully.',
     'تم توثيق وتأكيد البريد الإلكتروني بنجاح ✓': 'Email verified successfully ✓',
     'تم تأكيد وتوثيق البريد الإلكتروني بنجاح ✓': 'Email verified successfully ✓',
     'تم تحديث البريد الإلكتروني بنجاح ✓': 'Email updated successfully ✓',
@@ -394,12 +396,12 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم قبول واعتماد تمديد المهلة بنجاح': 'Debt extension approved and applied successfully',
     'تم رفض طلب تمديد المهلة': 'Debt extension request rejected',
     '✓ تم تحديث تفاصيل المعاملة بنجاح': '✓ Transaction details updated successfully',
-    'تم رفض التسجيل: تم رصد نشاط آلي غير مصرح به (Bot Detected). التحقق البشري إلزامي.': 'Registration rejected: Unauthorized bot detected. Human verification required.',
+    'يرجى تأكيد أنك لست روبوتًا للمتابعة': 'Please verify you are not a robot to continue.',
+    'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً': 'Request temporarily blocked. Please complete human verification and try again.',
     'الطلب السريع محظور بدون مصادقة. أرسل من حسابك الموثق': 'Request blocked without authentication. Send from your verified account.',
     'فشل التحقق: رمز الحماية (PIN) أو البصمة غير صحيحة، يرجى إعادة المحاولة': 'Verification failed: PIN or biometrics incorrect, please try again.',
     'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة.': 'This account was deleted or your session was invalidated on all devices.',
     'جلسة الدخول غير صالحة أو المستخدم غير موجود (HTTP 401 Unauthorized)': 'Invalid session or user not found (Unauthorized).',
-    'انتهت مهلة تفعيل الحساب (7 أيام) وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.': 'Account verification period (7 days) expired and account was deleted. Please register again.',
     'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.': 'Account verification period expired and account was deleted. Please register again.',
     'تم إلغاء جميع الجلسات النشطة على الأجهزة الأخرى فور تغيير كلمة المرور عدا الجهاز الحالي.': 'All active sessions on other devices were revoked after changing password.',
     'لا يمكن حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى': 'Cannot delete a contact with an active unsettled balance.',
@@ -448,19 +450,16 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'البريد الإلكتروني المستلم غير صالح': 'Invalid recipient email address.',
     'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر (سواء كان موثقاً أم لا)': 'This email is already registered to another account on the server.',
     'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر، لا يمكن توثيقه لهذا الحساب.': 'This email is already registered to another account and cannot be verified for this account.',
-    'انتهت صلاحية تذكرة الفحص الأمني، يرجى إعادة المحاولة': 'Security verification ticket expired, please try again.',
-    'تم استهلاك الحد الأقصى من الفحوصات لهذه الجلسة، يرجى إكمال الفحص البشري للمتابعة': 'Maximum verification attempts for this session reached. Please complete human verification to continue.',
-    'تم حجب الطلب بواسطة درع الأمان لمنع النشاط الآلي (Automated Activity Blocked). يرجى إكمال فحص الأمان البشري للمتابعة.': 'Request blocked by security shield to prevent automated activity. Please complete human verification to continue.',
+    'انتهت صلاحية جلسة التحقق، يرجى المحاولة مجدداً': 'Verification session expired. Please try again.',
+    'تم استنفاذ الحد المسموح للتحقق، يرجى إكمال التحقق البشري للمتابعة': 'Verification limit reached. Please complete human verification to continue.',
     'خطأ أثناء التحقق من السيرفر': 'Error during server verification.',
-    'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال الرمز لأسباب أمنية، يرجى طلب رمز جديد.': 'Maximum failed attempts (5) exceeded. Code invalidated for security reasons, please request a new code.',
-    'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز التسجيل لأسباب أمنية، يرجى إعادة طلب رمز جديد.': 'Maximum failed attempts (5) exceeded. Registration code invalidated for security reasons, please request a new code.',
     'تم التحقق من البريد الإلكتروني وإنشاء الحساب بنجاح!': 'Email verified and account created successfully!',
     'لا يوجد طلب تسجيل معلق لهذا البريد، يرجى ملء بيانات التسجيل أولاً': 'No pending registration found for this email. Please complete the registration details first.',
-    'تمت إعادة إرسال رمز التحقق إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)': 'Verification code resent to your email successfully (check Inbox & Spam).',
+    'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)': 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).',
     'يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور': 'Please enter username or email and password.',
     'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)': 'All fields are required (current password, new password, and confirmation).',
-    'هذا الحساب لا يملك كلمة مرور سابقة مسجلة، يرجى استخدام استعادة كلمة المرور عبر البريد الإلكتروني لتعيين كلمة مرور جديدة لأول مرة': 'This account has no previous password set. Please use forgot password via email to set a new password.',
-    'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam)': 'Password reset code sent to your email successfully (check Inbox & Spam).',
+    'هذا الحساب لا يملك كلمة مرور سابقة مسجلة، يرجى استخدام تغيير كلمة المرور عبر البريد الإلكتروني': 'This account has no previous password set. Please use email verification to change your password.',
+    'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)': 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
     'يُمنع منعاً باتاً حذف معاملات الديون النشطة لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية': 'Deleting active debt transactions is strictly prohibited for both parties (creditor and debtor) to protect rights and financial integrity.',
     'لا تملك صلاحية حذف معاملة تخص حساباً آخر': 'You do not have permission to delete another account’s transaction.',
     'تم حذف معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓': 'Income/expense transaction deleted and wallet balance updated successfully ✓',
@@ -479,8 +478,12 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تمت تصفية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓': 'Debt settled and wallet cash updated atomically ✓',
     'لا يمكن إجراء مقاصة ذاتية على نفس الحساب': 'Cannot perform mutual debt offset on the same account.',
     'المقاصة الآلية تتطلب وجود ديون متبادلة قائمة في ذمة الطرفين في آن واحد لتصفية الفارق': 'Automatic offsetting requires active mutual debts between both parties simultaneously.',
-    'رمز التفويض الأمني stepUpToken مطلوب': 'Security verification token (stepUpToken) is required.',
-    'تم استهلاك وتأكيد رمز التفويض بنجاح وإتلافه لمنع إعادة الاستخدام ✓': 'Authorization token consumed, confirmed, and destroyed to prevent reuse ✓',
+    'غير مصرح بتنفيذ هذه العملية من هذا الحساب': 'You are not authorized to perform this action from this account.',
+    'غير مصرح لك بتعديل حساب آخر': 'You are not authorized to modify another account.',
+    'غير مصرح لك بتغيير كلمة مرور حساب آخر': 'You are not authorized to change another account password.',
+    'غير مصرح لك بالتحقق أو تعديل بريد حساب آخر': 'You are not authorized to verify or modify another account email.',
+    'رمز التحقق الأمني مطلوب': 'Security verification token is required.',
+    'تم إتمام التحقق الأمني بنجاح ✓': 'Security verification completed successfully ✓',
     'تم استقبال جميع الكتل المجزأة ومزامنتها بنجاح دون فقدان أي معاملة ✓': 'All chunked batches received and synced successfully without losing any transaction ✓',
     'تم تصدير البيانات بنجاح ✓': 'Data exported successfully ✓',
     'ملف النسخة الاحتياطية سليم ومطابق 100% ✓': 'Backup file is intact and 100% valid ✓',
@@ -492,16 +495,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'معرف المستخدم أو البريد الإلكتروني مطلوب': 'User ID or email is required.',
     'معرف المستخدم ورمز التحقق مطلوبان': 'User ID and verification code are required.',
     'البريد الإلكتروني ورمز التحقق مطلوبان': 'Email and verification code are required.',
-    'رمز التحقق غير صحيح، يرجى التأكد من الرمز المكون من 6 أرقام وإعادة المحاولة': 'Invalid verification code, please check the 6-digit code and try again.',
-    'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة': 'Invalid verification code, please check and try again.',
-    'طلب التحقق غير موجود أو انتهت صلاحيته، يرجى إعادة المحاولة من جديد': 'Verification request not found or expired, please try again.',
+    'طلب التحقق غير موجود أو انتهت صلاحيته، يرجى طلب رمز جديد.': 'Verification request not found or expired, please request a new code.',
     'عذراً، تعذر توثيق البريد الإلكتروني': 'Sorry, could not verify email.',
     'جميع الحقول مطلوبة (الرمز، كلمة المرور الجديدة، وتأكيدها)': 'All fields are required (code, new password, and confirmation).',
-    'طلب استعادة كلمة المرور غير موجود أو انتهت صلاحيته': 'Password reset request not found or expired.',
-    'انتهت صلاحية رمز الاستعادة (15 دقيقة)، يرجى طلب رمز جديد': 'Reset code expired (15 minutes), please request a new code.',
-    'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز الاستعادة لأسباب أمنية، يرجى طلب رمز جديد.': 'Maximum failed attempts (5) exceeded. Reset code invalidated for security reasons, please request a new code.',
+    'طلب تغيير كلمة المرور غير موجود أو انتهت صلاحيته': 'Password change request not found or expired.',
     'تم تغيير كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓': 'Password changed successfully, and all sessions on other devices except this device were revoked ✓',
-    'تم إعادة تعيين كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓': 'Password reset successfully, and all sessions on other devices except this device were revoked ✓',
     'معرف المستخدم والرصيد مطلوبان': 'User ID and balance are required.',
     'معرف المستخدم وقائمة الحسابات مطلوبة': 'User ID and accounts list are required.',
     'تم حفظ ومزامنة الحسابات مع السيرفر بنجاح ✓': 'Accounts saved and synced with the server successfully ✓',
@@ -540,21 +538,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تمت التصفية ثلاثية العملات بنجاح دون أي انحراف في أسعار الصرف ✓': 'Tri-currency settlement succeeded without any exchange rate deviation ✓',
     'تجاوز الحد الأقصى لجهات الاتصال المسموح بدمجها': 'Exceeded maximum allowed contacts for merge.',
     'تجاوز الحد الأقصى للمعاملات المسموح بدمجها': 'Exceeded maximum allowed transactions for merge.',
-    'رمز التفويض الأمني غير صالح أو تم استهلاكه بالفعل (Single-Use Token Expired or Consumed)': 'Security authorization token is invalid or already consumed (Single-Use Token Expired or Consumed).',
-    'انتهت صلاحية رمز التفويض الأمني (تجاوز 5 دقائق)': 'Security authorization token expired (exceeded 5 minutes).',
+    'رمز التحقق الأمني غير صالح أو منتهي الصلاحية': 'Security verification token is invalid or expired.',
+    'انتهت صلاحية رمز التحقق الأمني، يرجى إعادة التحقق': 'Security verification token expired, please verify again.',
     'استجابة غير صالحة من السيرفر': 'Invalid response from server.',
-    'يتطلب إنشاء حساب جديد اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لحجز المعرفات والمزامنة بالسيرفر': 'Creating a new account requires an active internet connection (4G or Wi-Fi) to reserve IDs and sync with the server.',
-    'تعذر إتمام عملية التسجيل. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.': 'Could not complete registration. Please check your internet connection and try again.',
-    'يتطلب تسجيل الدخول اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للمصادقة مع السيرفر': 'Signing in requires an active internet connection (4G or Wi-Fi) to authenticate with the server.',
-    'تم حظر الطلب بواسطة نظام الحماية': 'Request blocked by security system.',
-    'يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث أمان الحساب بالسيرفر': 'Changing your password requires an active internet connection (4G or Wi-Fi) to update account security on the server.',
-    'تعذر الاتصال بالسيرفر. يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)': 'Could not connect to server. Changing your password requires an active internet connection (4G or Wi-Fi).',
-    'يتطلب إرسال رمز استعادة كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)': 'Sending a password reset code requires an active internet connection (4G or Wi-Fi).',
-    'يتطلب تغيير أو تعيين كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث السيرفر': 'Changing or setting a password requires an active internet connection (4G or Wi-Fi) to update the server.',
-    'يتطلب تغيير البريد الإلكتروني اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للتواصل مع السيرفر': 'Changing your email requires an active internet connection (4G or Wi-Fi) to reach the server.',
-    'يتطلب تأكيد تغيير البريد الإلكتروني اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) للتواصل مع السيرفر': 'Confirming email change requires an active internet connection (4G or Wi-Fi) to reach the server.',
-    'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تغيير صورة البروفايل اتصالاً نشطاً بالشبكة لحفظها في السيرفر.': 'No internet connection (4G or Wi-Fi). Changing your profile photo requires an active connection to save on the server.',
-    'فشل الاتصال بالسيرفر. يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً.': 'Failed to connect to server. Please check your internet connection and try again.',
+    'تعذر إتمام عملية التسجيل. يرجى المحاولة مجدداً.': 'Could not complete registration. Please try again.',
+    'فشل الاتصال بالسيرفر. يرجى المحاولة مجدداً.': 'Failed to connect to server. Please try again.',
     'تعذر إرسال إشعار المعاملة أونلاين بعد عدة محاولات بسبب انقطاع الاتصال': 'Could not send online transaction notification after multiple retries due to lost connection.',
     'تعذر إرسال إشعار المعاملة أونلاين': 'Could not send online transaction notification.',
     'تعذر إرسال تأكيد المعاملة': 'Could not send transaction confirmation.',
@@ -564,11 +552,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر إرسال تعديل مبلغ الدين للسيرفر': 'Could not send debt amount edit to server.',
     'تعذر معالجة سداد الدين': 'Could not process debt settlement.',
     'تعذر إرسال التنبيه عبر السيرفر': 'Could not send reminder via server.',
-    'رمز التفويض الأمني مطلوب': 'Security authorization token is required.',
-    'Token already consumed - تم استهلاك رمز التفويض مسبقاً ومنع تكرار الإرسال': 'Security authorization token already consumed; duplicate submission prevented.',
-    'Token already consumed - تم استهلاك رمز التفويض مسبقاً (Microsecond Replay Race Blocked)': 'Security authorization token already consumed (Microsecond Replay Race Blocked).',
-    'تعذر الاتصال بالسيرفر للمصادقة، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى': 'Could not connect to server to authenticate, please check your internet connection and try again.',
-    'تعذر الاتصال بالسيرفر لإرسال رمز التحقق': 'Could not connect to server to send verification code.',
+    'تعذر إرسال رمز التحقق، يرجى المحاولة مجدداً': 'Could not send verification code. Please try again.',
+    'تم استهلاك رمز التحقق الأمني مسبقاً': 'Security verification token already used.',
     'تعذر الاتصال بالسيرفر للتحقق من الرمز': 'Could not connect to server to verify code.',
     'معرف المستخدم مطلوب': 'User ID is required.',
     'معرف المستخدم أو الحساب مطلوب لدمج النسخة': 'User ID or account is required to merge backup.',
@@ -589,8 +574,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'صيغة البريد الإلكتروني غير صحيحة': 'Invalid email format.',
     'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل': 'Password must contain at least one English letter.',
     'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل': 'Password must contain at least one number.',
-    'استغرق خادم البريد وقتاً أطول من المعتاد للاستجابة (مهلة 8 ثوانٍ)': 'Mail server took longer than usual to respond (8-second timeout).',
-    'تعذر الاتصال بخادم البريد: فشل التحقق من خادم SMTP': 'Could not connect to mail server: SMTP server verification failed.',
+    'تعذر الاتصال بخادم البريد: فشل التحقق من خادم البريد': 'Could not connect to mail server.',
     '✓ تم قبول طلب الصداقة': '✓ Friend request accepted',
     'تم تمديد مهلة المعاملة': 'Transaction due date extended',
     'تم تخفيض مبلغ المعاملة': 'Transaction amount reduced',
@@ -631,7 +615,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'حدث خطأ في التحقق من الرمز، يرجى المحاولة ثانية': 'An error occurred verifying the code, please try again.',
     'حدث خطأ في إعادة إرسال رمز التحقق': 'An error occurred resending the verification code.',
     'خطأ في السيرفر': 'Server error.',
-    'خطأ في معالجة طلب الاستعادة': 'Error processing recovery request.',
+    'خطأ في معالجة طلب تغيير كلمة المرور': 'Error processing password change request.',
     'خطأ في معالجة طلب تغيير البريد': 'Error processing email change request.',
     'خطأ في المزامنة': 'Sync error.',
     'خطأ في تحديث الرصيد': 'Error updating balance.',
@@ -655,7 +639,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'خطأ في معالجة التصفية الثلاثية': 'Error processing tri-currency settlement.',
     'خطأ في دمج النسخة الاحتياطية': 'Error merging backup.',
     'خطأ في التحقق من هوية العملية': 'Error verifying action identity.',
-    'خطأ في استهلاك رمز الأمان': 'Error consuming security token.',
+    'خطأ في تأكيد التحقق الأمني': 'Error confirming security verification.',
     'خطأ في معالجة الكتلة': 'Error processing chunk.',
     'خطأ في تصدير البيانات': 'Error exporting data.',
     'حدث خطأ في معالجة الطلب في السيرفر': 'An error occurred processing the request on the server.',
@@ -668,54 +652,40 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر تمديد الأجل': 'Could not extend deadline.',
     'تعذر معالجة السداد المتعدد': 'Could not process multiple payments.',
     'تعذر إجراء المقاصة التلقائية': 'Could not perform automatic offset.',
-    'تعذر استهلاك رمز الأمان': 'Could not consume security token.',
+    'تعذر إتمام التحقق الأمني': 'Could not complete security verification.',
     'تعذر إرسال طلب الصداقة': 'Could not send friend request.',
     'تعذر الرد على طلب الصداقة': 'Could not respond to friend request.',
     'تعذر إلغاء الصداقة': 'Could not unfriend.',
     'تعذر فحص متطلبات حذف الحساب': 'Could not check account deletion requirements.',
     'تعذر إرسال رمز التحقق لحذف الحساب': 'Could not send account deletion verification code.',
     'جميع الحقول الأساسية مطلوبة (اسم المستخدم، البريد، كلمة المرور، والاسم)': 'All required fields must be provided (username, email, password, and name).',
-    'تم حظر الطلب: تم تفعيل مصيدة البوتات الخفية (Honeypot Trap Triggered)': 'Request blocked: Hidden bot trap triggered (Honeypot Trap Triggered).',
     'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي. يرجى استخدام بريد إلكتروني دائم (مثل Gmail أو Outlook أو بريد مؤسسي).': 'Sorry, temporary or disposable email services are not allowed. Please use a permanent email (such as Gmail, Outlook, or a corporate email).',
     'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي في الحسابات الفرعية. يرجى استخدام بريد إلكتروني دائم.': 'Sorry, temporary or disposable email services are not allowed for sub-accounts. Please use a permanent email.',
     'عذراً، لا يُسمح باستخدام بريد إلكتروني مؤقت أو وهمي. يرجى استخدام بريد حقيقي.': 'Sorry, temporary or disposable email addresses are not allowed. Please use a real email.',
     'اسم المستخدم موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.': 'Username already exists. Please sign in instead.',
     'البريد الإلكتروني موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.': 'Email already exists. Please sign in instead.',
-    'تم إيقاف مسار التسجيل القديم لأسباب أمنية. يرجى استخدام /api/auth/register-init': 'The legacy registration route is disabled for security reasons. Please use /api/auth/register-init.',
     'عنوان البريد الإلكتروني غير صالح': 'Invalid email address.',
     'البريد الإلكتروني موثق ومؤكد بالفعل ✓': 'Email is already verified and confirmed ✓',
     'البريد أو اسم المستخدم مسجل بالفعل لحساب آخر': 'Email or username is already registered to another account.',
     'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة بعد قليل.': 'Could not send verification code via email right now, please try again shortly.',
-    'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (يرجى مراجعة صندوق الوارد ومجلد Spam)': 'Verification code (6 digits) sent to your email successfully (please check your Inbox and Spam folder).',
-    'تم رفض تسجيل الدخول: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Login rejected: Unauthorized automated activity detected (Bot Detected).',
-    'تم رفض تغيير كلمة المرور: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Password change rejected: Unauthorized automated activity detected (Bot Detected).',
-    'تم رفض الطلب: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Request rejected: Unauthorized automated activity detected (Bot Detected).',
-    'تم رفض تعيين كلمة المرور: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Set password rejected: Unauthorized automated activity detected (Bot Detected).',
-    'تم رفض تغيير البريد: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Email change rejected: Unauthorized automated activity detected (Bot Detected).',
-    'تم رفض الحفظ: تم رصد نشاط آلي غير مصرح به (Bot Detected).': 'Save rejected: Unauthorized automated activity detected (Bot Detected).',
-    'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق وحظر المحاولة.': 'Unauthorized automated activity detected (Bot Detected). Verification rejected and attempt blocked.',
     'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة': 'Incorrect username, email, or password.',
-    'يرجى إدخال رمز التحقق الثنائي (TOTP Code)': 'Please enter your two-factor authentication code (TOTP Code).',
-    'رمز التحقق الثنائي غير صحيح': 'Incorrect two-factor authentication code.',
+    'يرجى إدخال رمز التحقق الثنائي (6 أرقام)': 'Please enter your 6-digit two-factor authentication code.',
+    'رمز التحقق الثنائي غير صحيح، يرجى المحاولة مجدداً': 'Incorrect two-factor authentication code. Please try again.',
     'المستخدم غير موجود بالسيرفر': 'User not found on the server.',
     'لا يمكن إعادة استخدام آخر 3 كلمات مرور استعملها هذا الحساب لدواعي الأمان': 'Cannot reuse any of the last 3 passwords used by this account for security reasons.',
     'كلمة المرور القديمة غير صحيحة، يرجى التأكد وإدخال أحدث كلمة مرور تم تعيينها للحساب': 'Old password is incorrect; please verify and enter the latest password set for this account.',
     'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة. يرجى تسجيل الدخول بحساب آخر.': 'This account was deleted or your session was invalidated across all devices. Please sign in with another account.',
-    'تعذر إتمام عملية التسجيل، يرجى المحاولة لاحقاً': 'Could not complete registration, please try again later.',
+    'تعذر إتمام عملية التسجيل، يرجى المحاولة مجدداً': 'Could not complete registration, please try again.',
     'حجم البيانات يتجاوز الحد الأقصى المسموح به للإرسال (الحد الأقصى 5 ميجابايت)': 'Data size exceeds the maximum allowed upload limit (Max 5MB).',
-    'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)': 'Password recovery requires entering your registered email address only (username, ID, or name is not accepted).',
-    'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)': 'Password recovery requires entering a valid registered email address (between 6 and 128 characters).',
-    'إذا كان البريد الإلكتروني مسجلاً وموثقاً، فقد تم إرسال رمز استعادة كلمة المرور إليه': 'If this email is registered and verified, a password reset code has been sent.',
-    'انتهت صلاحية رمز الاستعادة، يرجى طلب رمز جديد': 'Password reset code expired, please request a new code.',
+    'إذا كان البريد الإلكتروني مسجلاً وموثقاً، فقد تم إرسال رمز التحقق (6 أرقام) إليه': 'If this email is registered and verified, a 6-digit verification code has been sent.',
     'البريد الإلكتروني غير مسجل بالسيرفر': 'Email is not registered on the server.',
-    'لا يمكن استعادة كلمة المرور عبر البريد الإلكتروني لأن هذا الحساب غير موثق بعد. يرجى توثيق البريد أولاً.': 'Cannot recover password via email because this account is not verified yet. Please verify your email first.',
-    'المستخدم غير مسجل بالسيرفر. لا يمكن إعادة تعيين كلمة المرور لحساب غير موجود.': 'User is not registered on the server. Cannot reset password for a non-existent account.',
+    'لا يمكن تغيير كلمة المرور عبر البريد الإلكتروني لأن هذا الحساب غير موثق بعد. يرجى توثيق البريد أولاً.': 'Cannot change password via email because this account is not verified yet. Please verify your email first.',
+    'المستخدم غير مسجل بالسيرفر، يرجى التحقق من البيانات': 'User is not registered on the server. Please check your details.',
     'البريد الإلكتروني الجديد مطلوب': 'New email address is required.',
     'عذراً، لا يُسمح بتغيير البريد إلى خدمة بريد مؤقت أو وهمي. يرجى استخدام بريد إلكتروني دائم.': 'Sorry, changing your email to a temporary or disposable email service is not allowed. Please use a permanent email.',
     'البريد الإلكتروني الجديد مطابق تماماً لبريدك الحالي!': 'The new email address is identical to your current email!',
     'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر. يرجى استخدام بريد إلكتروني مختلف.': 'Sorry, this email is already registered to another account on the server. Please use a different email.',
     'رمز التحقق البشري غير صالح أو منتهي الصلاحية': 'Human verification token is invalid or expired.',
-    'تم تجاوز الحد الأقصى للمحاولات الخاطئة (5 محاولات). تم إبطال رمز التغيير لأسباب أمنية، يرجى طلب رمز جديد.': 'Maximum failed attempts (5) exceeded. Change code invalidated for security reasons; please request a new code.',
     'معرف المستخدم أو البريد أو اسم المستخدم مطلوب': 'User ID, email, or username is required.',
     'اسم المستخدم هذا مسجل مسبقاً في السيرفر، يرجى اختيار اسم مستخدم آخر': 'This username is already registered on the server; please choose another username.',
     'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر (سواء كان موثقاً أم لا)': 'Sorry, this email is already registered to another account on the server (whether verified or not).',
@@ -725,10 +695,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'يجب أن يكون العمر عدداً صحيحاً': 'Age must be a whole number.',
     'يجب أن يكون العمر 8 سنوات فما فوق': 'Age must be 8 years or older.',
     'يجب ألا يتجاوز العمر 100 سنة': 'Age must not exceed 100 years.',
-    'رقم الهاتف طويل جداً (الحد الأقصى 20 خانة)': 'Phone number is too long (maximum 20 characters).',
     'صيغة رقم الهاتف غير صالحة': 'Invalid phone number format.',
-    'رقم الهاتف يجب أن يحتوي على 7 أرقام على الأقل': 'Phone number must contain at least 7 digits.',
-    'رقم الهاتف يجب ألا يتجاوز 15 رقماً وفق المعايير الدولية': 'Phone number must not exceed 15 digits per international standards.',
     'المعرف أو البريد مطلوب': 'ID or email is required.',
     'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة (بما فيها الحسابات الفرعية) بجميع العملات.': 'Cannot delete account before settling all debts and pending requests (including sub-accounts) in all currencies.',
     'الحساب غير موجود': 'Account not found.',
@@ -739,9 +706,6 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'عملية حذف الحساب قيد التنفيذ حالياً، يرجى الانتظار.': 'Account deletion is already in progress, please wait.',
     'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة (بما فيها الحسابات الفرعية).': 'Cannot delete account while unsettled balances, transactions, or pending requests remain (including sub-accounts).',
     'كلمة المرور غير صحيحة لتأكيد حذف الحساب': 'Incorrect password for confirming account deletion.',
-    'يرجى إدخال رمز التحقق المرسل إلى بريدك الإلكتروني': 'Please enter the verification code sent to your email.',
-    'تم تجاوز الحد الأقصى لمحاولات التحقق. يرجى طلب رمز حذف جديد.': 'Maximum verification attempts exceeded. Please request a new deletion code.',
-    'رمز التحقق من البريد الإلكتروني غير صحيح': 'Incorrect email verification code.',
     'تم حذف الحساب بالكامل وتسجيل الخروج من جميع الأجهزة مع حفظ السجلات المجمدة لدى الأطراف الأخرى ✓': 'Account deleted completely and signed out from all devices, with frozen records preserved for counterparties ✓',
     'تم حذف كافة الحسابات والبيانات من السيرفر بالكامل ✓': 'All accounts and data deleted from the server completely ✓',
     'حجم حزمة النسخ الاحتياطي يتجاوز 4 ميغابايت المسموح بها (Payload Too Large - Max 4MB)': 'Backup package size exceeds the allowed 4MB limit (Payload Too Large - Max 4MB).',
@@ -784,7 +748,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
 
   if (!isAr) {
     if (toEnMap[trimmed]) return toEnMap[trimmed];
-    const mailErrMatch = trimmed.match(/^تعذر إرسال رمز التحقق:\s*(.+)$/);
+    const mailErrMatch = trimmed.match(/^تعذر إرسال رمز (?:التحقق|تغيير كلمة المرور):\s*(.+)$/);
     if (mailErrMatch) {
       return `Could not send verification code: ${mailErrMatch[1]}`;
     }
@@ -897,9 +861,9 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (reminderSentMatch) {
       return `Professional payment reminder sent successfully to @${reminderSentMatch[1].replace(/^@+/, '')}`;
     }
-    const secFreezeMatch = trimmed.match(/تم حجب المحاولة مؤقتاً.*?بعد\s+(\d+)\s+ثانية/);
+    const secFreezeMatch = trimmed.match(/^تم حظر المحاولة مؤقتاً، يرجى المحاولة بعد (\d+) ثانية\.?$/);
     if (secFreezeMatch) {
-      return `Attempt temporarily blocked by security shield to prevent automation. Please try again after ${secFreezeMatch[1]} seconds.`;
+      return `Attempt temporarily blocked. Please try again after ${secFreezeMatch[1]} seconds.`;
     }
     const minAllowedMatch = trimmed.match(/المبلغ أقل من المبلغ المسدد \(أقل مبلغ مسموح به:\s*([^)]+)\)/);
     if (minAllowedMatch) {
@@ -953,13 +917,13 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (chunkDoneMatch) {
       return `Received chunk ${chunkDoneMatch[1]} of ${chunkDoneMatch[2]} successfully`;
     }
-    const exportCooldownMatch = trimmed.match(/يرجى الانتظار (\d+) ثانية قبل إعادة تصدير البيانات/);
+    const exportCooldownMatch = trimmed.match(/^يرجى الانتظار (\d+) ثانية قبل إعادة التصدير$/);
     if (exportCooldownMatch) {
-      return `Please wait ${exportCooldownMatch[1]} seconds before exporting data again to protect the server from exhaustion and excessive repetition.`;
+      return `Please wait ${exportCooldownMatch[1]} seconds before exporting again.`;
     }
-    const botWaitMatch = trimmed.match(/يرجى المحاولة بعد (\d+) ثانية\.?$/);
-    if (botWaitMatch && trimmed.includes('درع الأمان')) {
-      return `Attempt temporarily blocked by security shield to prevent automation. Please try again after ${botWaitMatch[1]} seconds.`;
+    const botWaitMatch = trimmed.match(/^تم حظر المحاولات مؤقتاً، يرجى الانتظار (\d+) ثانية( وإكمال التحقق البشري)?\.?$/);
+    if (botWaitMatch) {
+      return `Attempts temporarily blocked. Please wait ${botWaitMatch[1]} seconds${botWaitMatch[2] ? ' and complete human verification' : ''}.`;
     }
     const partialPayDoneMatch = trimmed.match(/^تم سداد دفعة جزئية بقيمة\s+(.+?)\s+بنجاح، والمتبقي\s+(.+)$/);
     if (partialPayDoneMatch) {
@@ -985,62 +949,50 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (remainingLessMinMatch) {
       return `Remaining amount after previous payments will be (${remainingLessMinMatch[1]}), which is below the 0.05 minimum. Please set the amount to equal the paid amount (${remainingLessMinMatch[2]}) to close the debt or raise it so at least 0.05 remains.`;
     }
-    const passNewIpCooldownMatch = trimmed.match(/^تم رصد الدخول من متصفح أو عنوان IP جديد، لذلك يُسمح بتغيير كلمة المرور مرة واحدة فقط خلال 48 ساعة\. يمكنك المحاولة مرة أخرى بعد (.+?) ساعة\.?$/);
+    const passNewIpCooldownMatch = trimmed.match(/^تم استنفاذ الحد المسموح لتغيير كلمة المرور من هذا الجهاز أو الشبكة، يرجى المحاولة بعد (.+?) ساعة\.?$/);
     if (passNewIpCooldownMatch) {
-      return `Login from a new browser or IP address detected, so password changes are allowed only once per 48 hours. Please try again after ${passNewIpCooldownMatch[1]} hour(s).`;
+      return `Password change limit reached for this device or network. Please try again after ${passNewIpCooldownMatch[1]} hour(s).`;
     }
-    const passDailyLimitMatch = trimmed.match(/^تم بلوغ الحد الأقصى لتغيير كلمة المرور \((\d+) مرات خلال 24 ساعة\)\. يرجى المحاولة بعد (.+?) ساعة\.?$/);
+    const passDailyLimitMatch = trimmed.match(/^تم استنفاذ الحد المسموح لتغيير كلمة المرور، يرجى المحاولة بعد (.+?) ساعة\.?$/);
     if (passDailyLimitMatch) {
-      return `Maximum password change limit reached (${passDailyLimitMatch[1]} times within 24 hours). Please try again after ${passDailyLimitMatch[2]} hour(s).`;
+      return `Password change limit reached. Please try again after ${passDailyLimitMatch[1]} hour(s).`;
     }
-    const otpDailyLimitMatch = trimmed.match(/^تم بلوغ الحد اليومي لإرسال رموز التحقق \((\d+) رموز خلال 24 ساعة\)\. يرجى المحاولة بعد (.+?) ساعة\.?$/);
+    const otpDailyLimitMatch = trimmed.match(/^تم استنفاذ الحد المسموح لإرسال رموز التحقق، يرجى المحاولة بعد (.+?) ساعة\.?$/);
     if (otpDailyLimitMatch) {
-      return `Daily verification code sending limit reached (${otpDailyLimitMatch[1]} codes within 24 hours). Please try again after ${otpDailyLimitMatch[2]} hour(s).`;
+      return `Verification code limit reached. Please try again after ${otpDailyLimitMatch[1]} hour(s).`;
     }
-    const otpHourlyLimitMatch = trimmed.match(/^تم بلوغ الحد الأقصى لطلب الرموز خلال الساعة \((\d+) رموز\)\. يرجى الانتظار (.+?) دقيقة\.?$/);
+    const otpHourlyLimitMatch = trimmed.match(/^تم استنفاذ الحد المسموح لطلب الرموز حالياً، يرجى المحاولة بعد (.+?) دقيقة\.?$/);
     if (otpHourlyLimitMatch) {
-      return `Hourly code request limit reached (${otpHourlyLimitMatch[1]} codes). Please wait ${otpHourlyLimitMatch[2]} minute(s).`;
-    }
-    const wrongPassIpBlockMatch = trimmed.match(/^تم حظر محاولات الدخول من جهازك\/شبكتك مؤقتاً لتكرار كلمات المرور الخاطئة\. يرجى الانتظار (\d+) ثانية وحل اختبار التحقق البشري\.?$/);
-    if (wrongPassIpBlockMatch) {
-      return `Login attempts from your device/network are temporarily blocked due to repeated incorrect passwords. Please wait ${wrongPassIpBlockMatch[1]} seconds and complete human verification.`;
-    }
-    const autoGuessWaitMatch = trimmed.match(/^يرجى الانتظار (\d+) ثانية لحماية الحساب من محاولات التخمين الآلي\.?$/);
-    if (autoGuessWaitMatch) {
-      return `Please wait ${autoGuessWaitMatch[1]} seconds to protect the account from automated guessing attempts.`;
+      return `Verification code request limit reached. Please wait ${otpHourlyLimitMatch[1]} minute(s).`;
     }
     const sensitiveFreezeMatch = trimmed.match(/^العمليات المالية الحساسة مجمدة مؤقتاً لمدة 24 ساعة \(يوم كامل\) لأسباب أمنية إثر تغيير كلمة المرور حديثاً\. الوقت المتبقي:\s*(.+?)\.?$/);
     if (sensitiveFreezeMatch) {
       const timeEn = sensitiveFreezeMatch[1].replace(/ساعة/g, 'h').replace(/دقيقة/g, 'm').replace(/\s+و\s+/g, ' ');
       return `Sensitive financial operations are temporarily frozen for 24 hours (1 full day) for security after a recent password change. Remaining time: ${timeEn}.`;
     }
-    const resendFailMatch = trimmed.match(/^تعذر إعادة إرسال رمز التحقق إلى بريدك الإلكتروني\.\s*(.+)$/);
+    const resendFailMatch = trimmed.match(/^تعذر (?:إعادة )?إرسال رمز (?:التحقق|تغيير كلمة المرور)(?: إلى بريدك الإلكتروني)?[،.]\s*(.+)$/);
     if (resendFailMatch) {
-      return `Could not resend verification code to your email. ${resendFailMatch[1] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : resendFailMatch[1]}`;
+      return `Could not send verification code. ${resendFailMatch[1] === 'يرجى المحاولة مجدداً' ? 'Please try again.' : resendFailMatch[1]}`;
     }
-    const resetFailMatch = trimmed.match(/^تعذر إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني\.\s*(.+)$/);
-    if (resetFailMatch) {
-      return `Could not send password reset code to your email. ${resetFailMatch[1] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : resetFailMatch[1]}`;
+    const emailOldFailMatch = trimmed.match(/^تعذر إرسال رمز التحقق إلى بريدك الحالي \(([^)]+)\)[،.]\s*(.+)$/);
+    if (emailOldFailMatch) {
+      return `Could not send verification code to your current email (${emailOldFailMatch[1]}). ${emailOldFailMatch[2] === 'يرجى المحاولة مجدداً' ? 'Please try again.' : emailOldFailMatch[2]}`;
     }
-    const secCodeOldEmailFailMatch = trimmed.match(/^تعذر إرسال رمز الأمان إلى بريدك الحالي \(([^)]+)\)\.\s*(.+)$/);
-    if (secCodeOldEmailFailMatch) {
-      return `Could not send security code to your current email (${secCodeOldEmailFailMatch[1]}). ${secCodeOldEmailFailMatch[2] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : secCodeOldEmailFailMatch[2]}`;
-    }
-    const verCodeNewEmailFailMatch = trimmed.match(/^تعذر إرسال رمز التحقق إلى بريدك الإلكتروني الجديد \(([^)]+)\)\.\s*(.+)$/);
+    const verCodeNewEmailFailMatch = trimmed.match(/^تعذر إرسال رمز التحقق إلى بريدك الجديد \(([^)]+)\)[،.]\s*(.+)$/);
     if (verCodeNewEmailFailMatch) {
-      return `Could not send verification code to your new email (${verCodeNewEmailFailMatch[1]}). ${verCodeNewEmailFailMatch[2] === 'يرجى المحاولة لاحقاً' ? 'Please try again later.' : verCodeNewEmailFailMatch[2]}`;
+      return `Could not send verification code to your new email (${verCodeNewEmailFailMatch[1]}). ${verCodeNewEmailFailMatch[2] === 'يرجى المحاولة مجدداً' ? 'Please try again.' : verCodeNewEmailFailMatch[2]}`;
     }
-    const secCodeOldEmailSentMatch = trimmed.match(/^تم إرسال رمز الأمان إلى بريدك الحالي الموثق \(([^)]+)\) للموافقة على التغيير.*$/);
+    const secCodeOldEmailSentMatch = trimmed.match(/^تم إرسال رمز التحقق \(6 أرقام\) إلى بريدك الحالي \(([^)]+)\) بنجاح.*$/);
     if (secCodeOldEmailSentMatch) {
-      return `Security code sent to your current verified email (${secCodeOldEmailSentMatch[1]}) to approve the change (check Inbox & Spam).`;
+      return `Verification code (6 digits) sent to your current email (${secCodeOldEmailSentMatch[1]}) successfully (check Inbox & Spam).`;
     }
-    const verCodeNewEmailSentMatch = trimmed.match(/^تم إرسال رمز التحقق إلى بريدك الجديد \(([^)]+)\) بنجاح.*$/);
+    const verCodeNewEmailSentMatch = trimmed.match(/^تم إرسال رمز التحقق \(6 أرقام\) إلى بريدك الجديد \(([^)]+)\) بنجاح.*$/);
     if (verCodeNewEmailSentMatch) {
-      return `Verification code sent to your new email (${verCodeNewEmailSentMatch[1]}) successfully (check Inbox & Spam).`;
+      return `Verification code (6 digits) sent to your new email (${verCodeNewEmailSentMatch[1]}) successfully (check Inbox & Spam).`;
     }
-    const emailChangedSuccessUnverifiedMatch = trimmed.match(/^تم تغيير البريد الإلكتروني بنجاح إلى \(([^)]+)\)\.\s*الحساب الآن غير موثق.*$/);
+    const emailChangedSuccessUnverifiedMatch = trimmed.match(/^تم تغيير البريد الإلكتروني بنجاح إلى \(([^)]+)\)[،.]\s*يرجى توثيقه عبر رمز التحقق\.?$/);
     if (emailChangedSuccessUnverifiedMatch) {
-      return `Email changed successfully to (${emailChangedSuccessUnverifiedMatch[1]}). Your account is now unverified with the new email; you can verify it by requesting a verification code.`;
+      return `Email changed successfully to (${emailChangedSuccessUnverifiedMatch[1]}). Please verify it using a verification code.`;
     }
     const fifoPartialNoteMatch = trimmed.match(/^سداد متعدد \(FIFO\): دفعة جزئية بقيمة (.+)$/);
     if (fifoPartialNoteMatch) {
@@ -1095,11 +1047,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if ((trimmed.includes('البريد') || !trimmed.includes('@')) && (trimmed.includes('غير مسجل') || trimmed.includes('لم يتم العثور عليه') || trimmed.includes('غير مسجل بالسيرفر'))) {
       return 'This account is not registered on the server. Please check the details or create a new account.';
     }
-    if (trimmed.includes('استعادة كلمة المرور') && trimmed.includes('تتطلب إدخال البريد')) {
-      return 'Password recovery requires entering your registered email address only (username, ID, or name is not accepted).';
+    if (trimmed.includes('يرجى إدخال البريد الإلكتروني')) {
+      return 'Please enter your email address.';
     }
-    if (trimmed.includes('استعادة كلمة المرور') && trimmed.includes('صالح ومسجل')) {
-      return 'Password recovery requires entering a valid registered email address (between 6 and 128 characters).';
+    if (trimmed.includes('يرجى إدخال بريد إلكتروني صالح')) {
+      return 'Please enter a valid email address.';
     }
     if (trimmed.includes('الحساب مسجل مسبق') || trimmed.includes('الحساب موجود بالفعل') || trimmed.includes('الحساب موجود مسبق')) {
       return 'Account already exists. Please login instead.';
@@ -1107,7 +1059,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (
       trimmed.includes('البريد') &&
       !trimmed.includes('غير') &&
-      !trimmed.includes('استعادة كلمة المرور') &&
+      !trimmed.includes('تغيير كلمة المرور') &&
       (trimmed.includes('مسجل مسبقاً') || trimmed.includes('مسجل مسبقا') || trimmed.includes('مسجل بالفعل') || trimmed.includes('مستخدم بالفعل') || trimmed.includes('موجود بالفعل') || trimmed.includes('لحساب آخر'))
     ) {
       return 'This email is already registered, please sign in directly.';
@@ -1115,25 +1067,28 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (
       (trimmed.includes('اسم المستخدم') || trimmed.includes('المستخدم')) &&
       !trimmed.includes('غير') &&
-      !trimmed.includes('استعادة كلمة المرور') &&
+      !trimmed.includes('تغيير كلمة المرور') &&
       (trimmed.includes('مسجل مسبقاً') || trimmed.includes('مسجل مسبقا') || trimmed.includes('مسجل بالفعل') || trimmed.includes('مستخدم بالفعل') || trimmed.includes('موجود بالفعل') || trimmed.includes('لحساب آخر'))
     ) {
       return 'This username is already taken, please choose another username.';
     }
     if (trimmed.includes('رمز التحقق') && (trimmed.includes('غير صحيح') || trimmed.includes('خطأ'))) {
-      return 'Invalid verification code, please check the code and try again.';
+      return 'Incorrect verification code. Please check and try again.';
     }
     if (trimmed.includes('انتهت صلاحية') || (trimmed.includes('رمز') && trimmed.includes('صلاحيته'))) {
-      return 'Verification code has expired, please request a new code.';
+      return 'Verification code expired. Please request a new code.';
     }
     if (trimmed.includes('بيانات الدخول') || (trimmed.includes('كلمة المرور') && trimmed.includes('غير صحيحة'))) {
       return 'Invalid login credentials.';
     }
-    if (trimmed.includes('كلمتا المرور') && trimmed.includes('غير متطابقتين')) {
+    if (trimmed.includes('غير متطابقتين')) {
       return 'Passwords do not match.';
     }
-    if (trimmed.includes('اتصال') && trimmed.includes('الإنترنت')) {
-      return 'Connection error, please check your network connection.';
+    if (trimmed.includes('لا يوجد اتصال بالإنترنت')) {
+      return 'No internet connection. Please check your network and try again.';
+    }
+    if (trimmed.includes('الاتصال بالإنترنت ضعيف') || (trimmed.includes('اتصال') && trimmed.includes('الإنترنت'))) {
+      return 'Weak internet connection or unable to reach the server. Please try again.';
     }
     if (trimmed.includes('تم إرسال رمز التحقق') && trimmed.includes('الجديد')) {
       return 'Verification code sent to your new email (check Inbox & Spam).';
@@ -1166,11 +1121,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (lower.includes('cannot send or record a financial transaction to yourself')) {
       return 'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.';
     }
-    if (lower.includes('password recovery requires entering a valid registered email')) {
-      return 'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)';
+    if (lower.includes('please enter a valid email')) {
+      return 'يرجى إدخال بريد إلكتروني صالح';
     }
-    if (lower.includes('password recovery requires entering your registered email')) {
-      return 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)';
+    if (lower.includes('please enter your email')) {
+      return 'يرجى إدخال البريد الإلكتروني';
     }
     if (
       lower.includes('not registered') ||
@@ -1179,12 +1134,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
       lower.includes('non-existent account') ||
       lower.includes('user not found')
     ) {
-      return 'هذا الحساب غير مسجل بالسيرفر. يرجى التحقق من البيانات المدخلة أو إنشاء حساب جديد.';
+      return 'المستخدم غير مسجل بالسيرفر، يرجى التحقق من البيانات';
     }
     if (
       !lower.includes('not ') &&
-      !lower.includes('password recovery') &&
-      !lower.includes('password reset') &&
+      !lower.includes('password change') &&
       !lower.includes('requires entering') &&
       (
         lower.includes('account already exists') ||
@@ -1200,15 +1154,14 @@ export function translateServerMessage(msg: any, lang: Language): string {
     }
     if (
       !lower.includes('not ') &&
-      !lower.includes('password recovery') &&
-      !lower.includes('password reset') &&
+      !lower.includes('password change') &&
       lower.includes('username') &&
       (lower.includes('already taken') || lower.includes('already exists') || lower.includes('already registered') || lower.includes('is taken'))
     ) {
       return 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر';
     }
     if (lower.includes('invalid') && (lower.includes('otp') || lower.includes('code') || lower.includes('verification'))) {
-      return 'رمز التحقق غير صحيح، يرجى التأكد وإعادة المحاولة';
+      return 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً';
     }
     if (lower.includes('expired')) {
       return 'انتهت صلاحية رمز التحقق، يرجى طلب رمز جديد';
@@ -1219,8 +1172,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (lower.includes('caller does not have permission') || lower.includes('permission denied') || lower.includes('permission-denied')) {
       return 'ليس لديك صلاحية وصول كافية (إذا كنت تفتح الرابط مباشرة من المتصفح، يرجى فتحه من داخل AI Studio أو التأكد من تسجيل الدخول بحساب Google المصرح له).';
     }
+    if (lower.includes('no internet')) {
+      return 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً';
+    }
     if (lower.includes('network') || lower.includes('failed to fetch') || lower.includes('connection')) {
-      return 'تعذر الاتصال بالسيرفر، يرجى التحقق من اتصال الإنترنت والمحاولة لاحقاً';
+      return 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً';
     }
     return trimmed;
   }

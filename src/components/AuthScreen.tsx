@@ -258,22 +258,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setErrorMessage(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). تتطلب استعادة كلمة المرور اتصالاً نشطاً بالشبكة لإرسال رمز التحقق إلى بريدك.'
-          : 'No internet connection (4G or Wi-Fi). Password reset requires an active network connection to send the verification code to your email.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
     const cleanEmail = forgotIdentifier.trim().toLowerCase();
     if (!cleanEmail) {
-      setErrorMessage(isArabic ? 'يرجى إدخال البريد الإلكتروني المسجل' : 'Please enter your registered email');
+      setErrorMessage(isArabic ? 'يرجى إدخال البريد الإلكتروني' : 'Please enter your email');
       return;
     }
 
     if (!cleanEmail.includes('@') || !cleanEmail.includes('.')) {
       setErrorMessage(
         isArabic
-          ? 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل لحسابك'
-          : 'Password reset requires entering your registered email address for your account'
+          ? 'يرجى إدخال بريد إلكتروني صالح'
+          : 'Please enter a valid email address.'
       );
       return;
     }
@@ -305,7 +305,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setSuccessNotice(
           isArabic
             ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-            : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam)'
+            : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'
         );
       } else {
         if ((res as any).remainingSeconds) {
@@ -315,12 +315,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         }
         setErrorMessage(
           translateServerMessage(res.error, lang) ||
-            (isArabic ? 'تعذر إرسال رمز استعادة كلمة المرور، يرجى المحاولة لاحقاً' : 'Could not send password reset code, please try again later')
+            (isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.')
         );
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء إرسال الرمز' : 'An error occurred while sending the code'));
+      setErrorMessage(
+        translateServerMessage(err?.message, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
@@ -337,8 +344,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
       setErrorMessage(
         isArabic
-          ? 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف)'
-          : 'Password reset requires entering your registered email address only (username or ID is not accepted)'
+          ? 'يرجى إدخال بريد إلكتروني صالح'
+          : 'Please enter a valid email address.'
       );
       return;
     }
@@ -349,7 +356,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     if (cleanNew !== cleanConfirm) {
-      setErrorMessage(isArabic ? 'كلمتا المرور الجديدة والتأكيد غير متطابقتين' : 'Passwords do not match');
+      setErrorMessage(isArabic ? 'كلمة المرور وتأكيدها غير متطابقتين' : 'Passwords do not match.');
       return;
     }
 
@@ -362,14 +369,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setErrorMessage(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تعيين كلمة المرور الجديدة اتصالاً نشطاً بالشبكة لتحديث السيرفر.'
-          : 'No internet connection (4G or Wi-Fi). Setting the new password requires an active network connection to update the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
 
     if (!isForgotBotVerified) {
-      setErrorMessage(isArabic ? 'تم رفض العملية: يجب إكمال التحقق البشري بنجاح أولاً ومنع نشاط البوت' : 'Operation rejected: Human verification must be completed successfully first to prevent bot activity');
+      setErrorMessage(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue.');
       return;
     }
 
@@ -406,14 +413,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setIsForgotBotVerified(false);
         setForgotBotToken(undefined);
         setForgotBotChallengeKey((k) => k + 1);
-        setErrorMessage(translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح أو انتهت صلاحيته' : 'Invalid or expired verification code'));
+        setErrorMessage(
+          translateServerMessage(res.error, lang) ||
+            (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.')
+        );
       }
     } catch (err: any) {
       setLoading(false);
       setIsForgotBotVerified(false);
       setForgotBotToken(undefined);
       setForgotBotChallengeKey((k) => k + 1);
-      setErrorMessage(translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء تغيير كلمة المرور' : 'An error occurred while changing password'));
+      setErrorMessage(
+        translateServerMessage(err?.message, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
@@ -425,14 +440,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setErrorMessage(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تسجيل الدخول اتصالاً نشطاً بالشبكة للمصادقة مع السيرفر.'
-          : 'No internet connection (4G or Wi-Fi). Signing in requires an active network connection to authenticate with the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
 
     if (!isLoginBotVerified) {
-      setErrorMessage(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue');
+      setErrorMessage(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue.');
       return;
     }
 
@@ -442,8 +457,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setLoading(false);
       setErrorMessage(
         isArabic
-          ? 'استغرق تسجيل الدخول وقتاً أطول من المعتاد. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.'
-          : 'Signing in took longer than usual. Please check your internet connection and try again.'
+          ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+          : 'Weak internet connection or unable to reach the server. Please try again.'
       );
     }, 8000);
 
@@ -471,7 +486,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setLoginRequires2FA(true);
         setErrorMessage(
           translateServerMessage(res.error, lang) ||
-            (isArabic ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter your 2FA authenticator code (6 digits)')
+            (isArabic ? 'يرجى إدخال رمز التحقق الثنائي (6 أرقام)' : 'Please enter the 2FA verification code (6 digits).')
         );
       } else {
         setIsLoginBotVerified(false);
@@ -488,7 +503,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setLoginBotToken(undefined);
       setLoginBotChallengeKey((k) => k + 1);
       setErrorMessage(
-        translateServerMessage(err?.message, lang) || (isArabic ? 'حدث خطأ أثناء محاولة تسجيل الدخول' : 'An error occurred while attempting to sign in')
+        translateServerMessage(err?.message, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
       );
     }
   };
@@ -502,14 +520,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setErrorMessage(
         isArabic
-          ? 'لا يوجد اتصال بالإنترنت (4G أو Wi-Fi). يتطلب تسجيل حساب جديد اتصالاً نشطاً بالشبكة لحجز المعرفات والمزامنة بالسيرفر.'
-          : 'No internet connection (4G or Wi-Fi). Creating a new account requires an active network connection to reserve IDs and sync with the server.'
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
 
     if (!isRegBotVerified) {
-      setErrorMessage(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue');
+      setErrorMessage(isArabic ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة' : 'Please verify you are not a robot to continue.');
       return;
     }
 
@@ -525,20 +543,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     const cleanPhone = phone.trim();
     if (cleanPhone) {
-      if (cleanPhone.length > 20) {
-        setErrorMessage(
-          isArabic
-            ? 'رقم الهاتف يجب ألا يتجاوز 20 خانة'
-            : 'Phone number cannot exceed 20 characters'
-        );
-        return;
-      }
       const digitsOnly = cleanPhone.replace(/\D/g, '');
       if (digitsOnly.length < 7 || digitsOnly.length > 15) {
         setErrorMessage(
           isArabic
-            ? 'رقم الهاتف يجب أن يتضمن بين 7 و 15 رقماً وفق المعايير الدولية'
-            : 'Phone number must contain between 7 and 15 digits'
+            ? 'رقم الهاتف يجب أن يتكون من 7 إلى 15 رقماً'
+            : 'Phone number must contain 7 to 15 digits.'
         );
         return;
       }
@@ -669,8 +679,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setSuccessNotice(
           translateServerMessage(res.message, lang) ||
             (isArabic
-              ? `تم إرسال رمز التحقق إلى بريدك الإلكتروني (${cleanEmail}). يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam) وإدخال الرمز المكون من 6 أرقام.`
-              : `Verification code sent to your email (${cleanEmail}). Please check your Inbox and Spam folder and enter the 6-digit code.`)
+              ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+              : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).')
         );
         if (containerRef.current) {
           containerRef.current.scrollTop = 0;
@@ -695,8 +705,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           originalErr.includes('email already exists');
         const translatedErr = translateServerMessage(res.error, lang);
         const genericFallback = isArabic
-          ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
-          : 'Could not start registration, please verify details or try again later';
+          ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+          : 'Weak internet connection or unable to reach the server. Please try again.';
         const rawErr = existsConflict
           ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please sign in instead.')
           : (translatedErr || safeString(res.error) || genericFallback);
@@ -714,12 +724,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         } else if (originalErr.includes('المستخدم') || originalErr.includes('الاسم') || originalErr.includes('username')) {
           setRegisterFieldErrors({ username: rawErr });
         }
-        setErrorMessage(
-          rawErr ||
-            (isArabic
-              ? 'تعذر بدء عملية التسجيل، يرجى التحقق من صحة البيانات أو المحاولة لاحقاً'
-              : 'Could not start registration, please verify details or try again later')
-        );
+        setErrorMessage(rawErr || genericFallback);
         if (containerRef.current) {
           containerRef.current.scrollTop = 0;
         }
@@ -727,7 +732,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     } catch (err: any) {
       setLoading(false);
       const errMsg = safeString(err?.message || err);
-      setErrorMessage(translateServerMessage(errMsg, lang) || (isArabic ? 'حدث خطأ غير متوقع أثناء معالجة الطلب' : 'Unexpected error during registration'));
+      setErrorMessage(
+        translateServerMessage(errMsg, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
       if (containerRef.current) {
         containerRef.current.scrollTop = 0;
       }
@@ -739,10 +749,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (loading) return;
     setErrorMessage(null);
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMessage(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
+
     const cleanOtp = otpInput.trim();
     if (!cleanOtp || cleanOtp.length < 6) {
       setErrorMessage(
-        isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام كما وصلك في البريد' : 'Please enter the 6-digit verification code as received in your email'
+        isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.'
       );
       return;
     }
@@ -759,17 +778,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         onSuccess(res.user, true);
       } else {
         setErrorMessage(
-          translateServerMessage(res.error, lang) || (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة' : 'Invalid verification code, please check the code and try again')
+          translateServerMessage(res.error, lang) ||
+            (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.')
         );
       }
     } catch (err: any) {
       setLoading(false);
       const errMsg = safeString(err?.message || err);
-      setErrorMessage(translateServerMessage(errMsg, lang) || (isArabic ? 'حدث خطأ أثناء التحقق' : 'Verification error'));
+      setErrorMessage(
+        translateServerMessage(errMsg, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
   const handleResendOtp = async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMessage(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
     const cleanE = email.trim().toLowerCase();
     const curCd = Math.max(resendCooldown, getRegVerifyCd(cleanE));
     if (curCd > 0 || loading) {
@@ -789,8 +822,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setOtpInput('');
         setSuccessNotice(
           isArabic
-            ? 'تم إرسال رمز تحقق جديد إلى بريدك الإلكتروني بنجاح (يرجى مراجعة الوارد وSpam)'
-            : 'A new verification code was sent to your email successfully (please check Inbox & Spam)'
+            ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
+            : 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).'
         );
       } else {
         if ((res as any).remainingSeconds) {
@@ -798,11 +831,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           CooldownStorage.set('email_verify_' + cleanE, rem);
           setResendCooldown(rem);
         }
-        setErrorMessage(translateServerMessage(res.error, lang) || (isArabic ? 'تعذر إعادة إرسال الرمز' : 'Could not resend code'));
+        setErrorMessage(
+          translateServerMessage(res.error, lang) ||
+            (isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.')
+        );
       }
     } catch (err: any) {
       setLoading(false);
-      setErrorMessage(translateServerMessage(err?.message || err, lang) || (isArabic ? 'خطأ في إعادة الإرسال' : 'Error resending code'));
+      setErrorMessage(
+        translateServerMessage(err?.message || err, lang) ||
+          (isArabic
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
     }
   };
 
@@ -1038,7 +1081,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 {loginRequires2FA && (
                   <div className="space-y-1 pt-2">
                     <label className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                      {isArabic ? 'رمز المصادقة الثنائية (2FA)' : 'Two-Factor Authenticator Code (2FA)'}
+                      {isArabic ? 'رمز التحقق الثنائي (6 أرقام)' : 'Two-Factor Verification Code (6 digits)'}
                     </label>
                     <input
                       type="text"
@@ -1115,12 +1158,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {isArabic ? 'استعادة كلمة المرور' : 'Password Recovery'}
+                  {isArabic ? 'تغيير كلمة المرور' : 'Change Password'}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {forgotStep === 'ENTER_EMAIL'
-                    ? (isArabic ? 'أدخل البريد الإلكتروني المسجل لحسابك لاستلام رمز التحقق:' : 'Enter your registered email address to receive the verification code:')
-                    : (isArabic ? 'أدخل رمز التحقق المرسل لبريدك المسجل مع كلمة المرور الجديدة:' : 'Enter the verification code sent to your registered email along with your new password:')}
+                    ? (isArabic ? 'أدخل بريدك الإلكتروني لاستلام رمز التحقق:' : 'Enter your email address to receive the verification code:')
+                    : (isArabic ? 'أدخل رمز التحقق المرسل لبريدك مع كلمة المرور الجديدة:' : 'Enter the verification code sent to your email along with your new password:')}
                 </p>
               </div>
 
@@ -1128,7 +1171,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <form onSubmit={handleSendForgotOtp} className="space-y-3">
                   <div className="space-y-1">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {isArabic ? 'البريد الإلكتروني المسجل' : 'Registered Email Address'}
+                      {isArabic ? 'البريد الإلكتروني' : 'Email Address'}
                     </label>
                     <div className="relative">
                       <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1268,7 +1311,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     ) : (
                       <>
                         <KeyRound className="w-4 h-4" />
-                        <span>{isArabic ? 'تعيين كلمة المرور والدخول' : 'Set Password & Sign In'}</span>
+                        <span>{isArabic ? 'تغيير كلمة المرور والدخول' : 'Change Password & Sign In'}</span>
                       </>
                     )}
                   </button>
@@ -1663,7 +1706,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <form onSubmit={handleVerifyOtp} className="space-y-4">
               <div className="text-center space-y-1">
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {isArabic ? 'أدخل رمز التحقق (OTP) لتفعيل حسابك:' : 'Enter the verification code (OTP) to activate your account:'}
+                  {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام لتفعيل حسابك:' : 'Enter the 6-digit verification code to activate your account:'}
                 </p>
                 <div className="flex items-center justify-center gap-2">
                   <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10 py-1 px-2.5 rounded-lg inline-block">
@@ -1706,7 +1749,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   />
                 </div>
                 <p className="text-[10px] text-slate-400 text-center">
-                  {isArabic ? 'رمز التحقق مكوّن من 6 أرقام وصالح لمدة 15 دقيقة' : '6-digit code valid for 15 minutes'}
+                  {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
                 </p>
               </div>
 

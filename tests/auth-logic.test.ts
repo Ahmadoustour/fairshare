@@ -4423,7 +4423,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
       expect(res.body.isBot).toBe(true);
-      expect(res.body.error).toContain('Honeypot');
+      expect(res.body.error).toContain('التحقق البشري');
+      expect(res.body.error).not.toContain('Honeypot');
     });
 
     it('strictly triggers Honeypot Trap and returns HTTP 403 during login when fax_number is filled', async () => {
@@ -13742,7 +13743,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
         expect(botRes.status).toBe(403);
         expect(botRes.body?.botBlocked).toBe(true);
-        expect(String(botRes.body?.error)).toContain('درع الأمان');
+        expect(String(botRes.body?.error)).toContain('التحقق البشري');
       });
 
       it('26.2: Blocks forged or tampered handshake token with HTTP 403 Forbidden', async () => {
@@ -14085,7 +14086,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .send({ userId: uid, oldPassword: 'NewGuard#0002!', newPassword: 'NewGuard#0003!', confirmPassword: 'NewGuard#0003!' });
       expect(secondNewChange.status).toBe(429);
       expect(secondNewChange.body.newDevicePasswordLimitExceeded).toBe(true);
-      expect(String(secondNewChange.body.error)).toMatch(/48 ساعة|48 hours/i);
+      expect(String(secondNewChange.body.error)).toMatch(/تم استنفاذ الحد المسموح|Password change limit reached/i);
 
       // Even trying via Forgot/Reset Password OTP from another new IP within 48h MUST FAIL (HTTP 429)
       const resetSend = await request(server)
@@ -14170,7 +14171,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(sixthRes.status).toBe(200);
       expect(sixthRes.body.success).toBe(false);
       expect(sixthRes.body.rateLimitExceeded).toBe(true);
-      expect(String(sixthRes.body.error)).toMatch(/5|الساعة|hour/i);
+      expect(String(sixthRes.body.error)).toMatch(/تم استنفاذ الحد المسموح|دقيقة|limit reached|minute/i);
 
       try {
         await request(server).post('/api/auth/delete-account').send({ userId: uid, username: uName, email: emails[5] });

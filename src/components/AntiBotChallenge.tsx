@@ -89,8 +89,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       if (!preserveError) {
         setErrorMsg(
           isAr
-            ? 'تعذر الاتصال بالسيرفر لتحميل التحقق الأمني، يرجى المحاولة مجدداً'
-            : 'Unable to reach the server to load the security challenge. Please retry.'
+            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+            : 'Weak internet connection or unable to reach the server. Please try again.'
         );
       }
       setLoading(false);
@@ -210,7 +210,11 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     if (e && e.isTrusted === false) {
       setIsBotDetected(true);
       setIsVerified(false);
-      setErrorMsg(isAr ? 'تم رصد محاولة نقر آلي غير بشري (Bot Detected)' : 'Non-human automated click attempt detected (Bot Detected)');
+      setErrorMsg(
+        isAr
+          ? 'تم رفض التحقق مؤقتاً، يرجى المحاولة بشكل بشري صحيح'
+          : 'Verification temporarily rejected. Please verify as a human properly.'
+      );
       onVerified(false, undefined);
       return;
     }
@@ -235,8 +239,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setIsBotDetected(true);
       setErrorMsg(
         isAr
-          ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق ومنع تفعيل علامة الصح.'
-          : 'Unauthorized bot activity detected (Bot Detected). Verification rejected and checkmark activation prevented.'
+          ? 'تم رفض التحقق مؤقتاً، يرجى المحاولة بشكل بشري صحيح'
+          : 'Verification temporarily rejected. Please verify as a human properly.'
       );
       onVerified(false, undefined);
       setLoading(false);
@@ -252,8 +256,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     if (turnstileSiteKey && !turnstileToken) {
       setErrorMsg(
         isAr
-          ? 'يرجى إكمال تحقق الأمان الإضافي (Turnstile) قبل التأكيد'
-          : 'Please complete the additional Turnstile security check before confirming'
+          ? 'يرجى إكمال التحقق البشري الإضافي قبل التأكيد'
+          : 'Please complete the additional human verification before confirming.'
       );
       return;
     }
@@ -304,8 +308,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setErrorMsg(
         translateServerMessage(res.error, lang) ||
         (isAr
-          ? 'تم اكتشاف نشاط آلي غير مصرح به (Bot Detected). تم رفض التحقق وحظر المحاولة.'
-          : 'Unauthorized bot activity detected (Bot Detected). Verification rejected and attempt blocked.')
+          ? 'تم رفض التحقق مؤقتاً، يرجى المحاولة بشكل بشري صحيح'
+          : 'Verification temporarily rejected. Please verify as a human properly.')
       );
       onVerified(false, undefined);
       setLoading(false);
@@ -350,9 +354,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
           <div>
             <div className="text-sm font-semibold flex items-center gap-1.5">
               <span>
-                {isBotDetected
-                  ? (isAr ? 'تم رصد بوت آلي - محظور' : 'Bot Detected - Blocked')
-                  : (isAr ? 'أنا لست روبوتًا' : 'I am not a robot')}
+                {isAr ? 'أنا لست روبوتًا' : 'I am not a robot'}
               </span>
               {isVerified && <span className="text-xs text-emerald-500 font-bold">✓</span>}
             </div>
@@ -360,7 +362,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
               {isVerified
                 ? (isAr ? 'تم التحقق البشري بنجاح' : 'Human verification passed')
                 : isBotDetected
-                ? (isAr ? 'تم حظر المحاولة الآلية لمنع الاستغلال' : 'Automated attempt blocked to prevent exploitation')
+                ? (isAr ? 'تم حظر المحاولة، يرجى إعادة المحاولة' : 'Attempt blocked, please try again')
                 : (isAr ? 'فحص أمان' : 'Security check')}
             </div>
           </div>
@@ -406,7 +408,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
               <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
               {turnstileScriptError && (
                 <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                  {isAr ? 'تعذر تحميل ويدجت Turnstile، حاول تحديث الاختبار.' : 'Unable to load Turnstile widget; please refresh challenge.'}
+                  {isAr ? 'تعذر تحميل اختبار التحقق، حاول تحديث الاختبار.' : 'Unable to load verification challenge; please refresh.'}
                 </p>
               )}
             </div>

@@ -339,8 +339,8 @@ describe('Migrated Unit Logic: Smart Decimal/Arabic Parsing & Cross-Currency Set
     it('never translates password recovery or unregistered email errors into Account already exists', () => {
       const arBadMsg = 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.';
       const recoveryMsgs = [
-        'Password recovery requires entering your registered email address only (username, ID, or name is not accepted)',
-        'Password recovery requires entering a valid registered email address (between 6 and 128 characters)',
+        'Please enter your email address.',
+        'Please enter a valid email address.',
         'Email is not registered on the server',
         'This email is not registered or verified',
       ];
@@ -354,10 +354,10 @@ describe('Migrated Unit Logic: Smart Decimal/Arabic Parsing & Cross-Currency Set
       expect(translateServerMessage('Account already exists. Please login instead.', 'ar')).toContain('الحساب');
       expect(translateServerMessage('This email is already registered, please login.', 'ar')).toBe(arBadMsg);
       expect(
-        translateServerMessage('استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)', 'en')
-      ).toContain('Password recovery requires');
+        translateServerMessage('يرجى إدخال البريد الإلكتروني', 'en')
+      ).toContain('email address');
       expect(
-        translateServerMessage('المستخدم غير مسجل بالسيرفر. لا يمكن إعادة تعيين كلمة المرور لحساب غير موجود.', 'en')
+        translateServerMessage('المستخدم غير مسجل بالسيرفر، يرجى التحقق من البيانات', 'en')
       ).toContain('not registered');
     });
   });
