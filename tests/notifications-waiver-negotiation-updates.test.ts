@@ -511,7 +511,7 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
       {
         type: 'SECURITY_PASSWORD_CHANGED',
         title: '🔐 تم تغيير كلمة المرور',
-        message: 'تم تغيير كلمة مرور حسابك بنجاح. تم تفعيل فترة تجميد العمليات الحساسة نشطة لمدة 24 ساعة لحماية الحساب.',
+        message: 'تم تغيير كلمة مرور حسابك بنجاح، وتم تفعيل التجميد المؤقت للعمليات الحساسة.',
       },
       accB
     );

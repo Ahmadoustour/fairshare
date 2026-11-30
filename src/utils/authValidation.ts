@@ -45,7 +45,7 @@ export function validateUsernameFormat(
   if (clean.length > 25) {
     return {
       valid: false,
-      message: isArabic ? 'الحد الأقصى لاسم المستخدم 25 حرفاً' : 'Username maximum is 25 characters',
+      message: isArabic ? 'اسم المستخدم يجب ألا يتجاوز 25 حرفاً' : 'Username must not exceed 25 characters',
     };
   }
   if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
@@ -136,8 +136,8 @@ export function validatePasswordClient(
       ...base,
       valid: false,
       message: isArabic
-        ? 'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب'
-        : 'Password must be at least 8 characters to ensure account security',
+        ? 'يجب أن لا تقل كلمة المرور عن 8 خانات'
+        : 'Password must be at least 8 characters',
     };
   }
   if (!hasMaxLength) {

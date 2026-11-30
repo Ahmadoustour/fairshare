@@ -87,10 +87,11 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setChallengeSvg('');
       setLocalAnswer(null);
       if (!preserveError) {
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
         setErrorMsg(
-          isAr
-            ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
-            : 'Weak internet connection or unable to reach the server. Please try again.'
+          isOffline
+            ? (isAr ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' : 'No internet connection. Please check your network and try again.')
+            : (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
         );
       }
       setLoading(false);
@@ -212,8 +213,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setIsVerified(false);
       setErrorMsg(
         isAr
-          ? 'تم رفض التحقق مؤقتاً، يرجى المحاولة بشكل بشري صحيح'
-          : 'Verification temporarily rejected. Please verify as a human properly.'
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.'
       );
       onVerified(false, undefined);
       return;
@@ -239,8 +240,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setIsBotDetected(true);
       setErrorMsg(
         isAr
-          ? 'تم رفض التحقق مؤقتاً، يرجى المحاولة بشكل بشري صحيح'
-          : 'Verification temporarily rejected. Please verify as a human properly.'
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.'
       );
       onVerified(false, undefined);
       setLoading(false);
@@ -256,8 +257,17 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     if (turnstileSiteKey && !turnstileToken) {
       setErrorMsg(
         isAr
-          ? 'يرجى إكمال التحقق البشري الإضافي قبل التأكيد'
-          : 'Please complete the additional human verification before confirming.'
+          ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة'
+          : 'Please verify you are not a robot to continue.'
+      );
+      return;
+    }
+
+    if (requireServerToken && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMsg(
+        isAr
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
       );
       return;
     }
@@ -273,7 +283,7 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
         setIsOpen(false);
         onVerified(true, `local_verified_${challengeId}`);
       } else {
-        setErrorMsg(isAr ? 'إجابة غير صحيحة، حاول مجدداً' : 'Incorrect answer, please try again');
+        setErrorMsg(isAr ? 'إجابة التحقق غير صحيحة، يرجى المحاولة مجدداً' : 'Incorrect verification answer, please try again.');
         fetchNewChallenge();
       }
       setLoading(false);
@@ -281,10 +291,11 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     }
 
     if (!challengeId) {
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
       setErrorMsg(
-        isAr
-          ? 'يرجى تحديث السؤال للاتصال بالسيرفر أولاً'
-          : 'Please refresh the question to connect to the server first.'
+        isOffline
+          ? (isAr ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' : 'No internet connection. Please check your network and try again.')
+          : (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
       );
       setLoading(false);
       return;
@@ -308,8 +319,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
       setErrorMsg(
         translateServerMessage(res.error, lang) ||
         (isAr
-          ? 'تم رفض التحقق مؤقتاً، يرجى المحاولة بشكل بشري صحيح'
-          : 'Verification temporarily rejected. Please verify as a human properly.')
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.')
       );
       onVerified(false, undefined);
       setLoading(false);
@@ -362,8 +373,8 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
               {isVerified
                 ? (isAr ? 'تم التحقق البشري بنجاح' : 'Human verification passed')
                 : isBotDetected
-                ? (isAr ? 'تم حظر المحاولة، يرجى إعادة المحاولة' : 'Attempt blocked, please try again')
-                : (isAr ? 'فحص أمان' : 'Security check')}
+                ? (isAr ? 'تم حظر الطلب مؤقتاً، يرجى المحاولة مجدداً' : 'Request temporarily blocked, please try again')
+                : (isAr ? 'تحقق بشري' : 'Human check')}
             </div>
           </div>
         </div>

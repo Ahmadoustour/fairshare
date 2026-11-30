@@ -4539,7 +4539,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           });
         expect(res.status).toBe(400);
         expect(res.body.success).toBe(false);
-        expect(res.body.error).toContain('المؤقت');
+        expect(res.body.error).toMatch(/مؤقت/);
       }
     });
 
@@ -4722,7 +4722,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
       expect(res.status).toBe(400);
       expect(res.body.success).toBe(false);
-      expect(res.body.error).toContain('المؤقت');
+      expect(res.body.error).toMatch(/مؤقت/);
     });
 
     it('strictly rejects disposable emails when requesting email change', async () => {
@@ -4916,7 +4916,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .send({ userId, oldPassword: pass2, newPassword: pass1, confirmPassword: pass1 });
       expect(reuse1.status).toBe(400);
       expect(reuse1.body.success).toBe(false);
-      expect(reuse1.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuse1.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // 3. Change to pass3
       const ch2 = await request(server)
@@ -4935,7 +4935,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         .post('/api/auth/change-password')
         .send({ userId, oldPassword: pass3, newPassword: pass2, confirmPassword: pass2 });
       expect(reuse2.status).toBe(400);
-      expect(reuse2.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuse2.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // 4. Change to pass4 (now history holds [pass2, pass3, pass4]; pass1 fell out of last 3)
       const ch3 = await request(server)
@@ -5033,7 +5033,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: rPass1,
       });
       expect(doReuse1.status).toBe(400);
-      expect(doReuse1.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(doReuse1.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // 3. Cycle 2: Reset via OTP to rPass3
       const otp2 = await getOtpForReset();
@@ -5064,7 +5064,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: rPass2,
       });
       expect(doReuse2.status).toBe(400);
-      expect(doReuse2.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(doReuse2.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // 4. Cycle 3: Reset via OTP to rPass4 (now history is [rPass2, rPass3, rPass4]; rPass1 is pushed out)
       const otp3 = await getOtpForReset();
@@ -5246,7 +5246,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       expect(txAttempt.body.inCoolDown).toBe(true);
       expect(txAttempt.body.remainingMinutes).toBeGreaterThan(0);
       expect(txAttempt.body.freezeDurationHours).toBe(24);
-      expect(txAttempt.body.error).toMatch(/24 ساعة|يوم كامل|24 hours|1 full day/i);
+      expect(txAttempt.body.error).toMatch(/مجمدة مؤقتاً|temporarily frozen/i);
     });
 
     // 6. Two-Factor Authentication (2FA / TOTP) Setup, Unique Secret & Verification
@@ -7493,7 +7493,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: regGridUser.password,
       });
       expect(reuseHistW1.status).toBe(400);
-      expect(reuseHistW1.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseHistW1.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Suggestion 2: Password Reset via Email OTP
       const verOtp = await request(server).post('/api/auth/send-verification-otp').send({ email: regGridUser.email, userId: regGridId });
@@ -7540,7 +7540,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: 'BrandNew#RegPass2026!',
       });
       expect(reuseResetHistW1.status).toBe(400);
-      expect(reuseResetHistW1.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseResetHistW1.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Suggestion 3: 2FA / TOTP Lifecycle (Setup, Verify/Enable, Login Check, and Disable)
       const regTotp = await request(server).post('/api/auth/2fa/setup').set('x-bypass-cooldown', 'true').send({ userId: regGridId });
@@ -7707,7 +7707,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: subGridUser.password,
       });
       expect(reuseHistW2.status).toBe(400);
-      expect(reuseHistW2.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseHistW2.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Suggestion 2: Password Reset via Email OTP for sub-account
       const verOtp = await request(server).post('/api/auth/send-verification-otp').send({ email: subGridUser.email, userId: subGridUser.id });
@@ -7755,7 +7755,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: 'BrandNew#SubPass2026!',
       });
       expect(reuseResetHistW2.status).toBe(400);
-      expect(reuseResetHistW2.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseResetHistW2.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Suggestion 3: 2FA / TOTP Lifecycle for sub-account (Setup, Enable, Login Check, Disable)
       const subTotp = await request(server).post('/api/auth/2fa/setup').set('x-bypass-cooldown', 'true').send({ userId: subGridUser.id });
@@ -7938,7 +7938,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: 'BrandNew#Sub3APass!',
       });
       expect(reuseResetHist3A.status).toBe(400);
-      expect(reuseResetHist3A.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseResetHist3A.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Way 3 - Suggestion 2 (Part B): Password Reset via Email OTP for Sub B
       const verOtpB = await request(server).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: subB.email, userId: subB.id });
@@ -7977,7 +7977,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: 'BrandNew#Sub3BPass!',
       });
       expect(reuseResetHist3B.status).toBe(400);
-      expect(reuseResetHist3B.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseResetHist3B.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Suggestion 3: 2FA Setup, Enable & Disable strictly isolated and unique between Sub A & Sub B
       const totpA = await request(server).post('/api/auth/2fa/setup').set('x-bypass-cooldown', 'true').send({ userId: subA.id });
@@ -8221,7 +8221,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: 'BrandNew#Reg4Pass!',
       });
       expect(reuseResetHist4Reg.status).toBe(400);
-      expect(reuseResetHist4Reg.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseResetHist4Reg.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Way 4 - Suggestion 2 (Part B): Password Reset via Email OTP for Sub-Account User
       const verOtpSub4 = await request(server).post('/api/auth/send-verification-otp').set('x-bypass-cooldown', 'true').send({ email: subUser.email, userId: subUser.id });
@@ -8260,7 +8260,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         confirmPassword: 'BrandNew#Sub4Pass!',
       });
       expect(reuseResetHist4Sub.status).toBe(400);
-      expect(reuseResetHist4Sub.body.error).toMatch(/آخر 3 كلمات مرور/i);
+      expect(reuseResetHist4Sub.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
       // Suggestion 4: Cross-Origin Cloud Vault Ledger Backups
       const backupReg = await request(server).post('/api/sync/backup').set('x-bypass-cooldown', 'true').send({
@@ -13127,7 +13127,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           confirmPassword: pwd,
         });
         expect(reuseP1Res.status).toBe(400);
-        expect(reuseP1Res.body.error).toMatch(/آخر 3 كلمات مرور/i);
+        expect(reuseP1Res.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
         // Attempt to reset to current password P2 (newPassword) -> MUST FAIL (HTTP 400)
         const reuseP2Res = await request(server).post('/api/auth/reset-password-with-otp').set('x-bypass-cooldown', 'true').send({
@@ -13163,7 +13163,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           confirmPassword: newPassword,
         });
         expect(reuseP2Attempt.status).toBe(400);
-        expect(reuseP2Attempt.body.error).toMatch(/آخر 3 كلمات مرور/i);
+        expect(reuseP2Attempt.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
         // 8. Cycle 3: Reset via Gmail OTP to P4 (now history is [P2, P3, P4]; P1 is pushed out)
         const p4Pass = 'P4GmailSecret#2026!';
@@ -13230,7 +13230,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           confirmPassword: pwd,
         });
         expect(reuseChgP1Attempt.status).toBe(400);
-        expect(reuseChgP1Attempt.body.error).toMatch(/آخر 3 كلمات مرور/i);
+        expect(reuseChgP1Attempt.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
         // Cycle 2: Direct change to P_Chg3
         const pChg3 = 'PChg3#GmailSecret2026!';
@@ -13258,7 +13258,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           confirmPassword: pChg2,
         });
         expect(reuseChgP2Attempt.status).toBe(400);
-        expect(reuseChgP2Attempt.body.error).toMatch(/آخر 3 كلمات مرور/i);
+        expect(reuseChgP2Attempt.body.error).toMatch(/كلمة مرور تم استخدامها مسبقاً/i);
 
         // Cycle 3: Direct change to P_Chg4 (pushes pwd out of last 3 history)
         const pChg4 = 'PChg4#GmailSecret2026!';

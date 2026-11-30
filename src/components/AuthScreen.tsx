@@ -350,8 +350,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       return;
     }
 
-    if (!cleanOtp || !cleanNew || !cleanConfirm) {
-      setErrorMessage(isArabic ? 'يرجى إدخال رمز التحقق وكلمة المرور الجديدة وتأكيدها' : 'Please enter the verification code, new password, and confirmation');
+    if (!cleanOtp || cleanOtp.length < 6) {
+      setErrorMessage(isArabic ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.');
+      return;
+    }
+
+    if (!cleanNew || !cleanConfirm) {
+      setErrorMessage(isArabic ? 'يرجى إدخال كلمة المرور الجديدة وتأكيدها' : 'Please enter and confirm the new password.');
       return;
     }
 
@@ -406,7 +411,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           setAuthMode('LOGIN');
           setIdentifier(cleanEmail);
           setPassword(cleanNew);
-          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (فترة تجميد العمليات الحساسة: 24 ساعة لحماية الحساب)' : 'Password changed successfully ✓ (24-hour sensitive actions freeze to protect your account)');
+          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (تم تفعيل التجميد المؤقت للعمليات الحساسة)' : 'Password changed successfully ✓ (Sensitive operations are temporarily frozen)');
         }
       } else {
         setLoading(false);
@@ -415,7 +420,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setForgotBotChallengeKey((k) => k + 1);
         setErrorMessage(
           translateServerMessage(res.error, lang) ||
-            (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.')
+            (isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.')
         );
       }
     } catch (err: any) {
@@ -535,8 +542,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (!cleanName || cleanName.length < 2 || cleanName.length > 50) {
       setErrorMessage(
         isArabic
-          ? 'يجب أن يتراوح الاسم الكامل بين حرفين و 50 حرفاً كحد أقصى'
-          : 'Full name must be between 2 and 50 characters maximum'
+          ? 'يجب أن يتراوح الاسم بين حرفين و50 حرفاً'
+          : 'Name must be between 2 and 50 characters.'
       );
       return;
     }
@@ -560,7 +567,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setErrorMessage(
           isArabic
             ? 'العمر يجب أن يكون رقماً صحيحاً بين 8 و 100 سنة'
-            : 'Age must be an integer between 8 and 100 years'
+            : 'Age must be a whole number between 8 and 100.'
         );
         return;
       }
@@ -578,7 +585,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     if (!isValidEmailFormat(cleanEmail)) {
-      const msg = isArabic ? 'يرجى كتابة بريد إلكتروني صالح (مثال: name@example.com)' : 'Please enter a valid email (e.g. name@example.com)';
+      const msg = isArabic ? 'يرجى إدخال بريد إلكتروني صالح' : 'Please enter a valid email address.';
       setRegisterFieldErrors({ email: msg });
       setErrorMessage(msg);
       return;
@@ -586,8 +593,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     if (isDisposableEmailClient(cleanEmail)) {
       const msg = isArabic
-        ? 'عذراً، لا يُسمح باستخدام خدمات البريد المؤقت أو الوهمي (مثل tempmail و yopmail و mailinator). يرجى استخدام بريد إلكتروني دائم (مثل Gmail أو Outlook أو بريد مؤسسي).'
-        : 'Disposable or temporary email services (like tempmail, yopmail, mailinator) are not allowed. Please use a permanent email address (such as Gmail, Outlook, or a corporate email).';
+        ? 'لا يُسمح باستخدام بريد إلكتروني مؤقت أو وهمي، يرجى استخدام بريد دائم.'
+        : 'Disposable or temporary email addresses are not allowed. Please use a permanent email address.';
       setRegisterFieldErrors({ email: msg });
       setErrorMessage(msg);
       return;
@@ -595,8 +602,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     if (!passHasMinLength) {
       const msg = isArabic
-        ? 'يجب أن لا تقل كلمة المرور عن 8 خانات لضمان أمان الحساب'
-        : 'Password must be at least 8 characters to ensure account security';
+        ? 'يجب أن لا تقل كلمة المرور عن 8 خانات'
+        : 'Password must be at least 8 characters';
       setRegisterFieldErrors({ password: msg });
       setErrorMessage(msg);
       return;
@@ -637,19 +644,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       if (availCheck.serverVerified && (availCheck.usernameTaken || availCheck.emailTaken)) {
         setLoading(false);
-        const existsMsg = isArabic
+        const emailExistsMsg = isArabic
           ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
           : 'Account already exists. Please sign in instead.';
-        const emailMsg = isArabic
-          ? 'البريد الإلكتروني مستخدم بالفعل، يرجى اختيار بريد آخر أو تسجيل الدخول'
-          : 'Email is already in use, please choose another email or sign in';
+        const usernameTakenMsg = isArabic
+          ? 'اسم المستخدم مستخدم بالفعل، يرجى اختيار اسم آخر'
+          : 'Username is already in use. Please choose another one.';
         if (availCheck.usernameTaken) {
-          setRegisterFieldErrors((prev) => ({ ...prev, username: existsMsg }));
+          setRegisterFieldErrors((prev) => ({ ...prev, username: usernameTakenMsg }));
         }
         if (availCheck.emailTaken) {
-          setRegisterFieldErrors((prev) => ({ ...prev, email: emailMsg }));
+          setRegisterFieldErrors((prev) => ({ ...prev, email: emailExistsMsg }));
         }
-        setErrorMessage(availCheck.emailTaken && !availCheck.usernameTaken ? emailMsg : existsMsg);
+        setErrorMessage(availCheck.emailTaken ? emailExistsMsg : usernameTakenMsg);
         if (containerRef.current) containerRef.current.scrollTop = 0;
         return;
       }
@@ -779,7 +786,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       } else {
         setErrorMessage(
           translateServerMessage(res.error, lang) ||
-            (isArabic ? 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً' : 'Invalid verification code. Please check and try again.')
+            (isArabic
+              ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+              : 'Weak internet connection or unable to reach the server. Please try again.')
         );
       }
     } catch (err: any) {
@@ -1730,8 +1739,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <div className="p-3 rounded-2xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[12px] text-slate-600 dark:text-slate-300 text-center leading-relaxed">
                 <p>
                   {isArabic
-                    ? '💡 يرجى مراجعة صندوق الوارد في بريدك الإلكتروني ومجلد الرسائل غير المرغوب فيها (Spam / Junk) للحصول على رمز التحقق المكون من 6 أرقام.'
-                    : '💡 Please check your email inbox and Spam / Junk folder for the 6-digit verification code.'}
+                    ? '💡 يرجى مراجعة صندوق الوارد في بريدك الإلكتروني ومجلد الرسائل غير المرغوب فيها (Spam) للحصول على رمز التحقق المكون من 6 أرقام.'
+                    : '💡 Please check your email inbox and Spam folder for the 6-digit verification code.'}
                 </p>
               </div>
 
@@ -1805,8 +1814,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
           <p className="text-[10px] text-center text-slate-400 dark:text-slate-500 pt-1 leading-relaxed">
             {isArabic
-              ? 'ملاحظة الخصوصية: رمز القفل أو النمط يحفظ محلياً على جهازك فقط ولا يرسل للسيرفر أبداً.'
-              : 'Privacy Note: Lock PIN or pattern is saved locally on your device only and is never sent to the server.'}
+              ? 'ملاحظة: يتم حفظ رمز القفل أو النمط بشكل مشفّر لتأمين الدخول والعمليات الحساسة.'
+              : 'Note: Your lock PIN or pattern is stored encrypted to protect app access and sensitive actions.'}
           </p>
         </div>
       </div>

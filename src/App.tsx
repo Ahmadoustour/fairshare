@@ -10280,6 +10280,30 @@ export default function App() {
     updates: Partial<UserAccount>,
     options?: { skipServerProfileSync?: boolean }
   ) => {
+    const currentAuthForOffline = authUserRef.current || authUser;
+    const hasProfileUpdatesCheck =
+      updates.name !== undefined ||
+      updates.phone !== undefined ||
+      updates.age !== undefined ||
+      updates.avatarColor !== undefined ||
+      updates.avatarImage !== undefined ||
+      updates.username !== undefined;
+    if (
+      hasProfileUpdatesCheck &&
+      !options?.skipServerProfileSync &&
+      currentAuthForOffline &&
+      currentAuthForOffline.id === id &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false
+    ) {
+      showToast(
+        isArabic
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
+
     const prevActiveId = activeAccountIdRef.current;
     const isAlreadyActiveAccount = prevActiveId === id;
     const existingAccounts = storageService.getAccounts();
@@ -11510,8 +11534,8 @@ export default function App() {
                 </p>
                 <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 leading-snug">
                   {isArabic
-                    ? 'سيتم حذف الحساب تلقائياً بعد 7 أيام إذا لم يتم توثيقه. وثّق بريدك لحماية حسابك وتفعيل طلبات الصداقة ومزامنة المعاملات.'
-                    : 'Your account will be automatically deleted after 7 days if not verified. Verify your email to protect your account and enable friend requests & transaction sync.'}
+                    ? 'سيتم حذف الحساب تلقائياً بعد 7 أيام إذا لم يتم توثيقه. وثّق بريدك لتفعيل طلبات الصداقة ومزامنة المعاملات.'
+                    : 'Your account will be automatically deleted after 7 days if not verified. Verify your email to enable friend requests and transaction sync.'}
                 </p>
               </div>
             </div>

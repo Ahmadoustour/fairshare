@@ -1855,7 +1855,7 @@ export const apiService = {
           credentials: 'include',
           body: JSON.stringify(tok ? { ...params, stepUpToken: tok } : params),
         });
-        const serverRes = await res.json();
+        const serverRes = await res.json().catch(() => null);
         return { res, serverRes };
       };
       let { res, serverRes } = await executeChangePassword(params.stepUpToken);
@@ -1880,7 +1880,7 @@ export const apiService = {
         subAccountForbidden: Boolean(serverRes?.subAccountForbidden || serverRes?.subAccountPrivilegeEscalationBlocked),
         error: serverRes?.error
           ? safeString(serverRes.error)
-          : (isEn ? 'Old password is incorrect, please check and try again' : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية'),
+          : (isEn ? 'Weak internet connection or unable to reach the server. Please try again.' : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'),
       };
     } catch (err: any) {
       return {
@@ -1918,11 +1918,21 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== 'object') {
+        return {
+          success: false,
+          error: isEn
+            ? 'Weak internet connection or unable to reach the server. Please try again.'
+            : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
+        };
+      }
       return {
         ...data,
         success: Boolean(data?.success),
-        error: data?.error ? safeString(data.error) : undefined,
+        error: data?.error
+          ? safeString(data.error)
+          : (!data?.success ? (isEn ? 'Weak internet connection or unable to reach the server. Please try again.' : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً') : undefined),
         message: data?.message ? safeString(data.message) : undefined,
       };
     } catch (err: any) {
@@ -1968,7 +1978,7 @@ export const apiService = {
         credentials: 'include',
         body: JSON.stringify(params),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
 
       if (data && data.success) {
         return {
@@ -1979,9 +1989,11 @@ export const apiService = {
       }
 
       return {
-        ...data,
+        ...(data || {}),
         success: false,
-        error: data?.error ? safeString(data.error) : (isEn ? 'Invalid verification code. Please check and try again.' : 'رمز التحقق غير صحيح، يرجى التأكد والمحاولة مجدداً'),
+        error: data?.error
+          ? safeString(data.error)
+          : (isEn ? 'Weak internet connection or unable to reach the server. Please try again.' : 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'),
       };
     } catch (err: any) {
       return {
@@ -2241,14 +2253,14 @@ export const apiService = {
           success: false,
           stepUpRequired: Boolean(data?.stepUpRequired),
           requiresPassword: Boolean(data?.requiresPassword),
-          error: data?.error || (params.avatarImage !== undefined ? 'تعذر حفظ صورة البروفايل في السيرفر' : 'تعذر حفظ وتحديث بيانات الملف الشخصي في السيرفر'),
+          error: data?.error || 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
         };
       }
 
       if (params.avatarImage !== undefined) {
         return {
           success: false,
-          error: data?.error || 'تعذر حفظ صورة البروفايل في السيرفر',
+          error: data?.error || 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
         };
       }
 
@@ -3212,6 +3224,9 @@ export const apiService = {
     telemetry?: any,
     turnstileToken?: string
   ): Promise<{ success: boolean; token?: string; error?: string; isBot?: boolean }> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
+    }
     try {
       const res = await fetch('/api/auth/verify-bot-challenge', {
         method: 'POST',
@@ -3223,15 +3238,18 @@ export const apiService = {
           ...(turnstileToken ? { turnstileToken } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== 'object') {
+        return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
+      }
       return {
         success: Boolean(data?.success && data?.verified),
         token: data?.token,
         error: data?.error ? safeString(data.error) : undefined,
         isBot: Boolean(data?.isBot),
       };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Error verifying challenge' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -3433,8 +3451,8 @@ export const apiService = {
         body: JSON.stringify({}),
       });
       return await res.json().catch(() => ({ success: false }));
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Error requesting challenge' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     }
   },
 
@@ -3453,12 +3471,12 @@ export const apiService = {
       if (!challenge || !signature) {
         const chRes = await this.getWebAuthnChallenge();
         if (!chRes.success || !chRes.challenge) {
-          return { success: false, error: chRes.error || 'Error requesting challenge' };
+          return { success: false, error: chRes.error || 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
         }
         challenge = chRes.challenge;
         const sigRes = await signBiometricChallenge(challenge, uid, { skipPlatformAssertion: true });
         if (!sigRes) {
-          return { success: false, error: 'Could not sign WebAuthn registration challenge' };
+          return { success: false, error: 'تعذر التحقق من البصمة على هذا الجهاز' };
         }
         signature = sigRes.signature;
       }
@@ -3754,13 +3772,13 @@ export const apiService = {
     error?: string;
   }> {
     if (!stepUpToken) {
-      return { success: false, error: 'رمز التفويض الأمني مطلوب' };
+      return { success: false, error: 'رمز التحقق مطلوب' };
     }
     if (inFlightStepUpTokens.has(stepUpToken) || consumedStepUpTokensLocal.has(stepUpToken)) {
       return {
         success: false,
         tokenAlreadyConsumed: true,
-        error: 'Token already consumed - تم استهلاك رمز التفويض مسبقاً ومنع تكرار الإرسال',
+        error: 'تم استخدام رمز التحقق مسبقاً',
       };
     }
     inFlightStepUpTokens.add(stepUpToken);
@@ -3779,8 +3797,8 @@ export const apiService = {
         consumedStepUpTokensLocal.add(stepUpToken);
       }
       return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر إتمام التحقق الأمني' };
+    } catch {
+      return { success: false, error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' };
     } finally {
       inFlightStepUpTokens.delete(stepUpToken);
     }
