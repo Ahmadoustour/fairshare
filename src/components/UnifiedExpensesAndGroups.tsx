@@ -40,6 +40,8 @@ import {
   convertBetweenCurrencies,
   roundCurrencyAmount,
   CURRENCY_CONFIG,
+  getExchangeRatesRevision,
+  subscribeExchangeRates,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS, translateCategory, translateServerMessage } from '../utils/translations';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
@@ -155,6 +157,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
   const effectiveWalletCurr = walletCurrency || currencyCode;
+
+  const [ratesRevision, setRatesRevision] = useState<number>(() => getExchangeRatesRevision());
+  useEffect(() => {
+    return subscribeExchangeRates(() => {
+      setRatesRevision(getExchangeRatesRevision());
+    });
+  }, []);
 
   type FilterMode =
     | 'ALL'
@@ -537,7 +546,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         activeSyncMode,
         matchesFn: matchesTransaction,
       }),
-    [transactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode]
+    [transactions, filterType, sourceFilter, timingFilter, txStatusFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, searchQuery, lang, currencyCode, activeSyncMode, ratesRevision]
   );
   const filteredTransactions = ledgerFilterResult.filteredTransactions;
   const filteredNetBalance = ledgerFilterResult.filteredNetBalance;

@@ -16,6 +16,8 @@ import {
   convertBetweenCurrencies,
   roundCurrencyAmount,
   isZeroDecimalCurrency,
+  getExchangeRatesRevision,
+  subscribeExchangeRates,
 } from './utils/currencyRates';
 import { TRANSLATIONS, translateServerMessage } from './utils/translations';
 import { mergeServerAndLocalContacts, reconcileEmptyLedgerCash } from './utils/ledgerMerge';
@@ -211,6 +213,12 @@ export default function App() {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
   const currencyCode = settings.currency || 'USD';
+  const [, setRatesRevision] = useState<number>(() => getExchangeRatesRevision());
+  useEffect(() => {
+    return subscribeExchangeRates(() => {
+      setRatesRevision(getExchangeRatesRevision());
+    });
+  }, []);
 
   // Persist activeTab across reloads so user stays on Archive or whichever tab without delay
   const [activeTab, setActiveTabState] = useState<MainTab>(() => {
@@ -6364,7 +6372,28 @@ export default function App() {
   };
 
   const handleShareWhatsApp = (contact: Contact, netBalance: NetBalance) => {
-    const text = generateWhatsAppSummary(contact, transactions, netBalance, currencyCode, isArabic);
+    const myUser = authUser?.username || activeAccount?.username;
+    const myId = authUser?.id || activeAccount?.id;
+    const freshMetrics = calculateContactDebtMetrics(contact, transactions, myUser, myId);
+    const hasContactTxs = transactions.some(
+      (tx) => tx && tx.id && isTransactionAssociatedWithContact(tx, contact, myUser, myId)
+    );
+    let effectiveNetBalance = netBalance;
+    if (hasContactTxs || Math.abs(freshMetrics.netBalanceUSD) > 0.001) {
+      const freshNet = freshMetrics.netBalanceUSD;
+      const freshFormatted = formatCurrencyValue(Math.abs(freshNet), currencyCode, isArabic);
+      const freshStatus: NetBalance['status'] =
+        freshNet > 0.01 ? 'YOU_OWE' : freshNet < -0.01 ? 'OWES_YOU' : 'SETTLED';
+      effectiveNetBalance = {
+        ...netBalance,
+        netAmount: freshNet,
+        status: freshStatus,
+        formattedAmount: freshFormatted,
+        totalGivenToYou: freshMetrics.totalGivenUSD,
+        totalPaidByYou: freshMetrics.totalPaidUSD,
+      };
+    }
+    const text = generateWhatsAppSummary(contact, transactions, effectiveNetBalance, currencyCode, isArabic);
     if (navigator.clipboard) {
       navigator.clipboard.writeText(text);
       showToast(

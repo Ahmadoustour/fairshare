@@ -247,6 +247,29 @@ let dynamicRates: Record<string, number> = (() => {
   return {};
 })();
 
+let ratesRevision = 0;
+const rateListeners = new Set<() => void>();
+
+export function getExchangeRatesRevision(): number {
+  return ratesRevision;
+}
+
+export function subscribeExchangeRates(listener: () => void): () => void {
+  rateListeners.add(listener);
+  return () => {
+    rateListeners.delete(listener);
+  };
+}
+
+function notifyExchangeRateListeners(): void {
+  ratesRevision += 1;
+  for (const listener of Array.from(rateListeners)) {
+    try {
+      listener();
+    } catch {}
+  }
+}
+
 /**
  * Sets or mocks the rates updated timestamp (useful for testing and manual sync).
  */
@@ -299,6 +322,7 @@ export async function syncRealExchangeRates(): Promise<{ success: boolean; date?
         localStorage.setItem(LIVE_RATES_KEY, JSON.stringify(newRates));
         localStorage.setItem(RATES_UPDATED_AT_KEY, String(now));
       } catch {}
+      notifyExchangeRateListeners();
       return { success: true, date: data.time_last_update_utc, timestamp: now };
     }
   } catch {

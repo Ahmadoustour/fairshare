@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ArrowUpRight,
   ArrowDownLeft,
@@ -19,7 +19,14 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency, getTransactionTermBadge, convertToBase } from '../utils/currencyRates';
+import {
+  formatCurrencyValue,
+  formatRawInCurrency,
+  getTransactionTermBadge,
+  convertToBase,
+  getExchangeRatesRevision,
+  subscribeExchangeRates,
+} from '../utils/currencyRates';
 import { getRemainingTimeText } from '../services/notificationService';
 import { Language, TRANSLATIONS, translateCategory, translateServerMessage } from '../utils/translations';
 import { SettleConfirmModal, RepaymentPaymentMeta } from './SettleConfirmModal';
@@ -111,6 +118,13 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
+
+  const [ratesRevision, setRatesRevision] = useState<number>(() => getExchangeRatesRevision());
+  useEffect(() => {
+    return subscribeExchangeRates(() => {
+      setRatesRevision(getExchangeRatesRevision());
+    });
+  }, []);
 
   // Search state for contacts
   const [contactSearchQuery, setContactSearchQuery] = useState('');
@@ -246,7 +260,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
 
         return { contact, net, contactTxs };
       });
-  }, [filteredContacts, transactions, currencyCode, isArabic, t, currentUsername, currentUserId]);
+  }, [filteredContacts, transactions, currencyCode, isArabic, t, currentUsername, currentUserId, ratesRevision]);
 
   return (
     <div className="space-y-3.5">
