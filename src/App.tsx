@@ -830,6 +830,7 @@ export default function App() {
         deletedAccountIdsRef.current.has(syncAccId) ||
         (authUserRef.current?.id && authUserRef.current.id !== syncUid) ||
         (sessionUid && sessionUid !== syncUid) ||
+        (activeAccountRef.current?.id && activeAccountRef.current.id !== syncAccId) ||
         (activeAccountIdRef.current && activeAccountIdRef.current !== syncAccId && activeAccountIdRef.current !== syncUid)
       ) {
         return;
@@ -10784,6 +10785,7 @@ export default function App() {
     };
     activeAccountRef.current = targetAcc;
     activeAccountIdRef.current = targetAcc.id;
+    setActiveAccount(targetAcc);
 
     saveRegisteredUser(user);
 

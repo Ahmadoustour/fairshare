@@ -41,7 +41,12 @@ interface SettleConfirmModalProps {
   onConfirm: (customAmount?: number, paymentMeta?: RepaymentPaymentMeta) => void;
 }
 
-export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
+export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = (props) => {
+  if (!props.isOpen || (!props.contact && !props.transaction)) return null;
+  return <SettleConfirmModalContent {...props} />;
+};
+
+const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
   isOpen,
   contact,
   netBalance,
@@ -147,8 +152,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = ({
     setPaymentCurrency(debtCurrency);
     setIsSubmitting(false);
   }, [rawAmount, debtCurrency, isOpen, hasOpposingDebts, offsetAmount]);
-
-  if (!isOpen || (!contact && !transaction)) return null;
 
   const handlePaymentCurrencyChange = (newCurrency: CurrencyCode) => {
     const prevCurrency = paymentCurrency;

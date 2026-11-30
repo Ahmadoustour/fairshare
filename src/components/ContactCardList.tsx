@@ -1019,25 +1019,27 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
       </div>
 
       {/* Settle Confirmation Modal */}
-      <SettleConfirmModal
-        isOpen={!!settleTarget}
-        contact={settleTarget?.contact || null}
-        netBalance={settleTarget?.netBalance || null}
-        currencyCode={currencyCode}
-        lang={lang}
-        currentUsername={currentUsername}
-        activeSyncMode={activeSyncMode}
-        walletCash={walletCash}
-        walletCurrency={walletCurrency}
-        transactions={transactions}
-        onClose={() => setSettleTarget(null)}
-        onConfirm={(customAmount, paymentMeta) => {
-          if (settleTarget) {
-            onQuickSettle(settleTarget.contact, settleTarget.netBalance, customAmount, paymentMeta);
-            setSettleTarget(null);
-          }
-        }}
-      />
+      {!!settleTarget && (
+        <SettleConfirmModal
+          isOpen={!!settleTarget}
+          contact={settleTarget.contact}
+          netBalance={settleTarget.netBalance}
+          currencyCode={currencyCode}
+          lang={lang}
+          currentUsername={currentUsername}
+          activeSyncMode={activeSyncMode}
+          walletCash={walletCash}
+          walletCurrency={walletCurrency}
+          transactions={transactions}
+          onClose={() => setSettleTarget(null)}
+          onConfirm={(customAmount, paymentMeta) => {
+            if (settleTarget) {
+              onQuickSettle(settleTarget.contact, settleTarget.netBalance, customAmount, paymentMeta);
+              setSettleTarget(null);
+            }
+          }}
+        />
+      )}
 
       {/* Edit Person Details Modal */}
       <EditContactModal
