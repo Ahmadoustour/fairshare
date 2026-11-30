@@ -295,6 +295,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     try {
       const res = await apiService.sendPasswordResetOtp({
         email: cleanEmail,
+        lang,
       });
       setLoading(false);
       if (res.success) {
@@ -312,7 +313,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           CooldownStorage.set('password_reset_' + cleanEmail, rem);
           setForgotCooldown(rem);
         }
-        setErrorMessage(translateServerMessage(res.error, lang) || (isArabic ? 'البريد الإلكتروني غير مسجل بالسيرفر' : 'Email is not registered on the server'));
+        setErrorMessage(
+          translateServerMessage(res.error, lang) ||
+            (isArabic ? 'تعذر إرسال رمز استعادة كلمة المرور، يرجى المحاولة لاحقاً' : 'Could not send password reset code, please try again later')
+        );
       }
     } catch (err: any) {
       setLoading(false);
@@ -377,6 +381,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         newPassword: cleanNew,
         confirmPassword: cleanConfirm,
         botToken: forgotBotToken,
+        lang,
       });
 
       if (res.success) {

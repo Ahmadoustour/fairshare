@@ -32,6 +32,7 @@
 
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
 
 const require = createRequire(import.meta.url);
 function loadChromium() {
@@ -71,10 +72,10 @@ const RELOAD_WINDOW_MS = Number(process.env.E2E_RELOAD_WINDOW_MS || 15000);
 
 function assert(cond, msg) {
   if (!cond) {
-    console.error(`❌ [E2E FAIL]: ${msg}`);
+    console.error(redText(`❌ [E2E FAIL]: ${msg}`));
     throw new Error(`E2E Assertion failed: ${msg}`);
   }
-  console.log(`✅ [E2E PASS]: ${msg}`);
+  console.log(greenText(`✅ [E2E PASS]: ${msg}`));
 }
 
 async function verifyMultiReload15s(page, verifyFn, label, totalMs = RELOAD_WINDOW_MS) {
@@ -93,7 +94,7 @@ async function verifyMultiReload15s(page, verifyFn, label, totalMs = RELOAD_WIND
   }
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
   assert(Date.now() - startedAt >= totalMs - 250, `${label}: elapsed ${elapsedSec}s < ${totalMs / 1000}s`);
-  console.log(`✅ [E2E PASS]: ${label} [4 reloads across ${elapsedSec}s]`);
+  console.log(greenText(`✅ [E2E PASS]: ${label} [4 reloads across ${elapsedSec}s]`));
 }
 
 async function apiReq(path, method = 'GET', body = null, opts = {}) {
@@ -571,7 +572,7 @@ async function main() {
           (remCheckAfterMidDel.body?.contacts || []).some((c) => c.name === `UniqueData_Rem_${suffix}`),
           'Spec 6b: Uninvolved remaining account accRem server data remains untouched when active middle accMid is deleted'
         );
-        console.log('✅ [E2E PASS]: Spec 6b: Deleting active middle account auto-switched to immediately older (accOld) & hydrated real server data');
+        console.log(greenText('✅ [E2E PASS]: Spec 6b: Deleting active middle account auto-switched to immediately older (accOld) & hydrated real server data'));
 
         await clickDesktopTab(swPage, /الحساب والأمان/);
         await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
@@ -581,7 +582,7 @@ async function main() {
         await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
         await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
         await swPage.getByText(`UniqueData_Rem_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
-        console.log('✅ [E2E PASS]: Spec 6c: Deleting active oldest account auto-switched to remaining (accRem) & hydrated real server data');
+        console.log(greenText('✅ [E2E PASS]: Spec 6c: Deleting active oldest account auto-switched to remaining (accRem) & hydrated real server data'));
 
         await clickDesktopTab(swPage, /الحساب والأمان/);
         await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
@@ -1545,7 +1546,7 @@ async function main() {
       `@${alice.user.username}`,
       { timeout: 15000 }
     );
-    console.log('✅ [E2E PASS]: Spec 2 (Live Sync Without Reload): Bob browser automatically removed Alice from active Friends via polling');
+    console.log(greenText('✅ [E2E PASS]: Spec 2 (Live Sync Without Reload): Bob browser automatically removed Alice from active Friends via polling'));
 
     await bobPage.getByRole('button', { name: /الأرشيف/ }).first().isVisible().catch(() => false);
     await clickDesktopTab(bobPage, /الأرشيف/);
@@ -2021,7 +2022,7 @@ async function main() {
     await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
     await aliceDev2Page.bringToFront();
     await aliceDev2Page.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 18000 });
-    console.log('✅ [E2E PASS]: Spec 5: Deleting account forces immediate logout across both open browser devices');
+    console.log(greenText('✅ [E2E PASS]: Spec 5: Deleting account forces immediate logout across both open browser devices'));
 
     await alicePageObj.context.close();
     await aliceDev2Obj.context.close();
@@ -2124,7 +2125,7 @@ async function main() {
     await bobQuotaPageObj.context.close();
 
     console.log('==================================================================');
-    console.log('🎉 ALL REAL-BROWSER CHROMIUM E2E TESTS (SECTIONS 1-7) PASSED 100%!');
+    console.log(boldGreenText('🎉 ALL REAL-BROWSER CHROMIUM E2E TESTS (SECTIONS 1-7) PASSED 100%!'));
     console.log('==================================================================');
   } finally {
     await section6Promise?.catch(() => {});
@@ -2134,6 +2135,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('❌ E2E Verification Failed:', err);
+  console.error(boldRedText('❌ E2E Verification Failed:'), err);
   process.exit(1);
 });

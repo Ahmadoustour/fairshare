@@ -13276,7 +13276,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (!oldPassword || !newPassword || !confirmPassword) {
       return res.status(400).json({
         success: false,
-        error: 'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)',
+        error: isAr
+          ? 'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)'
+          : 'All fields are required (current password, new password, and confirmation)',
       });
     }
 
@@ -13309,7 +13311,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           subAccountForbidden: true,
           subAccountPrivilegeEscalationBlocked: true,
           action: 'CHANGE_PASSWORD',
-          error: 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة',
+          error: isAr
+            ? 'لا يُسمح للحساب الفرعي بتنفيذ عمليات الحساب الرئيسي الحساسة'
+            : 'Sub-account is not permitted to perform sensitive primary account actions',
         });
       }
     } else {
@@ -13319,7 +13323,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (cleanNew !== cleanConfirm) {
       return res.status(400).json({
         success: false,
-        error: 'كلمتا المرور الجديدة والتأكيد غير متطابقتين',
+        error: isAr ? 'كلمتا المرور الجديدة والتأكيد غير متطابقتين' : 'New passwords do not match',
       });
     }
 
@@ -13334,7 +13338,9 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (cleanNew === cleanOld) {
       return res.status(400).json({
         success: false,
-        error: 'كلمة المرور الجديدة مطابقة لكلمة المرور القديمة! يرجى اختيار كلمة مرور مختلفة',
+        error: isAr
+          ? 'كلمة المرور الجديدة مطابقة لكلمة المرور القديمة! يرجى اختيار كلمة مرور مختلفة'
+          : 'New password matches the old password! Please choose a different password',
       });
     }
 
@@ -13751,7 +13757,9 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     if (!mailRes.sent) {
       return res.status(200).json({
         success: false,
-        error: `تعذر إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني. ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى المحاولة لاحقاً'}`,
+        error: isAr
+          ? `تعذر إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني. ${mailRes.error ? `السبب: ${mailRes.error}` : 'يرجى المحاولة لاحقاً'}`
+          : `Could not send password reset code to your email. ${mailRes.error ? `Reason: ${mailRes.error}` : 'Please try again later'}`,
       });
     }
 
@@ -13759,7 +13767,9 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       success: true,
       emailSent: true,
       code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
-      message: 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam)',
+      message: isAr
+        ? 'تم إرسال رمز استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح (تفقد الوارد ومجلد Spam)'
+        : 'Password reset code sent to your email successfully (check Inbox & Spam)',
       email: targetEmail,
     });
   } catch (err: any) {
@@ -13772,10 +13782,14 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
   try {
     const { userId, email, username, otp, newPassword, confirmPassword } = req.body;
 
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+
     if ((!userId && !email) || !otp || !newPassword || !confirmPassword) {
       return res.status(400).json({
         success: false,
-        error: 'جميع الحقول مطلوبة (الرمز، كلمة المرور الجديدة، وتأكيدها)',
+        error: isAr
+          ? 'جميع الحقول مطلوبة (الرمز، كلمة المرور الجديدة، وتأكيدها)'
+          : 'All fields are required (code, new password, and confirmation)',
       });
     }
 
@@ -13784,8 +13798,6 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     const cleanConfirm = String(confirmPassword).trim();
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
-
-    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
     const rstOtpThreat = extractThreatContext(req);
     const cleanRstUserId = userId ? String(userId).trim().toLowerCase() : '';
     const canonRstEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';

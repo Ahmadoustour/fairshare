@@ -25,6 +25,7 @@
 
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
 
 const require = createRequire(import.meta.url);
 function loadChromium() {
@@ -56,10 +57,10 @@ const DESKTOP_CHROME_UA =
 
 function assert(cond, msg) {
   if (!cond) {
-    console.error(`❌ [MIGRATED E2E FAIL]: ${msg}`);
+    console.error(redText(`❌ [MIGRATED E2E FAIL]: ${msg}`));
     throw new Error(`Migrated E2E Assertion failed: ${msg}`);
   }
-  console.log(`✅ [MIGRATED E2E PASS]: ${msg}`);
+  console.log(greenText(`✅ [MIGRATED E2E PASS]: ${msg}`));
 }
 
 const uidRun = `${Date.now().toString(36).slice(-3)}${Math.random().toString(36).slice(2, 5)}`;
@@ -2592,7 +2593,7 @@ async function runSuite() {
     }
 
     console.log('\n====================================================================');
-    console.log('✅ ALL 14 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!');
+    console.log(boldGreenText('✅ ALL 14 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!'));
     console.log('====================================================================\n');
   } finally {
     await browser.close();
@@ -2601,6 +2602,6 @@ async function runSuite() {
 }
 
 runSuite().catch((err) => {
-  console.error('\n💥 Migrated E2E Suite aborted:', err);
+  console.error(boldRedText('\n❌ Migrated E2E Suite aborted:'), err);
   process.exit(1);
 });

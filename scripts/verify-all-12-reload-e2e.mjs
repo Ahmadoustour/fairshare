@@ -12,6 +12,7 @@
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
 
 const require = createRequire(import.meta.url);
 function loadChromium() {
@@ -74,13 +75,13 @@ function trackPageErrors(page, label) {
 
 function assert(cond, msg) {
   if (!cond) {
-    console.error(`❌ [12-E2E FAIL]: ${msg}`);
+    console.error(redText(`❌ [12-E2E FAIL]: ${msg}`));
     throw new Error(`12-E2E Assertion failed: ${msg}`);
   }
 }
 
 function pass(msg) {
-  console.log(`✅ [12-E2E PASS]: ${msg}`);
+  console.log(greenText(`✅ [12-E2E PASS]: ${msg}`));
 }
 
 async function apiReq(path, method = 'GET', body = null, opts = {}) {
@@ -481,7 +482,7 @@ async function runWithConcurrency(tasks, concurrency) {
       try {
         await task.run();
       } catch (err) {
-        console.error(`❌ [Worker ${workerIdx + 1}] Failed ${task.name}:`, err?.message || err);
+        console.error(redText(`❌ [Worker ${workerIdx + 1}] Failed ${task.name}:`), err?.message || err);
         errors.push({ name: task.name, error: err });
       }
     }
@@ -2183,7 +2184,7 @@ async function main() {
 
     const totalSec = ((Date.now() - started) / 1000).toFixed(1);
     console.log('==================================================================');
-    console.log(`🎉 ALL ${units.length} PARALLEL UNITS (4x RELOADS OVER 15s EACH) PASSED IN ${totalSec}s!`);
+    console.log(boldGreenText(`🎉 ALL ${units.length} PARALLEL UNITS (4x RELOADS OVER 15s EACH) PASSED IN ${totalSec}s!`));
     console.log('==================================================================');
   } finally {
     await browser.close();
@@ -2192,7 +2193,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('❌ 12-Scenario E2E Verification Failed:', err);
+  console.error(boldRedText('❌ 12-Scenario E2E Verification Failed:'), err);
   if (collectedErrors.length > 0) {
     console.error('Captured console/page errors:\n' + collectedErrors.join('\n'));
   }

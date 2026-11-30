@@ -703,8 +703,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة. يرجى تسجيل الدخول بحساب آخر.': 'This account was deleted or your session was invalidated across all devices. Please sign in with another account.',
     'تعذر إتمام عملية التسجيل، يرجى المحاولة لاحقاً': 'Could not complete registration, please try again later.',
     'حجم البيانات يتجاوز الحد الأقصى المسموح به للإرسال (الحد الأقصى 5 ميجابايت)': 'Data size exceeds the maximum allowed upload limit (Max 5MB).',
-    'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)': 'Password recovery requires entering your registered email only (username, ID, or name is not accepted).',
-    'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)': 'Password recovery requires entering a valid registered email (between 6 and 128 characters).',
+    'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)': 'Password recovery requires entering your registered email address only (username, ID, or name is not accepted).',
+    'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)': 'Password recovery requires entering a valid registered email address (between 6 and 128 characters).',
+    'إذا كان البريد الإلكتروني مسجلاً وموثقاً، فقد تم إرسال رمز استعادة كلمة المرور إليه': 'If this email is registered and verified, a password reset code has been sent.',
+    'انتهت صلاحية رمز الاستعادة، يرجى طلب رمز جديد': 'Password reset code expired, please request a new code.',
+    'البريد الإلكتروني غير مسجل بالسيرفر': 'Email is not registered on the server.',
     'لا يمكن استعادة كلمة المرور عبر البريد الإلكتروني لأن هذا الحساب غير موثق بعد. يرجى توثيق البريد أولاً.': 'Cannot recover password via email because this account is not verified yet. Please verify your email first.',
     'المستخدم غير مسجل بالسيرفر. لا يمكن إعادة تعيين كلمة المرور لحساب غير موجود.': 'User is not registered on the server. Cannot reset password for a non-existent account.',
     'البريد الإلكتروني الجديد مطلوب': 'New email address is required.',
@@ -1092,13 +1095,29 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if ((trimmed.includes('البريد') || !trimmed.includes('@')) && (trimmed.includes('غير مسجل') || trimmed.includes('لم يتم العثور عليه') || trimmed.includes('غير مسجل بالسيرفر'))) {
       return 'This account is not registered on the server. Please check the details or create a new account.';
     }
-    if (trimmed.includes('الحساب مسجل') || trimmed.includes('الحساب موجود')) {
+    if (trimmed.includes('استعادة كلمة المرور') && trimmed.includes('تتطلب إدخال البريد')) {
+      return 'Password recovery requires entering your registered email address only (username, ID, or name is not accepted).';
+    }
+    if (trimmed.includes('استعادة كلمة المرور') && trimmed.includes('صالح ومسجل')) {
+      return 'Password recovery requires entering a valid registered email address (between 6 and 128 characters).';
+    }
+    if (trimmed.includes('الحساب مسجل مسبق') || trimmed.includes('الحساب موجود بالفعل') || trimmed.includes('الحساب موجود مسبق')) {
       return 'Account already exists. Please login instead.';
     }
-    if (trimmed.includes('البريد') && (trimmed.includes('مسجل مسبقاً') || trimmed.includes('مسجل مسبقا') || (trimmed.includes('مسجل') && !trimmed.includes('غير')) || trimmed.includes('موجود'))) {
+    if (
+      trimmed.includes('البريد') &&
+      !trimmed.includes('غير') &&
+      !trimmed.includes('استعادة كلمة المرور') &&
+      (trimmed.includes('مسجل مسبقاً') || trimmed.includes('مسجل مسبقا') || trimmed.includes('مسجل بالفعل') || trimmed.includes('مستخدم بالفعل') || trimmed.includes('موجود بالفعل') || trimmed.includes('لحساب آخر'))
+    ) {
       return 'This email is already registered, please sign in directly.';
     }
-    if ((trimmed.includes('اسم المستخدم') || trimmed.includes('المستخدم')) && (trimmed.includes('مسجل') || trimmed.includes('مسبقاً') || trimmed.includes('مسبقا') || trimmed.includes('موجود'))) {
+    if (
+      (trimmed.includes('اسم المستخدم') || trimmed.includes('المستخدم')) &&
+      !trimmed.includes('غير') &&
+      !trimmed.includes('استعادة كلمة المرور') &&
+      (trimmed.includes('مسجل مسبقاً') || trimmed.includes('مسجل مسبقا') || trimmed.includes('مسجل بالفعل') || trimmed.includes('مستخدم بالفعل') || trimmed.includes('موجود بالفعل') || trimmed.includes('لحساب آخر'))
+    ) {
       return 'This username is already taken, please choose another username.';
     }
     if (trimmed.includes('رمز التحقق') && (trimmed.includes('غير صحيح') || trimmed.includes('خطأ'))) {
@@ -1147,18 +1166,45 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (lower.includes('cannot send or record a financial transaction to yourself')) {
       return 'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.';
     }
+    if (lower.includes('password recovery requires entering a valid registered email')) {
+      return 'استعادة كلمة المرور تتطلب إدخال بريد إلكتروني صالح ومسجل (بين 6 و 128 حرفاً)';
+    }
+    if (lower.includes('password recovery requires entering your registered email')) {
+      return 'استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)';
+    }
     if (
-      lower.includes('account already exists') ||
-      lower.includes('already exists') ||
-      lower.includes('account exists') ||
-      lower.includes('user already exists') ||
-      lower.includes('email-already-in-use') ||
-      (lower.includes('email') && lower.includes('exists')) ||
-      (lower.includes('email') && (lower.includes('registered') || lower.includes('taken') || lower.includes('in use')))
+      lower.includes('not registered') ||
+      lower.includes("isn't registered") ||
+      lower.includes('unregistered') ||
+      lower.includes('non-existent account') ||
+      lower.includes('user not found')
+    ) {
+      return 'هذا الحساب غير مسجل بالسيرفر. يرجى التحقق من البيانات المدخلة أو إنشاء حساب جديد.';
+    }
+    if (
+      !lower.includes('not ') &&
+      !lower.includes('password recovery') &&
+      !lower.includes('password reset') &&
+      !lower.includes('requires entering') &&
+      (
+        lower.includes('account already exists') ||
+        lower.includes('user already exists') ||
+        lower.includes('email already exists') ||
+        lower.includes('already exists') ||
+        lower.includes('account exists') ||
+        lower.includes('email-already-in-use') ||
+        (lower.includes('email') && (lower.includes('already registered') || lower.includes('already taken') || lower.includes('already in use') || lower.includes('exists')))
+      )
     ) {
       return 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.';
     }
-    if (lower.includes('username') && (lower.includes('taken') || lower.includes('exists') || lower.includes('registered'))) {
+    if (
+      !lower.includes('not ') &&
+      !lower.includes('password recovery') &&
+      !lower.includes('password reset') &&
+      lower.includes('username') &&
+      (lower.includes('already taken') || lower.includes('already exists') || lower.includes('already registered') || lower.includes('is taken'))
+    ) {
       return 'اسم المستخدم هذا مسجل مسبقاً، يرجى اختيار اسم آخر';
     }
     if (lower.includes('invalid') && (lower.includes('otp') || lower.includes('code') || lower.includes('verification'))) {

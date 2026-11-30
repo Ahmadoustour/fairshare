@@ -17,6 +17,7 @@ import {
   getTotalRepaidInDebtCurrency,
 } from '../src/utils/debtMatching';
 import { Contact, CurrencyCode, Transaction } from '../src/types';
+import { translateServerMessage } from '../src/utils/translations';
 
 if (typeof (global as any).localStorage === 'undefined') {
   const store: Record<string, string> = {};
@@ -331,6 +332,33 @@ describe('Migrated Unit Logic: Smart Decimal/Arabic Parsing & Cross-Currency Set
       CooldownStorage.resetFailedUsernameAttempts(scope);
       expect(CooldownStorage.getFailedUsernameAttempts(scope)).toBe(0);
       expect(CooldownStorage.isAntiSpamCooldownActive(scope)).toBe(false);
+    });
+  });
+
+  describe('5. Password Recovery & Duplicate-Account Error Translation Integrity', () => {
+    it('never translates password recovery or unregistered email errors into Account already exists', () => {
+      const arBadMsg = 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.';
+      const recoveryMsgs = [
+        'Password recovery requires entering your registered email address only (username, ID, or name is not accepted)',
+        'Password recovery requires entering a valid registered email address (between 6 and 128 characters)',
+        'Email is not registered on the server',
+        'This email is not registered or verified',
+      ];
+      for (const msg of recoveryMsgs) {
+        const translatedAr = translateServerMessage(msg, 'ar');
+        expect(translatedAr).not.toBe(arBadMsg);
+        expect(translatedAr).not.toContain('الحساب موجود بالفعل');
+        expect(translatedAr).not.toContain('اسم المستخدم هذا مسجل مسبقاً');
+      }
+
+      expect(translateServerMessage('Account already exists. Please login instead.', 'ar')).toContain('الحساب');
+      expect(translateServerMessage('This email is already registered, please login.', 'ar')).toBe(arBadMsg);
+      expect(
+        translateServerMessage('استعادة كلمة المرور تتطلب إدخال البريد الإلكتروني المسجل فقط (لا يُقبل اسم المستخدم أو المعرف أو الاسم)', 'en')
+      ).toContain('Password recovery requires');
+      expect(
+        translateServerMessage('المستخدم غير مسجل بالسيرفر. لا يمكن إعادة تعيين كلمة المرور لحساب غير موجود.', 'en')
+      ).toContain('not registered');
     });
   });
 });

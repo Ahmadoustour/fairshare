@@ -1143,6 +1143,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       ...(passwordTotpCode.trim() ? { totpCode: passwordTotpCode.trim() } : {}),
       ...(effStepUpToken ? { stepUpToken: effStepUpToken } : {}),
       botToken: passwordChangeBotToken,
+      lang,
     });
     setPasswordLoading(false);
 
@@ -1217,6 +1218,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       userId: targetUserId,
       email: targetEmail,
       username: targetUsername,
+      lang,
     });
     setPasswordLoading(false);
 
@@ -1282,6 +1284,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       otp: forgotOtpInput.trim(),
       newPassword: newPasswordInput,
       confirmPassword: confirmPasswordInput,
+      lang,
     });
     setPasswordLoading(false);
 

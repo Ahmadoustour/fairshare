@@ -12,6 +12,8 @@
  *       counterparty frozen «حساب محذوف» snapshot + scrubbed histories & notifications, same-named local contact kept, immediate re-registration on same email/username cleanly isolated.
  */
 
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
+
 const BASE_URL = (process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -48,10 +50,10 @@ async function req(path, method = 'GET', body = null, options = {}) {
 
 function assert(cond, msg) {
   if (!cond) {
-    console.error(`❌ [FAIL]: ${msg}`);
+    console.error(redText(`❌ [FAIL]: ${msg}`));
     throw new Error(`Assertion failed: ${msg}`);
   }
-  console.log(`✅ [PASS]: ${msg}`);
+  console.log(greenText(`✅ [PASS]: ${msg}`));
 }
 
 async function resolveOtp(otpRes, email, userId) {
@@ -894,7 +896,7 @@ async function runLiveSuite() {
     assert(sAfter24h.status === 200 && sAfter24h.body?.success === true, 'Live OTP succeeds cleanly after 24h daily cap expiry without bypass');
 
     console.log('\n==================================================================');
-    console.log('🎉 ALL LIVE PRIVACY, UNFRIEND & ACCOUNT DELETION CHECKS PASSED 100%!');
+    console.log(boldGreenText('🎉 ALL LIVE PRIVACY, UNFRIEND & ACCOUNT DELETION CHECKS PASSED 100%!'));
     console.log('==================================================================');
   } finally {
     await req('/api/test/reset', 'POST', { usernames: createdUsers }, { botAuth: true }).catch(() => {});
@@ -902,6 +904,6 @@ async function runLiveSuite() {
 }
 
 runLiveSuite().catch((err) => {
-  console.error('❌ Live Privacy/Unfriend/Deletion suite failed:', err);
+  console.error(boldRedText('❌ Live Privacy/Unfriend/Deletion suite failed:'), err);
   process.exit(1);
 });

@@ -1812,6 +1812,7 @@ export const apiService = {
     totpCode?: string;
     botToken?: string;
     stepUpToken?: string;
+    lang?: string;
   }): Promise<{
     success: boolean;
     message?: string;
@@ -1820,10 +1821,13 @@ export const apiService = {
     stepUpRequired?: boolean;
     subAccountForbidden?: boolean;
   }> {
+    const isEn = params.lang === 'en';
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث أمان الحساب بالسيرفر',
+        error: isEn
+          ? 'Changing password requires an active internet connection (4G or Wi-Fi) to update account security on the server'
+          : 'يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث أمان الحساب بالسيرفر',
       };
     }
     try {
@@ -1831,6 +1835,7 @@ export const apiService = {
         const extraHeaders: Record<string, string> = {};
         if (params.botToken) extraHeaders['x-bot-token'] = params.botToken;
         if (tok) extraHeaders['x-step-up-token'] = tok;
+        if (params.lang) extraHeaders['x-lang'] = params.lang;
         const reqHeaders = getAuthHeadersSnapshot(Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined);
         const res = await fetch('/api/auth/change-password-direct', {
           method: 'POST',
@@ -1852,7 +1857,7 @@ export const apiService = {
         return {
           ...serverRes,
           success: true,
-          message: serverRes.message ? safeString(serverRes.message) : 'تم تغيير كلمة المرور بنجاح ✓',
+          message: serverRes.message ? safeString(serverRes.message) : (isEn ? 'Password changed successfully ✓' : 'تم تغيير كلمة المرور بنجاح ✓'),
         };
       }
 
@@ -1861,12 +1866,16 @@ export const apiService = {
         requires2FA: Boolean(serverRes?.requires2FA),
         stepUpRequired: Boolean(serverRes?.stepUpRequired),
         subAccountForbidden: Boolean(serverRes?.subAccountForbidden || serverRes?.subAccountPrivilegeEscalationBlocked),
-        error: serverRes?.error ? safeString(serverRes.error) : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية',
+        error: serverRes?.error
+          ? safeString(serverRes.error)
+          : (isEn ? 'Old password is incorrect, please check and try again' : 'كلمة المرور القديمة غير صحيحة، يرجى التأكد والمحاولة ثانية'),
       };
     } catch (err: any) {
       return {
         success: false,
-        error: 'تعذر الاتصال بالسيرفر. يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
+        error: isEn
+          ? 'Could not connect to server. Changing password requires an active internet connection (4G or Wi-Fi)'
+          : 'تعذر الاتصال بالسيرفر. يتطلب تغيير كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
       };
     }
   },
@@ -1878,17 +1887,22 @@ export const apiService = {
     userId?: string;
     email?: string;
     username?: string;
+    lang?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; email?: string; code?: string }> {
+    const isEn = params.lang === 'en';
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'يتطلب إرسال رمز استعادة كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
+        error: isEn
+          ? 'Sending password reset code requires an active internet connection (4G or Wi-Fi)'
+          : 'يتطلب إرسال رمز استعادة كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi)',
       };
     }
     try {
+      const reqHeaders = getAuthHeadersSnapshot(params.lang ? { 'x-lang': params.lang } : undefined);
       const res = await fetch('/api/auth/send-reset-otp', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: reqHeaders,
         credentials: 'include',
         body: JSON.stringify(params),
       });
@@ -1900,7 +1914,12 @@ export const apiService = {
         message: data?.message ? safeString(data.message) : undefined,
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر إرسال رمز الاستعادة، يرجى التحقق من اتصال الإنترنت' };
+      return {
+        success: false,
+        error: isEn
+          ? 'Could not send reset code, please check your internet connection'
+          : 'تعذر إرسال رمز الاستعادة، يرجى التحقق من اتصال الإنترنت',
+      };
     }
   },
 
@@ -1915,15 +1934,22 @@ export const apiService = {
     newPassword: string;
     confirmPassword: string;
     botToken?: string;
+    lang?: string;
   }): Promise<{ success: boolean; message?: string; error?: string }> {
+    const isEn = params.lang === 'en';
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return {
         success: false,
-        error: 'يتطلب تغيير أو تعيين كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث السيرفر',
+        error: isEn
+          ? 'Changing or setting password requires an active internet connection (4G or Wi-Fi) to update the server'
+          : 'يتطلب تغيير أو تعيين كلمة المرور اتصالاً نشطاً بالإنترنت (4G أو Wi-Fi) لتحديث السيرفر',
       };
     }
     try {
-      const reqHeaders = getAuthHeadersSnapshot(params.botToken ? { 'x-bot-token': params.botToken } : undefined);
+      const extraHeaders: Record<string, string> = {};
+      if (params.botToken) extraHeaders['x-bot-token'] = params.botToken;
+      if (params.lang) extraHeaders['x-lang'] = params.lang;
+      const reqHeaders = getAuthHeadersSnapshot(Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined);
       const res = await fetch('/api/auth/reset-password-with-otp', {
         method: 'POST',
         headers: reqHeaders,
@@ -1936,17 +1962,20 @@ export const apiService = {
         return {
           ...data,
           success: true,
-          message: data.message ? safeString(data.message) : 'تم إعادة تعيين كلمة المرور بنجاح ✓',
+          message: data.message ? safeString(data.message) : (isEn ? 'Password reset successfully ✓' : 'تم إعادة تعيين كلمة المرور بنجاح ✓'),
         };
       }
 
       return {
         ...data,
         success: false,
-        error: data?.error ? safeString(data.error) : 'رمز التحقق غير صحيح أو انتهت صلاحيته',
+        error: data?.error ? safeString(data.error) : (isEn ? 'Invalid or expired verification code' : 'رمز التحقق غير صحيح أو انتهت صلاحيته'),
       };
     } catch (err: any) {
-      return { success: false, error: 'تعذر إعادة تعيين كلمة المرور' };
+      return {
+        success: false,
+        error: isEn ? 'Could not reset password' : 'تعذر إعادة تعيين كلمة المرور',
+      };
     }
   },
 

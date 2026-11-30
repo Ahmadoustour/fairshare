@@ -9,6 +9,7 @@
 
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
 
 function computeTotpFromSecret(secretBase32, stepOffset = 0) {
   const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -66,7 +67,15 @@ export async function runLiveBotSuite(options = {}) {
     const line = args.join(' ');
     logs.push(line);
     if (options.verbose !== false) {
-      console.log(line);
+      if (line.includes('❌')) {
+        console.log(redText(line));
+      } else if (line.includes('✅')) {
+        console.log(greenText(line));
+      } else if (line.includes('🎉')) {
+        console.log(boldGreenText(line));
+      } else {
+        console.log(line);
+      }
     }
   };
 
@@ -15705,11 +15714,11 @@ if (isDirectRun || process.argv[1]?.endsWith('test-live-bot.js')) {
     if (result.success) {
       process.exit(0);
     } else {
-      console.log('\n❌ [نتائج الفحص الحي]:');
-      console.log(`   القسم المتعثر: ${result.failure?.section || 'غير محدد'}`);
-      console.log(`   رسالة الخطأ: ${result.failure?.errorMessage || 'فشل غير محدد'}`);
-      console.log(`   الفحوصات الناجحة: ${result.passedTests}/${result.totalTests}`);
-      console.log('   انتهى الفحص وتم تسجيل التقرير.\n');
+      console.log(boldRedText('\n❌ [نتائج الفحص الحي]:'));
+      console.log(redText(`   القسم المتعثر: ${result.failure?.section || 'غير محدد'}`));
+      console.log(redText(`   رسالة الخطأ: ${result.failure?.errorMessage || 'فشل غير محدد'}`));
+      console.log(redText(`   الفحوصات الناجحة: ${result.passedTests}/${result.totalTests}`));
+      console.log(redText('   انتهى الفحص وتم تسجيل التقرير.\n'));
       process.exit(1);
     }
   });

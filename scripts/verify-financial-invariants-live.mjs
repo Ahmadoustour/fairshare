@@ -6,6 +6,8 @@
  * 4. Verification of Dated Transactions (Deferred expenses/incomes).
  */
 
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
+
 const BASE_URL = (process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 
 async function req(path, method = 'GET', body = null, extraHeaders = {}) {
@@ -34,10 +36,10 @@ async function req(path, method = 'GET', body = null, extraHeaders = {}) {
 
 function assert(cond, msg) {
   if (!cond) {
-    console.error(`❌ [FAIL]: ${msg}`);
+    console.error(redText(`❌ [FAIL]: ${msg}`));
     throw new Error(`Assertion failed: ${msg}`);
   }
-  console.log(`✅ [PASS]: ${msg}`);
+  console.log(greenText(`✅ [PASS]: ${msg}`));
 }
 
 async function verifyEmail(userId, email, username, token) {
@@ -387,11 +389,11 @@ async function runLiveVerification() {
   assert(restoreB_final.body?.walletCash === 0, 'Debtor User B spent the cash to settle the debt (0 USD)');
 
   console.log('\n====================================================');
-  console.log('🎉 ALL LIVE TESTS PASSED 100% WITH FLYING COLORS!');
+  console.log(boldGreenText('🎉 ALL LIVE TESTS PASSED 100% WITH FLYING COLORS!'));
   console.log('====================================================');
 }
 
 runLiveVerification().catch((err) => {
-  console.error('\n💥 LIVE TEST ENCOUNTERED AN ERROR:', err);
+  console.error(boldRedText('\n❌ LIVE TEST ENCOUNTERED AN ERROR:'), err);
   process.exit(1);
 });

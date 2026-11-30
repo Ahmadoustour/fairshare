@@ -10,6 +10,8 @@
  * 7. Cleanup temporary test accounts cleanly via /api/test/reset.
  */
 
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
+
 const BASE_URL = (process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 
 async function req(path, method = 'GET', body = null, useBotAuth = false, extraHeaders = {}) {
@@ -37,10 +39,10 @@ async function req(path, method = 'GET', body = null, useBotAuth = false, extraH
 
 function assert(cond, msg) {
   if (!cond) {
-    console.error(`❌ [FAIL]: ${msg}`);
+    console.error(redText(`❌ [FAIL]: ${msg}`));
     throw new Error(`Assertion failed: ${msg}`);
   }
-  console.log(`✅ [PASS]: ${msg}`);
+  console.log(greenText(`✅ [PASS]: ${msg}`));
 }
 
 async function verifyEmail(userId, email, username, token) {
@@ -368,11 +370,11 @@ async function runLiveContactLimitTest() {
   }, true);
 
   console.log('\n==================================================================');
-  console.log('🎉 ALL LIVE SILENT 75/24H CONTACT LIMIT CHECKS PASSED 100%!');
+  console.log(boldGreenText('🎉 ALL LIVE SILENT 75/24H CONTACT LIMIT CHECKS PASSED 100%!'));
   console.log('==================================================================');
 }
 
 runLiveContactLimitTest().catch((err) => {
-  console.error('❌ Live contact limit test failed:', err);
+  console.error(boldRedText('❌ Live contact limit test failed:'), err);
   process.exit(1);
 });

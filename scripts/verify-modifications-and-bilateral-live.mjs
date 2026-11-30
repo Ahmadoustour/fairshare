@@ -6,6 +6,8 @@
  * 4. Confirmed debt modification negotiation.
  */
 
+import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
+
 const BASE_URL = (process.env.TEST_BASE_URL || process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 
 async function req(path, method = 'GET', body = null, token = null) {
@@ -35,10 +37,10 @@ async function req(path, method = 'GET', body = null, token = null) {
 
 function assert(condition, message) {
   if (!condition) {
-    console.error(`❌ FAILED: ${message}`);
+    console.error(redText(`❌ FAILED: ${message}`));
     process.exit(1);
   } else {
-    console.log(`✅ PASSED: ${message}`);
+    console.log(greenText(`✅ PASSED: ${message}`));
   }
 }
 
@@ -326,11 +328,11 @@ async function runTests() {
   );
 
   console.log('\n===============================================================');
-  console.log('🎉 ALL COMPREHENSIVE FINANCIAL & MODIFICATION TESTS PASSED 100%!');
+  console.log(boldGreenText('🎉 ALL COMPREHENSIVE FINANCIAL & MODIFICATION TESTS PASSED 100%!'));
   console.log('===============================================================\n');
 }
 
 runTests().catch((err) => {
-  console.error('Fatal test error:', err);
+  console.error(boldRedText('❌ Fatal test error:'), err);
   process.exit(1);
 });
