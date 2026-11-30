@@ -10956,9 +10956,92 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(badActionRes.status === 400 && badActionRes.body?.success === false, 'Step-Up Auth: Unsupported action rejected with 400 Bad Request');
 
+    // ▶ Dedicated 4-Way accounts for Step-Up lock enrollment (keep shared secReg/secSub unlocked for Invariant 7+)
+    const secStepRegA = {
+      username: `bot_step_ra_${secSfx}`,
+      email: `bot_step_ra_${secSfx}@fairshare-test.org`,
+      password: 'Pass#Step2026!RegA',
+      name: 'Sec Step Reg A',
+    };
+    const secStepRegB = {
+      username: `bot_step_rb_${secSfx}`,
+      email: `bot_step_rb_${secSfx}@fairshare-test.org`,
+      password: 'Pass#Step2026!RegB',
+      name: 'Sec Step Reg B',
+    };
+    const secStepParent = {
+      username: `bot_step_par_${secSfx}`,
+      email: `bot_step_par_${secSfx}@fairshare-test.org`,
+      password: 'Pass#Step2026!Parent',
+      name: 'Sec Step Parent',
+    };
+    const regStepInitRA = await api('/api/auth/register-init', 'POST', secStepRegA);
+    assert([200, 201].includes(regStepInitRA.status) && Boolean(regStepInitRA.body?.user?.id), 'WAY 1 Step-Up Setup: Registered primary user A');
+    const regStepInitRB = await api('/api/auth/register-init', 'POST', secStepRegB);
+    assert([200, 201].includes(regStepInitRB.status) && Boolean(regStepInitRB.body?.user?.id), 'WAY 3 Step-Up Setup: Registered primary user B');
+    const regStepParRes = await api('/api/auth/register-init', 'POST', secStepParent);
+    assert([200, 201].includes(regStepParRes.status) && Boolean(regStepParRes.body?.user?.id), 'Step-Up Setup: Registered parent for sub-accounts');
+
+    const secStepSubA = {
+      id: `acc_step_sa_${secSfx}`,
+      username: `bot_step_sa_${secSfx}`,
+      email: `bot_step_sa_${secSfx}@fairshare-test.org`,
+      password: 'Pass#Step2026!SubA',
+      name: 'Sec Step Sub A',
+      emailVerified: true,
+      mode: 'ONLINE',
+    };
+    const secStepSubB = {
+      id: `acc_step_sb_${secSfx}`,
+      username: `bot_step_sb_${secSfx}`,
+      email: `bot_step_sb_${secSfx}@fairshare-test.org`,
+      password: 'Pass#Step2026!SubB',
+      name: 'Sec Step Sub B',
+      emailVerified: true,
+      mode: 'ONLINE',
+    };
+    const syncStepSubRes = await api('/api/sync/accounts', 'POST', {
+      userId: regStepParRes.body.user.id,
+      accounts: [secStepSubA, secStepSubB],
+    });
+    assert(syncStepSubRes.status === 200, 'Step-Up Setup: Synced dedicated 4-Way sub-accounts');
+
+    const secStepRegAId = regStepInitRA.body.user.id;
+    const secStepRegBId = regStepInitRB.body.user.id;
+    const secStepParId = regStepParRes.body.user.id;
+
+    // ▶ Enroll real security locks with password proof across the 4 Ways
+    const enrollW1Pin = await api('/api/auth/update-profile', 'POST', {
+      userId: secStepRegAId,
+      pinCode: '1234',
+      currentPassword: secStepRegA.password,
+    });
+    assert(enrollW1Pin.status === 200 && enrollW1Pin.body?.success === true, 'WAY 1 Step-Up Setup: Enrolled PIN on secStepRegA with password proof');
+
+    const enrollW2Pin = await api('/api/auth/update-profile', 'POST', {
+      userId: secStepSubA.id,
+      pinCode: '1234',
+      currentPassword: secStepSubA.password,
+    });
+    assert(enrollW2Pin.status === 200 && enrollW2Pin.body?.success === true, 'WAY 2 Step-Up Setup: Enrolled PIN on secStepSubA with password proof');
+
+    const enrollW3Pat = await api('/api/auth/update-profile', 'POST', {
+      userId: secStepRegBId,
+      patternPath: [0, 1, 2, 4],
+      currentPassword: secStepRegB.password,
+    });
+    assert(enrollW3Pat.status === 200 && enrollW3Pat.body?.success === true, 'WAY 3 Step-Up Setup: Enrolled patternPath on secStepRegB with password proof');
+
+    const enrollW4Pin = await api('/api/auth/update-profile', 'POST', {
+      userId: secStepSubB.id,
+      pinCode: '1234',
+      currentPassword: secStepSubB.password,
+    });
+    assert(enrollW4Pin.status === 200 && enrollW4Pin.body?.success === true, 'WAY 4 Step-Up Setup: Enrolled PIN on secStepSubB with password proof');
+
     // ▶ WAY 1 (Online): PIN Verification for SETTLE_DEBT
     const stepUpW1 = await api('/api/security/verify-step-up', 'POST', {
-      userId: secRegA.username,
+      userId: secStepRegAId,
       action: 'SETTLE_DEBT',
       pinCode: '1234',
     });
@@ -10967,35 +11050,80 @@ export async function runLiveBotSuite(options = {}) {
     assert(Boolean(stepUpW1.body?.stepUpToken), 'WAY 1 Step-Up: Issues valid stepUpToken');
     assert(stepUpW1.body?.expiresInSeconds === 300, 'WAY 1 Step-Up: Token validity duration is 300 seconds');
 
-    // Enroll real WebAuthn biometric credential on secSubA before step-up biometric check
-    const bioCredIdW2 = `webauthn_cred_${ts}_subA`;
-    const enrollBioW2 = await api('/api/auth/update-profile', 'POST', {
-      userId: secSubA.id,
-      biometricsEnabled: true,
-      webauthnCredentialId: bioCredIdW2,
+    // ▶ Enroll real ECDSA P-256 WebAuthn biometric credential on a primary user via /api/security/webauthn-register
+    const secBioPass = 'Pass#Bio2026!Strong';
+    const secBioUsername = `bot_sec_bio_${secSfx}`;
+    const regBioUser = await api('/api/auth/register-init', 'POST', {
+      username: secBioUsername,
+      email: `${secBioUsername}@fairshare-test.org`,
+      password: secBioPass,
+      name: 'Sec Bio User',
     });
-    assert(enrollBioW2.status === 200 && enrollBioW2.body?.success === true, 'WAY 2 Step-Up Setup: Enrolled real WebAuthn biometric credential');
+    assert([200, 201].includes(regBioUser.status) && Boolean(regBioUser.body?.user?.id), 'WebAuthn Step-Up Setup: Registered primary bio user');
+    const secBioId = regBioUser.body.user.id;
+    const bioCredIdW2 = `webauthn_cred_${ts}_bio`;
+    const { publicKey: bioPubKey, privateKey: bioPrivKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const bioSpkiB64 = bioPubKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const bioRegCh = await api('/api/security/webauthn-challenge', 'POST', { userId: secBioId });
+    assert(bioRegCh.status === 200 && Boolean(bioRegCh.body?.challenge), 'WebAuthn Step-Up Setup: Issued registration challenge');
+    const bioRegSig = crypto.sign('sha256', Buffer.from(String(bioRegCh.body.challenge), 'utf8'), {
+      key: bioPrivKey,
+      dsaEncoding: 'ieee-p1363',
+    }).toString('base64url');
+    const enrollBioRes = await api('/api/security/webauthn-register', 'POST', {
+      userId: secBioId,
+      credentialId: bioCredIdW2,
+      publicKeySpki: bioSpkiB64,
+      currentPassword: secBioPass,
+      challenge: bioRegCh.body.challenge,
+      signature: bioRegSig,
+    });
+    assert(enrollBioRes.status === 200 && enrollBioRes.body?.biometricsEnabled === true, 'WebAuthn Step-Up Setup: Enrolled cryptographic WebAuthn credential');
 
-    // Bare biometricVerified: true WITHOUT credentialId must be rejected (401)
-    const unauthBioW2 = await api('/api/security/verify-step-up', 'POST', {
-      userId: secSubA.id,
+    // Bare biometricVerified: true WITHOUT credentialId or signature must be rejected (401)
+    const unauthBioNoCred = await api('/api/security/verify-step-up', 'POST', {
+      userId: secBioId,
       action: 'CREATE_TRANSACTION',
       biometricVerified: true,
     });
-    assert(unauthBioW2.status === 401 && unauthBioW2.body?.verified === false, 'WAY 2 Step-Up Guard: Bare biometricVerified without credentialId rejected with 401');
+    assert(unauthBioNoCred.status === 401 && unauthBioNoCred.body?.verified === false, 'WebAuthn Step-Up Guard: Bare biometricVerified without credentialId rejected with 401');
 
-    // ▶ WAY 2 (local Sub-Account): Biometric Verification for CREATE_TRANSACTION with enrolled credentialId
-    const stepUpW2 = await api('/api/security/verify-step-up', 'POST', {
-      userId: secSubA.id,
+    const unauthBioNoSig = await api('/api/security/verify-step-up', 'POST', {
+      userId: secBioId,
       action: 'CREATE_TRANSACTION',
       biometricVerified: true,
       credentialId: bioCredIdW2,
     });
-    assert(stepUpW2.status === 200 && stepUpW2.body?.verified === true, 'WAY 2 Step-Up: Sub-account biometric authentication with enrolled credential confirmed');
+    assert(unauthBioNoSig.status === 401 && unauthBioNoSig.body?.verified === false, 'WebAuthn Step-Up Guard: Bare biometricVerified without cryptographic signature rejected with 401');
+
+    // Real signed WebAuthn step-up verification
+    const bioVerifyCh = await api('/api/security/webauthn-challenge', 'POST', { userId: secBioId });
+    assert(bioVerifyCh.status === 200 && Boolean(bioVerifyCh.body?.challenge), 'WebAuthn Step-Up: Issued verification challenge');
+    const bioVerifySig = crypto.sign('sha256', Buffer.from(String(bioVerifyCh.body.challenge), 'utf8'), {
+      key: bioPrivKey,
+      dsaEncoding: 'ieee-p1363',
+    }).toString('base64url');
+    const stepUpBio = await api('/api/security/verify-step-up', 'POST', {
+      userId: secBioId,
+      action: 'CREATE_TRANSACTION',
+      biometricVerified: true,
+      credentialId: bioCredIdW2,
+      challenge: bioVerifyCh.body.challenge,
+      signature: bioVerifySig,
+    });
+    assert(stepUpBio.status === 200 && stepUpBio.body?.verified === true && Boolean(stepUpBio.body?.stepUpToken), 'WebAuthn Step-Up: Cryptographically signed biometric authentication confirmed');
+
+    // ▶ WAY 2 (local Sub-Account): Sub-Account PIN Verification for CREATE_TRANSACTION
+    const stepUpW2 = await api('/api/security/verify-step-up', 'POST', {
+      userId: secStepSubA.id,
+      action: 'CREATE_TRANSACTION',
+      pinCode: '1234',
+    });
+    assert(stepUpW2.status === 200 && stepUpW2.body?.verified === true, 'WAY 2 Step-Up: Sub-account authentication with enrolled PIN confirmed');
 
     // ▶ WAY 3 (Cross-Origin): Pattern Verification for DELETE_TRANSACTION
     const stepUpW3 = await api('/api/security/verify-step-up', 'POST', {
-      userId: secRegB.username,
+      userId: secStepRegBId,
       action: 'DELETE_TRANSACTION',
       patternPath: [0, 1, 2, 4],
     });
@@ -11003,13 +11131,13 @@ export async function runLiveBotSuite(options = {}) {
 
     // ▶ WAY 4 (Inverted Cross-Origin): PIN Verification for NETTING_SETTLEMENT
     const stepUpW4 = await api('/api/security/verify-step-up', 'POST', {
-      userId: secSubB.id,
+      userId: secStepSubB.id,
       action: 'NETTING_SETTLEMENT',
       pinCode: '1234',
     });
     assert(stepUpW4.status === 200 && stepUpW4.body?.verified === true, 'WAY 4 Step-Up: Netting settlement authorization confirmed');
 
-    // ▶ Anti-Replay Shield Across All 4 Ways: First consumption succeeds (200), replay strictly rejected (401)
+    // ▶ Anti-Replay Shield Across All 4 Ways + WebAuthn: First consumption succeeds (200), replay strictly rejected (401)
     // WAY 1:
     const consumeResW1_1 = await api('/api/security/consume-step-up', 'POST', {
       stepUpToken: stepUpW1.body?.stepUpToken,
@@ -11021,6 +11149,18 @@ export async function runLiveBotSuite(options = {}) {
       action: 'SETTLE_DEBT',
     });
     assert(consumeResW1_2.status === 401 && consumeResW1_2.body?.tokenInvalid === true, 'WAY 1 Step-Up Guard: Replayed token strictly rejected with 401');
+
+    // WebAuthn Primary:
+    const consumeResBio_1 = await api('/api/security/consume-step-up', 'POST', {
+      stepUpToken: stepUpBio.body?.stepUpToken,
+      action: 'CREATE_TRANSACTION',
+    });
+    assert(consumeResBio_1.status === 200 && consumeResBio_1.body?.consumed === true, 'WebAuthn Step-Up Guard: Single-use token consumed successfully');
+    const consumeResBio_2 = await api('/api/security/consume-step-up', 'POST', {
+      stepUpToken: stepUpBio.body?.stepUpToken,
+      action: 'CREATE_TRANSACTION',
+    });
+    assert(consumeResBio_2.status === 401 && consumeResBio_2.body?.tokenInvalid === true, 'WebAuthn Step-Up Guard: Replayed token strictly rejected with 401');
 
     // WAY 2:
     const consumeResW2_1 = await api('/api/security/consume-step-up', 'POST', {
@@ -11098,54 +11238,55 @@ export async function runLiveBotSuite(options = {}) {
       const incTxId = `tx_live_inc_w${i + 1}_${ts}`;
       const debtTxId = `tx_live_imm_debt_w${i + 1}_${ts}`;
 
-      // A. Create direct income (+500 USD)
-      const incRes = await api('/api/sync/backup', 'POST', {
+      // A. Reset server wallet cash to 0 & create direct income (+500 USD) via server-authoritative /api/transactions/create-direct
+      const resetIncCash = await seedWalletCashTest(w.credUserId, w.credUserId, 0, 'USD', 'ONLINE');
+      assert(resetIncCash.status === 200, `${w.name} Direct Cashflow: Reset initial server wallet cash to 0 USD`);
+      const incRes = await api('/api/transactions/create-direct', 'POST', {
         userId: w.credUserId,
         accountId: w.credUserId,
+        username: w.cred,
         mode: 'ONLINE',
-        contacts: [],
-        transactions: [
-          {
-            id: incTxId,
-            contactName: 'عوائد نقدية',
-            signedAmount: 500,
-            originalAmount: 500,
-            originalCurrency: 'USD',
-            category: 'Salary & Income',
-            flowType: 'INCOME',
-            isDirectCashflow: true,
-            mode: 'ONLINE',
-            status: 'CONFIRMED',
-            isImmutable: false,
-            date: new Date().toISOString(),
-          },
-        ],
+        transaction: {
+          id: incTxId,
+          contactName: 'عوائد نقدية',
+          signedAmount: 500,
+          originalAmount: 500,
+          originalCurrency: 'USD',
+          category: 'Salary & Income',
+          flowType: 'INCOME',
+          isDirectCashflow: true,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          isImmutable: false,
+          date: new Date().toISOString(),
+        },
       });
-      assert(incRes.status === 200 && incRes.body?.success === true, `${w.name} Direct Cashflow: Created income successfully`);
-      const seedIncCash = await seedWalletCashTest(w.credUserId, w.credUserId, 500, 'USD', 'ONLINE');
-      assert(seedIncCash.status === 200, `${w.name} Direct Cashflow: Seeded initial 500 USD server wallet cash`);
+      assert(
+        incRes.status === 200 && incRes.body?.success === true && incRes.body?.serverWalletApplied === true && incRes.body?.walletCash === 500,
+        `${w.name} Direct Cashflow: Created income via create-direct & server computed walletCash=500`
+      );
 
-      // B. Edit direct income (+650 USD) — omit walletCash so server computes 650
+      // B. Edit direct income downwards (500 -> 350 USD) — omit walletCash so server computes 350 cleanly without minting unbacked cash
       const editIncRes = await api('/api/transactions/edit-direct', 'POST', {
         userId: w.credUserId,
         accountId: w.credUserId,
         username: w.cred,
         transactionId: incTxId,
         updates: {
-          contactName: 'عوائد + بونص',
+          contactName: 'عوائد + خصم ضريبي',
           flowType: 'INCOME',
-          originalAmount: 650,
-          signedAmount: 650,
+          originalAmount: 350,
+          signedAmount: 350,
           originalCurrency: 'USD',
           note: 'تعديل حي',
-          reasons: ['Salary & Income', 'Bonus'],
+          reasons: ['Salary & Income', 'Tax Adjustment'],
         },
       });
-      assert(editIncRes.status === 200 && editIncRes.body?.success === true && editIncRes.body?.walletCash === 650, `${w.name} Direct Cashflow: Edited & server computed walletCash=650`);
+      assert(editIncRes.status === 200 && editIncRes.body?.success === true && editIncRes.body?.walletCash === 350, `${w.name} Direct Cashflow: Edited & server computed walletCash=350`);
       const restoreAfterEdit = await api('/api/sync/restore', 'POST', { userId: w.credUserId, accountId: w.credUserId, mode: 'ONLINE' });
-      assert(restoreAfterEdit.status === 200 && restoreAfterEdit.body?.walletCash === 650, `${w.name} Direct Cashflow: Restored ledger reflects walletCash=650`);
+      assert(restoreAfterEdit.status === 200 && restoreAfterEdit.body?.walletCash === 350, `${w.name} Direct Cashflow: Restored ledger reflects walletCash=350`);
 
-      // C. Delete direct income — omit walletCash so server reverses cash to 0
+      // C. Delete direct income — omit walletCash so server reverses tracked 350 USD back to 0
       const delIncRes = await api('/api/transactions/delete-direct', 'POST', {
         userId: w.credUserId,
         accountId: w.credUserId,
@@ -11156,7 +11297,9 @@ export async function runLiveBotSuite(options = {}) {
       const restoreAfterDel = await api('/api/sync/restore', 'POST', { userId: w.credUserId, accountId: w.credUserId, mode: 'ONLINE' });
       assert(restoreAfterDel.status === 200 && restoreAfterDel.body?.walletCash === 0, `${w.name} Direct Cashflow: Restored ledger reflects walletCash=0`);
 
-      // D. Seed bilateral debt (200 USD) as PENDING_APPROVAL and confirm via counterparty
+      // D. Seed creditor wallet balance and seed bilateral debt (200 USD) as PENDING_APPROVAL and confirm via counterparty
+      const reseedForDebt = await seedWalletCashTest(w.credUserId, w.credUserId, 5000, 'USD', 'ONLINE');
+      assert(reseedForDebt.status === 200, `${w.name} Debt Deletion Guard: Restored 5000 USD server wallet cash before outbound lending`);
       const createImmDebtRes = await api('/api/transactions/create-online', 'POST', {
         senderUserId: w.credUserId,
         senderUsername: w.cred,
@@ -11394,6 +11537,7 @@ export async function runLiveBotSuite(options = {}) {
     const enrollStepPin = await api('/api/auth/update-profile', 'POST', {
       userId: stepRaceUserId,
       pinCode: '1234',
+      currentPassword: 'Step#Race2026!Strong',
     });
     assert(enrollStepPin.status === 200, '19.F.1 Setup: Enrolled PIN 1234 on real user');
 
@@ -11771,6 +11915,9 @@ export async function runLiveBotSuite(options = {}) {
     await seedWalletCashTest(regGCred.body?.user?.id, regGCred.body?.user?.id, 10000, 'USD', 'ONLINE');
     await seedWalletCashTest(`usr_gsub1_${ts}`, `usr_gsub1_${ts}`, 10000, 'USD', 'ONLINE');
     await seedWalletCashTest(`usr_gsub4_${ts}`, `usr_gsub4_${ts}`, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(regGDeb.body?.user?.id, regGDeb.body?.user?.id, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(`usr_gsub2_${ts}`, `usr_gsub2_${ts}`, 10000, 'USD', 'ONLINE');
+    await seedWalletCashTest(`usr_gsub3_${ts}`, `usr_gsub3_${ts}`, 10000, 'USD', 'ONLINE');
 
     const gWays = [
       { name: 'WAY 1 (Online <-> Online)', sender: gCred, target: gDeb, senderId: regGCred.body?.user?.id, targetId: regGDeb.body?.user?.id, mode: 'ONLINE' },
@@ -12464,28 +12611,21 @@ export async function runLiveBotSuite(options = {}) {
     }
 
     // 4. THE 4 WAYS REUSE (Origin A):
-    // WAY 1 (User\'s Exact Issue): Creating a new account from Accounts List ("قائمة الحسابات") using freed Email 2
+    // WAY 1 (User's Exact Issue): Creating a new account from Accounts List ("قائمة الحسابات") using freed Email 2
     const subW1A_user = `sub_w1a_${ts.toString().slice(-6)}`;
     sec19I_usernames.push(subW1A_user);
-    const regSubW1A = await api('/api/auth/register-init', 'POST', {
-      username: subW1A_user,
-      email: eA2,
-      password: passA,
-      name: 'Sub-Account From Accounts List (Email 2)',
-    });
-    assert([200, 201].includes(regSubW1A.status), '19.I Origin A [WAY 1]: New account created from Accounts List with freed Email 2 (No "email taken" error!)');
-    assert(regSubW1A.body?.user?.email?.toLowerCase() === eA2.toLowerCase(), '19.I Origin A [WAY 1]: Registered account holds Email 2');
-    const subW1AId = regSubW1A.body?.user?.id;
-    if (subW1AId) sec19I_userIds.push(subW1AId);
-
-    // Sync in Accounts List
     const syncSubW1A = await api('/api/sync/accounts', 'POST', {
       userId: uAId,
       accounts: [
         { id: uAId, name: 'Origin A User', username: uA, email: eA5, mode: 'ONLINE', emailVerified: true },
-        { id: subW1AId, name: 'Sub-Account From Accounts List', username: subW1A_user, email: eA2, mode: 'ONLINE', emailVerified: false },
+        { id: `acc_sub_w1a_${ts}`, name: 'Sub-Account From Accounts List (Email 2)', username: subW1A_user, email: eA2, password: passA, mode: 'ONLINE', emailVerified: false },
       ],
     });
+    const subW1AEntry = (syncSubW1A.body?.accounts || []).find((a) => String(a.username || '').toLowerCase() === subW1A_user.toLowerCase());
+    assert(syncSubW1A.status === 200 && Boolean(subW1AEntry?.id), '19.I Origin A [WAY 1]: New account created from Accounts List with freed Email 2 (No "email taken" error!)');
+    assert(subW1AEntry?.email?.toLowerCase() === eA2.toLowerCase(), '19.I Origin A [WAY 1]: Registered account holds Email 2');
+    const subW1AId = subW1AEntry?.id;
+    if (subW1AId) sec19I_userIds.push(subW1AId);
     assert(syncSubW1A.status === 200, '19.I Origin A [WAY 1]: Accounts List synced successfully with sub-account using freed Email 2');
 
     // WAY 2: Register a brand new account from AuthScreen ("حساب جديد") using freed Email 1
@@ -12592,25 +12732,18 @@ export async function runLiveBotSuite(options = {}) {
     const parBId = regParB.body?.user?.id;
     if (parBId) sec19I_userIds.push(parBId);
 
-    // 2. Register Sub-Account B with Email 1
-    const regSubB = await api('/api/auth/register-init', 'POST', {
-      username: uSubB,
-      email: eB1,
-      password: passB,
-      name: 'Sub-Account Origin B',
-    });
-    assert([200, 201].includes(regSubB.status), '19.I Origin B: Sub-account registered with Email 1');
-    const subBId = regSubB.body?.user?.id;
-    if (subBId) sec19I_userIds.push(subBId);
-
-    // Initial sync in Accounts List
-    await api('/api/sync/accounts', 'POST', {
+    // 2. Create Sub-Account B under Parent B in Accounts List with Email 1
+    const syncSubB = await api('/api/sync/accounts', 'POST', {
       userId: parBId,
       accounts: [
         { id: parBId, name: 'Parent User Origin B', username: uParB, email: eParB, mode: 'ONLINE', emailVerified: true },
-        { id: subBId, name: 'Sub-Account Origin B', username: uSubB, email: eB1, mode: 'ONLINE', emailVerified: true },
+        { id: `acc_sub_b_${ts}`, name: 'Sub-Account Origin B', username: uSubB, email: eB1, password: passB, mode: 'ONLINE', emailVerified: false },
       ],
     });
+    const subBEntry = (syncSubB.body?.accounts || []).find((a) => String(a.username || '').toLowerCase() === uSubB.toLowerCase());
+    assert(syncSubB.status === 200 && Boolean(subBEntry?.id), '19.I Origin B: Sub-account registered with Email 1');
+    const subBId = subBEntry?.id;
+    if (subBId) sec19I_userIds.push(subBId);
 
     // 3. Sequential Sub-Account Hops: 1 -> 2 -> 3 -> 4 -> 5 with login before/after verification
     const hopsB = [
@@ -12737,28 +12870,22 @@ export async function runLiveBotSuite(options = {}) {
     // =========================================================================
     // 5. THE 4 WAYS REUSE (Origin B) WITH POST-REUSE LOGIN CHECKS
     // =========================================================================
-    // WAY 1 (User\'s Exact Issue): Creating a new account from Accounts List ("قائمة الحسابات") using freed Email 2
+    // WAY 1 (User's Exact Issue): Creating a new account from Accounts List ("قائمة الحسابات") using freed Email 2
     const subW1B_user = `sub_w1b_${ts.toString().slice(-6)}`;
     sec19I_usernames.push(subW1B_user);
-    const regSubW1B = await api('/api/auth/register-init', 'POST', {
-      username: subW1B_user,
-      email: eB2,
-      password: passB,
-      name: 'Sub-Account B From Accounts List (Email 2)',
-    });
-    assert([200, 201].includes(regSubW1B.status), '19.I Origin B [WAY 1]: New account created from Accounts List with freed Email 2 (No "email taken" error!)');
-    assert(regSubW1B.body?.user?.email?.toLowerCase() === eB2.toLowerCase(), '19.I Origin B [WAY 1]: Registered account holds Email 2');
-    const subW1BId = regSubW1B.body?.user?.id;
-    if (subW1BId) sec19I_userIds.push(subW1BId);
-
     const syncSubW1B = await api('/api/sync/accounts', 'POST', {
       userId: parBId,
       accounts: [
         { id: parBId, name: 'Parent User Origin B', username: uParB, email: eParB, mode: 'ONLINE', emailVerified: true },
         { id: subBId, name: 'Sub-Account Origin B', username: uSubB, email: eB5, mode: 'ONLINE', emailVerified: true },
-        { id: subW1BId, name: 'Sub-Account B From Accounts List', username: subW1B_user, email: eB2, mode: 'ONLINE', emailVerified: false },
+        { id: `acc_sub_w1b_${ts}`, name: 'Sub-Account B From Accounts List (Email 2)', username: subW1B_user, email: eB2, password: passB, mode: 'ONLINE', emailVerified: false },
       ],
     });
+    const subW1BEntry = (syncSubW1B.body?.accounts || []).find((a) => String(a.username || '').toLowerCase() === subW1B_user.toLowerCase());
+    assert(syncSubW1B.status === 200 && Boolean(subW1BEntry?.id), '19.I Origin B [WAY 1]: New account created from Accounts List with freed Email 2 (No "email taken" error!)');
+    assert(subW1BEntry?.email?.toLowerCase() === eB2.toLowerCase(), '19.I Origin B [WAY 1]: Registered account holds Email 2');
+    const subW1BId = subW1BEntry?.id;
+    if (subW1BId) sec19I_userIds.push(subW1BId);
     assert(syncSubW1B.status === 200, '19.I Origin B [WAY 1]: Accounts List synced successfully with sub-account using freed Email 2');
 
     // [Test 11/16]: Way 1 Login Check
@@ -15207,7 +15334,16 @@ export async function runLiveBotSuite(options = {}) {
     await api('/api/test/delete-user', 'POST', { userId: r19IdA, username: r19UserA });
     await api('/api/test/delete-user', 'POST', { userId: r19IdB, username: r19UserB });
 
-    const subSyncOwnerId = regInitRA.body?.user?.id || secRegA.username;
+    const r19OwnerUser = `r19_own_${ts.toString().slice(-6)}`;
+    const r19RegOwner = await api('/api/auth/register-init', 'POST', {
+      username: r19OwnerUser,
+      email: `${r19OwnerUser}@fairshare-test.org`,
+      password: 'Password123!',
+      name: 'R19 Owner',
+    });
+    const r19OwnerId = r19RegOwner.body?.user?.id || '';
+    assert([200, 201].includes(r19RegOwner.status) && reUsr.test(r19OwnerId), '19.R Setup: Fresh owner registered with cryptographic usr-<UUIDv4>');
+    const subSyncOwnerId = r19OwnerId;
 
     const subSyncUsername = `live_subchk_${secSfx}`;
     const subSyncRes = await api('/api/sync/accounts', 'POST', {
@@ -15232,7 +15368,7 @@ export async function runLiveBotSuite(options = {}) {
     await api('/api/test/delete-user', 'POST', { username: subSyncUsername });
 
     // Bulk 15-contact /api/sync/backup delete + immediate same-name recreate server persistence
-    const bulkOwnerId = regInitRA.body?.user?.id || secRegA.username;
+    const bulkOwnerId = r19OwnerId;
     const bulkCount = 15;
     const bulkOldContacts = Array.from({ length: bulkCount }, (_, i) => ({
       id: `c-live-bulk-old-${ts}-${i}`,
@@ -15261,7 +15397,7 @@ export async function runLiveBotSuite(options = {}) {
     const seedBulkRes = await api('/api/sync/backup', 'POST', {
       userId: bulkOwnerId,
       accountId: bulkOwnerId,
-      username: secRegA.username,
+      username: r19OwnerUser,
       mode: 'ONLINE',
       hasManualBaseCash: true,
       contacts: bulkOldContacts,
@@ -15297,7 +15433,7 @@ export async function runLiveBotSuite(options = {}) {
     const recreateBulkRes = await api('/api/sync/backup', 'POST', {
       userId: bulkOwnerId,
       accountId: bulkOwnerId,
-      username: secRegA.username,
+      username: r19OwnerUser,
       mode: 'ONLINE',
       walletCash: 1850,
       hasManualBaseCash: true,
@@ -15315,6 +15451,7 @@ export async function runLiveBotSuite(options = {}) {
     const allNewTxsPresent = bulkNewTxs.every((nt) => restoredBulkTxs.some((t) => t.id === nt.id && t.contactId === nt.contactId));
     assert(!oldResurrected && allNewPresent && allNewTxsPresent, '19.R Check 4: Bulk delete+recreate persisted with zero resurrection across /api/sync/restore');
     assert(Math.abs((restoreBulkRes.body?.walletCash ?? 0) - 2000) < 0.01, '19.R Check 5: Bulk delete+recreate preserved server-authoritative wallet cash (2000)');
+    await api('/api/test/delete-user', 'POST', { userId: r19OwnerId, username: r19OwnerUser });
 
     // 20. Automated Test Account Cleanup
     currentSection = 'Section 20: Automated Test Account Cleanup';
@@ -15340,6 +15477,12 @@ export async function runLiveBotSuite(options = {}) {
         regParRes.body?.user?.id,
         secSubA.id,
         secSubB.id,
+        secBioId,
+        secStepRegAId,
+        secStepRegBId,
+        secStepParId,
+        secStepSubA.id,
+        secStepSubB.id,
         l1CredId,
         l1DebId,
         l2SubCred.id,
@@ -15401,6 +15544,12 @@ export async function runLiveBotSuite(options = {}) {
         secParent.username,
         secSubA.username,
         secSubB.username,
+        secBioUsername,
+        secStepRegA.username,
+        secStepRegB.username,
+        secStepParent.username,
+        secStepSubA.username,
+        secStepSubB.username,
         dynW1DebUsername,
         dynW2DebUsername,
         dynW3DebUsername,
@@ -15448,6 +15597,12 @@ export async function runLiveBotSuite(options = {}) {
         secParent.email,
         secSubA.email,
         secSubB.email,
+        `${secBioUsername}@fairshare-test.org`,
+        secStepRegA.email,
+        secStepRegB.email,
+        secStepParent.email,
+        secStepSubA.email,
+        secStepSubB.email,
         dynW1DebEmail,
         dynW4DebEmail,
         l1CredUser.email,

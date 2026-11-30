@@ -119,6 +119,7 @@ function getSecureRandomHex(byteLen: number = 8): string {
 }
 
 let inMemoryAuthToken = '';
+let authSessionTransitionInFlight = 0;
 const inMemoryTokensByUserId = new Map<string, string>();
 
 function setInMemoryTokenForUser(userId?: string | null, token?: string | null): void {
@@ -1017,6 +1018,10 @@ export const inFlightStepUpTokens = new Set<string>();
 export const consumedStepUpTokensLocal = new Set<string>();
 
 export const apiService = {
+  isAuthTransitionInFlight(): boolean {
+    return authSessionTransitionInFlight > 0;
+  },
+
   getCurrentSession(): { user: AuthUser; token: string } | null {
     try {
       const raw = localStorage.getItem(AUTH_STORAGE_KEY);
@@ -1051,6 +1056,7 @@ export const apiService = {
   async switchActiveSession(targetUserId: string, lang?: string): Promise<boolean> {
     const cleanTargetUid = String(targetUserId || '').trim().toLowerCase();
     if (!cleanTargetUid) return false;
+    authSessionTransitionInFlight += 1;
     inMemoryAuthToken = inMemoryTokensByUserId.get(cleanTargetUid) || '';
     try {
       const res = await fetch('/api/auth/switch-session', {
@@ -1062,6 +1068,8 @@ export const apiService = {
       return res.ok;
     } catch {
       return false;
+    } finally {
+      authSessionTransitionInFlight = Math.max(0, authSessionTransitionInFlight - 1);
     }
   },
 
@@ -1444,6 +1452,7 @@ export const apiService = {
     };
 
     // Direct registration on Server (100% server-authoritative uniqueness & storage; never gated by localStorage)
+    authSessionTransitionInFlight += 1;
     try {
       const controller = new AbortController();
       const timerId = setTimeout(() => controller.abort(), 8000);
@@ -1497,6 +1506,8 @@ export const apiService = {
       }
     } catch (err: any) {
       console.warn('[AuthService] registerInit direct attempt failed:', err);
+    } finally {
+      authSessionTransitionInFlight = Math.max(0, authSessionTransitionInFlight - 1);
     }
 
     return {
@@ -1612,35 +1623,40 @@ export const apiService = {
 
     const endpoints = ['/api/auth/register-verify', '/api/auth/verify-otp'];
 
-    for (const endpoint of endpoints) {
-      try {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: JSON.stringify({ email: cleanEmail, otp: cleanOtp }),
-        });
-
-        if (res.status === 404) continue;
-
-        const text = await res.text();
-        let data: any = null;
+    authSessionTransitionInFlight += 1;
+    try {
+      for (const endpoint of endpoints) {
         try {
-          data = JSON.parse(text);
-        } catch {}
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify({ email: cleanEmail, otp: cleanOtp }),
+          });
 
-        if (data && typeof data === 'object') {
-          const normalized = normalizeAuthResponse(data);
-          if (normalized.success && normalized.user && normalized.token) {
-            this.saveSession(normalized.user, normalized.token);
+          if (res.status === 404) continue;
+
+          const text = await res.text();
+          let data: any = null;
+          try {
+            data = JSON.parse(text);
+          } catch {}
+
+          if (data && typeof data === 'object') {
+            const normalized = normalizeAuthResponse(data);
+            if (normalized.success && normalized.user && normalized.token) {
+              this.saveSession(normalized.user, normalized.token);
+            }
+            return normalized;
           }
-          return normalized;
+        } catch (err: any) {
+          console.warn('[AuthService] registerVerify attempt failed:', err);
         }
-      } catch (err: any) {
-        console.warn('[AuthService] registerVerify attempt failed:', err);
       }
+    } finally {
+      authSessionTransitionInFlight = Math.max(0, authSessionTransitionInFlight - 1);
     }
 
     return {
@@ -1720,6 +1736,7 @@ export const apiService = {
       };
     }
 
+    authSessionTransitionInFlight += 1;
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 5000);
@@ -1771,6 +1788,8 @@ export const apiService = {
       }
     } catch (err: any) {
       console.warn('[Auth] Server login fetch error or timeout:', err);
+    } finally {
+      authSessionTransitionInFlight = Math.max(0, authSessionTransitionInFlight - 1);
     }
 
     return {
@@ -2377,7 +2396,7 @@ export const apiService = {
     try {
       const res = await fetch('/api/sync/restore', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: getAuthHeadersSnapshot(undefined, params.userId),
         credentials: 'include',
         body: JSON.stringify(params),
       });
@@ -3762,7 +3781,7 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const headers = getAuthHeadersSnapshot();
+      const headers = getAuthHeadersSnapshot(undefined, userId);
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/friends/requests?${query.toString()}`, {
         method: 'GET',
@@ -3871,7 +3890,7 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const headers = getAuthHeadersSnapshot();
+      const headers = getAuthHeadersSnapshot(undefined, userId);
       const query = new URLSearchParams({ username, ...(userId ? { userId } : {}) });
       const res = await fetch(`/api/notifications?${query.toString()}`, {
         method: 'GET',

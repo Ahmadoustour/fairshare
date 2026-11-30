@@ -818,15 +818,19 @@ export default function App() {
     const myClean = authUser.username.trim().toLowerCase().replace(/^@+/, '');
 
     const syncFriends = async () => {
-      if (isSyncingFriends) return;
+      if (isSyncingFriends || apiService.isAuthTransitionInFlight()) return;
       const syncUid = authUser.id;
       const syncAccId = activeAccount.id;
       const syncEpoch = activeAccountEpochRef.current;
+      const sessionUid = apiService.getCurrentSession()?.user?.id;
       if (
         deletingAccountIdsRef.current.has(syncUid) ||
         deletedAccountIdsRef.current.has(syncUid) ||
         deletingAccountIdsRef.current.has(syncAccId) ||
-        deletedAccountIdsRef.current.has(syncAccId)
+        deletedAccountIdsRef.current.has(syncAccId) ||
+        (authUserRef.current?.id && authUserRef.current.id !== syncUid) ||
+        (sessionUid && sessionUid !== syncUid) ||
+        (activeAccountIdRef.current && activeAccountIdRef.current !== syncAccId && activeAccountIdRef.current !== syncUid)
       ) {
         return;
       }
@@ -2714,18 +2718,23 @@ export default function App() {
     const pollLedger = async () => {
       const pollUid = authUser.id;
       const pollEpoch = activeAccountEpochRef.current;
+      const pollAccId = activeAccount.id;
+      const sessionUid = apiService.getCurrentSession()?.user?.id;
       if (
         !initialRestoreCompletedRef.current ||
         !isNetworkOnline ||
         isSyncing ||
+        apiService.isAuthTransitionInFlight() ||
         inFlightMutationsRef.current > 0 ||
         Date.now() < mutationCooldownUntilRef.current ||
         deletingAccountIdsRef.current.has(pollUid) ||
-        deletedAccountIdsRef.current.has(pollUid)
+        deletedAccountIdsRef.current.has(pollUid) ||
+        (authUserRef.current?.id && authUserRef.current.id !== pollUid) ||
+        (sessionUid && sessionUid !== pollUid) ||
+        (activeAccountIdRef.current && activeAccountIdRef.current !== pollAccId)
       ) {
         return;
       }
-      const pollAccId = activeAccount.id;
       isSyncing = true;
       try {
         const res = await apiService.restoreLedger({
@@ -10361,6 +10370,7 @@ export default function App() {
     let target = storageService.getAccounts().find((a) => a.id === id);
     if (!target) return;
 
+    activeAccountEpochRef.current += 1;
     await apiService.switchActiveSession(id, lang);
 
     const hasEmail = Boolean(target.email && target.email.trim());
@@ -10741,6 +10751,7 @@ export default function App() {
 
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
     interactiveAuthSessionRef.current = true;
+    activeAccountEpochRef.current += 1;
     deletedAccountIdsRef.current.delete(user.id);
     clearBackupCancellationForAccount(user.id, user.id);
     initialRestoreCompletedRef.current = false;
