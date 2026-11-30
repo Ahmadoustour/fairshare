@@ -9353,6 +9353,8 @@ export async function runLiveBotSuite(options = {}) {
     currentSection = 'Section 19.B: The 5 Critical Advanced Invariants Across The 4 Ways Matrix';
     log(`\n--- ${currentSection} ---`);
 
+    await ensureSecMatrixFriends();
+
     // -------------------------------------------------------------------------
     // 1. Terminal Rejection Immutability (Confirm / Edit on REJECTED Tx) across 4 Ways
     // -------------------------------------------------------------------------
@@ -15479,10 +15481,13 @@ export async function runLiveBotSuite(options = {}) {
 
     // Emergency Teardown: purge temporary test accounts to prevent database pollution
     try {
+      const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
       await fetch(`${targetUrl}/api/test/reset`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
+          'User-Agent': 'FairShare-Live-Bot/1.0',
           'x-fairshare-live-bot': 'authorized_fairshare_live_runner',
           'x-fairshare-test': 'true',
         },
