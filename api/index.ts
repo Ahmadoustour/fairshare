@@ -7895,6 +7895,7 @@ export const activeResolvingTransactions = new Set<string>();
 export const activeEditingTransactions = new Set<string>();
 export const recentlyResolvedTransactions = new Map<string, number>();
 export const recentlySettledTransactions = new Map<string, number>();
+export const recentlySettledCanonicalOrigin = new Map<string, string>();
 export const recentlyEditedTransactions = new Map<string, number>();
 export const activeRegistrationLocks = new Set<string>();
 
@@ -7971,11 +7972,32 @@ function hasAnyRecentlySettledAlias(aliases: string[]): boolean {
   return false;
 }
 
-function markRecentlySettledAliases(aliases: string[], ttlMs = 60000): void {
+function hasAnyRecentlySettledCrossAlias(aliases: string[], currentTxId: string): boolean {
+  const cleanCurrent = String(currentTxId || '').trim();
+  for (const a of aliases) {
+    if (!recentlySettledTransactions.has(a)) continue;
+    const origin = recentlySettledCanonicalOrigin.get(a);
+    if (!origin || origin !== cleanCurrent) return true;
+  }
+  return false;
+}
+
+function markRecentlySettledAliases(aliases: string[], ttlMs = 60000, originTxId?: string): void {
   const now = Date.now();
+  const cleanOrigin = originTxId ? String(originTxId).trim() : '';
   for (const a of aliases) {
     recentlySettledTransactions.set(a, now);
-    const t = setTimeout(() => recentlySettledTransactions.delete(a), ttlMs);
+    if (cleanOrigin) {
+      recentlySettledCanonicalOrigin.set(a, cleanOrigin);
+    } else {
+      recentlySettledCanonicalOrigin.delete(a);
+    }
+    const t = setTimeout(() => {
+      if (recentlySettledTransactions.get(a) === now) {
+        recentlySettledTransactions.delete(a);
+        recentlySettledCanonicalOrigin.delete(a);
+      }
+    }, ttlMs);
     if (typeof (t as any)?.unref === 'function') (t as any).unref();
   }
 }
@@ -9264,6 +9286,7 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
   activeEditingTransactions.clear();
   recentlyResolvedTransactions.clear();
   recentlySettledTransactions.clear();
+  recentlySettledCanonicalOrigin.clear();
   activeRegistrationLocks.clear();
   checkAvailBotStrikes.clear();
   registrationHandshakeTokens.clear();
@@ -28088,7 +28111,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     }
     const cleanPrTxId = String(debtTransactionId).trim();
     const prAliases = expandTxLockAliases(cleanPrTxId);
-    if (hasAnyActiveTxAlias(prAliases) || (!clientRepaymentId && hasAnyRecentlySettledAlias(prAliases))) {
+    if (hasAnyActiveTxAlias(prAliases) || (!clientRepaymentId && hasAnyRecentlySettledCrossAlias(prAliases, cleanPrTxId))) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -28172,7 +28195,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     if (!debtTx) {
       return res.status(404).json({ success: false, error: 'معاملة الدين غير موجودة' });
     }
-    if (!alreadyAppliedTx && hasAnyRecentlySettledAlias(prAliases)) {
+    if (!alreadyAppliedTx && hasAnyRecentlySettledCrossAlias(prAliases, cleanPrTxId)) {
       return res.status(409).json({
         success: false,
         conflict: true,
@@ -28699,7 +28722,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     }
     await saveChangedLedgerKeys(ledgers, beforeSnap);
     if (newRemaining <= 0) {
-      markRecentlySettledAliases(prAliases);
+      markRecentlySettledAliases(prAliases, 60000, cleanPrTxId);
     }
 
     if (isCreditorWaiver) {
