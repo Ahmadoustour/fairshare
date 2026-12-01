@@ -2789,6 +2789,7 @@ export const apiService = {
   }): Promise<{
     success: boolean;
     updatedCount?: number;
+    walletCash?: number;
     message?: string;
     error?: string;
     stepUpRequired?: boolean;
@@ -2983,6 +2984,7 @@ export const apiService = {
     accountId?: string;
     username?: string;
     transaction: Transaction;
+    localContact?: Contact;
     mode?: AppSyncMode;
     stepUpToken?: string;
   }): Promise<{

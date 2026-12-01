@@ -25231,7 +25231,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
     if (!auth) return;
     const isArCreate = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
 
-    const { userId, accountId, username, transaction, mode } = req.body || {};
+    const { userId, accountId, username, transaction, localContact, mode } = req.body || {};
     const cleanUid = String(userId || auth.authUser.id || '').trim();
     const cleanAccId = String(accountId || '').trim();
     const cleanUsername = String(username || '').trim().toLowerCase().replace(/^@+/, '');
@@ -25508,6 +25508,50 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         }
       }
 
+      const contactQuotaKey = resolveContactQuotaKey(effectiveUserId, callerUser?.username);
+      const acceptedFriendsSet = getAcceptedFriendUsernamesSet(effectiveUsername || effectiveUserId);
+      let pendingNewLocalContact: any = null;
+      if (localContact && typeof localContact === 'object') {
+        const sanitizedContact = sanitizeBackupContactPayload(localContact);
+        const scName = sanitizeUsername(sanitizedContact?.name || '');
+        const scId = String(sanitizedContact?.id || '').trim();
+        const targetEntryContacts = Array.isArray(ledgers[ledgerKey]?.contacts) ? ledgers[ledgerKey].contacts : [];
+        const isValidLocalId = !scId || scId.startsWith('c-online-local-') || scId.startsWith('c-local-');
+        if (
+          sanitizedContact &&
+          sanitizedContact.name &&
+          isValidLocalId &&
+          !acceptedFriendsSet.has(scName) &&
+          !sanitizedContact.isFriend &&
+          !sanitizedContact.isOnlineVerified
+        ) {
+          const alreadyInContacts = targetEntryContacts.some(
+            (c: any) =>
+              c &&
+              ((scId && c.id === scId) ||
+                (!c.isArchived && (c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-') || String(c.id || '').startsWith('c-local-')) && sanitizeUsername(c.name) === scName))
+          );
+          if (!alreadyInContacts) {
+            if (!bypassDirectQuota) {
+              const recentContacts = getRecentContactCreationTimestamps(contactQuotaKey, nowMs);
+              if (recentContacts.length >= MAX_DAILY_LOCAL_CONTACT_CREATIONS_SERVER) {
+                return res.status(429).json({
+                  success: false,
+                  contactQuotaExceeded: true,
+                  error: isArCreate ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+                });
+              }
+            }
+            sanitizedContact.isOnline = callerMode === 'ONLINE';
+            sanitizedContact.isOnlineLocal = true;
+            sanitizedContact.isOnlineVerified = false;
+            sanitizedContact.isFriend = false;
+            sanitizedContact.mode = callerMode;
+            pendingNewLocalContact = sanitizedContact;
+          }
+        }
+      }
+
       const canonWallet = callerMode === 'ONLINE'
         ? resolveCanonicalOnlineWalletServer(ledgers, walletOwnerUser, callerKeySet, txCurr)
         : { cash: typeof existingSameModeEntry?.walletCash === 'number' ? existingSameModeEntry.walletCash : 0, currency: String(existingSameModeEntry?.walletCurrency || txCurr).toUpperCase(), hasExplicitCash: true };
@@ -25570,6 +25614,14 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         };
       }
 
+      if (pendingNewLocalContact) {
+        if (!Array.isArray(ledgers[ledgerKey].contacts)) ledgers[ledgerKey].contacts = [];
+        ledgers[ledgerKey].contacts.push(pendingNewLocalContact);
+        if (!bypassDirectQuota) {
+          recordContactCreationTimestamps(contactQuotaKey, 1, nowMs);
+        }
+      }
+
       for (const smK of sameModeKeys) {
         const entry = ledgers[smK];
         if (!entry) continue;
@@ -25577,6 +25629,10 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         if (smK === ledgerKey || entry.transactions.length > 0 || typeof entry.walletCash === 'number') {
           if (smK === ledgerKey) {
             entry.transactions = [sanitizedPayload, ...entry.transactions.filter((t: any) => t && t.id !== cleanTxId)];
+            if (pendingNewLocalContact && Array.isArray(entry.contacts) && !entry.contacts.some((c: any) => c?.id === pendingNewLocalContact.id)) {
+              entry.contacts.push(pendingNewLocalContact);
+            }
+            recalculateLedgerEntryContactsServer(entry, users);
           }
           if (Array.isArray(entry.deletedTransactionIds)) {
             entry.deletedTransactionIds = entry.deletedTransactionIds.filter((did: any) => String(did).trim() !== cleanTxId);
