@@ -476,6 +476,11 @@ async function waitForAuthenticatedShell(page) {
 
 async function clickDesktopTab(page, nameRegex) {
   await page.locator('aside').getByRole('button', { name: nameRegex }).first().click();
+  if (nameRegex.source.includes('سجل المعاملات')) {
+    await page.getByPlaceholder('ابحث بالاسم أو الملاحظة أو التصنيف...').waitFor({ state: 'visible', timeout: 8000 });
+  } else if (nameRegex.source.includes('الأشخاص')) {
+    await page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first().waitFor({ state: 'visible', timeout: 8000 });
+  }
 }
 
 async function openDesktopQuickInput(page) {
@@ -1023,6 +1028,12 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       `${name}: Server applied exact ${expectedSyncCount} queued txs`
     );
 
+    // Immediate post-reconnect stability check (BEFORE mix/edits/settles/deletes)
+    const immediateBal = await getDisplayedHeaderBalances(page);
+    assert(Math.abs(immediateBal.walletCash - expectedCash) <= 0.05, `${name} Immediate Reconnect: wallet=${immediateBal.walletCash} === ${expectedCash}`);
+    assert(Math.abs(immediateBal.owedToYou - expectedOwed) <= 0.05, `${name} Immediate Reconnect: owed=${immediateBal.owedToYou} === ${expectedOwed}`);
+    assert(Math.abs(immediateBal.youOwe - expectedIOwe) <= 0.05, `${name} Immediate Reconnect: iOwe=${immediateBal.youOwe} === ${expectedIOwe}`);
+
     // Optional +3 Bilateral Friend & +3 Online Direct Mix
     const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
     expectedCash = round2(expectedCash + mixRes.walletDelta);
@@ -1098,7 +1109,9 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       await clickDesktopTab(page, /سجل المعاملات/);
       if (deletedExp) assert((await page.getByText(expNote).count()) === 0, `${name} #${round}: Deleted exp stayed gone`);
       if (deletedSettledDebt) assert((await page.getByText(debtNote).count()) === 0, `${name} #${round}: Deleted debt stayed gone`);
-      if (mixRes.markerText) assert((await page.getByText(mixRes.markerText).count()) > 0, `${name} #${round}: +3 online direct mix visible`);
+      if (mixRes.markerText) {
+        await page.getByText(mixRes.markerText).first().waitFor({ state: 'visible', timeout: 8000 });
+      }
 
       const srv = await restoreLedger(alice);
       assert(
@@ -1245,6 +1258,11 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     const sJson = await sResp.json();
     assert(sJson.appliedCount === expectedSyncCount, `${name}: Synced exact ${expectedSyncCount} contact debts cleanly`);
 
+    // Immediate post-reconnect stability check (BEFORE mix/edits/settles/deletes)
+    const immediateContactBal = await getDisplayedHeaderBalances(page);
+    assert(Math.abs(immediateContactBal.walletCash - expectedCash) <= 0.05, `${name} Immediate Reconnect: wallet=${immediateContactBal.walletCash} === ${expectedCash}`);
+    assert(Math.abs(immediateContactBal.owedToYou - expectedOwed) <= 0.05, `${name} Immediate Reconnect: owed=${immediateContactBal.owedToYou} === ${expectedOwed}`);
+
     // Add +3 Bilateral Friend & +3 Online Direct Mix if configured
     const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
     expectedCash = round2(expectedCash + mixRes.walletDelta);
@@ -1286,8 +1304,16 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         expectedOwed = round2(expectedOwed - settledAmt);
         expectedFinalTxCount -= 1;
         debtShouldStayAbsent = true;
+      } else if (cfg.settleMode === 'PARTIAL_FULL') {
+        // Partial + Full settlement via UI debt card (e.g. 50 + 70 for 120, or 40 + 60 for 100)
+        const partAmt = settledAmt === 120 ? '50' : '40';
+        const remAmt = settledAmt === 120 ? '70' : '60';
+        await settleDirectDebtPartiallyThenFullyUI(page, c1DebtNote, partAmt, remAmt);
+        expectedCash = round2(expectedCash + settledAmt);
+        expectedOwed = round2(expectedOwed - settledAmt);
+        await page.waitForTimeout(220);
       } else {
-        // Settle contact account via UI
+        // Settle contact account via UI contact card button
         await c1Card.getByRole('button', { name: /تصفية الحساب/ }).click();
         await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
           page.getByRole('button', { name: 'تأكيد السداد' }).click()
@@ -1383,12 +1409,12 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
 
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
       await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
       if (contactShouldStayAbsent) {
         assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} #${round}: Deleted contact stayed absent`);
       } else {
         await page.locator('h4', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
       }
-      await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
 
       if (debtShouldStayAbsent) {
         await clickDesktopTab(page, /سجل المعاملات/);
@@ -1441,12 +1467,14 @@ async function runPlaywrightOffline70Suite() {
     ];
 
     const contactScenarios = [
-      { id: 'PW-7A', tag: 'pw7a', name: 'PW-7A (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, withMix: false },
-      { id: 'PW-7A-Mix', tag: 'pw7am', name: 'PW-7A-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, withMix: true },
-      { id: 'PW-7B', tag: 'pw7b', name: 'PW-7B (No Mix): 70 Contacts + 70 Debts -> Settle -> Archive x2/Restore -> Delete TX ONLY (Contact at 0.00) + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: false, withMix: false },
-      { id: 'PW-7B-Mix', tag: 'pw7bm', name: 'PW-7B-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Settle -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: false, withMix: true },
-      { id: 'PW-7C', tag: 'pw7c', name: 'PW-7C (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Settle -> Archive x2/Restore -> Delete TX then Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, withMix: false },
-      { id: 'PW-7C-Mix', tag: 'pw7cm', name: 'PW-7C-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Settle -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, withMix: true },
+      { id: 'PW-7A', tag: 'pw7a', name: 'PW-7A (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: false },
+      { id: 'PW-7A-Mix', tag: 'pw7am', name: 'PW-7A-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: true },
+      { id: 'PW-7B', tag: 'pw7b', name: 'PW-7B (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Account Settle -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: true, settleMode: 'CARD_SETTLE_ACCOUNT', withMix: false },
+      { id: 'PW-7B-Mix', tag: 'pw7bm', name: 'PW-7B-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Account Settle -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: true, settleMode: 'CARD_SETTLE_ACCOUNT', withMix: true },
+      { id: 'PW-7C', tag: 'pw7c', name: 'PW-7C (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete TX then Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: false },
+      { id: 'PW-7C-Mix', tag: 'pw7cm', name: 'PW-7C-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: true },
+      { id: 'PW-7D-SettleOnly', tag: 'pw7ds', name: 'PW-7D-SettleOnly (No Mix): 70 Contacts + 70 Debts -> Partial+Full Settle Only -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: false, settleMode: 'PARTIAL_FULL', withMix: false },
+      { id: 'PW-7D-SettleOnly-Mix', tag: 'pw7dsm', name: 'PW-7D-SettleOnly-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Partial+Full Settle Only -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: false, settleMode: 'PARTIAL_FULL', withMix: true },
       { id: 'PW-7E', tag: 'pw7e', name: 'PW-7E (No Mix): 70 Contacts + 70 Debts -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: false },
       { id: 'PW-7E-Mix', tag: 'pw7em', name: 'PW-7E-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: true },
       { id: 'PW-7D-OfflineDelete', tag: 'pw7d', name: 'PW-7D-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt & Contact While Still Offline + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: false },
