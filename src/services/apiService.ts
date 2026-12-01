@@ -986,6 +986,7 @@ export function saveLocalCredential(_identifier: string, _password: string, _use
 
 export interface SyncResponse {
   success: boolean;
+  statusCode?: number;
   message?: string;
   hasData?: boolean;
   contacts?: Contact[];
@@ -1003,6 +1004,13 @@ export interface SyncResponse {
   activeLimitReached?: boolean;
   duplicateBlocked?: boolean;
   payloadTooLarge?: boolean;
+  frozen?: boolean;
+  forbidden?: boolean;
+  invalidCurrency?: boolean;
+  invalidAmount?: boolean;
+  belowMinimumAmount?: boolean;
+  subAccountForbidden?: boolean;
+  validationError?: boolean;
   retryAfter?: number;
   accountDeleted?: boolean;
   sessionRevoked?: boolean;
@@ -2309,20 +2317,28 @@ export const apiService = {
           body: bodyStr,
           ...(withKeepAlive ? { keepalive: true } : {}),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
           return {
-            ...data,
+            ...(data || {}),
             success: false,
+            statusCode: res.status,
             accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
             sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
             forceLogout: Boolean(data?.forceLogout || data?.accountDeleted),
           };
         }
-        if (data?.success && !payloadParams.preserveExistingAvatars) {
+        if (res.ok && data?.success && !payloadParams.preserveExistingAvatars) {
           clearPendingUnloadBackup(payloadParams.userId, payloadParams.accountId, requestStartedAt, requestStartedSeq);
         }
-        return data;
+        return {
+          ...(data || {}),
+          success: Boolean(res.ok && data?.success),
+          statusCode: res.status,
+          ...(res.status === 413 ? { payloadTooLarge: true } : {}),
+          ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
+          ...(res.status === 403 ? { forbidden: true } : {}),
+        };
       };
       try {
         return await attemptFetch(canKeepAlive);
@@ -3062,6 +3078,8 @@ export const apiService = {
     rejectedCount?: number;
     stepUpRequired?: boolean;
     action?: string;
+    frozen?: boolean;
+    statusCode?: number;
     rateLimitExceeded?: boolean;
     retryAfter?: number;
     networkError?: boolean;
@@ -3111,6 +3129,7 @@ export const apiService = {
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
           success: false,
+          statusCode: res.status,
           accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
           sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
           error: data?.error ? safeString(data.error) : undefined,
@@ -3119,6 +3138,7 @@ export const apiService = {
       return {
         ...(data || {}),
         success: Boolean(res.ok && data?.success),
+        statusCode: res.status,
         ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
       };
     } catch {

@@ -25,6 +25,7 @@ import {
   getExchangeRateFromUSD,
   isRateStale,
   getStaleRatesWarning,
+  isZeroDecimalCurrency,
 } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { apiService } from '../services/apiService';
@@ -721,11 +722,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     }
 
     const parsedAmountVal = parseAmountInput(rawAmountValue);
-    if (parsedAmountVal < 0.05) {
+    const minTxAmt = isZeroDecimalCurrency(txCurrency) ? 1 : 0.05;
+    if (parsedAmountVal < minTxAmt) {
       setDuplicateWarning(
         isArabic
-          ? 'لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من 0.05 بأي عملة.'
-          : 'Cannot record any transaction or debt with an amount less than 0.05 in any currency.'
+          ? `لا يمكن تسجيل أي معاملة أو دين بمبلغ أقل من ${minTxAmt} ${txCurrency}.`
+          : `Cannot record any transaction or debt with an amount less than ${minTxAmt} ${txCurrency}.`
       );
       setIsSubmitting(false);
       return;
@@ -1637,11 +1639,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             })()}
 
             {/* Live Minimum Amount Alert */}
-            {rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) > 0 && parseAmountInput(rawAmountValue) < 0.05 && (
-              <div className="mt-2 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-semibold text-center">
-                <span>⛔ {isArabic ? 'الحد الأدنى للمبلغ هو 0.05 بأي عملة' : 'Minimum amount is 0.05 in any currency'}</span>
-              </div>
-            )}
+            {(() => {
+              const minTxAmtLive = isZeroDecimalCurrency(txCurrency) ? 1 : 0.05;
+              const parsedLive = parseAmountInput(rawAmountValue);
+              return rawAmountValue.trim() !== '' && parsedLive > 0 && parsedLive < minTxAmtLive ? (
+                <div className="mt-2 p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-semibold text-center">
+                  <span>⛔ {isArabic ? `الحد الأدنى للمبلغ هو ${minTxAmtLive} ${txCurrency}` : `Minimum amount is ${minTxAmtLive} ${txCurrency}`}</span>
+                </div>
+              ) : null;
+            })()}
 
             {/* Live Wallet Balance Indicator for Immediate Outflow */}
             {amountSign === '-' && (entryMode === 'DEBT' || !debtDueDate) && (
@@ -1656,7 +1662,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             )}
 
             {/* Live Insufficient Wallet Balance Alert */}
-            {amountSign === '-' && (entryMode === 'DEBT' || !debtDueDate) && rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) >= 0.05 && (() => {
+            {amountSign === '-' && (entryMode === 'DEBT' || !debtDueDate) && rawAmountValue.trim() !== '' && parseAmountInput(rawAmountValue) >= (isZeroDecimalCurrency(txCurrency) ? 1 : 0.05) && (() => {
               const reqCash = convertBetweenCurrencies(parseAmountInput(rawAmountValue), txCurrency, walletCurrency);
               if ((walletCash - reqCash) < -0.001) {
                 return (
@@ -1963,9 +1969,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           <div className="pt-2 pb-2">
             <button
               type="submit"
-              disabled={(activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode) || (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached}
+              disabled={(activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode) || (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < (isZeroDecimalCurrency(txCurrency) ? 1 : 0.05) || isSubmitting || isNewRequestLimitReached}
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                (activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode) || (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached
+                (activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode) || (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < (isZeroDecimalCurrency(txCurrency) ? 1 : 0.05) || isSubmitting || isNewRequestLimitReached
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : (entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+')
                   ? (entryMode === 'DIRECT' && isRequestMode)

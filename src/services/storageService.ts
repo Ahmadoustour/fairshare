@@ -114,6 +114,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export const inMemoryStorage = new Map<string, string>();
 export let quotaExceededDetected = false;
+let quotaWarningDispatched = false;
 
 const vaultPlaintextCache = new Map<string, string>();
 const vaultAesCipherCache = new Map<string, string>();
@@ -122,6 +123,9 @@ const knownProtectedKeys = new Set<string>();
 const pendingVaultUpgradePromises = new Set<Promise<void>>();
 const pendingAesKeys = new Set<string>();
 const hydratingVaultEntries = new Map<string, { raw: string; promise: Promise<void> }>();
+const pendingOutboxAdditions: OfflineDirectQueueItem[] = [];
+const pendingOutboxRemovalIds = new Set<string>();
+let pendingOutboxClearUserIds = new Set<string>();
 
 export function isVaultKeyHydrating(key: string): boolean {
   return hydratingVaultEntries.has(key);
@@ -132,10 +136,14 @@ export function clearVaultCacheForTest(): void {
   vaultAesCipherCache.clear();
   vaultWriteVersion.clear();
   hydratingVaultEntries.clear();
+  pendingOutboxAdditions.length = 0;
+  pendingOutboxRemovalIds.clear();
+  pendingOutboxClearUserIds.clear();
 }
 
 export function resetQuotaExceededState(): void {
   quotaExceededDetected = false;
+  quotaWarningDispatched = false;
   inMemoryStorage.clear();
   vaultPlaintextCache.clear();
   vaultAesCipherCache.clear();
@@ -143,6 +151,9 @@ export function resetQuotaExceededState(): void {
   knownProtectedKeys.clear();
   pendingAesKeys.clear();
   hydratingVaultEntries.clear();
+  pendingOutboxAdditions.length = 0;
+  pendingOutboxRemovalIds.clear();
+  pendingOutboxClearUserIds.clear();
 }
 
 export function safeLocalStorageSet(key: string, value: string): boolean {
@@ -159,11 +170,17 @@ export function safeLocalStorageSet(key: string, value: string): boolean {
       err?.code === 22 ||
       err?.code === 1014 ||
       (err?.message && String(err.message).toLowerCase().includes('quota'));
-    
+
     if (isQuota) {
       quotaExceededDetected = true;
       console.warn('[StorageService] QuotaExceededError intercepted: seamlessly degrading to in-memory store.');
       inMemoryStorage.set(key, value);
+      if (!quotaWarningDispatched && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        quotaWarningDispatched = true;
+        try {
+          window.dispatchEvent(new CustomEvent('fairshare:storage-quota-exceeded', { detail: { key } }));
+        } catch {}
+      }
       return false;
     }
     inMemoryStorage.set(key, value);
@@ -528,6 +545,53 @@ function evictVaultKeyCache(key: string): void {
   vaultWriteVersion.set(key, (vaultWriteVersion.get(key) || 0) + 1);
 }
 
+function applyPendingOutboxMutationsToPlain(plain: string): { nextList: OfflineDirectQueueItem[]; changed: boolean } {
+  let list: OfflineDirectQueueItem[] = [];
+  try {
+    const parsed = JSON.parse(plain);
+    if (Array.isArray(parsed)) list = parsed;
+  } catch {
+    list = [];
+  }
+  if (
+    pendingOutboxAdditions.length === 0 &&
+    pendingOutboxRemovalIds.size === 0 &&
+    pendingOutboxClearUserIds.size === 0
+  ) {
+    return { nextList: list, changed: false };
+  }
+  const clearAll = pendingOutboxClearUserIds.has('__all__');
+  let next = clearAll
+    ? []
+    : list.filter((it) => {
+        if (!it) return false;
+        const uidLow = String(it.userId || '').trim().toLowerCase();
+        if (pendingOutboxClearUserIds.has(uidLow)) return false;
+        const opMatch = pendingOutboxRemovalIds.has(String(it.opId || '').trim());
+        const txMatch = pendingOutboxRemovalIds.has(String(it.transaction?.id || '').trim());
+        return !opMatch && !txMatch;
+      });
+  for (const addItem of pendingOutboxAdditions) {
+    const addUid = String(addItem.userId || '').trim().toLowerCase();
+    const addTxId = String(addItem.transaction?.id || '').trim();
+    if (pendingOutboxRemovalIds.has(addItem.opId) || (addTxId && pendingOutboxRemovalIds.has(addTxId))) {
+      continue;
+    }
+    const exists = next.some(
+      (it) =>
+        String(it.userId || '').trim().toLowerCase() === addUid &&
+        (String(it.opId || '').trim() === addItem.opId || String(it.transaction?.id || '').trim() === addTxId)
+    );
+    if (!exists) {
+      next.push(addItem);
+    }
+  }
+  pendingOutboxAdditions.length = 0;
+  pendingOutboxRemovalIds.clear();
+  pendingOutboxClearUserIds.clear();
+  return { nextList: next, changed: true };
+}
+
 async function hydrateSingleVaultKeyAsync(key: string, rawAesCipher: string): Promise<string | null> {
   if (!rawAesCipher || !rawAesCipher.startsWith('fs_aes_v1:')) return null;
   const plain = await unprotectVaultAesGcmAsync(key, rawAesCipher);
@@ -537,6 +601,17 @@ async function hydrateSingleVaultKeyAsync(key: string, rawAesCipher: string): Pr
     const activeHydration = hydratingVaultEntries.get(key);
     if (activeHydration && activeHydration.raw === rawAesCipher) {
       hydratingVaultEntries.delete(key);
+    }
+    if (key === 'fairshare_offline_direct_outbox_v1') {
+      const merged = applyPendingOutboxMutationsToPlain(plain);
+      if (merged.changed) {
+        if (merged.nextList.length === 0) {
+          safeLocalStorageRemove(key);
+          evictVaultKeyCache(key);
+        } else {
+          safeProtectedSet(key, JSON.stringify(merged.nextList));
+        }
+      }
     }
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       try {
@@ -676,6 +751,22 @@ export function safeProtectedGet(key: string): string | null {
   return unprotectLocalStorageValue(key, raw);
 }
 
+function hasLegacyVaultEntriesInStorage(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.length === 'number') {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || k === DEVICE_VAULT_SEED_KEY) continue;
+        const v = safeLocalStorageGet(k);
+        if (v && (v.startsWith('fs_enc_v1:') || v.startsWith('fs_enc_v2:'))) {
+          return true;
+        }
+      }
+    }
+  } catch {}
+  return false;
+}
+
 export function safeProtectedSet(key: string, plaintext: string): boolean {
   const nextVer = (vaultWriteVersion.get(key) || 0) + 1;
   vaultWriteVersion.set(key, nextVer);
@@ -684,10 +775,25 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
   vaultAesCipherCache.delete(key);
 
   const syncCipher = protectLocalStorageValue(key, plaintext);
-  const syncOk = safeLocalStorageSet(key, syncCipher);
   const shouldUpgradeAes =
     hasIndexedDbVaultSupport() ||
     (typeof crypto !== 'undefined' && Boolean(crypto.subtle));
+
+  // If writing a sync fs_enc_v2 fallback in an IDB browser, temporarily persist the vault seed
+  // until async WebCrypto fs_aes_v1 upgrade completes so a fast tab close never loses the MAC/XOR key.
+  if (
+    hasIndexedDbVaultSupport() &&
+    (syncCipher.startsWith('fs_enc_v2:') || syncCipher.startsWith('fs_enc_v1:')) &&
+    inMemoryVaultSeed
+  ) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DEVICE_VAULT_SEED_KEY, inMemoryVaultSeed);
+      }
+    } catch {}
+  }
+
+  const syncOk = safeLocalStorageSet(key, syncCipher);
 
   if (shouldUpgradeAes) {
     if (hasIndexedDbVaultSupport()) {
@@ -706,11 +812,36 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
         if (vaultWriteVersion.get(key) === nextVer) {
           pendingAesKeys.delete(key);
         }
+        if (
+          hasIndexedDbVaultSupport() &&
+          pendingAesKeys.size === 0 &&
+          !hasLegacyVaultEntriesInStorage() &&
+          typeof localStorage !== 'undefined'
+        ) {
+          try {
+            localStorage.removeItem(DEVICE_VAULT_SEED_KEY);
+          } catch {}
+        }
       });
     pendingVaultUpgradePromises.add(upgradePromise);
     void upgradePromise.finally(() => pendingVaultUpgradePromises.delete(upgradePromise));
   }
   return syncOk;
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  try {
+    window.addEventListener('storage', (e: StorageEvent) => {
+      if (!e || !e.key || !e.key.startsWith('fairshare_')) return;
+      if (e.newValue && e.newValue.startsWith('fs_aes_v1:')) {
+        if (vaultAesCipherCache.get(e.key) !== e.newValue) {
+          void safeProtectedGet(e.key);
+        }
+      } else if (e.newValue === null) {
+        evictVaultKeyCache(e.key);
+      }
+    });
+  } catch {}
 }
 
 export const storageService = {
@@ -2167,18 +2298,52 @@ export const storageService = {
     return current;
   },
 
+  isStorageQuotaExceeded(): boolean {
+    return quotaExceededDetected;
+  },
+
+  isOfflineDirectOutboxHydrating(): boolean {
+    const raw = safeLocalStorageGet(OFFLINE_DIRECT_OUTBOX_KEY);
+    if (!raw || !raw.startsWith('fs_aes_v1:')) return false;
+    return vaultAesCipherCache.get(OFFLINE_DIRECT_OUTBOX_KEY) !== raw || !vaultPlaintextCache.has(OFFLINE_DIRECT_OUTBOX_KEY);
+  },
+
   getOfflineDirectOutbox(userId?: string): OfflineDirectQueueItem[] {
     const raw = safeProtectedGet(OFFLINE_DIRECT_OUTBOX_KEY);
-    if (!raw) return [];
-    try {
-      const parsed = JSON.parse(raw);
-      const list: OfflineDirectQueueItem[] = Array.isArray(parsed) ? parsed : [];
-      if (!userId) return list;
-      const cleanUid = String(userId).trim().toLowerCase();
-      return list.filter((it) => it && String(it.userId || '').trim().toLowerCase() === cleanUid);
-    } catch {
-      return [];
+    let list: OfflineDirectQueueItem[] = [];
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
     }
+    // Merge buffered pending mutations if AES-GCM key is still hydrating asynchronously (e.g. from another tab)
+    if (pendingOutboxAdditions.length > 0 || pendingOutboxRemovalIds.size > 0 || pendingOutboxClearUserIds.size > 0) {
+      const clearAll = pendingOutboxClearUserIds.has('__all__');
+      list = clearAll
+        ? []
+        : list.filter((it) => {
+            if (!it) return false;
+            const uidLow = String(it.userId || '').trim().toLowerCase();
+            if (pendingOutboxClearUserIds.has(uidLow)) return false;
+            return (
+              !pendingOutboxRemovalIds.has(String(it.opId || '').trim()) &&
+              !pendingOutboxRemovalIds.has(String(it.transaction?.id || '').trim())
+            );
+          });
+      for (const addItem of pendingOutboxAdditions) {
+        const addTxId = String(addItem.transaction?.id || '').trim();
+        if (pendingOutboxRemovalIds.has(addItem.opId) || (addTxId && pendingOutboxRemovalIds.has(addTxId))) continue;
+        if (!list.some((it) => it.opId === addItem.opId || String(it.transaction?.id || '').trim() === addTxId)) {
+          list.push(addItem);
+        }
+      }
+    }
+    if (!userId) return list;
+    const cleanUid = String(userId).trim().toLowerCase();
+    return list.filter((it) => it && String(it.userId || '').trim().toLowerCase() === cleanUid);
   },
 
   getOfflineDirectOutboxForAccount(userId: string, accountId: string): OfflineDirectQueueItem[] {
@@ -2198,6 +2363,17 @@ export const storageService = {
 
   enqueueOfflineDirectOp(item: OfflineDirectQueueItem): boolean {
     if (!item || !item.opId || !item.userId || !item.transaction?.id) return false;
+    // Trigger hydration if another tab wrote an encrypted fs_aes_v1 blob
+    if (this.isOfflineDirectOutboxHydrating()) {
+      void safeProtectedGet(OFFLINE_DIRECT_OUTBOX_KEY);
+      const cleanTxId = String(item.transaction.id).trim();
+      pendingOutboxRemovalIds.delete(item.opId);
+      if (cleanTxId) pendingOutboxRemovalIds.delete(cleanTxId);
+      if (!pendingOutboxAdditions.some((p) => p.opId === item.opId || String(p.transaction?.id || '').trim() === cleanTxId)) {
+        pendingOutboxAdditions.push(item);
+      }
+      return true;
+    }
     const all = this.getOfflineDirectOutbox();
     const cleanUid = String(item.userId).trim().toLowerCase();
     const cleanTxId = String(item.transaction.id).trim();
@@ -2216,6 +2392,22 @@ export const storageService = {
     const cleanUid = String(userId).trim().toLowerCase();
     const idSet = new Set(opOrTxIds.map((id) => String(id || '').trim()).filter(Boolean));
     if (idSet.size === 0) return;
+    if (this.isOfflineDirectOutboxHydrating()) {
+      void safeProtectedGet(OFFLINE_DIRECT_OUTBOX_KEY);
+      for (const remId of idSet) {
+        pendingOutboxRemovalIds.add(remId);
+      }
+      for (let i = pendingOutboxAdditions.length - 1; i >= 0; i--) {
+        const p = pendingOutboxAdditions[i];
+        if (
+          String(p.userId || '').trim().toLowerCase() === cleanUid &&
+          (idSet.has(String(p.opId || '').trim()) || idSet.has(String(p.transaction?.id || '').trim()))
+        ) {
+          pendingOutboxAdditions.splice(i, 1);
+        }
+      }
+      return;
+    }
     const all = this.getOfflineDirectOutbox();
     const filtered = all.filter((it) => {
       if (String(it.userId || '').trim().toLowerCase() !== cleanUid) return true;
@@ -2285,11 +2477,24 @@ export const storageService = {
 
   clearOfflineDirectOutbox(userId?: string): void {
     if (!userId) {
+      pendingOutboxAdditions.length = 0;
+      pendingOutboxRemovalIds.clear();
+      pendingOutboxClearUserIds.clear();
       safeLocalStorageRemove(OFFLINE_DIRECT_OUTBOX_KEY);
       evictVaultKeyCache(OFFLINE_DIRECT_OUTBOX_KEY);
       return;
     }
     const cleanUid = String(userId).trim().toLowerCase();
+    if (this.isOfflineDirectOutboxHydrating()) {
+      void safeProtectedGet(OFFLINE_DIRECT_OUTBOX_KEY);
+      pendingOutboxClearUserIds.add(cleanUid);
+      for (let i = pendingOutboxAdditions.length - 1; i >= 0; i--) {
+        if (String(pendingOutboxAdditions[i]?.userId || '').trim().toLowerCase() === cleanUid) {
+          pendingOutboxAdditions.splice(i, 1);
+        }
+      }
+      return;
+    }
     const all = this.getOfflineDirectOutbox();
     const next = all.filter((it) => String(it.userId || '').trim().toLowerCase() !== cleanUid);
     if (next.length === 0) {

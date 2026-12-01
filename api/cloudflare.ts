@@ -371,6 +371,10 @@ export async function putCloudflareKV(key: string, value: any): Promise<boolean>
     }
   }
 
+  if (cfg.kvNamespaceId && cfg.d1DatabaseId && successKV !== successD1) {
+    console.error(`[Cloudflare Storage] SPLIT-BRAIN WARNING on put("${key}"): KV=${successKV}, D1=${successD1}.`);
+  }
+
   const wrote = successKV || successD1;
   if (!wrote) {
     console.error(`[Cloudflare Storage] CRITICAL: Failed to persist key "${key}" to any configured Cloudflare backend (KV=${Boolean(cfg.kvNamespaceId)}, D1=${Boolean(cfg.d1DatabaseId)}).`);
@@ -413,6 +417,10 @@ export async function deleteCloudflareKV(key: string): Promise<boolean> {
     } catch (err) {
       console.warn(`[Cloudflare D1] Error deleting key "${key}":`, err);
     }
+  }
+
+  if (cfg.kvNamespaceId && cfg.d1DatabaseId && deletedKV !== deletedD1) {
+    console.error(`[Cloudflare Storage] SPLIT-BRAIN WARNING on delete("${key}"): KV=${deletedKV}, D1=${deletedD1}.`);
   }
 
   return deletedKV || deletedD1;

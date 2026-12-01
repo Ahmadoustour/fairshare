@@ -1,6 +1,11 @@
 import request from 'supertest';
-import { app } from '../api/index.ts';
-import { storageService } from '../src/services/storageService.ts';
+import { app, txWriteRateLimitStore } from '../api/index.ts';
+import {
+  storageService,
+  flushPendingVaultEncryption,
+  hydrateVaultAesGcmCache,
+  clearVaultCacheForTest,
+} from '../src/services/storageService.ts';
 import { isSettlementTransaction } from '../src/utils/debtMatching.ts';
 
 async function getBotToken(ua = 'Mozilla/5.0 FairShare-OfflineDirectTest'): Promise<string> {
@@ -643,5 +648,359 @@ describe('Offline Direct Transactions Outbox & Atomic Batch Sync (/api/transacti
     expect(allowedRes.body.rejectedCount).toBe(0);
     // 300 - (10+11+12+13+14 = 60) = 240
     expect(Math.abs(Number(allowedRes.body.primaryWalletCash) - 240)).toBeLessThanOrEqual(0.01);
+  });
+
+  it('prevents /api/sync/backup from hijacking offlinePendingSync direct txs and returns authoritative walletCash on all-rejected batch', async () => {
+    const user = await createVerifiedUser('off_bkp_iso', baseSeed + 5);
+    await seedWallet(user, 250);
+
+    const offlineTxId = `tx_off_iso_${baseSeed}`;
+    const nowIso = new Date().toISOString();
+    const offlinePendingTx = {
+      id: offlineTxId,
+      contactId: 'c-cashflow',
+      contactName: 'وقود',
+      signedAmount: -35,
+      originalAmount: 35,
+      originalCurrency: 'USD',
+      category: 'Transport',
+      flowType: 'EXPENSE',
+      isDirectCashflow: true,
+      isRequestCashflow: false,
+      offlinePendingSync: true,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      date: nowIso,
+      createdAt: nowIso,
+    };
+
+    // 1. Even if /api/sync/backup is called before the outbox flushes, server must ignore offlinePendingSync direct txs
+    const bkpRes = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({
+        userId: user.user.id,
+        accountId: user.user.id,
+        username: user.username,
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [offlinePendingTx],
+      });
+    expect(bkpRes.status).toBe(200);
+    expect(bkpRes.body.walletCash).toBe(250);
+
+    // 2. Subsequent /api/transactions/sync-direct-batch must apply it cleanly (NO ID_CONFLICT) with serverWalletApplied=true
+    const batchRes = await request(app)
+      .post('/api/transactions/sync-direct-batch')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({
+        userId: user.user.id,
+        accountId: user.user.id,
+        username: user.username,
+        mode: 'ONLINE',
+        items: [
+          {
+            opId: offlineTxId,
+            accountId: user.user.id,
+            transaction: offlinePendingTx,
+          },
+        ],
+      });
+    expect(batchRes.status).toBe(200);
+    expect(batchRes.body.appliedCount).toBe(1);
+    expect(batchRes.body.rejectedCount).toBe(0);
+    expect(batchRes.body.results[0].status).toBe('APPLIED');
+    expect(batchRes.body.results[0].transaction.serverWalletApplied).toBe(true);
+    expect(Math.abs(Number(batchRes.body.primaryWalletCash) - 215)).toBeLessThanOrEqual(0.01);
+
+    // 3. An ALL-rejected batch (e.g. 0.5 LBP below zero-decimal min 1) still returns authoritative walletCashByAccount & primaryWalletCash
+    const allRejectedRes = await request(app)
+      .post('/api/transactions/sync-direct-batch')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({
+        userId: user.user.id,
+        accountId: user.user.id,
+        username: user.username,
+        mode: 'ONLINE',
+        items: [
+          {
+            opId: `rej_lbp_${baseSeed}`,
+            accountId: user.user.id,
+            transaction: {
+              id: `tx_rej_lbp_${baseSeed}`,
+              contactId: 'c-cashflow',
+              contactName: 'قهوة',
+              signedAmount: -0.5,
+              originalAmount: 0.5,
+              originalCurrency: 'LBP',
+              category: 'Dining',
+              flowType: 'EXPENSE',
+              isDirectCashflow: true,
+              date: new Date().toISOString(),
+            },
+          },
+        ],
+      });
+    expect(allRejectedRes.status).toBe(200);
+    expect(allRejectedRes.body.appliedCount).toBe(0);
+    expect(allRejectedRes.body.rejectedCount).toBe(1);
+    expect(['INVALID_AMOUNT', 'BELOW_MINIMUM_OR_INVALID_AMOUNT']).toContain(allRejectedRes.body.results[0].reasonCode);
+    expect(Math.abs(Number(allRejectedRes.body.primaryWalletCash) - 215)).toBeLessThanOrEqual(0.01);
+    expect(Math.abs(Number(allRejectedRes.body.walletCashByAccount?.[user.user.id]) - 215)).toBeLessThanOrEqual(0.01);
+  });
+
+  it('refunds TX_WRITE_MUTATION_PATHS write rate-limit slot on 403 stepUpRequired and aligns edit-direct zero-decimal minimum', async () => {
+    const user = await createVerifiedUser('off_rl_step', baseSeed + 6);
+    await seedWallet(user, 500);
+
+    // Create a direct LBP transaction first (while no PIN is set)
+    const lbpTxId = `tx_lbp_ed_${baseSeed}`;
+    const createRes = await request(app)
+      .post('/api/transactions/create-direct')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({
+        userId: user.user.id,
+        accountId: user.user.id,
+        mode: 'ONLINE',
+        transaction: {
+          id: lbpTxId,
+          contactId: 'c-cashflow',
+          contactName: 'سوبرماركت',
+          signedAmount: -1,
+          originalAmount: 50000,
+          originalCurrency: 'LBP',
+          category: 'Groceries',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          date: new Date().toISOString(),
+        },
+      });
+    expect(createRes.status).toBe(200);
+
+    // Enable PIN lock so edit-direct triggers 403 stepUpRequired
+    const setPinRes = await request(app)
+      .post('/api/auth/update-profile')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({
+        userId: user.user.id,
+        currentPassword: user.password,
+        pinCode: '1357',
+      });
+    expect(setPinRes.status).toBe(200);
+
+    const rlKey = `txw:sub:${String(user.user.id).trim().toLowerCase()}`;
+    txWriteRateLimitStore.delete(rlKey);
+
+    // Trigger 403 stepUpRequired on /api/transactions/edit-direct (which is in TX_WRITE_MUTATION_PATHS)
+    const challengeRes = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({
+        userId: user.user.id,
+        accountId: user.user.id,
+        transactionId: lbpTxId,
+        updates: { note: 'Needs step-up' },
+      });
+    expect(challengeRes.status).toBe(403);
+    expect(challengeRes.body.stepUpRequired).toBe(true);
+
+    // The 403 stepUpRequired prompt MUST NOT leave a consumed slot in txWriteRateLimitStore
+    expect(txWriteRateLimitStore.get(rlKey)?.timestamps?.length || 0).toBe(0);
+
+    // Verify Step-Up once, then test edit-direct rejects 0.5 LBP (< 1)
+    const stepUpRes = await request(app)
+      .post('/api/security/verify-step-up')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({ userId: user.user.id, action: 'EDIT_TRANSACTION', pinCode: '1357' });
+    expect(stepUpRes.status).toBe(200);
+
+    const invalidLbpEdit = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${user.token}`)
+      .send({
+        userId: user.user.id,
+        accountId: user.user.id,
+        transactionId: lbpTxId,
+        stepUpToken: stepUpRes.body.stepUpToken,
+        updates: { originalAmount: 0.5 },
+      });
+    expect(invalidLbpEdit.status).toBe(400);
+    expect(invalidLbpEdit.body.belowMinimumAmount).toBe(true);
+    // Only 1 actual write attempt consumed a slot
+    expect(txWriteRateLimitStore.get(rlKey)?.timestamps?.length).toBe(1);
+  });
+
+  it('preserves pending AES outbox mutations during hydration, survives fast-tab-close seed before flush, and emits QuotaExceededEvent', async () => {
+    const idbData = new Map<string, any>();
+    const createMockIdb = () => ({
+      open: () => {
+        const req: any = { onsuccess: null, onerror: null, onupgradeneeded: null };
+        queueMicrotask(() => {
+          const dbObj = {
+            objectStoreNames: { contains: () => true },
+            createObjectStore: () => ({}),
+            transaction: () => {
+              const tx: any = {
+                oncomplete: null,
+                onerror: null,
+                objectStore: () => ({
+                  get: (k: string) => {
+                    const r: any = { onsuccess: null, onerror: null, result: idbData.get(k) };
+                    queueMicrotask(() => r.onsuccess?.());
+                    return r;
+                  },
+                  put: (val: any, k: string) => {
+                    const r: any = { onsuccess: null, onerror: null };
+                    idbData.set(k, val);
+                    queueMicrotask(() => r.onsuccess?.());
+                    return r;
+                  },
+                  delete: (k: string) => {
+                    const r: any = { onsuccess: null, onerror: null };
+                    idbData.delete(k);
+                    queueMicrotask(() => r.onsuccess?.());
+                    return r;
+                  },
+                }),
+              };
+              queueMicrotask(() => tx.oncomplete?.());
+              return tx;
+            },
+          };
+          req.result = dbObj;
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    });
+
+    const origLs = (globalThis as any).localStorage;
+    const origIdb = (globalThis as any).indexedDB;
+    const origWin = (globalThis as any).window;
+    const origCustomEvent = (globalThis as any).CustomEvent;
+    const storeMap = new Map<string, string>();
+    const dispatchedEvents: string[] = [];
+
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, String(v)); },
+      removeItem: (k: string) => { storeMap.delete(k); },
+      key: (idx: number) => Array.from(storeMap.keys())[idx] ?? null,
+      get length() { return storeMap.size; },
+    };
+    (globalThis as any).indexedDB = createMockIdb();
+    (globalThis as any).CustomEvent = class MockCustomEvent {
+      type: string;
+      detail: any;
+      constructor(type: string, init?: { detail?: any }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    };
+    (globalThis as any).window = {
+      dispatchEvent: (ev: any) => {
+        if (ev?.type) dispatchedEvents.push(ev.type);
+        return true;
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      clearVaultCacheForTest();
+      const uid = `vault_off_${baseSeed}`;
+      storageService.enqueueOfflineDirectOp({
+        opId: `op1_${baseSeed}`,
+        userId: uid,
+        accountId: uid,
+        createdAt: new Date().toISOString(),
+        transaction: {
+          id: `tx1_${baseSeed}`,
+          contactId: 'c-cashflow',
+          contactName: 'بنزين',
+          signedAmount: -12,
+          originalAmount: 12,
+          originalCurrency: 'USD',
+          category: 'Transport',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          date: new Date().toISOString(),
+        } as any,
+      });
+
+      // Before async AES upgrade completes, seed is temporarily present to guarantee fast-tab-close decryptability
+      expect(storeMap.get('fairshare_device_vault_seed_v1')).toBeTruthy();
+
+      // Once flush finishes with no legacy entries left, the seed is purged and outbox is fs_aes_v1:
+      await flushPendingVaultEncryption();
+      expect(storeMap.get('fairshare_device_vault_seed_v1')).toBeUndefined();
+      expect(storeMap.get('fairshare_offline_direct_outbox_v1')).toMatch(/^fs_aes_v1:/);
+
+      // Clear in-memory cache and trigger concurrent hydration while immediately enqueuing op2
+      clearVaultCacheForTest();
+      const hydPromise = hydrateVaultAesGcmCache();
+      storageService.enqueueOfflineDirectOp({
+        opId: `op2_${baseSeed}`,
+        userId: uid,
+        accountId: uid,
+        createdAt: new Date().toISOString(),
+        transaction: {
+          id: `tx2_${baseSeed}`,
+          contactId: 'c-cashflow',
+          contactName: 'قهوة',
+          signedAmount: -5,
+          originalAmount: 5,
+          originalCurrency: 'USD',
+          category: 'Dining',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          date: new Date().toISOString(),
+        } as any,
+      });
+      await hydPromise;
+      await flushPendingVaultEncryption();
+
+      const mergedOutbox = storageService.getOfflineDirectOutbox(uid);
+      expect(mergedOutbox.map((x) => x.opId).sort()).toEqual([`op1_${baseSeed}`, `op2_${baseSeed}`].sort());
+
+      // QuotaExceededError emits fairshare:storage-quota-exceeded and sets warning flag
+      (globalThis as any).localStorage.setItem = () => {
+        const err: any = new Error('Quota exceeded');
+        err.name = 'QuotaExceededError';
+        throw err;
+      };
+      storageService.enqueueOfflineDirectOp({
+        opId: `op3_${baseSeed}`,
+        userId: uid,
+        accountId: uid,
+        createdAt: new Date().toISOString(),
+        transaction: {
+          id: `tx3_${baseSeed}`,
+          contactId: 'c-cashflow',
+          contactName: 'فائض',
+          signedAmount: -1,
+          originalAmount: 1,
+          originalCurrency: 'USD',
+          category: 'Other',
+          flowType: 'EXPENSE',
+          isDirectCashflow: true,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          date: new Date().toISOString(),
+        } as any,
+      });
+      expect(storageService.isStorageQuotaExceeded()).toBe(true);
+      expect(dispatchedEvents).toContain('fairshare:storage-quota-exceeded');
+    } finally {
+      (globalThis as any).localStorage = origLs;
+      (globalThis as any).indexedDB = origIdb;
+      (globalThis as any).window = origWin;
+      (globalThis as any).CustomEvent = origCustomEvent;
+      clearVaultCacheForTest();
+    }
   });
 });

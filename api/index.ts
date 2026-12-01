@@ -4229,6 +4229,7 @@ function enforceSensitiveActionFreeze(
   const timeDisplayEn = remHours > 0
     ? `${remHours}h ${remMinInHour > 0 ? `${remMinInHour}m` : ''}`.trim()
     : `${remMin} minutes`;
+  rollbackTxWriteRateLimitSlot(req);
   res.status(403).json({
     success: false,
     inCoolDown: true,
@@ -4563,6 +4564,7 @@ async function requireStepUpIfConfigured(
 
   const providedStepUpToken = String(req.body?.stepUpToken || req.headers['x-step-up-token'] || req.query?.stepUpToken || '').trim();
   if (!providedStepUpToken) {
+    rollbackTxWriteRateLimitSlot(req);
     res.status(403).json({
       success: false,
       stepUpRequired: true,
@@ -6138,18 +6140,23 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
     return `${kind}:id:${String(cc?.id || '').toLowerCase()}`;
   };
 
+  const isDeletedMergedContact = (c: any): boolean => {
+    if (!c) return true;
+    const cid = String(c.id || '').trim().toLowerCase();
+    const cname = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
+    if (cid && deletedContactSet.has(cid)) return true;
+    if (!cid && cname && deletedContactSet.has(cname)) return true;
+    if (isLocalLedgerContactMerge(c) && cname && deletedContactSet.has(cname)) return true;
+    return false;
+  };
+
   const mergedContacts = [...(preferRemote ? (remoteEntry.contacts || []) : (localEntry.contacts || []))]
-    .filter((c: any) => {
-      if (!c) return false;
-      const cid = String(c.id || '').trim().toLowerCase();
-      return !(cid && deletedContactSet.has(cid));
-    });
+    .filter((c: any) => !isDeletedMergedContact(c));
   const mergedContactKeys = new Set(mergedContacts.map(getContactMergeIdentity));
   const secondaryContacts = preferRemote ? (localEntry.contacts || []) : (remoteEntry.contacts || []);
   for (const cc of secondaryContacts) {
     if (!cc || !cc.name) continue;
-    const cid = String(cc.id || '').trim().toLowerCase();
-    if (cid && deletedContactSet.has(cid)) continue;
+    if (isDeletedMergedContact(cc)) continue;
     const identity = getContactMergeIdentity(cc);
     if (!mergedContactKeys.has(identity)) {
       mergedContactKeys.add(identity);
@@ -8075,9 +8082,20 @@ async function acquireCloudflareTxLocks(ids: string[], meta: Record<string, any>
       acquiredKeys.push(lockKey);
     }
     const now = Date.now();
-    await Promise.all(acquiredKeys.map((lockKey) => putCloudflareKV(lockKey, { lockedAt: now, ...meta })));
-  } catch {}
-  return true;
+    const writeResults = await Promise.all(
+      acquiredKeys.map((lockKey) => putCloudflareKV(lockKey, { lockedAt: now, ...meta }))
+    );
+    if (writeResults.some((ok) => !ok)) {
+      console.warn('[acquireCloudflareTxLocks] Failed to persist distributed tx lock to Cloudflare KV/D1', {
+        meta,
+        lockCount: acquiredKeys.length,
+      });
+    }
+    return true;
+  } catch (err) {
+    console.warn('[acquireCloudflareTxLocks] Error acquiring distributed tx lock (failing closed):', err);
+    return false;
+  }
 }
 
 export function sanitizeSafeText(input: any): string {
@@ -8899,7 +8917,23 @@ const TX_WRITE_MUTATION_PATHS = new Set([
   '/transactions/tri-currency-settle',
 ]);
 
-async function checkTxWriteRateLimit(req: express.Request, res: express.Response): Promise<boolean> {
+function rollbackTxWriteRateLimitSlot(req: express.Request): void {
+  const slot = (req as any)?._txWriteRateLimitSlot as
+    | { entry: RateLimitEntry; timestamp: number; kvKey: string; refunded: boolean }
+    | undefined;
+  if (!slot || slot.refunded) return;
+  slot.refunded = true;
+  const idx = slot.entry.timestamps.lastIndexOf(slot.timestamp);
+  if (idx !== -1) {
+    slot.entry.timestamps.splice(idx, 1);
+  }
+}
+
+async function checkTxWriteRateLimit(
+  req: express.Request,
+  res: express.Response,
+  options?: { deferKvPersist?: boolean }
+): Promise<boolean> {
   const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
   const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
   let hasValidLiveSecret = false;
@@ -8969,8 +9003,18 @@ async function checkTxWriteRateLimit(req: express.Request, res: express.Response
   }
 
   entry.timestamps.push(now);
+  const slot = { entry, timestamp: now, kvKey, refunded: false };
+  (req as any)._txWriteRateLimitSlot = slot;
   if (isSecurityKvEnabled()) {
-    void putCloudflareKV(kvKey, { timestamps: entry.timestamps }).catch(() => {});
+    if (options?.deferKvPersist && typeof res.once === 'function') {
+      res.once('finish', () => {
+        if (!slot.refunded && isSecurityKvEnabled()) {
+          void putCloudflareKV(kvKey, { timestamps: entry!.timestamps }).catch(() => {});
+        }
+      });
+    } else {
+      void putCloudflareKV(kvKey, { timestamps: entry.timestamps }).catch(() => {});
+    }
   }
   return true;
 }
@@ -9012,7 +9056,7 @@ app.use(async (req, res, next) => {
     }
 
     if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(normPath)) {
-      if (!(await checkTxWriteRateLimit(req, res))) {
+      if (!(await checkTxWriteRateLimit(req, res, { deferKvPersist: true }))) {
         return;
       }
     }
@@ -17159,6 +17203,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           continue;
         }
         mergedTransactions.push(sanitizePendingPeerTxPayload(clientTx));
+      } else if (Boolean(clientTx.offlinePendingSync) && isDirectTxServer(clientTx)) {
+        // Offline-queued direct transactions must enter exclusively through /api/transactions/sync-direct-batch
+        // so walletCash deduction, serverWalletApplied, and daily limits are enforced atomically.
+        continue;
       } else if (isServerUndatedConfirmedCashflow(clientTx)) {
         const sanitizedClient = { ...sanitizeDirectTxClientPayload(clientTx), settled: true };
         delete sanitizedClient.remainingAmount;
@@ -25302,7 +25350,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
       }
     }
 
-    const lockKeys = [cleanUid, cleanUsername, cleanAccId, cleanTxId].filter(Boolean);
+    const lockKeys = [cleanUid, cleanUsername, cleanAccId, cleanTxId, String(auth.authUser.id || '')].filter(Boolean);
     return await withUserLocks(lockKeys, async () => {
       const lookupKeys = [cleanUid, cleanUsername, cleanAccId, String(auth.authUser.id || '')].filter(Boolean);
       await getUsersByKeys(lookupKeys);
@@ -26160,6 +26208,33 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
         await saveChangedLedgerKeys(ledgers, beforeSnap);
       }
 
+      if (scopeCache.size === 0 && items.length > 0) {
+        const fallbackAccIds = Array.from(
+          new Set(items.map((it: any) => String(it?.accountId || defaultAccId || effectiveUserId).trim()).filter(Boolean))
+        );
+        for (const accIdItem of fallbackAccIds) {
+          await resolveAccountScope(accIdItem);
+        }
+      }
+      for (const sc of scopeCache.values()) {
+        if (walletCashByAccount[sc.safeAccId] === undefined) {
+          const authCash = callerMode === 'ONLINE'
+            ? (typeof sc.existingSameModeEntry?.walletCash === 'number'
+                ? sc.existingSameModeEntry.walletCash
+                : resolveCanonicalOnlineWalletServer(
+                    ledgers,
+                    sc.walletOwnerUser,
+                    sc.callerKeySet,
+                    String(sc.existingSameModeEntry?.walletCurrency || callerUser?.walletCurrency || 'USD')
+                  ).cash)
+            : (typeof sc.existingSameModeEntry?.walletCash === 'number' ? sc.existingSameModeEntry.walletCash : 0);
+          walletCashByAccount[sc.safeAccId] = authCash;
+        }
+        if (!sc.isSubAcc && primaryWalletCash === undefined) {
+          primaryWalletCash = walletCashByAccount[sc.safeAccId];
+        }
+      }
+
       return res.json({
         success: true,
         results: resultsByIdx,
@@ -26384,6 +26459,19 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
             if (isDone) {
               tx.settledAt = tx.settledAt || nowIso;
               delete tx.pendingExtension;
+            }
+            if (signedWalletDelta < 0 || locatedTx.serverWalletApplied === true || tx.serverWalletApplied === true) {
+              const trackedCurr = String(tx.serverWalletCurrency || walletCurr).toUpperCase();
+              const prevTrackedDelta =
+                tx.serverWalletApplied === true &&
+                typeof tx.serverWalletDelta === 'number' &&
+                Number.isFinite(tx.serverWalletDelta)
+                  ? Number(tx.serverWalletDelta)
+                  : 0;
+              const deltaInTracked = serverConvertBetweenCurrencies(signedWalletDelta, walletCurr, trackedCurr);
+              tx.serverWalletApplied = true;
+              tx.serverWalletCurrency = trackedCurr;
+              tx.serverWalletDelta = roundServerCurrency(prevTrackedDelta + deltaInTracked, trackedCurr);
             }
             delete tx.pendingSettlement;
             tx.updatedAt = nowIso;
@@ -26614,7 +26702,9 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         Number.isFinite(locatedTx.serverWalletDelta)
       );
       if (isDirectCash || locatedTx.isDirectDebt) {
-        if (hasServerAppliedWallet) {
+        if (locatedTx.isDirectDebt && locatedTx.settled === true) {
+          resolvedWalletCash = baseCash;
+        } else if (hasServerAppliedWallet) {
           const trackedCurr = String(locatedTx.serverWalletCurrency || locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
           const trackedDelta = serverConvertBetweenCurrencies(Number(locatedTx.serverWalletDelta), trackedCurr, walletCurr);
           const nextCash = roundServerCurrency(baseCash - trackedDelta, walletCurr);
@@ -26986,6 +27076,24 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           });
         }
       }
+
+      if (locatedTx && (updates.originalAmount !== undefined || updates.originalCurrency !== undefined)) {
+        const effectiveEditCurr = String(updates.originalCurrency || locatedTx.originalCurrency || locatedTx.currency || 'USD').trim().toUpperCase();
+        const effectiveEditAmt = updates.originalAmount !== undefined
+          ? Number(updates.originalAmount)
+          : (locatedTx.originalAmount !== undefined ? Number(locatedTx.originalAmount) : Math.abs(Number(locatedTx.signedAmount || 0)));
+        const isZeroDecEdit = ['LBP', 'IRR', 'JPY', 'IQD'].includes(effectiveEditCurr);
+        const editMinThresh = isZeroDecEdit ? 1 : 0.05;
+        if (!Number.isFinite(effectiveEditAmt) || effectiveEditAmt < editMinThresh) {
+          return res.status(400).json({
+            success: false,
+            belowMinimumAmount: true,
+            error: isZeroDecEdit
+              ? (isArEdit ? `الحد الأدنى للمبلغ بعملة ${effectiveEditCurr} هو 1` : `Minimum amount for ${effectiveEditCurr} is 1`)
+              : (isArEdit ? 'المبلغ المعدل لا يمكن أن يكون أقل من 0.05' : 'Edited amount cannot be less than 0.05'),
+          });
+        }
+      }
     }
 
     const editSubLockObj = isSubAccEditTarget ? await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId) : null;
@@ -27087,7 +27195,10 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
         const newNominalSigned = isOutflowDirect ? -newInWallet : newInWallet;
         // Never allow editing a synced/unbacked transaction (INCOME increase or EXPENSE decrease) to mint unbacked walletCash
         const maxAllowedAppliedDelta = prevAppliedDelta > 0 ? prevAppliedDelta : 0;
-        const rawProposedNewDelta = prevAppliedDelta + (newNominalSigned - prevNominalSigned);
+        const rawProposedNewDelta =
+          !isOutflowDirect && prevAppliedDelta > 0 && newNominalSigned >= prevAppliedDelta
+            ? prevAppliedDelta
+            : prevAppliedDelta + (newNominalSigned - prevNominalSigned);
         const nextAppliedDelta = Math.min(rawProposedNewDelta, maxAllowedAppliedDelta);
         const walletChange = roundServerCurrency(nextAppliedDelta - prevAppliedDelta, walletCurr);
 
