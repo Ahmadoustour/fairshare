@@ -171,6 +171,16 @@ export function safeLocalStorageSet(key: string, value: string): boolean {
   }
 }
 
+export function safeLocalStorageRemove(key: string): void {
+  pendingAesKeys.delete(key);
+  inMemoryStorage.delete(key);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {}
+}
+
 const DEVICE_VAULT_SEED_KEY = 'fairshare_device_vault_seed_v1';
 const VAULT_IDB_NAME = 'fairshare_vault_keystore';
 const VAULT_IDB_STORE = 'keys';
@@ -673,32 +683,16 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
   vaultPlaintextCache.set(key, plaintext);
   vaultAesCipherCache.delete(key);
 
-  if (hasIndexedDbVaultSupport()) {
-    pendingAesKeys.add(key);
-    const aesPromise = protectVaultAesGcmAsync(key, plaintext)
-      .then((aesCipher) => {
-        if (vaultWriteVersion.get(key) !== nextVer) return;
-        if (aesCipher.startsWith('fs_aes_v1:')) {
-          vaultAesCipherCache.set(key, aesCipher);
-          safeLocalStorageSet(key, aesCipher);
-        } else {
-          safeLocalStorageSet(key, protectLocalStorageValue(key, plaintext));
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (vaultWriteVersion.get(key) === nextVer) {
-          pendingAesKeys.delete(key);
-        }
-      });
-    pendingVaultUpgradePromises.add(aesPromise);
-    void aesPromise.finally(() => pendingVaultUpgradePromises.delete(aesPromise));
-    return true;
-  }
-
   const syncCipher = protectLocalStorageValue(key, plaintext);
   const syncOk = safeLocalStorageSet(key, syncCipher);
-  if (typeof crypto !== 'undefined' && Boolean(crypto.subtle)) {
+  const shouldUpgradeAes =
+    hasIndexedDbVaultSupport() ||
+    (typeof crypto !== 'undefined' && Boolean(crypto.subtle));
+
+  if (shouldUpgradeAes) {
+    if (hasIndexedDbVaultSupport()) {
+      pendingAesKeys.add(key);
+    }
     const upgradePromise = protectVaultAesGcmAsync(key, plaintext)
       .then((aesCipher) => {
         if (!aesCipher.startsWith('fs_aes_v1:')) return;
@@ -707,7 +701,12 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
         vaultAesCipherCache.set(key, aesCipher);
         safeLocalStorageSet(key, aesCipher);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (vaultWriteVersion.get(key) === nextVer) {
+          pendingAesKeys.delete(key);
+        }
+      });
     pendingVaultUpgradePromises.add(upgradePromise);
     void upgradePromise.finally(() => pendingVaultUpgradePromises.delete(upgradePromise));
   }
@@ -2167,4 +2166,155 @@ export const storageService = {
     safeLocalStorageSet(key, JSON.stringify(current));
     return current;
   },
+
+  getOfflineDirectOutbox(userId?: string): OfflineDirectQueueItem[] {
+    const raw = safeProtectedGet(OFFLINE_DIRECT_OUTBOX_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      const list: OfflineDirectQueueItem[] = Array.isArray(parsed) ? parsed : [];
+      if (!userId) return list;
+      const cleanUid = String(userId).trim().toLowerCase();
+      return list.filter((it) => it && String(it.userId || '').trim().toLowerCase() === cleanUid);
+    } catch {
+      return [];
+    }
+  },
+
+  getOfflineDirectOutboxForAccount(userId: string, accountId: string): OfflineDirectQueueItem[] {
+    const cleanAcc = String(accountId || '').trim().toLowerCase();
+    return this.getOfflineDirectOutbox(userId).filter(
+      (it) => String(it.accountId || '').trim().toLowerCase() === cleanAcc
+    );
+  },
+
+  isTxQueuedInOfflineDirectOutbox(userId: string, txId: string): boolean {
+    if (!userId || !txId) return false;
+    const cleanTxId = String(txId).trim();
+    return this.getOfflineDirectOutbox(userId).some(
+      (it) => String(it?.transaction?.id || '').trim() === cleanTxId || String(it?.opId || '').trim() === cleanTxId
+    );
+  },
+
+  enqueueOfflineDirectOp(item: OfflineDirectQueueItem): boolean {
+    if (!item || !item.opId || !item.userId || !item.transaction?.id) return false;
+    const all = this.getOfflineDirectOutbox();
+    const cleanUid = String(item.userId).trim().toLowerCase();
+    const cleanTxId = String(item.transaction.id).trim();
+    const exists = all.some(
+      (it) =>
+        String(it.userId || '').trim().toLowerCase() === cleanUid &&
+        (String(it.opId || '').trim() === item.opId || String(it.transaction?.id || '').trim() === cleanTxId)
+    );
+    if (exists) return true;
+    all.push(item);
+    return safeProtectedSet(OFFLINE_DIRECT_OUTBOX_KEY, JSON.stringify(all));
+  },
+
+  removeOfflineDirectOps(userId: string, opOrTxIds: string[]): void {
+    if (!userId || !Array.isArray(opOrTxIds) || opOrTxIds.length === 0) return;
+    const cleanUid = String(userId).trim().toLowerCase();
+    const idSet = new Set(opOrTxIds.map((id) => String(id || '').trim()).filter(Boolean));
+    if (idSet.size === 0) return;
+    const all = this.getOfflineDirectOutbox();
+    const filtered = all.filter((it) => {
+      if (String(it.userId || '').trim().toLowerCase() !== cleanUid) return true;
+      const opMatch = idSet.has(String(it.opId || '').trim());
+      const txMatch = idSet.has(String(it.transaction?.id || '').trim());
+      return !opMatch && !txMatch;
+    });
+    if (filtered.length === all.length) return;
+    if (filtered.length === 0) {
+      safeLocalStorageRemove(OFFLINE_DIRECT_OUTBOX_KEY);
+      evictVaultKeyCache(OFFLINE_DIRECT_OUTBOX_KEY);
+    } else {
+      safeProtectedSet(OFFLINE_DIRECT_OUTBOX_KEY, JSON.stringify(filtered));
+    }
+  },
+
+  getOfflineDirectQuarantine(userId?: string): OfflineDirectQuarantineItem[] {
+    const raw = safeProtectedGet(OFFLINE_DIRECT_QUARANTINE_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      const list: OfflineDirectQuarantineItem[] = Array.isArray(parsed) ? parsed : [];
+      if (!userId) return list;
+      const cleanUid = String(userId).trim().toLowerCase();
+      return list.filter((it) => it && String(it.userId || '').trim().toLowerCase() === cleanUid);
+    } catch {
+      return [];
+    }
+  },
+
+  quarantineOfflineDirectOps(userId: string, entries: OfflineDirectQuarantineItem[]): void {
+    if (!userId || !Array.isArray(entries) || entries.length === 0) return;
+    const cleanUid = String(userId).trim().toLowerCase();
+    const removeIds = entries.map((e) => e.opId || e.transaction?.id).filter(Boolean);
+    this.removeOfflineDirectOps(userId, removeIds);
+    const existing = this.getOfflineDirectQuarantine();
+    const merged = [...existing];
+    for (const entry of entries) {
+      const exists = merged.some(
+        (m) =>
+          String(m.userId || '').trim().toLowerCase() === cleanUid &&
+          (String(m.opId || '').trim() === entry.opId ||
+            String(m.transaction?.id || '').trim() === String(entry.transaction?.id || '').trim())
+      );
+      if (!exists) merged.push(entry);
+    }
+    safeProtectedSet(OFFLINE_DIRECT_QUARANTINE_KEY, JSON.stringify(merged.slice(-100)));
+  },
+
+  clearOfflineDirectQuarantine(userId: string, opIds?: string[]): void {
+    if (!userId) return;
+    const cleanUid = String(userId).trim().toLowerCase();
+    const all = this.getOfflineDirectQuarantine();
+    const idSet = opIds && opIds.length > 0 ? new Set(opIds.map((id) => String(id || '').trim())) : null;
+    const next = all.filter((it) => {
+      if (String(it.userId || '').trim().toLowerCase() !== cleanUid) return true;
+      if (!idSet) return false;
+      return !idSet.has(String(it.opId || '').trim()) && !idSet.has(String(it.transaction?.id || '').trim());
+    });
+    if (next.length === 0) {
+      safeLocalStorageRemove(OFFLINE_DIRECT_QUARANTINE_KEY);
+      evictVaultKeyCache(OFFLINE_DIRECT_QUARANTINE_KEY);
+    } else {
+      safeProtectedSet(OFFLINE_DIRECT_QUARANTINE_KEY, JSON.stringify(next));
+    }
+  },
+
+  clearOfflineDirectOutbox(userId?: string): void {
+    if (!userId) {
+      safeLocalStorageRemove(OFFLINE_DIRECT_OUTBOX_KEY);
+      evictVaultKeyCache(OFFLINE_DIRECT_OUTBOX_KEY);
+      return;
+    }
+    const cleanUid = String(userId).trim().toLowerCase();
+    const all = this.getOfflineDirectOutbox();
+    const next = all.filter((it) => String(it.userId || '').trim().toLowerCase() !== cleanUid);
+    if (next.length === 0) {
+      safeLocalStorageRemove(OFFLINE_DIRECT_OUTBOX_KEY);
+      evictVaultKeyCache(OFFLINE_DIRECT_OUTBOX_KEY);
+    } else {
+      safeProtectedSet(OFFLINE_DIRECT_OUTBOX_KEY, JSON.stringify(next));
+    }
+  },
 };
+
+export const OFFLINE_DIRECT_OUTBOX_KEY = 'fairshare_offline_direct_outbox_v1';
+export const OFFLINE_DIRECT_QUARANTINE_KEY = 'fairshare_offline_direct_quarantine_v1';
+
+export interface OfflineDirectQueueItem {
+  opId: string;
+  userId: string;
+  accountId: string;
+  createdAt: string;
+  transaction: Transaction;
+  localContact?: Contact;
+}
+
+export interface OfflineDirectQuarantineItem extends OfflineDirectQueueItem {
+  reasonCode?: string;
+  error?: string;
+  failedAt: string;
+}

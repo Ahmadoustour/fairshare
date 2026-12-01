@@ -73,6 +73,7 @@ interface QuickInputModalProps {
   onOpenAddContact?: (initialName?: string) => void;
   walletCash?: number;
   walletCurrency?: CurrencyCode;
+  isNetworkOnline?: boolean;
 }
 
 export const QuickInputModal: React.FC<QuickInputModalProps> = ({
@@ -96,7 +97,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
   onOpenAddContact,
   walletCash = 0,
   walletCurrency = 'USD',
+  isNetworkOnline = true,
 }) => {
+  const effectiveNetworkOnline = isNetworkOnline && (typeof navigator === 'undefined' || navigator.onLine !== false);
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
   const currencyMeta = CURRENCY_CONFIG[currencyCode];
@@ -290,7 +293,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       if (!draftFound) {
         setContactInput('');
         setSelectedContact(null);
-        setOnlineCashflowType('REQUEST');
+        setOnlineCashflowType(effectiveNetworkOnline ? 'REQUEST' : 'LOCAL');
         setOnlineDebtType('DIRECT');
         setAmountSign(initialSign);
         setRawAmountValue('');
@@ -300,13 +303,26 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
         setCustomCategoryText('');
         setDebtDueDate('');
         setSettlementRateType('FIXED_AT_CREATION');
+      } else if (!effectiveNetworkOnline) {
+        setOnlineCashflowType('LOCAL');
+        setOnlineDebtType('DIRECT');
       }
     }
 
     setHasDraftLoaded(draftFound);
     setIsSubmitting(false);
     setDuplicateWarning(null);
-  }, [isOpen, initialContactName, initialContactId, initialIsFriend, initialSign, contacts, currencyCode, activeSyncMode]);
+  }, [isOpen, initialContactName, initialContactId, initialIsFriend, initialSign, contacts, currencyCode, activeSyncMode, effectiveNetworkOnline]);
+
+  useEffect(() => {
+    if (!isOpen || effectiveNetworkOnline) return;
+    if (onlineCashflowType === 'REQUEST') {
+      setOnlineCashflowType('LOCAL');
+    }
+    if (onlineDebtType === 'REQUEST' && !initialIsFriend && !(selectedContact && isFriendContact(selectedContact))) {
+      setOnlineDebtType('DIRECT');
+    }
+  }, [isOpen, effectiveNetworkOnline, onlineCashflowType, onlineDebtType, initialIsFriend, selectedContact]);
 
   // Point 10: Auto-Save Draft on input change
   useEffect(() => {
@@ -550,6 +566,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const isDirectCashflow = entryMode === 'DIRECT' && !isRequestCashflow;
     const isDirect = isDirectCashflow || isDirectDebt;
     const identifierKey = activeSyncMode === 'ONLINE' ? 'online' : 'global';
+
+    if (activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && (isPeerRequest || !isDirect)) {
+      setDuplicateWarning(
+        isArabic
+          ? '🔒 إرسال الطلبات للأصدقاء يتطلب اتصالاً بالإنترنت (4G أو Wi-Fi). يمكنك تسجيل المعاملات والديون الشخصية المباشرة فقط بدون إنترنت.'
+          : '🔒 Sending requests to friends requires an internet connection (4G or Wi-Fi). Only direct personal transactions and direct debts are allowed offline.'
+      );
+      return;
+    }
 
     // Point 3: Anti-Spam Cooldown check (only applies to peer requests, never direct personal debts or cashflows)
     if (isPeerRequest && CooldownStorage.isAntiSpamCooldownActive(identifierKey)) {
@@ -1064,7 +1089,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
+                  disabled={!effectiveNetworkOnline}
                   onClick={() => {
+                    if (!effectiveNetworkOnline) return;
                     setOnlineCashflowType('REQUEST');
                     setDuplicateWarning(null);
                     if (selectedContact && !isFriendContact(selectedContact)) {
@@ -1072,13 +1099,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       setContactInput('');
                     }
                   }}
-                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
-                    onlineCashflowType === 'REQUEST'
-                      ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20'
-                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200'
+                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border ${
+                    !effectiveNetworkOnline
+                      ? 'bg-slate-200/40 dark:bg-zinc-950/50 text-slate-400 dark:text-zinc-600 border-slate-200/60 dark:border-zinc-800/60 cursor-not-allowed opacity-60'
+                      : onlineCashflowType === 'REQUEST'
+                      ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20 cursor-pointer'
+                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200 cursor-pointer'
                   }`}
                 >
-                  <span>📩</span>
+                  <span>{!effectiveNetworkOnline ? '🔒' : '📩'}</span>
                   <span>
                     {amountSign === '+'
                       ? (isArabic ? 'طلب عائد من صديق' : 'Income Request from Friend')
@@ -1113,7 +1142,17 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
               {/* Explanatory banner */}
               <div className="text-[11px] leading-relaxed p-2 rounded-lg bg-white/90 dark:bg-zinc-950/80 border border-slate-200/80 dark:border-zinc-800/80">
-                {onlineCashflowType === 'REQUEST' ? (
+                {!effectiveNetworkOnline ? (
+                  <p className="text-amber-700 dark:text-amber-300 font-semibold">
+                    {onlineCashflowType === 'REQUEST'
+                      ? (isArabic
+                          ? '🔒 طلبات الأصدقاء مغلقة بدون إنترنت. اختر «مباشر» لتسجيلها محلياً وإرسالها تلقائياً عند عودة الاتصال.'
+                          : '🔒 Friend requests are locked offline. Select Direct to queue locally and auto-sync when back online.')
+                      : (isArabic
+                          ? '📶 وضع عدم الاتصال: تُحفظ المعاملة المباشرة بأمان في جهازك وتُرسل تلقائياً للسيرفر فور عودة الإنترنت.'
+                          : '📶 Offline Mode: Direct transaction is saved securely locally and will auto-sync once internet is restored.')}
+                  </p>
+                ) : onlineCashflowType === 'REQUEST' ? (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
                     {amountSign === '+'
                       ? (isArabic
@@ -1157,7 +1196,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
+                  disabled={!effectiveNetworkOnline}
                   onClick={() => {
+                    if (!effectiveNetworkOnline) return;
                     setOnlineDebtType('REQUEST');
                     setDuplicateWarning(null);
                     if (selectedContact && !isFriendContact(selectedContact)) {
@@ -1175,13 +1216,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                       }
                     }
                   }}
-                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border cursor-pointer ${
-                    onlineDebtType === 'REQUEST'
-                      ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20'
-                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200'
+                  className={`py-2 px-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 border ${
+                    !effectiveNetworkOnline
+                      ? 'bg-slate-200/40 dark:bg-zinc-950/50 text-slate-400 dark:text-zinc-600 border-slate-200/60 dark:border-zinc-800/60 cursor-not-allowed opacity-60'
+                      : onlineDebtType === 'REQUEST'
+                      ? 'bg-white dark:bg-zinc-800 text-blue-700 dark:text-blue-300 border-blue-400 dark:border-blue-500/50 shadow-xs ring-1 ring-blue-500/20 cursor-pointer'
+                      : 'bg-slate-200/50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 border-transparent hover:text-slate-800 dark:hover:text-zinc-200 cursor-pointer'
                   }`}
                 >
-                  <span>📩</span>
+                  <span>{!effectiveNetworkOnline ? '🔒' : '📩'}</span>
                   <span>{isArabic ? 'طلب دين من صديق' : 'Debt Request to Friend'}</span>
                 </button>
 
@@ -1208,7 +1251,17 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
               {/* Explanatory banner */}
               <div className="text-[11px] leading-relaxed p-2 rounded-lg bg-white/90 dark:bg-zinc-950/80 border border-slate-200/80 dark:border-zinc-800/80">
-                {onlineDebtType === 'DIRECT' ? (
+                {!effectiveNetworkOnline ? (
+                  <p className="text-amber-700 dark:text-amber-300 font-semibold">
+                    {onlineDebtType === 'REQUEST'
+                      ? (isArabic
+                          ? '🔒 طلبات الأصدقاء مغلقة بدون إنترنت. اختر «دين شخصي مباشر» لحفظه وإرساله تلقائياً عند عودة الاتصال.'
+                          : '🔒 Friend requests are locked offline. Select Direct Personal Debt to save offline and auto-sync when online.')
+                      : (isArabic
+                          ? '📶 وضع عدم الاتصال: يُحفظ الدين الشخصي المباشر في جهازك ويُرسل تلقائياً للسيرفر فور استعادة الإنترنت.'
+                          : '📶 Offline Mode: Direct personal debt saves offline locally and will auto-sync as soon as internet recovers.')}
+                  </p>
+                ) : onlineDebtType === 'DIRECT' ? (
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
                     {isArabic
                       ? '💡 دين شخصي مباشر: يُسجل فوراً لجهة الاتصال بدون انتظار موافقة طرف آخر.'
@@ -1910,9 +1963,9 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           <div className="pt-2 pb-2">
             <button
               type="submit"
-              disabled={(entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached}
+              disabled={(activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode) || (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached}
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-                (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached
+                (activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode) || (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < 0.05 || isSubmitting || isNewRequestLimitReached
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : (entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+')
                   ? (entryMode === 'DIRECT' && isRequestMode)
@@ -1925,6 +1978,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
               <span>
                 {isSubmitting
                   ? (isArabic ? 'جاري التحقق وتسجيل المعاملة...' : 'Verifying and recording transaction...')
+                  : (activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode)
+                  ? (isArabic ? 'يتطلب الإنترنت لإرسال طلب لصديق' : 'Internet required for friend requests')
                   : `${t.recordEntry} (${amountSign}${rawAmountValue || '0'} ${currentSymbol})`}
               </span>
             </button>

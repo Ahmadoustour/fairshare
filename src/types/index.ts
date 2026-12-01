@@ -171,6 +171,7 @@ export interface Transaction {
   serverWalletApplied?: boolean;
   serverWalletDelta?: number;
   serverWalletCurrency?: string;
+  offlinePendingSync?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }

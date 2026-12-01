@@ -371,7 +371,11 @@ export async function putCloudflareKV(key: string, value: any): Promise<boolean>
     }
   }
 
-  return successKV || successD1;
+  const wrote = successKV || successD1;
+  if (!wrote) {
+    console.error(`[Cloudflare Storage] CRITICAL: Failed to persist key "${key}" to any configured Cloudflare backend (KV=${Boolean(cfg.kvNamespaceId)}, D1=${Boolean(cfg.d1DatabaseId)}).`);
+  }
+  return wrote;
 }
 
 /**

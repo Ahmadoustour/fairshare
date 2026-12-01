@@ -1477,12 +1477,24 @@ export function getTimeUntilNextPendingEditSlot(
  */
 export function isSettlementTransaction(tx: Partial<Transaction> | null | undefined): boolean {
   if (!tx) return false;
-  return Boolean(
+  const idStr = String(tx.id || '');
+  const origStr = String(tx.originalTxId || '');
+  if (
     tx.subType === 'SETTLEMENT' ||
-    tx.debtTransactionId ||
-    String(tx.id || '').startsWith('tx-settle-') ||
-    String(tx.originalTxId || '').startsWith('tx-settle-') ||
-    (tx.note && /طلب تأكيد سداد|تصفية حساب|سداد وتصفية|settlement claim/i.test(String(tx.note)))
+    Boolean(tx.debtTransactionId) ||
+    idStr.startsWith('tx-settle-') ||
+    origStr.startsWith('tx-settle-')
+  ) {
+    return true;
+  }
+  const isExplicitDirectNonSettlement = Boolean(
+    tx.isDirectDebt || (tx.isDirectCashflow && !tx.isRequestCashflow)
+  );
+  if (isExplicitDirectNonSettlement) {
+    return false;
+  }
+  return Boolean(
+    tx.note && /طلب تأكيد سداد|تصفية حساب|سداد وتصفية|settlement claim/i.test(String(tx.note))
   );
 }
 

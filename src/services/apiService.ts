@@ -3028,6 +3028,109 @@ export const apiService = {
   },
 
   /**
+   * Synchronize a batch of offline-queued direct cashflow / direct debt transactions atomically
+   */
+  async syncDirectTransactionsBatch(params: {
+    userId: string;
+    accountId?: string;
+    username?: string;
+    mode?: AppSyncMode;
+    lang?: string;
+    stepUpToken?: string;
+    items: Array<{
+      opId: string;
+      accountId?: string;
+      transaction: Transaction;
+      localContact?: Contact;
+    }>;
+  }): Promise<{
+    success: boolean;
+    results?: Array<{
+      opId?: string;
+      txId: string;
+      accountId?: string;
+      status: 'APPLIED' | 'IDEMPOTENT' | 'REJECTED';
+      transaction?: Transaction;
+      walletCash?: number;
+      reasonCode?: string;
+      error?: string;
+    }>;
+    walletCashByAccount?: Record<string, number>;
+    primaryWalletCash?: number;
+    appliedCount?: number;
+    idempotentCount?: number;
+    rejectedCount?: number;
+    stepUpRequired?: boolean;
+    action?: string;
+    rateLimitExceeded?: boolean;
+    retryAfter?: number;
+    networkError?: boolean;
+    accountDeleted?: boolean;
+    sessionRevoked?: boolean;
+    error?: string;
+  }> {
+    if (!params.items || params.items.length === 0) {
+      return {
+        success: true,
+        results: [],
+        walletCashByAccount: {},
+        appliedCount: 0,
+        idempotentCount: 0,
+        rejectedCount: 0,
+      };
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return {
+        success: false,
+        networkError: true,
+        error: 'لا يوجد اتصال بالإنترنت، تعذر مزامنة المعاملات المباشرة المعلقة',
+      };
+    }
+    try {
+      const sendBatchReq = async (tok?: string) => {
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const extraHeaders = tok ? { 'x-step-up-token': tok } : undefined;
+        const res = await fetch('/api/transactions/sync-direct-batch', {
+          method: 'POST',
+          headers: getAuthHeadersSnapshot(extraHeaders),
+          credentials: 'include',
+          body: bodyStr,
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+
+      let { res, data } = await sendBatchReq(params.stepUpToken);
+      if (res.status === 403 && data?.stepUpRequired && !params.stepUpToken) {
+        const uid = params.userId || this.getCurrentSession()?.user?.id;
+        const autoTok = uid ? await this.resolveBiometricStepUp(data?.action || 'CREATE_TRANSACTION', uid) : undefined;
+        if (autoTok) {
+          ({ res, data } = await sendBatchReq(autoTok));
+        }
+      }
+      if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
+        return {
+          success: false,
+          accountDeleted: Boolean(data?.accountDeleted || data?.forceLogout),
+          sessionRevoked: Boolean(data?.sessionRevoked || data?.forceLogout),
+          error: data?.error ? safeString(data.error) : undefined,
+        };
+      }
+      return {
+        ...(data || {}),
+        success: Boolean(res.ok && data?.success),
+        ...(res.status === 429 ? { rateLimitExceeded: true } : {}),
+      };
+    } catch {
+      return {
+        success: false,
+        networkError: true,
+        error: 'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة',
+      };
+    }
+  },
+
+  /**
    * Authoritatively settle direct debts or dated direct cashflows on the server
    */
   async settleDirectTransaction(params: {

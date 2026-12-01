@@ -43,6 +43,7 @@ const DebtReductionModal = lazy(() => import('./components/DebtReductionModal').
 const NegotiateDebtModal = lazy(() => import('./components/NegotiateDebtModal').then((m) => ({ default: m.NegotiateDebtModal })));
 const NotificationCenterModal = lazy(() => import('./components/NotificationCenterModal').then((m) => ({ default: m.NotificationCenterModal })));
 const FriendRequestsModal = lazy(() => import('./components/FriendRequestsModal').then((m) => ({ default: m.FriendRequestsModal })));
+const StepUpBatchSyncModal = lazy(() => import('./components/StepUpBatchSyncModal').then((m) => ({ default: m.StepUpBatchSyncModal })));
 
 import {
   notificationService,
@@ -119,7 +120,7 @@ import {
   computeRepaymentDeltaInUSD,
   applyContactUpdateToState,
 } from './utils/debtMatching';
-import { CheckCircle2, AlertCircle, WifiOff } from 'lucide-react';
+import { CheckCircle2, AlertCircle, WifiOff, RefreshCw } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
 import { areEmailsEqual } from './utils/canonicalEmail';
 import { hashLockSecret } from './utils/biometrics';
@@ -265,6 +266,17 @@ export default function App() {
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() => {
     return typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true;
   });
+  const [offlineDirectOutboxCount, setOfflineDirectOutboxCount] = useState<number>(() =>
+    authUser?.id ? storageService.getOfflineDirectOutbox(authUser.id).length : 0
+  );
+  const [pendingDirectStepUpModal, setPendingDirectStepUpModal] = useState<{
+    isOpen: boolean;
+    userId: string;
+    action: string;
+    pendingCount: number;
+  } | null>(null);
+  const isFlushingOfflineDirectRef = useRef<boolean>(false);
+  const flushOfflineDirectOutboxRef = useRef<(stepUpToken?: string) => Promise<void>>(async () => {});
 
   // Notifications and Debt Action Modal states
   const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
@@ -291,7 +303,7 @@ export default function App() {
   const [unfriendedPeers, setUnfriendedPeers] = useState<string[]>([]);
   const unfriendedPeersRef = useRef<string[]>([]);
   unfriendedPeersRef.current = unfriendedPeers;
-  const forcedLogoutHandlerRef = useRef<(msg?: string, expectedUserId?: string) => void>(() => {});
+  const forcedLogoutHandlerRef = useRef<(msg?: string, expectedUserId?: string, opts?: { preserveOfflineOutbox?: boolean }) => void>(() => {});
   const [isAddContactModalOpen, setIsAddContactModalOpen] = useState(false);
   const [contactsViewCategory, setContactsViewCategory] = useState<ContactsViewCategory>(() => {
     try {
@@ -1256,10 +1268,253 @@ export default function App() {
     return () => clearInterval(deadlineTimer);
   }, [transactions, activeAccount?.id, authUser?.username, settings.language]);
 
+  const refreshOfflineDirectOutboxCount = (uid?: string) => {
+    const targetUid = uid || authUserRef.current?.id || apiService.getCurrentSession()?.user?.id;
+    setOfflineDirectOutboxCount(targetUid ? storageService.getOfflineDirectOutbox(targetUid).length : 0);
+  };
+
+  const flushOfflineDirectOutbox = async (stepUpTokenOverride?: string) => {
+    const curAuth = authUserRef.current || apiService.getCurrentSession()?.user;
+    if (!curAuth || !curAuth.id) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (deletedAccountIdsRef.current.has(curAuth.id) || deletingAccountIdsRef.current.has(curAuth.id)) return;
+    if (isFlushingOfflineDirectRef.current) return;
+
+    const runWithLock = async () => {
+      if (isFlushingOfflineDirectRef.current) return;
+      isFlushingOfflineDirectRef.current = true;
+      try {
+        const queued = storageService
+          .getOfflineDirectOutbox(curAuth.id)
+          .slice()
+          .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+        if (queued.length === 0) {
+          refreshOfflineDirectOutboxCount(curAuth.id);
+          return;
+        }
+
+        let totalApplied = 0;
+        let totalIdempotent = 0;
+        let totalRejected = 0;
+        const CHUNK_SIZE = 150;
+
+        for (let offset = 0; offset < queued.length; offset += CHUNK_SIZE) {
+          const chunk = queued.slice(offset, offset + CHUNK_SIZE);
+          const batchRes = await apiService.syncDirectTransactionsBatch({
+            userId: curAuth.id,
+            accountId: activeAccountIdRef.current || curAuth.id,
+            username: curAuth.username,
+            mode: 'ONLINE',
+            lang: settingsRef.current.language,
+            ...(stepUpTokenOverride && offset === 0 ? { stepUpToken: stepUpTokenOverride } : {}),
+            items: chunk.map((q) => ({
+              opId: q.opId,
+              accountId: q.accountId,
+              transaction: q.transaction,
+              ...(q.localContact ? { localContact: q.localContact } : {}),
+            })),
+          });
+
+          if (batchRes.accountDeleted) {
+            storageService.clearOfflineDirectOutbox(curAuth.id);
+            storageService.clearOfflineDirectQuarantine(curAuth.id);
+            refreshOfflineDirectOutboxCount(curAuth.id);
+            forcedLogoutHandlerRef.current(batchRes.error, curAuth.id, { preserveOfflineOutbox: false });
+            return;
+          }
+          if (batchRes.sessionRevoked) {
+            refreshOfflineDirectOutboxCount(curAuth.id);
+            forcedLogoutHandlerRef.current(batchRes.error, curAuth.id, { preserveOfflineOutbox: true });
+            return;
+          }
+          if (batchRes.stepUpRequired) {
+            setPendingDirectStepUpModal({
+              isOpen: true,
+              userId: curAuth.id,
+              action: batchRes.action || 'CREATE_TRANSACTION',
+              pendingCount: storageService.getOfflineDirectOutbox(curAuth.id).length,
+            });
+            return;
+          }
+          if (batchRes.networkError || batchRes.rateLimitExceeded || !batchRes.success || !Array.isArray(batchRes.results)) {
+            refreshOfflineDirectOutboxCount(curAuth.id);
+            return;
+          }
+
+          const succeededIds: string[] = [];
+          const quarantineEntries: Array<{
+            opId: string;
+            userId: string;
+            accountId: string;
+            createdAt: string;
+            transaction: Transaction;
+            localContact?: Contact;
+            reasonCode?: string;
+            error?: string;
+            failedAt: string;
+          }> = [];
+          const appliedTxMapByAcc = new Map<string, Map<string, Transaction>>();
+          const rejectedTxIdsByAcc = new Map<string, Set<string>>();
+
+          chunk.forEach((qItem, idx) => {
+            const r = batchRes.results![idx];
+            if (!r) return;
+            const accKey = r.accountId || qItem.accountId || activeAccountIdRef.current || curAuth.id;
+            if (r.status === 'APPLIED' || r.status === 'IDEMPOTENT') {
+              if (r.status === 'APPLIED') totalApplied++;
+              else totalIdempotent++;
+              succeededIds.push(qItem.opId, qItem.transaction.id);
+              const cleanTx: Transaction = {
+                ...qItem.transaction,
+                ...(r.transaction || {}),
+                offlinePendingSync: false,
+                serverWalletApplied: r.transaction?.serverWalletApplied ?? true,
+              };
+              if (!appliedTxMapByAcc.has(accKey)) appliedTxMapByAcc.set(accKey, new Map());
+              appliedTxMapByAcc.get(accKey)!.set(cleanTx.id, cleanTx);
+            } else if (r.status === 'REJECTED') {
+              totalRejected++;
+              quarantineEntries.push({
+                ...qItem,
+                reasonCode: r.reasonCode,
+                error: r.error,
+                failedAt: new Date().toISOString(),
+              });
+              if (!rejectedTxIdsByAcc.has(accKey)) rejectedTxIdsByAcc.set(accKey, new Set());
+              rejectedTxIdsByAcc.get(accKey)!.add(qItem.transaction.id);
+            }
+          });
+
+          if (succeededIds.length > 0) {
+            storageService.removeOfflineDirectOps(curAuth.id, succeededIds);
+          }
+          if (quarantineEntries.length > 0) {
+            storageService.quarantineOfflineDirectOps(curAuth.id, quarantineEntries);
+          }
+
+          const affectedAccIds = new Set<string>([
+            ...Array.from(appliedTxMapByAcc.keys()),
+            ...Array.from(rejectedTxIdsByAcc.keys()),
+            ...Object.keys(batchRes.walletCashByAccount || {}),
+          ]);
+
+          const curActiveAccId = activeAccountIdRef.current || curAuth.id;
+          for (const accId of affectedAccIds) {
+            const appliedMap = appliedTxMapByAcc.get(accId);
+            const rejectedSet = rejectedTxIdsByAcc.get(accId);
+            const isMainForUser = accId === curAuth.id || accId === 'acc_current';
+            const isCurrentActive =
+              accId === curActiveAccId ||
+              (isMainForUser && (curActiveAccId === curAuth.id || curActiveAccId === 'acc_current'));
+
+            const sourceTxs = isCurrentActive
+              ? (transactionsRef.current || [])
+              : storageService.getTransactions(accId, 'ONLINE');
+            let updatedAccTxs = sourceTxs
+              .filter((t) => !rejectedSet?.has(t.id))
+              .map((t) => {
+                const stamped = appliedMap?.get(t.id);
+                return stamped ? { ...t, ...stamped, offlinePendingSync: false } : t;
+              });
+            if (appliedMap) {
+              for (const [txId, stamped] of appliedMap.entries()) {
+                if (!updatedAccTxs.some((t) => t.id === txId)) {
+                  updatedAccTxs = [stamped, ...updatedAccTxs];
+                }
+              }
+            }
+            updatedAccTxs = deduplicateLedgerTransactions(updatedAccTxs);
+
+            const sourceContacts = isCurrentActive
+              ? (contactsRef.current || [])
+              : storageService.getContacts(accId, 'ONLINE');
+            const updatedAccContacts = recalculateContactBalances(sourceContacts, updatedAccTxs);
+
+            storageService.saveTransactions(updatedAccTxs, accId, 'ONLINE');
+            storageService.saveContacts(updatedAccContacts, accId, 'ONLINE');
+
+            const serverCash =
+              batchRes.walletCashByAccount?.[accId] ??
+              (isMainForUser ? batchRes.primaryWalletCash : undefined);
+            if (typeof serverCash === 'number' && !isNaN(serverCash)) {
+              storageService.saveWalletCash(serverCash, accId, 'ONLINE');
+              const accSettings = storageService.getSettings(accId, 'ONLINE');
+              storageService.saveSettings({ ...accSettings, currentWalletCash: serverCash }, accId, 'ONLINE');
+            }
+
+            if (isCurrentActive) {
+              transactionsRef.current = updatedAccTxs;
+              setTransactions(updatedAccTxs);
+              contactsRef.current = updatedAccContacts;
+              setContacts(updatedAccContacts);
+              if (typeof serverCash === 'number' && !isNaN(serverCash)) {
+                currentWalletCashRef.current = serverCash;
+                lastLocalWalletCashMutationRef.current = Date.now();
+                mutationCooldownUntilRef.current = Date.now() + 2500;
+                const syncedSettings = { ...settingsRef.current, currentWalletCash: serverCash };
+                settingsRef.current = syncedSettings;
+                setSettings(syncedSettings);
+                if (isMainForUser) {
+                  apiService.updateSessionUser({ walletCash: serverCash });
+                  saveRegisteredUser({ ...curAuth, walletCash: serverCash });
+                }
+              }
+            }
+          }
+        }
+
+        refreshOfflineDirectOutboxCount(curAuth.id);
+        const curLangIsAr = settingsRef.current.language === 'ar';
+        const syncedTotal = totalApplied + totalIdempotent;
+        if (syncedTotal > 0 || totalRejected > 0) {
+          broadcastRealtimeSync();
+          if (totalRejected === 0) {
+            showToast(
+              curLangIsAr
+                ? `✓ تم إرسال ومزامنة (${syncedTotal}) معاملة مباشرة للسيرفر بنجاح`
+                : `✓ Synced (${syncedTotal}) offline direct transactions to the server`
+            );
+          } else {
+            showToast(
+              curLangIsAr
+                ? `✓ تم إرسال (${syncedTotal}) معاملة وتعذر اعتماد (${totalRejected}) معاملة لحماية الرصيد والحدود`
+                : `Synced (${syncedTotal}) transaction(s); (${totalRejected}) rejected for wallet/limit protection`
+            );
+          }
+        }
+      } finally {
+        isFlushingOfflineDirectRef.current = false;
+        refreshOfflineDirectOutboxCount(curAuth.id);
+      }
+    };
+
+    if (typeof navigator !== 'undefined' && (navigator as any).locks?.request) {
+      await (navigator as any).locks.request(`fairshare_direct_outbox_flush_${curAuth.id}`, runWithLock);
+    } else {
+      await runWithLock();
+    }
+  };
+  flushOfflineDirectOutboxRef.current = flushOfflineDirectOutbox;
+
   useEffect(() => {
-    const handleOnline = () => {
-      flushPendingBackupsNow();
+    if (authUser?.id && activeAccount.mode === 'ONLINE' && isNetworkOnline) {
+      refreshOfflineDirectOutboxCount(authUser.id);
+      if (storageService.getOfflineDirectOutbox(authUser.id).length > 0) {
+        void flushOfflineDirectOutboxRef.current();
+      }
+    } else {
+      refreshOfflineDirectOutboxCount(authUser?.id);
+    }
+  }, [authUser?.id, activeAccount.mode, isNetworkOnline]);
+
+  useEffect(() => {
+    const handleOnline = async () => {
+      setIsNetworkOnline(true);
       const curAuth = authUserRef.current || apiService.getCurrentSession()?.user;
+      if (curAuth?.id && storageService.getOfflineDirectOutbox(curAuth.id).length > 0) {
+        await flushOfflineDirectOutboxRef.current();
+      }
+      flushPendingBackupsNow();
       const curAcc = activeAccountRef.current;
       const curAccId = activeAccountIdRef.current || curAcc?.id;
       const curAccMode = curAcc?.mode || 'ONLINE';
@@ -1305,7 +1560,6 @@ export default function App() {
           );
         }
       }
-      setIsNetworkOnline(true);
       showToast(settingsRef.current.language === 'ar' ? '✓ تم استعادة الاتصال بالإنترنت (4G / Wi-Fi)' : '✓ Internet connection restored (4G / Wi-Fi)');
     };
     const handleConnectionLost = () => {
@@ -1436,7 +1690,7 @@ export default function App() {
     }, 3500);
   };
 
-  forcedLogoutHandlerRef.current = (reason?: string, expectedUserId?: string) => {
+  forcedLogoutHandlerRef.current = (reason?: string, expectedUserId?: string, opts?: { preserveOfflineOutbox?: boolean }) => {
     if (
       expectedUserId &&
       (deletingAccountIdsRef.current.has(expectedUserId) ||
@@ -1454,12 +1708,17 @@ export default function App() {
       if (curAccId) storageService.purgeOnlineVault(curAccId);
       storageService.purgeOnlineVault('acc_current');
       storageService.purgeOnlineVault('acc_main');
+      if (opts && opts.preserveOfflineOutbox === false && curAuthId) {
+        storageService.clearOfflineDirectOutbox(curAuthId);
+        storageService.clearOfflineDirectQuarantine(curAuthId);
+      }
       clearPendingUnloadBackup();
       localStorage.removeItem('fairshare_registered_users_registry_v2');
       localStorage.removeItem('fairshare_registered_users');
       localStorage.removeItem('fairshare_user_credentials_v1');
       localStorage.removeItem('fairshare_active_tab_v1');
     } catch {}
+    refreshOfflineDirectOutboxCount(curAuthId);
     const freshDefault = storageService.createDefaultAccount();
     storageService.saveAccounts([freshDefault]);
     storageService.setActiveAccount(freshDefault.id);
@@ -1919,6 +2178,9 @@ export default function App() {
           const hasPendingUnloadFresh = Boolean(
             getPendingUnloadBackup(fresh.id, currentAcc.id) || getPendingUnloadBackup(fresh.id, 'acc_current')
           );
+          const hasPendingOutboxFresh =
+            storageService.getOfflineDirectOutboxForAccount(fresh.id, currentAcc.id).length > 0 ||
+            (currentAcc.id === fresh.id && storageService.getOfflineDirectOutboxForAccount(fresh.id, 'acc_current').length > 0);
           const localDelTxs = storageService.getDeletedTransactionKeys(fresh.id, 'ONLINE');
           const localDelContacts = storageService.getDeletedContactKeys(fresh.id, 'ONLINE');
           const localTxs = storageService.getTransactions(fresh.id, 'ONLINE');
@@ -1943,6 +2205,7 @@ export default function App() {
             }
           } else if (
             !hasPendingUnloadFresh &&
+            !hasPendingOutboxFresh &&
             !(hasManualBaseFlag && fresh.walletCash === 0 && currentWalletCashRef.current > 0) &&
             !(localTxs.length > 0 && !initialRestoreCompletedRef.current && Math.abs(currentWalletCashRef.current - fresh.walletCash) > 0.001)
           ) {
@@ -2206,6 +2469,31 @@ export default function App() {
             }
           }
 
+          const pendingOutboxMount = [
+            ...storageService.getOfflineDirectOutboxForAccount(authUser.id, currentAcc.id),
+            ...(currentAcc.id === authUser.id ? storageService.getOfflineDirectOutboxForAccount(authUser.id, 'acc_current') : []),
+          ];
+          const pendingOutboxMountTxIds = new Set(pendingOutboxMount.map((o) => o.transaction?.id).filter(Boolean));
+          if (pendingOutboxMount.length > 0) {
+            for (const oq of pendingOutboxMount) {
+              const oTx = oq?.transaction;
+              if (!oTx?.id) continue;
+              if (!finalRestoredTxs.some((t) => t.id === oTx.id)) {
+                finalRestoredTxs = [{ ...oTx, offlinePendingSync: true }, ...finalRestoredTxs];
+              }
+            }
+            if (finalRestoredTxs.length > 0) {
+              finalRestoredTxs = deduplicateLedgerTransactions(finalRestoredTxs).filter(isTransactionOnline);
+              setTransactions(finalRestoredTxs);
+              transactionsRef.current = finalRestoredTxs;
+              storageService.saveTransactions(finalRestoredTxs, currentAcc.id, currentAcc.mode);
+              nextContacts = recalculateContactBalances(nextContacts, finalRestoredTxs);
+              setContacts(nextContacts);
+              contactsRef.current = nextContacts;
+              storageService.saveContacts(nextContacts, currentAcc.id, currentAcc.mode);
+            }
+          }
+
           // Reconcile Wallet Cash AFTER contact & transaction merge so unsynced local txs and hasManualBaseCash are preserved
           let resolvedCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : loadedWalletCash;
           if (currentAcc.mode === 'ONLINE') {
@@ -2223,7 +2511,7 @@ export default function App() {
               resolvedCash = 0;
               storageService.saveWalletCash(0, currentAcc.id, 'ONLINE');
               currentWalletCashRef.current = 0;
-            } else if (unsyncedLocalTxs.length > 0 || Boolean(pendingUnloadNow)) {
+            } else if (unsyncedLocalTxs.length > 0 || pendingOutboxMount.length > 0 || Boolean(pendingUnloadNow)) {
               const baseWalletCurr = (nextSettingsForRestore.walletCurrency || 'USD') as CurrencyCode;
               if (pendingUnloadNow && typeof pendingUnloadNow.walletCash === 'number') {
                 resolvedCash = pendingUnloadNow.walletCash;
@@ -2232,7 +2520,13 @@ export default function App() {
                 Math.abs(resolvedCash - res.walletCash) < 0.001
               ) {
                 let netDelta = 0;
-                for (const ut of unsyncedLocalTxs) {
+                const combinedUnsyncedForCash = [
+                  ...unsyncedLocalTxs,
+                  ...pendingOutboxMount
+                    .map((o) => o.transaction)
+                    .filter((ot) => ot && !unsyncedLocalTxs.some((u) => u.id === ot.id)),
+                ];
+                for (const ut of combinedUnsyncedForCash) {
                   const isUndatedDirectCf = Boolean(ut.isDirectCashflow && !ut.dueDate);
                   if (ut.status === 'REJECTED' || (ut.settled && !isUndatedDirectCf)) continue;
                   const isDatedCf = Boolean(ut.isRequestCashflow && ut.dueDate);
@@ -2257,7 +2551,9 @@ export default function App() {
               }
               storageService.saveWalletCash(resolvedCash, currentAcc.id, 'ONLINE');
               currentWalletCashRef.current = resolvedCash;
-              shouldPushBack = true;
+              if (unsyncedLocalTxs.some((u) => !pendingOutboxMountTxIds.has(u.id)) || Boolean(pendingUnloadNow)) {
+                shouldPushBack = true;
+              }
             } else if (typeof res.walletCash === 'number' && Date.now() >= mutationCooldownUntilRef.current) {
               if (resolvedHasManualBaseCash && res.walletCash === 0 && resolvedCash > 0) {
                 shouldPushBack = true;
@@ -2283,7 +2579,10 @@ export default function App() {
             pendingPostRestoreSyncRef.current = false;
           }
           initialRestoreCompletedRef.current = true;
-          if (shouldPushBack && authUser) {
+          if (pendingOutboxMount.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            void flushOfflineDirectOutboxRef.current();
+          }
+          if (shouldPushBack && authUser && pendingOutboxMount.length === 0) {
             syncCurrentLedger(nextContacts, finalRestoredTxs, resolvedCash, nextSettingsForRestore);
             if (currentAcc.id !== 'acc_current') {
               clearPendingUnloadBackup(authUser.id, 'acc_current');
@@ -2602,14 +2901,29 @@ export default function App() {
                 }
                 return t;
               });
+            const pendingOutboxLoad = effectiveUserId
+              ? [
+                  ...storageService.getOfflineDirectOutboxForAccount(effectiveUserId, acc.id),
+                  ...(isMainForUser ? storageService.getOfflineDirectOutboxForAccount(effectiveUserId, 'acc_current') : []),
+                ]
+              : [];
             const mergedLoadTxs = [...serverFilteredTxs];
+            for (const oq of pendingOutboxLoad) {
+              const oTx = oq?.transaction;
+              if (!oTx?.id) continue;
+              if (!mergedLoadTxs.some((t) => t.id === oTx.id)) {
+                mergedLoadTxs.push({ ...oTx, offlinePendingSync: true });
+              }
+            }
             for (const lt of localAccTxs) {
               const isDel = storageService.isTransactionDeleted(lt.id, acc.id, acc.mode) ||
                 deletedTxIdsRef.current.has(lt.id) ||
                 (lt.originalTxId && (storageService.isTransactionDeleted(lt.originalTxId, acc.id, acc.mode) || deletedTxIdsRef.current.has(lt.originalTxId)));
               if (!isDel && !mergedLoadTxs.some((t) => t.id === lt.id || (lt.originalTxId && t.originalTxId === lt.originalTxId))) {
                 mergedLoadTxs.push(lt);
-                hasUnsyncedLocalTxs = true;
+                if (!pendingOutboxLoad.some((oq) => oq.transaction?.id === lt.id)) {
+                  hasUnsyncedLocalTxs = true;
+                }
               }
             }
             const cleanRestoredTxs = deduplicateLedgerTransactions(mergedLoadTxs).filter(isTransactionOnline);
@@ -2637,6 +2951,11 @@ export default function App() {
             }
           }
 
+          const hasPendingOutboxAfterMerge = effectiveUserId
+            ? storageService.getOfflineDirectOutboxForAccount(effectiveUserId, acc.id).length > 0 ||
+              (isMainForUser && storageService.getOfflineDirectOutboxForAccount(effectiveUserId, 'acc_current').length > 0)
+            : false;
+
           let needsCashPush = false;
           const localDelTxs = storageService.getDeletedTransactionKeys(acc.id, acc.mode);
           const localDelContacts = storageService.getDeletedContactKeys(acc.id, acc.mode);
@@ -2646,7 +2965,7 @@ export default function App() {
             (contactsRef.current || []).length === 0 &&
             (localDelTxs.length > 0 || localDelContacts.length > 0);
 
-          if (typeof res.walletCash === 'number' && !hasUnsyncedLocalTxs) {
+          if (typeof res.walletCash === 'number' && !hasUnsyncedLocalTxs && !hasPendingOutboxAfterMerge) {
             const isManualCashAhead = resolvedHasManualBase && res.walletCash === 0 && currentWalletCashRef.current > 0;
             const freshCash = isClearedState
               ? 0
@@ -2683,7 +3002,10 @@ export default function App() {
             hadPendingPostRestore
           );
           initialRestoreCompletedRef.current = true;
-          if (shouldPushLoad) {
+          if (hasPendingOutboxAfterMerge && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+            void flushOfflineDirectOutboxRef.current();
+          }
+          if (shouldPushLoad && !hasPendingOutboxAfterMerge) {
             syncCurrentLedger(contactsRef.current, transactionsRef.current, currentWalletCashRef.current, finalNextSettings);
             if (isMainForUser && acc.id !== 'acc_current') {
               clearPendingUnloadBackup(effectiveUserId, 'acc_current');
@@ -2803,7 +3125,12 @@ export default function App() {
             setSettings(nextManualPollSettings);
           }
           const currentTxs = transactionsRef.current;
-          // Protect recent local cash mutations and pending unload backups from being overwritten by stale poll data
+          // Protect recent local cash mutations, pending unload backups, and pending offline direct outbox from stale poll data
+          const pendingOutboxForPollAcc = [
+            ...storageService.getOfflineDirectOutboxForAccount(pollUid, pollAccId),
+            ...(pollAccId === pollUid ? storageService.getOfflineDirectOutboxForAccount(pollUid, 'acc_current') : []),
+          ];
+          const hasPendingOutboxForPoll = pendingOutboxForPollAcc.length > 0;
           const hasPendingUnloadPoll = Boolean(
             getPendingUnloadBackup(authUser.id, pollAccId) ||
             (pollAccId === authUser.id ? getPendingUnloadBackup(authUser.id, 'acc_current') : null)
@@ -2813,6 +3140,7 @@ export default function App() {
             typeof res.walletCash === 'number' &&
             !isNaN(res.walletCash) &&
             !hasPendingUnloadPoll &&
+            !hasPendingOutboxForPoll &&
             !isRecentCashMutation &&
             Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001
           ) {
@@ -2972,6 +3300,13 @@ export default function App() {
             });
 
             const rawMergedPollTxs = [...reconciledServerTxs];
+            for (const oq of pendingOutboxForPollAcc) {
+              const oTx = oq?.transaction;
+              if (!oTx?.id) continue;
+              if (!rawMergedPollTxs.some((t) => t.id === oTx.id)) {
+                rawMergedPollTxs.push({ ...oTx, offlinePendingSync: true });
+              }
+            }
             for (const ctx of currentTxs) {
               const isDeleted =
                 pendingCancelTxIdsRef.current.has(ctx.id) ||
@@ -2994,6 +3329,9 @@ export default function App() {
                   rawMergedPollTxs.push(ctx);
                 }
               }
+            }
+            if (hasPendingOutboxForPoll && !isFlushingOfflineDirectRef.current) {
+              void flushOfflineDirectOutboxRef.current();
             }
             const prunedPoll = pruneExpiredPendingRequests(rawMergedPollTxs);
             const newTxs = prunedPoll.transactions;
@@ -3948,14 +4286,16 @@ export default function App() {
       }
     }
 
-    // Protection 0: Mandatory Network Guard for Online Mode
+    // Protection 0: Network Guard for Online Mode (ONLY Direct transactions are allowed offline for signed-in accounts)
     if (isOnline && !isNetworkOnline) {
-      showToast(
-        isArabic
-          ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لإرسال المعاملة ومزامنتها'
-          : '⚠️ Online mode requires an internet connection (4G or Wi-Fi) to send and sync the transaction'
-      );
-      return false;
+      if (!authUser?.id || !isDirect || isRequestCashflow || Boolean(txData.targetUsername)) {
+        showToast(
+          isArabic
+            ? '⚠️ إرسال الطلبات للأصدقاء في وضع الأونلاين يتطلب اتصالاً بالإنترنت (4G أو Wi-Fi). المعاملات المباشرة فقط متاحة بدون إنترنت.'
+            : '⚠️ Sending friend requests in Online mode requires an internet connection (4G or Wi-Fi). Only direct transactions are allowed offline.'
+        );
+        return false;
+      }
     }
 
     const currentTxsSnapshot = transactionsRef.current || transactions;
@@ -4042,6 +4382,7 @@ export default function App() {
     // Peer requests in online mode strictly rely on accepted friends and NEVER create new contacts!
     const isPeerRequest = isOnline && (!isDirect && !isDirectDebt);
     let newlyCreatedLocalContactId: string | null = null;
+    let newlyCreatedLocalContactObj: Contact | undefined = undefined;
     const contactQuotaScopeIdForTx = authUser?.id || activeAccount.id;
 
     if (newContactName && !isPeerRequest) {
@@ -4090,6 +4431,7 @@ export default function App() {
           isFriend: false,
           mode: 'ONLINE',
         };
+        newlyCreatedLocalContactObj = newContact;
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
         storageService.untrackArchivedContactKey(newContact.id, activeAccount.id);
         storageService.recordCreatedLocalContactTimestamp(contactQuotaScopeIdForTx, 1, nowContactMs);
@@ -4174,6 +4516,7 @@ export default function App() {
       isDirectDebt: isDirectDebt,
       settled: isDirectUndatedCfCreation ? true : Boolean(txData.settled),
       remainingAmount: isDirectUndatedCfCreation ? undefined : txData.remainingAmount,
+      ...(isOnline && !isNetworkOnline && isDirect && !isRequestCashflow ? { offlinePendingSync: true } : {}),
       updatedAt: new Date().toISOString(),
     };
 
@@ -4366,7 +4709,29 @@ export default function App() {
     } else if (isDirectCashflow || isDirectDebt) {
       lastLocalWalletCashMutationRef.current = Date.now();
       mutationCooldownUntilRef.current = Date.now() + 4000;
-      if (authUser && activeAccount.mode === 'ONLINE') {
+      const isQueuedOfflineDirect = Boolean(authUser && activeAccount.mode === 'ONLINE' && !isNetworkOnline);
+      if (isQueuedOfflineDirect && authUser) {
+        const contactToAttach =
+          newlyCreatedLocalContactObj ||
+          (matchedContact && isLocalContact(matchedContact) ? matchedContact : undefined);
+        storageService.enqueueOfflineDirectOp({
+          opId: newTx.id,
+          userId: authUser.id,
+          accountId: activeAccount.id,
+          createdAt: newTx.date || newTx.updatedAt || new Date().toISOString(),
+          transaction: newTx,
+          ...(contactToAttach ? { localContact: contactToAttach } : {}),
+        });
+        refreshOfflineDirectOutboxCount(authUser.id);
+        apiService.updateSessionUser({ walletCash: updatedWalletCash });
+        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
+        showToast(
+          isArabic
+            ? `✓ تم حفظ المعاملة المباشرة محلياً (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) وستُرسل تلقائياً عند عودة الإنترنت`
+            : `✓ Direct transaction saved locally (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) and will auto-sync when online`
+        );
+        return true;
+      } else if (authUser && activeAccount.mode === 'ONLINE') {
         apiService.updateSessionUser({ walletCash: updatedWalletCash });
         saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
         const mutEpoch = activeAccountEpochRef.current;
@@ -4385,7 +4750,33 @@ export default function App() {
             forcedLogoutHandlerRef.current(createRes.error);
             return false;
           }
-          if (!createRes || (!createRes.success && !createRes.networkError)) {
+          if (createRes?.networkError) {
+            const pendingNewTx: Transaction = { ...newTx, offlinePendingSync: true };
+            const stampedPendingTxs = transactionsRef.current.map((t) => (t.id === newTx.id ? pendingNewTx : t));
+            transactionsRef.current = stampedPendingTxs;
+            setTransactions(stampedPendingTxs);
+            storageService.saveTransactions(stampedPendingTxs, activeAccount.id, activeAccount.mode);
+
+            const contactToAttach =
+              newlyCreatedLocalContactObj ||
+              (matchedContact && isLocalContact(matchedContact) ? matchedContact : undefined);
+            storageService.enqueueOfflineDirectOp({
+              opId: newTx.id,
+              userId: authUser.id,
+              accountId: activeAccount.id,
+              createdAt: newTx.date || newTx.updatedAt || new Date().toISOString(),
+              transaction: pendingNewTx,
+              ...(contactToAttach ? { localContact: contactToAttach } : {}),
+            });
+            refreshOfflineDirectOutboxCount(authUser.id);
+            showToast(
+              isArabic
+                ? `✓ تم حفظ المعاملة المباشرة محلياً (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) وستُرسل تلقائياً عند عودة الإنترنت`
+                : `✓ Direct transaction saved locally (${txData.signedAmount >= 0 ? '+' : '-'}${formatted}) and will auto-sync when online`
+            );
+            return true;
+          }
+          if (!createRes || !createRes.success) {
             revertDirectRejection({
               success: false,
               quotaExceeded: Boolean(createRes?.quotaExceeded),
@@ -4399,6 +4790,7 @@ export default function App() {
             const appliedTx: Transaction = {
               ...newTx,
               ...(createRes.transaction || {}),
+              offlinePendingSync: false,
               serverWalletApplied: createRes.serverWalletApplied ?? createRes.transaction?.serverWalletApplied ?? true,
               serverWalletDelta: createRes.serverWalletDelta ?? createRes.transaction?.serverWalletDelta,
               serverWalletCurrency: createRes.serverWalletCurrency ?? createRes.transaction?.serverWalletCurrency,
@@ -4528,8 +4920,13 @@ export default function App() {
       return;
     }
 
-    // Guard 3: Online network connectivity check for direct cashflow
-    if (isDirect && activeAccount.mode === 'ONLINE' && !isNetworkOnline) {
+    // Guard 3: Online network connectivity check (allow cancelling ONLY unsynced offline-queued direct txs offline)
+    const isQueuedOfflineDirect = Boolean(
+      (isDirect || isDirectDebtOnly) &&
+      authUser?.id &&
+      storageService.isTxQueuedInOfflineDirectOutbox(authUser.id, id)
+    );
+    if (activeAccount.mode === 'ONLINE' && !isNetworkOnline && !isQueuedOfflineDirect) {
       showToast(
         isArabic
           ? '⚠️ يتطلب وضع الأونلاين اتصالاً بالإنترنت (4G أو Wi-Fi) لحذف المعاملة ومزامنتها'
@@ -4674,6 +5071,17 @@ export default function App() {
       setContacts(updatedContacts);
       storageService.saveTransactions(remainingTxs, activeAccount.id, activeAccount.mode);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
+      if (isQueuedOfflineDirect && authUser) {
+        storageService.removeOfflineDirectOps(authUser.id, [id]);
+        refreshOfflineDirectOutboxCount(authUser.id);
+        showToast(
+          isArabic
+            ? '✓ تم إلغاء المعاملة المباشرة غير المرسلة وإرجاع الرصيد محلياً'
+            : '✓ Cancelled queued offline direct transaction and restored local balance'
+        );
+        return;
+      }
 
       if (authUser) {
         if (activeAccount.mode === 'ONLINE' && nextCash !== currentCash) {
@@ -4891,6 +5299,21 @@ export default function App() {
     storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
+    if (isQueuedOfflineDirect && authUser) {
+      storageService.removeOfflineDirectOps(authUser.id, [id]);
+      refreshOfflineDirectOutboxCount(authUser.id);
+      if (activeAccount.mode === 'ONLINE') {
+        apiService.updateSessionUser({ walletCash: updatedWalletCash });
+        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
+      }
+      showToast(
+        isArabic
+          ? '✓ تم إلغاء المعاملة المباشرة غير المرسلة وإرجاع الرصيد محلياً'
+          : '✓ Cancelled queued offline direct transaction and restored local balance'
+      );
+      return;
+    }
+
     if (authUser) {
       if (activeAccount.mode === 'ONLINE') {
         apiService.updateSessionUser({ walletCash: updatedWalletCash });
@@ -4945,6 +5368,14 @@ export default function App() {
     paymentMeta?: RepaymentPaymentMeta
   ) => {
     const isOnline = activeAccount.mode === 'ONLINE';
+    if (isOnline && !isNetworkOnline) {
+      showToast(
+        isArabic
+          ? '⚠️ يتطلب السداد وتصفية الديون اتصالاً بالإنترنت في الحساب الأونلاين. المعاملات المباشرة الجديدة فقط متاحة بدون إنترنت.'
+          : '⚠️ Settling debts requires an internet connection in Online mode. Only adding new Direct transactions is available offline.'
+      );
+      return;
+    }
     const isPeerFriend = isFriendContact(contact);
     const displayCurr: CurrencyCode = settings.currency || 'USD';
     const myUserClean = (authUser?.username || activeAccount.username || activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
@@ -10692,6 +11123,13 @@ export default function App() {
     }
 
     notificationService.clearAccountNotifications(id);
+    storageService.clearOfflineDirectOutbox(id);
+    storageService.clearOfflineDirectQuarantine(id);
+    if (serverUserId && serverUserId !== id) {
+      storageService.clearOfflineDirectOutbox(serverUserId);
+      storageService.clearOfflineDirectQuarantine(serverUserId);
+    }
+    refreshOfflineDirectOutboxCount();
     storageService.purgeOnlineVault(id);
     const deletedWasActive = Boolean(
       activeAccount?.id === id || (authUser && (authUser.id === id || authUser.id === serverUserId))
@@ -10708,6 +11146,8 @@ export default function App() {
         apiService.forgetInMemorySession(acc.id);
         cancelPendingBackupsForAccount(acc.id, acc.id);
         notificationService.clearAccountNotifications(acc.id);
+        storageService.clearOfflineDirectOutbox(acc.id);
+        storageService.clearOfflineDirectQuarantine(acc.id);
         storageService.purgeOnlineVault(acc.id);
         storageService.deleteAccount(acc.id);
       }
@@ -11239,6 +11679,10 @@ export default function App() {
     }
 
     setIsAuthModalOpen(false);
+    refreshOfflineDirectOutboxCount(user.id);
+    if (storageService.getOfflineDirectOutbox(user.id).length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      void flushOfflineDirectOutboxRef.current();
+    }
   };
 
   // Point 2: Comprehensive Online Vault Purge on Logout
@@ -11260,7 +11704,12 @@ export default function App() {
       if (logoutAuthId && logoutAuthId !== logoutAccId) {
         storageService.purgeOnlineVault(logoutAuthId);
       }
+      if (logoutAuthId) {
+        storageService.clearOfflineDirectOutbox(logoutAuthId);
+        storageService.clearOfflineDirectQuarantine(logoutAuthId);
+      }
     }
+    refreshOfflineDirectOutboxCount(undefined);
 
     // 2. Revoke session on server and clear local auth session token
     interactiveAuthSessionRef.current = false;
@@ -11565,11 +12014,34 @@ export default function App() {
                 </p>
                 <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80">
                   {isArabic
-                    ? 'أنت غير متصل بالإنترنت حالياً. سيتم استئناف المزامنة السحابية فور عودة الاتصال.'
-                    : 'You are currently offline. Cloud sync will resume immediately once connection is restored.'}
+                    ? 'طلبات الأصدقاء متوقفة مؤقتاً. يمكنك تسجيل المعاملات المباشرة فقط الآن وسيتم إرسالها للسيرفر تلقائياً فور عودة الاتصال.'
+                    : 'Friend requests are paused offline. Direct transactions remain enabled and will auto-sync once internet returns.'}
                 </p>
               </div>
             </div>
+            {offlineDirectOutboxCount > 0 && (
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/30 text-[11px] font-bold whitespace-nowrap flex-shrink-0">
+                {isArabic ? `بانتظار الإرسال: ${offlineDirectOutboxCount}` : `Queued: ${offlineDirectOutboxCount}`}
+              </span>
+            )}
+          </div>
+        )}
+
+        {isNetworkOnline && offlineDirectOutboxCount > 0 && authUser && (
+          <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3 text-xs animate-in fade-in">
+            <span className="font-semibold">
+              {isArabic
+                ? `يوجد (${offlineDirectOutboxCount}) معاملة مباشرة محفوظة محلياً بانتظار المزامنة مع السيرفر`
+                : `${offlineDirectOutboxCount} offline direct transaction(s) waiting to sync with the server`}
+            </span>
+            <button
+              type="button"
+              onClick={() => void flushOfflineDirectOutboxRef.current()}
+              className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold whitespace-nowrap cursor-pointer flex items-center gap-1.5 flex-shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{isArabic ? 'مزامنة الآن' : 'Sync Now'}</span>
+            </button>
           </div>
         )}
 
@@ -11827,6 +12299,39 @@ export default function App() {
             }}
             walletCash={settings.currentWalletCash ?? 0}
             walletCurrency={settings.walletCurrency || 'USD'}
+            isNetworkOnline={isNetworkOnline}
+          />
+        </Suspense>
+      )}
+
+      {pendingDirectStepUpModal?.isOpen && (
+        <Suspense fallback={null}>
+          <StepUpBatchSyncModal
+            isOpen={pendingDirectStepUpModal.isOpen}
+            userId={pendingDirectStepUpModal.userId}
+            action={pendingDirectStepUpModal.action}
+            pendingCount={pendingDirectStepUpModal.pendingCount}
+            method={
+              authUser?.hasPatternPath && !authUser?.hasPinCode
+                ? 'pattern'
+                : authUser?.hasPinCode
+                ? 'pin'
+                : settings.security?.method === 'pattern'
+                ? 'pattern'
+                : (authUser?.biometricsEnabled || settings.security?.biometricsEnabled) &&
+                  settings.security?.method === 'none'
+                ? 'biometric'
+                : 'pin'
+            }
+            biometricsEnabled={Boolean(authUser?.biometricsEnabled || settings.security?.biometricsEnabled)}
+            lang={lang}
+            onVerified={(tok) => {
+              setPendingDirectStepUpModal(null);
+              void flushOfflineDirectOutboxRef.current(tok);
+            }}
+            onCancel={() => {
+              setPendingDirectStepUpModal(null);
+            }}
           />
         </Suspense>
       )}
