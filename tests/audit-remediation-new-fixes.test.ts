@@ -1078,10 +1078,14 @@ describe('Audit Remediation & Parity Fixes Verification', () => {
 
     const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
     expect(appSrc).toContain('<Suspense');
-    expect(appSrc).toMatch(/lazy\(\(\)\s*=>\s*import\(['"]\.\/components\/AccountSecurityView['"]\)/);
-    expect(appSrc).toMatch(/lazy\(\(\)\s*=>\s*import\(['"]\.\/components\/AuthScreen['"]\)/);
-    expect(appSrc).toMatch(/lazy\(\(\)\s*=>\s*import\(['"]\.\/components\/UnifiedExpensesAndGroups['"]\)/);
-    expect(appSrc).toMatch(/lazy\(\(\)\s*=>\s*import\(['"]\.\/components\/ArchiveView['"]\)/);
+    expect(appSrc).toMatch(/import\(['"]\.\/components\/AccountSecurityView['"]\)/);
+    expect(appSrc).toMatch(/lazy\(\s*(?:loadAccountSecurityView|\(\)\s*=>\s*import\(['"]\.\/components\/AccountSecurityView['"]\))/);
+    expect(appSrc).toMatch(/import\(['"]\.\/components\/AuthScreen['"]\)/);
+    expect(appSrc).toMatch(/lazy\(\s*(?:loadAuthScreen|\(\)\s*=>\s*import\(['"]\.\/components\/AuthScreen['"]\))/);
+    expect(appSrc).toMatch(/import\(['"]\.\/components\/UnifiedExpensesAndGroups['"]\)/);
+    expect(appSrc).toMatch(/lazy\(\s*(?:loadUnifiedExpensesAndGroups|\(\)\s*=>\s*import\(['"]\.\/components\/UnifiedExpensesAndGroups['"]\))/);
+    expect(appSrc).toMatch(/import\(['"]\.\/components\/ArchiveView['"]\)/);
+    expect(appSrc).toMatch(/lazy\(\s*(?:loadArchiveView|\(\)\s*=>\s*import\(['"]\.\/components\/ArchiveView['"]\))/);
 
     const secRulesSrc = fs.readFileSync(path.join(process.cwd(), 'security.rules'), 'utf8');
     expect(secRulesSrc).toContain('Reference Security Rules');

@@ -291,6 +291,7 @@ export interface Contact {
   unfriendedAt?: string;
   customColorSet?: boolean;
   customCategory?: string;
+  offlinePendingSync?: boolean;
 }
 
 export interface NetBalance {

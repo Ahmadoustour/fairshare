@@ -236,6 +236,7 @@ export function mergeServerAndLocalContacts(params: MergeContactsParams): MergeC
         archivedAt: finalIsArchived ? finalArchivedAt : undefined,
         ...(finalUnarchivedAt ? { unarchivedAt: finalUnarchivedAt } : {}),
         ...(finalUpdatedAt ? { updatedAt: finalUpdatedAt } : {}),
+        ...(c.id ? { offlinePendingSync: false } : {}),
       };
       if (!finalIsArchived) {
         delete updatedC.archivedAt;

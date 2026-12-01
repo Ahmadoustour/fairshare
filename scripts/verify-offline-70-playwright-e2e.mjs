@@ -837,7 +837,7 @@ async function settleDirectDebtPartiallyThenFullyUI(page, noteText, partAmt, rem
     await ensureTxCardExpanded(debtCard);
     await debtCard.getByRole('button', { name: 'تأكيد السداد' }).first().click();
     const settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
-    await settleDialog.locator('input[inputmode="decimal"]').first().fill(String(payAmt));
+    await settleDialog.locator('input[type="number"], input[inputmode="decimal"]').first().fill(String(payAmt));
     await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
       settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
     );
@@ -851,7 +851,7 @@ async function deleteDirectTxUI(page, noteText, isOnline) {
   await card.waitFor({ state: 'visible', timeout: 8000 });
   await ensureTxCardExpanded(card);
   await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().click();
-  const confirmBtn = page.getByRole('button', { name: /نعم، احذفها نهائي/ });
+  const confirmBtn = page.getByRole('button', { name: /نعم، احذفها نهائي|نعم، احذف المعاملة/ }).first();
   if (isOnline) {
     await triggerAndWaitApi(page, '/api/transactions/delete-direct', () => confirmBtn.click());
   } else {
@@ -1158,6 +1158,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         netBalanceUSD: 0,
         totalGivenUSD: 0,
         totalPaidUSD: 0,
+        offlinePendingSync: true,
         createdAt: new Date(baseMs + i * 2000).toISOString(),
       };
       extraContacts.push(cObj);
@@ -1190,21 +1191,47 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     });
 
     let expectedSyncCount = 70;
+    let offlineContactDeleted = false;
     if (variant === 'OFFLINE_DELETE_CONTACT_DEBT') {
+      // Verify active-debt offline contacts cannot be archived or deleted before clearing debts
+      await clickDesktopTab(page, /الأشخاص والأرصدة/);
+      await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      const c2Card = page.locator('div.rounded-2xl', { hasText: `${tag}_Contact_2` }).first();
+      await c2Card.waitFor({ state: 'visible', timeout: 6000 });
+      await c2Card.locator('h4').first().click();
+      assert((await c2Card.getByRole('button', { name: /أرشفة/ }).count()) === 0, `${name}: Offline Archive blocked while debt active`);
+      assert((await c2Card.getByRole('button', { name: 'حذف' }).count()) === 0, `${name}: Offline Delete blocked while debt active`);
+
       // Delete the offline contact debt c1DebtNote via UI WHILE STILL OFFLINE
       await deleteDirectTxUI(page, c1DebtNote, false);
       expectedCash = round2(expectedCash + 100);
       expectedOwed = round2(expectedOwed - 100);
       expectedSyncCount = 69;
 
-      // Also verify empty local contact delete offline guard OR local outbox cleanup stays consistent across 3x offline reloads
-      await verifyBrowserReloads3x(page, `${name} Post-OfflineDelete Offline (69 queued)`, false, async (round) => {
+      // Now delete the emptied unsynced offline-only local contact c1Name via real UI WHILE STILL OFFLINE
+      await clickDesktopTab(page, /الأشخاص والأرصدة/);
+      await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      const c1DelCard = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
+      await c1DelCard.waitFor({ state: 'visible', timeout: 6000 });
+      if ((await c1DelCard.getByRole('button', { name: 'حذف' }).count()) === 0) {
+        await c1DelCard.locator('h4').first().click();
+      }
+      await c1DelCard.getByRole('button', { name: 'حذف' }).click();
+      await page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click();
+      await c1DelCard.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
+      offlineContactDeleted = true;
+
+      // 3x Real Browser Reloads Offline AFTER deleting offline debt + emptied offline contact, STILL BEFORE internet restores
+      await verifyBrowserReloads3x(page, `${name} Post-OfflineDelete Offline (69 queued, contact removed)`, false, async (round) => {
         await page.getByText('بانتظار الإرسال: 69').first().waitFor({ state: 'visible', timeout: 8000 });
         const bal = await getDisplayedHeaderBalances(page);
         assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} OffDel #${round}: wallet=${bal.walletCash}`);
         assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} OffDel #${round}: owed=${bal.owedToYou}`);
         await clickDesktopTab(page, /سجل المعاملات/);
         assert((await page.getByText(c1DebtNote).count()) === 0, `${name} OffDel #${round}: offline deleted debt stayed gone`);
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} OffDel #${round}: offline deleted contact stayed gone`);
       });
     }
 
@@ -1225,32 +1252,52 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     const expectedIOwe = round2(mixRes.iOweDelta);
 
     let expectedFinalTxCount = expectedSyncCount + (bob ? 6 : 0);
-    let contactShouldStayAbsent = false;
+    let contactShouldStayAbsent = offlineContactDeleted;
     let debtShouldStayAbsent = variant === 'OFFLINE_DELETE_CONTACT_DEBT';
 
     if (variant !== 'OFFLINE_DELETE_CONTACT_DEBT') {
-      // Reload once if mix added friend txs, verify Archive button blocked while debt active, settle c1Name
+      // Reload once if mix added friend txs
       if (bob) {
         await page.reload({ waitUntil: 'domcontentloaded' });
         await waitForAuthenticatedShell(page);
       }
+
+      // Edit 2x on c1DebtNote if configured for this variant (100 -> 130 -> 120)
+      let settledAmt = 100;
+      if (cfg.editBeforeSettle) {
+        await editDirectTxTwiceUI(page, c1DebtNote, '/api/transactions/modify-debt', ['130', '120']);
+        expectedCash = round2(expectedCash - 20);
+        expectedOwed = round2(expectedOwed + 20);
+        settledAmt = 120;
+      }
+
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
       await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
       const c1Card = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
       await c1Card.waitFor({ state: 'visible', timeout: 8000 });
       await c1Card.locator('h4').first().click();
       assert((await c1Card.getByRole('button', { name: /أرشفة/ }).count()) === 0, `${name}: Archive blocked while debt active`);
+      assert((await c1Card.getByRole('button', { name: 'حذف' }).count()) === 0, `${name}: Delete blocked while debt active`);
 
-      // Settle contact account via UI
-      await c1Card.getByRole('button', { name: /تصفية الحساب/ }).click();
-      await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
-        page.getByRole('button', { name: 'تأكيد السداد' }).click()
-      );
-      expectedCash = round2(expectedCash + 100);
-      expectedOwed = round2(expectedOwed - 100);
-      await page.waitForTimeout(220);
+      if (variant === 'DELETE_TX_BEFORE_ARCHIVE') {
+        // Delete active debt directly first (brings contact to 0.00 before Archive x2 / Restore -> Delete Contact)
+        await deleteDirectTxUI(page, c1DebtNote, true);
+        expectedCash = round2(expectedCash + settledAmt);
+        expectedOwed = round2(expectedOwed - settledAmt);
+        expectedFinalTxCount -= 1;
+        debtShouldStayAbsent = true;
+      } else {
+        // Settle contact account via UI
+        await c1Card.getByRole('button', { name: /تصفية الحساب/ }).click();
+        await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
+          page.getByRole('button', { name: 'تأكيد السداد' }).click()
+        );
+        expectedCash = round2(expectedCash + settledAmt);
+        expectedOwed = round2(expectedOwed - settledAmt);
+        await page.waitForTimeout(220);
+      }
 
-      // Archive -> Restore -> Archive -> Restore TWICE via real UI!
+      // Archive -> Restore -> Archive -> Restore TWICE via real UI (with 3x real reloads on Archive #1 and Restore #1)!
       for (let archRound = 1; archRound <= 2; archRound++) {
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
@@ -1264,6 +1311,17 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         );
         await activeCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
+        if (archRound === 1) {
+          await verifyBrowserReloads3x(page, `${name} Archived Reload-3x`, true, async (r) => {
+            await clickDesktopTab(page, /الأشخاص والأرصدة/);
+            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+            assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} ArchReload #${r}: archived contact stays out of active list`);
+            await clickDesktopTab(page, /الأرشيف/);
+            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+            await page.locator('div.rounded-3xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+          });
+        }
+
         await clickDesktopTab(page, /الأرشيف/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
         const archCard = page.locator('div.rounded-3xl', { hasText: c1Name }).first();
@@ -1273,9 +1331,20 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         );
         await archCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
-        await clickDesktopTab(page, /الأشخاص والأرصدة/);
-        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-        await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+        if (archRound === 1) {
+          await verifyBrowserReloads3x(page, `${name} Restored Reload-3x`, true, async (r) => {
+            await clickDesktopTab(page, /الأرشيف/);
+            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+            assert((await page.locator('div.rounded-3xl', { hasText: c1Name }).count()) === 0, `${name} RestoreReload #${r}: restored contact stays out of archive`);
+            await clickDesktopTab(page, /الأشخاص والأرصدة/);
+            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+            await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+          });
+        } else {
+          await clickDesktopTab(page, /الأشخاص والأرصدة/);
+          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+          await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+        }
       }
 
       if (variant === 'DELETE_TX_ONLY' || variant === 'DELETE_TX_THEN_CONTACT') {
@@ -1284,7 +1353,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         debtShouldStayAbsent = true;
       }
 
-      if (variant === 'DELETE_CONTACT' || variant === 'DELETE_TX_THEN_CONTACT') {
+      if (variant === 'DELETE_CONTACT' || variant === 'DELETE_TX_THEN_CONTACT' || variant === 'DELETE_TX_BEFORE_ARCHIVE') {
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
         const delCard = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
@@ -1331,6 +1400,10 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         (srv.body?.transactions || []).length === expectedFinalTxCount,
         `${name} #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedFinalTxCount}`
       );
+      if (contactShouldStayAbsent) {
+        const srvContacts = srv.body?.contacts || [];
+        assert(!srvContacts.some((c) => c?.name === c1Name), `${name} #${round}: Deleted contact stayed absent in server ledger`);
+      }
       if (bob) {
         const bobRest = await restoreLedger(bob);
         assert((bobRest.body?.transactions || []).length === 3, `${name} #${round}: Friend ledger clean (3 txs)`);
@@ -1368,14 +1441,16 @@ async function runPlaywrightOffline70Suite() {
     ];
 
     const contactScenarios = [
-      { id: 'PW-7A', tag: 'pw7a', name: 'PW-7A (No Mix): 70 Contacts + 70 Debts -> Archive Blocked -> Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', withMix: false },
-      { id: 'PW-7A-Mix', tag: 'pw7am', name: 'PW-7A-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', withMix: true },
-      { id: 'PW-7B', tag: 'pw7b', name: 'PW-7B (No Mix): 70 Contacts + 70 Debts -> Archive x2/Restore -> Delete TX ONLY (Contact at 0.00) + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', withMix: false },
-      { id: 'PW-7B-Mix', tag: 'pw7bm', name: 'PW-7B-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', withMix: true },
-      { id: 'PW-7C', tag: 'pw7c', name: 'PW-7C (No Mix): 70 Contacts + 70 Debts -> Archive x2/Restore -> Delete TX then Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', withMix: false },
-      { id: 'PW-7C-Mix', tag: 'pw7cm', name: 'PW-7C-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', withMix: true },
-      { id: 'PW-7D-OfflineDelete', tag: 'pw7d', name: 'PW-7D-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt While Still Offline + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', withMix: false },
-      { id: 'PW-7D-OfflineDelete-Mix', tag: 'pw7dm', name: 'PW-7D-OfflineDelete-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Offline Delete Debt + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', withMix: true },
+      { id: 'PW-7A', tag: 'pw7a', name: 'PW-7A (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, withMix: false },
+      { id: 'PW-7A-Mix', tag: 'pw7am', name: 'PW-7A-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, withMix: true },
+      { id: 'PW-7B', tag: 'pw7b', name: 'PW-7B (No Mix): 70 Contacts + 70 Debts -> Settle -> Archive x2/Restore -> Delete TX ONLY (Contact at 0.00) + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: false, withMix: false },
+      { id: 'PW-7B-Mix', tag: 'pw7bm', name: 'PW-7B-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Settle -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: false, withMix: true },
+      { id: 'PW-7C', tag: 'pw7c', name: 'PW-7C (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Settle -> Archive x2/Restore -> Delete TX then Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, withMix: false },
+      { id: 'PW-7C-Mix', tag: 'pw7cm', name: 'PW-7C-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Settle -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, withMix: true },
+      { id: 'PW-7E', tag: 'pw7e', name: 'PW-7E (No Mix): 70 Contacts + 70 Debts -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: false },
+      { id: 'PW-7E-Mix', tag: 'pw7em', name: 'PW-7E-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: true },
+      { id: 'PW-7D-OfflineDelete', tag: 'pw7d', name: 'PW-7D-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt & Contact While Still Offline + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: false },
+      { id: 'PW-7D-OfflineDelete-Mix', tag: 'pw7dm', name: 'PW-7D-OfflineDelete-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Offline Delete Debt & Contact + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: true },
     ];
 
     const filterRe = FILTER_ARG ? new RegExp(FILTER_ARG, 'i') : null;

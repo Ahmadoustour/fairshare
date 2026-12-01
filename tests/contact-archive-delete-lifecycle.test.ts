@@ -637,6 +637,8 @@ describe('Contact Archiving, Deletion & Reload Persistence Suite', () => {
         const res = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${u.token}`).send(body);
         executionOrder.push(`end_${tag}`);
         return {
+          ok: res.ok,
+          status: res.status,
           json: async () => res.body,
         };
       };

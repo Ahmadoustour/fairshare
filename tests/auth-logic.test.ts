@@ -2104,7 +2104,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
       expect(invalidEmailRes.status).toBe(400);
       expect(invalidEmailRes.body.success).toBe(false);
-      expect(invalidEmailRes.body.error).toMatch(/البريد الإلكتروني/);
+      expect(invalidEmailRes.body.error).toMatch(/(?:ال)?بريد\s*(?:ال)?إلكتروني/);
     });
 
     it('allows login by username OR email while keeping them strictly identified', async () => {

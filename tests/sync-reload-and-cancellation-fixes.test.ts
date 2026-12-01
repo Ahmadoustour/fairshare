@@ -185,7 +185,7 @@ describe('Comprehensive Sync, Reload, Cancellation & Concurrency Fixes', () => {
           await gate;
         }
         const res = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${qUser.token}`).send(body);
-        return { json: async () => res.body };
+        return { ok: res.ok, status: res.status, json: async () => res.body };
       })();
       pendingFetches.push(p);
       return p;

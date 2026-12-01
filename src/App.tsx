@@ -30,20 +30,35 @@ import { PWAInstallBanner } from './components/PWAInstallButton';
 import { SettleConfirmModal, type RepaymentPaymentMeta } from './components/SettleConfirmModal';
 import { AddContactModal } from './components/AddContactModal';
 
-const AuthScreen = lazy(() => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen })));
-const SecurityLockScreen = lazy(() => import('./components/SecurityLockScreen').then((m) => ({ default: m.SecurityLockScreen })));
-const UnifiedExpensesAndGroups = lazy(() => import('./components/UnifiedExpensesAndGroups').then((m) => ({ default: m.UnifiedExpensesAndGroups })));
-const ArchiveView = lazy(() => import('./components/ArchiveView').then((m) => ({ default: m.ArchiveView })));
-const AccountSecurityView = lazy(() => import('./components/AccountSecurityView').then((m) => ({ default: m.AccountSecurityView })));
-const QuickInputModal = lazy(() => import('./components/QuickInputModal').then((m) => ({ default: m.QuickInputModal })));
-const VerificationConfirmModal = lazy(() => import('./components/VerificationConfirmModal').then((m) => ({ default: m.VerificationConfirmModal })));
-const PendingOnlineBanner = lazy(() => import('./components/PendingOnlineBanner').then((m) => ({ default: m.PendingOnlineBanner })));
-const DebtExtensionModal = lazy(() => import('./components/DebtExtensionModal').then((m) => ({ default: m.DebtExtensionModal })));
-const DebtReductionModal = lazy(() => import('./components/DebtReductionModal').then((m) => ({ default: m.DebtReductionModal })));
-const NegotiateDebtModal = lazy(() => import('./components/NegotiateDebtModal').then((m) => ({ default: m.NegotiateDebtModal })));
-const NotificationCenterModal = lazy(() => import('./components/NotificationCenterModal').then((m) => ({ default: m.NotificationCenterModal })));
-const FriendRequestsModal = lazy(() => import('./components/FriendRequestsModal').then((m) => ({ default: m.FriendRequestsModal })));
-const StepUpBatchSyncModal = lazy(() => import('./components/StepUpBatchSyncModal').then((m) => ({ default: m.StepUpBatchSyncModal })));
+const loadAuthScreen = () => import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }));
+const loadSecurityLockScreen = () => import('./components/SecurityLockScreen').then((m) => ({ default: m.SecurityLockScreen }));
+const loadUnifiedExpensesAndGroups = () => import('./components/UnifiedExpensesAndGroups').then((m) => ({ default: m.UnifiedExpensesAndGroups }));
+const loadArchiveView = () => import('./components/ArchiveView').then((m) => ({ default: m.ArchiveView }));
+const loadAccountSecurityView = () => import('./components/AccountSecurityView').then((m) => ({ default: m.AccountSecurityView }));
+const loadQuickInputModal = () => import('./components/QuickInputModal').then((m) => ({ default: m.QuickInputModal }));
+const loadVerificationConfirmModal = () => import('./components/VerificationConfirmModal').then((m) => ({ default: m.VerificationConfirmModal }));
+const loadPendingOnlineBanner = () => import('./components/PendingOnlineBanner').then((m) => ({ default: m.PendingOnlineBanner }));
+const loadDebtExtensionModal = () => import('./components/DebtExtensionModal').then((m) => ({ default: m.DebtExtensionModal }));
+const loadDebtReductionModal = () => import('./components/DebtReductionModal').then((m) => ({ default: m.DebtReductionModal }));
+const loadNegotiateDebtModal = () => import('./components/NegotiateDebtModal').then((m) => ({ default: m.NegotiateDebtModal }));
+const loadNotificationCenterModal = () => import('./components/NotificationCenterModal').then((m) => ({ default: m.NotificationCenterModal }));
+const loadFriendRequestsModal = () => import('./components/FriendRequestsModal').then((m) => ({ default: m.FriendRequestsModal }));
+const loadStepUpBatchSyncModal = () => import('./components/StepUpBatchSyncModal').then((m) => ({ default: m.StepUpBatchSyncModal }));
+
+const AuthScreen = lazy(loadAuthScreen);
+const SecurityLockScreen = lazy(loadSecurityLockScreen);
+const UnifiedExpensesAndGroups = lazy(loadUnifiedExpensesAndGroups);
+const ArchiveView = lazy(loadArchiveView);
+const AccountSecurityView = lazy(loadAccountSecurityView);
+const QuickInputModal = lazy(loadQuickInputModal);
+const VerificationConfirmModal = lazy(loadVerificationConfirmModal);
+const PendingOnlineBanner = lazy(loadPendingOnlineBanner);
+const DebtExtensionModal = lazy(loadDebtExtensionModal);
+const DebtReductionModal = lazy(loadDebtReductionModal);
+const NegotiateDebtModal = lazy(loadNegotiateDebtModal);
+const NotificationCenterModal = lazy(loadNotificationCenterModal);
+const FriendRequestsModal = lazy(loadFriendRequestsModal);
+const StepUpBatchSyncModal = lazy(loadStepUpBatchSyncModal);
 
 import {
   notificationService,
@@ -1435,9 +1450,20 @@ export default function App() {
             }
             updatedAccTxs = deduplicateLedgerTransactions(updatedAccTxs);
 
-            const sourceContacts = isCurrentActive
+            const sourceContactsRaw = isCurrentActive
               ? (contactsRef.current || [])
               : storageService.getContacts(accId, 'ONLINE');
+            const syncedContactIdsForAcc = new Set<string>();
+            if (appliedMap) {
+              for (const stampedTx of appliedMap.values()) {
+                if (stampedTx.contactId) syncedContactIdsForAcc.add(stampedTx.contactId);
+              }
+            }
+            const sourceContacts = sourceContactsRaw.map((c) =>
+              c && c.offlinePendingSync && syncedContactIdsForAcc.has(c.id)
+                ? { ...c, offlinePendingSync: false }
+                : c
+            );
             const updatedAccContacts = recalculateContactBalances(sourceContacts, updatedAccTxs);
 
             storageService.saveTransactions(updatedAccTxs, accId, 'ONLINE');
@@ -1547,6 +1573,24 @@ export default function App() {
       refreshOfflineDirectOutboxCount(authUser?.id);
     }
   }, [authUser?.id, activeAccount.mode, isNetworkOnline]);
+
+  // Eagerly prefetch offline-critical modals and tab views while authenticated & online
+  useEffect(() => {
+    if (!authUser?.id || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    void Promise.allSettled([
+      loadQuickInputModal(),
+      loadArchiveView(),
+      loadUnifiedExpensesAndGroups(),
+      loadAccountSecurityView(),
+      loadDebtExtensionModal(),
+      loadDebtReductionModal(),
+      loadNegotiateDebtModal(),
+      loadNotificationCenterModal(),
+      loadPendingOnlineBanner(),
+      loadVerificationConfirmModal(),
+      loadStepUpBatchSyncModal(),
+    ]);
+  }, [authUser?.id, isNetworkOnline]);
 
   useEffect(() => {
     const handleOnline = async () => {
@@ -4534,6 +4578,7 @@ export default function App() {
           isOnlineVerified: false,
           isFriend: false,
           mode: 'ONLINE',
+          ...(isOnline && !isNetworkOnline ? { offlinePendingSync: true } : {}),
         };
         newlyCreatedLocalContactObj = newContact;
         storageService.clearDeletedContact(newContact.id, newContactName, activeAccount.id, activeAccount.mode);
@@ -7664,11 +7709,34 @@ export default function App() {
   };
 
   const handleDeleteContact = (contactId: string) => {
-    if (!requireOnlineNetworkForAction()) return;
     const currentContactsSnapshot = contactsRef.current || contacts;
     const currentTxsSnapshot = transactionsRef.current || transactions;
     const targetContact = currentContactsSnapshot.find((c) => c.id === contactId);
     if (!targetContact) return;
+
+    const isOfflineMode = activeAccount.mode === 'ONLINE' && !isNetworkOnline;
+    const associatedTxsForContact = currentTxsSnapshot.filter((t) =>
+      t.contactId
+        ? t.contactId === contactId
+        : !t.targetUsername &&
+          !t.isRequestCashflow &&
+          t.contactName.replace(/^@+/, '').toLowerCase() === targetContact.name.replace(/^@+/, '').toLowerCase()
+    );
+    const hasOnlyOfflineOrRejectedTxs = associatedTxsForContact.every(
+      (t) =>
+        t.status === 'REJECTED' ||
+        (authUser?.id && storageService.isTxQueuedInOfflineDirectOutbox(authUser.id, t.id))
+    );
+    const canDeleteOfflineLocalContact = Boolean(
+      isOfflineMode &&
+        targetContact.offlinePendingSync &&
+        isLocalContact(targetContact) &&
+        hasOnlyOfflineOrRejectedTxs
+    );
+
+    if (isOfflineMode && !canDeleteOfflineLocalContact) {
+      if (!requireOnlineNetworkForAction()) return;
+    }
 
     const isProtectedOnlinePeer = Boolean(targetContact.isFriend || targetContact.userId) && !targetContact.isOnlineLocal && (activeAccount.mode === 'ONLINE' || targetContact.isOnline);
     if (isProtectedOnlinePeer) {
@@ -7680,11 +7748,17 @@ export default function App() {
       return;
     }
 
-    if (Math.abs(targetContact.netBalanceUSD || 0) > 0.01) {
+    const deleteObligationCheck = canArchiveContact(
+      targetContact,
+      currentTxsSnapshot,
+      authUser?.username || activeAccount?.name,
+      authUser?.id || activeAccount?.id
+    );
+    if (!deleteObligationCheck.allowed) {
       showToast(
         isArabic
-          ? `⚠️ لا يمكن حذف جهة اتصال لها أو عليها رصيد قائم (${targetContact.netBalanceUSD > 0 ? `مدين لك: ${targetContact.netBalanceUSD}` : `أنت مدين له: ${Math.abs(targetContact.netBalanceUSD)}`} USD). يجب تصفية وسداد الرصيد بالكامل ليصبح 0.00 أولاً.`
-          : `⚠️ Cannot delete a contact with an open balance (${targetContact.netBalanceUSD > 0 ? `owes you: ${targetContact.netBalanceUSD}` : `you owe: ${Math.abs(targetContact.netBalanceUSD)}`} USD). The balance must be settled and paid in full to 0.00 first.`
+          ? `⚠️ لا يمكن حذف "${targetContact.name}" لوجود ديون أو التزامات مصاريف/عوائد غير مسددة. يجب تصفية وسداد الرصيد بالكامل ليصبح 0.00 أولاً.`
+          : `⚠️ Cannot delete "${targetContact.name}" due to unsettled debts or dated obligations. The balance must be settled and paid in full to 0.00 first.`
       );
       return;
     }
@@ -7782,6 +7856,23 @@ export default function App() {
     // Record deleted contact key strictly by unique ID so re-adding a contact with the same name never collides
     storageService.addDeletedContact(contactId, undefined, activeAccount.id, activeAccount.mode);
     storageService.untrackArchivedContactKey(contactId, activeAccount.id);
+
+    if (canDeleteOfflineLocalContact) {
+      if (authUser?.id && txIdsToDelete.length > 0) {
+        storageService.removeOfflineDirectOps(authUser.id, txIdsToDelete);
+        refreshOfflineDirectOutboxCount(authUser.id);
+      }
+      if (authUser && activeAccount.mode === 'ONLINE') {
+        apiService.updateSessionUser({ walletCash: updatedWalletCash });
+        saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
+      }
+      showToast(
+        isArabic
+          ? '✓ تم حذف جهة الاتصال المحلية غير المرسلة محلياً بنجاح'
+          : '✓ Deleted unsynced offline local contact locally'
+      );
+      return;
+    }
 
     if (authUser && activeAccount.mode === 'ONLINE' && directTxsToDelete.length > 0) {
       apiService.updateSessionUser({ walletCash: updatedWalletCash });

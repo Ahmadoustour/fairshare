@@ -21362,7 +21362,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         payloadTooLarge: true,
         error: isAr
           ? 'حجم البيانات أو الملاحظة يتجاوز الحد الأقصى المسموح به (20,000 حرف)'
-          : 'Data or note size exceeds the maximum allowed limit (Max 20,000 characters).',
+          : 'Payload too large: data or note size exceeds the maximum allowed limit (Max 20,000 characters).',
       });
     }
 

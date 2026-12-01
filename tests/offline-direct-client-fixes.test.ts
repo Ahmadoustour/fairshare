@@ -4,7 +4,9 @@ import request from 'supertest';
 import { app, txWriteRateLimitStore } from '../api/index.ts';
 import { storageService, clearVaultCacheForTest } from '../src/services/storageService.ts';
 import { convertBetweenCurrencies, roundCurrencyAmount } from '../src/utils/currencyRates.ts';
-import { Transaction } from '../src/types/index.ts';
+import { mergeServerAndLocalContacts } from '../src/utils/ledgerMerge.ts';
+import { canArchiveContact } from '../src/utils/debtMatching.ts';
+import { Transaction, Contact } from '../src/types/index.ts';
 
 let sharedServer: any = null;
 const apiReq = () => request(sharedServer || app);
@@ -459,5 +461,93 @@ describe('Client & Server Regression Fixes for Direct Cashflow, Dated Reload, Co
     // Fix 4: handleQuickSettle does not bypass rollback on networkError
     expect(appSrc).not.toContain('if (!settleRes || (!settleRes.success && !settleRes.networkError))');
     expect(appSrc).toContain('rollbackDirectMultiSettle(settleRes?.error)');
+  });
+
+  it('5. mergeServerAndLocalContacts clears offlinePendingSync, canArchiveContact blocks opposing zero-net debts, and App.tsx supports safe offline local contact deletion & lazy prefetch', () => {
+    const serverContact: Contact = {
+      id: 'c-online-local-synced-1',
+      name: 'Synced Peer',
+      mode: 'ONLINE',
+      isOnline: true,
+      isOnlineLocal: true,
+      isFriend: false,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const localSyncedCopy: Contact = { ...serverContact, offlinePendingSync: true };
+    const localUnsyncedCopy: Contact = {
+      id: 'c-online-local-unsynced-2',
+      name: 'Offline Peer',
+      mode: 'ONLINE',
+      isOnline: true,
+      isOnlineLocal: true,
+      isFriend: false,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      offlinePendingSync: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    const merged = mergeServerAndLocalContacts({
+      serverContacts: [serverContact],
+      localContacts: [localSyncedCopy, localUnsyncedCopy],
+      deletedKeys: [],
+      unfriendedPeers: [],
+      archivedKeys: [],
+      hasServerData: true,
+    });
+
+    const syncedMerged = merged.contacts.find((c) => c.id === serverContact.id);
+    const unsyncedMerged = merged.contacts.find((c) => c.id === localUnsyncedCopy.id);
+    expect(syncedMerged?.offlinePendingSync).toBe(false);
+    expect(unsyncedMerged?.offlinePendingSync).toBe(true);
+
+    // Opposing unsettled debts totaling 0.00 net MUST still block archiving/deleting
+    const nowIso = new Date().toISOString();
+    const opposingTxs: Transaction[] = [
+      {
+        id: 'tx-opp-1',
+        contactId: serverContact.id,
+        contactName: serverContact.name,
+        signedAmount: -50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectDebt: true,
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        settled: false,
+        remainingAmount: 50,
+        date: nowIso,
+      },
+      {
+        id: 'tx-opp-2',
+        contactId: serverContact.id,
+        contactName: serverContact.name,
+        signedAmount: 50,
+        originalAmount: 50,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'THEY_GAVE_YOU',
+        isDirectDebt: true,
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        settled: false,
+        remainingAmount: 50,
+        date: nowIso,
+      },
+    ];
+    expect(canArchiveContact(serverContact, opposingTxs).allowed).toBe(false);
+
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('const deleteObligationCheck = canArchiveContact(');
+    expect(appSrc).toContain('const canDeleteOfflineLocalContact = Boolean(');
+    expect(appSrc).toContain('loadQuickInputModal(),');
+    expect(appSrc).toContain('loadUnifiedExpensesAndGroups(),');
+    expect(appSrc).toContain('loadArchiveView(),');
   });
 });
