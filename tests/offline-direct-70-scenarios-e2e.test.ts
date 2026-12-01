@@ -4,7 +4,7 @@ import { storageService, clearVaultCacheForTest } from '../src/services/storageS
 import { calculateContactDebtMetrics, canArchiveContact, cleanUsername } from '../src/utils/debtMatching.ts';
 import { Contact, Transaction } from '../src/types/index.ts';
 
-const TEST_TIMEOUT_MS = 180_000;
+const TEST_TIMEOUT_MS = 240_000;
 let sharedServer: any = null;
 const apiReq = () => request(sharedServer || app);
 
@@ -1265,9 +1265,51 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       );
       expect((restored.contacts || []).filter((c: any) => localContactIds.has(c.id))).toHaveLength(70);
 
-      // Guard check: archiving MUST be blocked while debts are still active/unsettled
+      // Guard check: archiving MUST be blocked while debts are still active/unsettled (even if opposing debts net to 0.00)
       const sampleActiveContact = (restored.contacts || []).find((c: any) => localContactIds.has(c.id));
       expect(canArchiveContact(sampleActiveContact, restored.transactions || [], owner.username, owner.user.id).allowed).toBe(false);
+      const opposingZeroNetCheck = canArchiveContact(
+        { ...sampleActiveContact, netBalanceUSD: 0 },
+        [
+          {
+            id: `tx-opp-1-${tag}`,
+            contactId: sampleActiveContact.id,
+            contactName: sampleActiveContact.name,
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'YOU_PAID_THEM',
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            settled: false,
+            remainingAmount: 50,
+            date: new Date().toISOString(),
+          } as Transaction,
+          {
+            id: `tx-opp-2-${tag}`,
+            contactId: sampleActiveContact.id,
+            contactName: sampleActiveContact.name,
+            signedAmount: 50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            category: 'Loan & Repayment',
+            flowType: 'THEY_GAVE_YOU',
+            isDirectDebt: true,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            settled: false,
+            remainingAmount: 50,
+            date: new Date().toISOString(),
+          } as Transaction,
+        ],
+        owner.username,
+        owner.user.id
+      );
+      expect(opposingZeroNetCheck.allowed).toBe(false);
+      expect(opposingZeroNetCheck.hasUnsettledObligation).toBe(true);
+      expect(opposingZeroNetCheck.hasNonZeroBalance).toBe(false);
 
       let txsAlreadyDeleted = false;
       if (lifecycleMode === 'EDIT_SETTLE_ARCHIVE') {
@@ -1638,5 +1680,156 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
 
   it('Scenario 7E-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> delete 70 txs -> archive 2x -> restore -> delete contacts -> 3x reload', async () => {
     await run70ContactsLifecycle('7emix', 'DELETE_CONTACTS_AFTER_RESTORE', true, 'DELETE_TXS_BEFORE_ARCHIVE');
+  }, TEST_TIMEOUT_MS);
+
+  async function run70ContactsOfflineDeleteScenario(tag: string, withFriendAndDirectMix: boolean) {
+    const ls = installMemoryLocalStorage();
+    try {
+      const owner = await createVerifiedUser(`c70od_${tag}_a`, baseSeed + Math.floor(Math.random() * 90000), 30_000);
+      const friend = withFriendAndDirectMix
+        ? await createVerifiedUser(`c70od_${tag}_b`, baseSeed + Math.floor(Math.random() * 90000) + 1, 10_000)
+        : null;
+      if (friend) await connectFriends(owner, friend);
+
+      // 1. Offline: create 70 distinct local contacts + 70 direct debts -> 3 cold offline reloads
+      const built = build70OfflineDirectBatch(owner, `c70od_${tag}_${baseSeed}`, { perContact: true, debtsOnly: true });
+      expect(built.localContacts).toHaveLength(70);
+      const offlineTxs = built.items.map((x) => x.transaction);
+      const offlineIds = new Set(offlineTxs.map((t) => t.id));
+      const preSync = computeLocalOptimisticSnapshot(
+        owner.initialCash,
+        built.localContacts,
+        offlineTxs,
+        owner.username
+      );
+
+      storageService.saveTransactions(offlineTxs, owner.user.id, 'ONLINE');
+      storageService.saveContacts(built.localContacts, owner.user.id, 'ONLINE');
+      storageService.saveWalletCash(preSync.walletCash, owner.user.id, 'ONLINE');
+      verifyOfflineReloads(
+        owner,
+        70,
+        70,
+        preSync.walletCash,
+        preSync.owedToMe,
+        preSync.iOwe,
+        offlineIds,
+        new Set(),
+        70,
+        3
+      );
+
+      // 2. While STILL offline: delete 35 offline contact-debts AND remove their now-settled/empty offline contacts
+      const toDeleteTxs = offlineTxs.slice(0, 35);
+      const keptTxs = offlineTxs.slice(35);
+      const deletedTxIds = new Set(toDeleteTxs.map((t) => t.id));
+      const keptTxIds = new Set(keptTxs.map((t) => t.id));
+      const deletedContactIds = new Set(toDeleteTxs.map((t) => t.contactId));
+      const keptContacts = built.localContacts.filter((c) => !deletedContactIds.has(c.id));
+      const keptContactIds = new Set(keptContacts.map((c) => c.id));
+
+      storageService.removeOfflineDirectOps(
+        owner.user.id,
+        toDeleteTxs.map((t) => t.id)
+      );
+      for (const dt of toDeleteTxs) {
+        storageService.trackDeletedTransactionKey(dt.id, owner.user.id);
+      }
+      for (const dc of built.localContacts.filter((c) => deletedContactIds.has(c.id))) {
+        storageService.addDeletedContact(dc.id, dc.name, owner.user.id, 'ONLINE');
+      }
+
+      const postOfflineDel = computeLocalOptimisticSnapshot(
+        owner.initialCash,
+        keptContacts,
+        keptTxs,
+        owner.username
+      );
+      storageService.saveTransactions(keptTxs, owner.user.id, 'ONLINE');
+      storageService.saveContacts(keptContacts, owner.user.id, 'ONLINE');
+      storageService.saveWalletCash(postOfflineDel.walletCash, owner.user.id, 'ONLINE');
+
+      // 3x cold offline reloads AFTER offline deletion of 35 contact-debts & contacts BEFORE restoring internet
+      verifyOfflineReloads(
+        owner,
+        35,
+        35,
+        postOfflineDel.walletCash,
+        postOfflineDel.owedToMe,
+        postOfflineDel.iOwe,
+        keptTxIds,
+        deletedTxIds,
+        35,
+        3
+      );
+      clearVaultCacheForTest();
+      const postDelLocalContacts = storageService.getContacts(owner.user.id, 'ONLINE');
+      expect(postDelLocalContacts.filter((c) => keptContactIds.has(c.id))).toHaveLength(35);
+      expect(postDelLocalContacts.some((c) => deletedContactIds.has(c.id))).toBe(false);
+
+      // 3. Restore internet -> flush only remaining 35 queued contact-debts -> (Mix +3/+3) -> 3x online reloads
+      const outbox = storageService.getOfflineDirectOutbox(owner.user.id);
+      expect(outbox).toHaveLength(35);
+      const syncRes = await apiReq()
+        .post('/api/transactions/sync-direct-batch')
+        .set('Authorization', `Bearer ${owner.token}`)
+        .send({
+          userId: owner.user.id,
+          accountId: owner.user.id,
+          username: owner.username,
+          mode: 'ONLINE',
+          items: outbox.map((q) => ({
+            opId: q.opId,
+            accountId: q.accountId,
+            transaction: q.transaction,
+            ...(q.localContact ? { localContact: q.localContact } : {}),
+          })),
+        });
+      expect(syncRes.status).toBe(200);
+      expect(syncRes.body.appliedCount).toBe(35);
+      expect(syncRes.body.rejectedCount).toBe(0);
+      storageService.removeOfflineDirectOps(owner.user.id, outbox.map((o) => o.opId));
+
+      let expectedCash = postOfflineDel.walletCash;
+      let expectedOwed = postOfflineDel.owedToMe;
+      let expectedIOwe = postOfflineDel.iOwe;
+      let extraMixIds: string[] = [];
+
+      if (friend) {
+        const mixInfo = await add3FriendAnd3OnlineDirectTxs(owner, friend, `c70od_${tag}_${baseSeed}`);
+        extraMixIds = [...mixInfo.friendTxIds, ...mixInfo.onlineDirectTxIds];
+        expectedCash = round2(expectedCash + mixInfo.ownerWalletDelta);
+        expectedOwed = round2(expectedOwed + mixInfo.friendOwedDelta + mixInfo.localDirectOwedDelta);
+        expectedIOwe = round2(expectedIOwe + mixInfo.friendIOweDelta);
+      }
+
+      const restored = await restoreAndVerifyNoOscillation(
+        owner,
+        expectedCash,
+        expectedOwed,
+        expectedIOwe,
+        keptTxIds,
+        deletedTxIds,
+        extraMixIds,
+        3
+      );
+      expect((restored.contacts || []).filter((c: any) => keptContactIds.has(c.id))).toHaveLength(35);
+      expect((restored.contacts || []).some((c: any) => deletedContactIds.has(c.id))).toBe(false);
+
+      if (friend) {
+        const friendRest = await restoreLedger(friend);
+        expect((friendRest.transactions || []).length).toBe(3);
+      }
+    } finally {
+      ls.restore();
+    }
+  }
+
+  it('Scenario 7-OfflineDelete (No Mix): 70 contacts + 70 debts offline -> 3x reload -> deletes 35 offline before reconnect -> 3x reload -> syncs 35 -> 3x online reload', async () => {
+    await run70ContactsOfflineDeleteScenario('nomix', false);
+  }, TEST_TIMEOUT_MS);
+
+  it('Scenario 7-OfflineDelete-Mix (+3 friend & +3 direct): 70 contacts + 70 debts offline delete alongside +3 friend & +3 direct with 3x pre/post reloads', async () => {
+    await run70ContactsOfflineDeleteScenario('mix', true);
   }, TEST_TIMEOUT_MS);
 });

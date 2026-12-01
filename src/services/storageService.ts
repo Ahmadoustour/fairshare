@@ -118,11 +118,13 @@ let quotaWarningDispatched = false;
 
 const vaultPlaintextCache = new Map<string, string>();
 const vaultAesCipherCache = new Map<string, string>();
+const vaultSyncCipherCache = new Map<string, string>();
 const vaultWriteVersion = new Map<string, number>();
 const knownProtectedKeys = new Set<string>();
 const pendingVaultUpgradePromises = new Set<Promise<void>>();
 const pendingAesKeys = new Set<string>();
 const hydratingVaultEntries = new Map<string, { raw: string; promise: Promise<void> }>();
+const derivedAesKeyCache = new Map<string, Promise<CryptoKey | null>>();
 const pendingOutboxAdditions: OfflineDirectQueueItem[] = [];
 const pendingOutboxRemovalIds = new Set<string>();
 let pendingOutboxClearUserIds = new Set<string>();
@@ -134,8 +136,10 @@ export function isVaultKeyHydrating(key: string): boolean {
 export function clearVaultCacheForTest(): void {
   vaultPlaintextCache.clear();
   vaultAesCipherCache.clear();
+  vaultSyncCipherCache.clear();
   vaultWriteVersion.clear();
   hydratingVaultEntries.clear();
+  derivedAesKeyCache.clear();
   pendingOutboxAdditions.length = 0;
   pendingOutboxRemovalIds.clear();
   pendingOutboxClearUserIds.clear();
@@ -147,10 +151,12 @@ export function resetQuotaExceededState(): void {
   inMemoryStorage.clear();
   vaultPlaintextCache.clear();
   vaultAesCipherCache.clear();
+  vaultSyncCipherCache.clear();
   vaultWriteVersion.clear();
   knownProtectedKeys.clear();
   pendingAesKeys.clear();
   hydratingVaultEntries.clear();
+  derivedAesKeyCache.clear();
   pendingOutboxAdditions.length = 0;
   pendingOutboxRemovalIds.clear();
   pendingOutboxClearUserIds.clear();
@@ -250,22 +256,90 @@ function mix32(a: number, b: number): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+function fnv1a64Step(h1: number, h2: number, c: number, idx: number): [number, number] {
+  const nh1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+  const nh2 = mix32(h2 + c + idx, nh1);
+  return [nh1, nh2];
+}
+
 function fnv1a64Hex(input: string, seedStr: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  const combined = `${seedStr}|${input}`;
-  for (let i = 0; i < combined.length; i++) {
-    const c = combined.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = mix32(h2 + c + i, h1);
+  const prefix = `${seedStr}|`;
+  let idx = 0;
+  for (let i = 0; i < prefix.length; i++, idx++) {
+    [h1, h2] = fnv1a64Step(h1, h2, prefix.charCodeAt(i), idx);
+  }
+  for (let i = 0; i < input.length; i++, idx++) {
+    [h1, h2] = fnv1a64Step(h1, h2, input.charCodeAt(i), idx);
   }
   return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
 }
 
 function keyedIntegrity128Hex(input: string, seedStr: string): string {
-  const partA = fnv1a64Hex(`A|${seedStr}|${input}`, seedStr);
-  const reversed = `${input}|${seedStr}`.split('').reverse().join('');
-  const partB = fnv1a64Hex(`B|${reversed}`, `${seedStr}:mac2`);
+  // Part A: fnv1a64Hex(`A|${seedStr}|${input}`, seedStr) without allocating concatenated strings
+  let h1A = 0x811c9dc5;
+  let h2A = 0x9e3779b9;
+  const prefixA = `${seedStr}|A|${seedStr}|`;
+  let idxA = 0;
+  for (let i = 0; i < prefixA.length; i++, idxA++) {
+    const c = prefixA.charCodeAt(i);
+    h1A = Math.imul(h1A ^ c, 0x01000193) >>> 0;
+    let m = ((h2A + c + idxA) ^ h1A) >>> 0;
+    m = Math.imul(m ^ (m >>> 16), 0x85ebca6b) >>> 0;
+    m = Math.imul(m ^ (m >>> 13), 0xc2b2ae35) >>> 0;
+    h2A = (m ^ (m >>> 16)) >>> 0;
+  }
+  for (let i = 0; i < input.length; i++, idxA++) {
+    const c = input.charCodeAt(i);
+    h1A = Math.imul(h1A ^ c, 0x01000193) >>> 0;
+    let m = ((h2A + c + idxA) ^ h1A) >>> 0;
+    m = Math.imul(m ^ (m >>> 16), 0x85ebca6b) >>> 0;
+    m = Math.imul(m ^ (m >>> 13), 0xc2b2ae35) >>> 0;
+    h2A = (m ^ (m >>> 16)) >>> 0;
+  }
+  const partA = h1A.toString(16).padStart(8, '0') + h2A.toString(16).padStart(8, '0');
+
+  // Part B: fnv1a64Hex(`B|${reversed}`, `${seedStr}:mac2`) without `.split('').reverse().join('')`
+  let h1B = 0x811c9dc5;
+  let h2B = 0x9e3779b9;
+  const prefixB = `${seedStr}:mac2|B|`;
+  let idxB = 0;
+  for (let i = 0; i < prefixB.length; i++, idxB++) {
+    const c = prefixB.charCodeAt(i);
+    h1B = Math.imul(h1B ^ c, 0x01000193) >>> 0;
+    let m = ((h2B + c + idxB) ^ h1B) >>> 0;
+    m = Math.imul(m ^ (m >>> 16), 0x85ebca6b) >>> 0;
+    m = Math.imul(m ^ (m >>> 13), 0xc2b2ae35) >>> 0;
+    h2B = (m ^ (m >>> 16)) >>> 0;
+  }
+  for (let i = seedStr.length - 1; i >= 0; i--, idxB++) {
+    const c = seedStr.charCodeAt(i);
+    h1B = Math.imul(h1B ^ c, 0x01000193) >>> 0;
+    let m = ((h2B + c + idxB) ^ h1B) >>> 0;
+    m = Math.imul(m ^ (m >>> 16), 0x85ebca6b) >>> 0;
+    m = Math.imul(m ^ (m >>> 13), 0xc2b2ae35) >>> 0;
+    h2B = (m ^ (m >>> 16)) >>> 0;
+  }
+  {
+    const c = 124; // '|'
+    h1B = Math.imul(h1B ^ c, 0x01000193) >>> 0;
+    let m = ((h2B + c + idxB) ^ h1B) >>> 0;
+    m = Math.imul(m ^ (m >>> 16), 0x85ebca6b) >>> 0;
+    m = Math.imul(m ^ (m >>> 13), 0xc2b2ae35) >>> 0;
+    h2B = (m ^ (m >>> 16)) >>> 0;
+    idxB++;
+  }
+  for (let i = input.length - 1; i >= 0; i--, idxB++) {
+    const c = input.charCodeAt(i);
+    h1B = Math.imul(h1B ^ c, 0x01000193) >>> 0;
+    let m = ((h2B + c + idxB) ^ h1B) >>> 0;
+    m = Math.imul(m ^ (m >>> 16), 0x85ebca6b) >>> 0;
+    m = Math.imul(m ^ (m >>> 13), 0xc2b2ae35) >>> 0;
+    h2B = (m ^ (m >>> 16)) >>> 0;
+  }
+  const partB = h1B.toString(16).padStart(8, '0') + h2B.toString(16).padStart(8, '0');
+
   return `${partA}${partB}`;
 }
 
@@ -302,12 +376,27 @@ function xorCipherBytes(data: Uint8Array, seed: string, keyScope: string, nonce:
   const material = `${seed}|${keyScope}|${nonce}`;
   for (let i = 0; i < material.length; i++) {
     const ch = material.charCodeAt(i);
-    s1 = mix32(s1 + ch, s2 ^ i);
-    s2 = mix32(s2 ^ ch, s1 + 0x9e3779b9);
+    let m1 = ((s1 + ch) ^ (s2 ^ i)) >>> 0;
+    m1 = Math.imul(m1 ^ (m1 >>> 16), 0x85ebca6b) >>> 0;
+    m1 = Math.imul(m1 ^ (m1 >>> 13), 0xc2b2ae35) >>> 0;
+    s1 = (m1 ^ (m1 >>> 16)) >>> 0;
+
+    let m2 = ((s2 ^ ch) ^ ((s1 + 0x9e3779b9) >>> 0)) >>> 0;
+    m2 = Math.imul(m2 ^ (m2 >>> 16), 0x85ebca6b) >>> 0;
+    m2 = Math.imul(m2 ^ (m2 >>> 13), 0xc2b2ae35) >>> 0;
+    s2 = (m2 ^ (m2 >>> 16)) >>> 0;
   }
   for (let i = 0; i < data.length; i++) {
-    s1 = mix32(s1 + 0x9e3779b9, s2 ^ i);
-    s2 = mix32(s2 + s1, i + 0x7f4a7c15);
+    let m1 = ((s1 + 0x9e3779b9) ^ (s2 ^ i)) >>> 0;
+    m1 = Math.imul(m1 ^ (m1 >>> 16), 0x85ebca6b) >>> 0;
+    m1 = Math.imul(m1 ^ (m1 >>> 13), 0xc2b2ae35) >>> 0;
+    s1 = (m1 ^ (m1 >>> 16)) >>> 0;
+
+    let m2 = ((s2 + s1) ^ ((i + 0x7f4a7c15) >>> 0)) >>> 0;
+    m2 = Math.imul(m2 ^ (m2 >>> 16), 0x85ebca6b) >>> 0;
+    m2 = Math.imul(m2 ^ (m2 >>> 13), 0xc2b2ae35) >>> 0;
+    s2 = (m2 ^ (m2 >>> 16)) >>> 0;
+
     out[i] = data[i] ^ ((s1 ^ (s2 >>> 8)) & 0xff);
   }
   return out;
@@ -363,26 +452,43 @@ async function getOrCreateIndexedDbVaultKey(): Promise<CryptoKey | null> {
 async function deriveWebCryptoAesKey(seed: string, storageKey: string): Promise<CryptoKey | null> {
   try {
     if (typeof crypto === 'undefined' || !crypto.subtle) return null;
-    const enc = new TextEncoder();
-    const baseKey = await crypto.subtle.importKey(
-      'raw',
-      enc.encode(`${seed}|${storageKey}`),
-      'PBKDF2',
-      false,
-      ['deriveKey']
-    );
-    return await crypto.subtle.deriveKey(
-      {
-        name: 'PBKDF2',
-        salt: enc.encode(`fairshare:aes_gcm_v2:${storageKey}`),
-        iterations: 100000,
-        hash: 'SHA-256',
-      },
-      baseKey,
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['encrypt', 'decrypt']
-    );
+    const cacheKey = `${seed}|${storageKey}`;
+    const existing = derivedAesKeyCache.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = (async (): Promise<CryptoKey | null> => {
+      try {
+        const enc = new TextEncoder();
+        const baseKey = await crypto.subtle.importKey(
+          'raw',
+          enc.encode(`${seed}|${storageKey}`),
+          'PBKDF2',
+          false,
+          ['deriveKey']
+        );
+        return await crypto.subtle.deriveKey(
+          {
+            name: 'PBKDF2',
+            salt: enc.encode(`fairshare:aes_gcm_v2:${storageKey}`),
+            iterations: 100000,
+            hash: 'SHA-256',
+          },
+          baseKey,
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+      } catch {
+        derivedAesKeyCache.delete(cacheKey);
+        return null;
+      }
+    })();
+
+    if (derivedAesKeyCache.size > 200) {
+      derivedAesKeyCache.clear();
+    }
+    derivedAesKeyCache.set(cacheKey, promise);
+    return promise;
   } catch {
     return null;
   }
@@ -541,6 +647,7 @@ export function safeLocalStorageGet(key: string): string | null {
 function evictVaultKeyCache(key: string): void {
   vaultPlaintextCache.delete(key);
   vaultAesCipherCache.delete(key);
+  vaultSyncCipherCache.delete(key);
   pendingAesKeys.delete(key);
   vaultWriteVersion.set(key, (vaultWriteVersion.get(key) || 0) + 1);
 }
@@ -725,6 +832,7 @@ export function safeProtectedGet(key: string): string | null {
   if (raw === null || raw === undefined) {
     vaultPlaintextCache.delete(key);
     vaultAesCipherCache.delete(key);
+    vaultSyncCipherCache.delete(key);
     return null;
   }
   if (raw.startsWith('fs_aes_v1:')) {
@@ -748,7 +856,15 @@ export function safeProtectedGet(key: string): string | null {
     }
     return null;
   }
-  return unprotectLocalStorageValue(key, raw);
+  if ((raw.startsWith('fs_enc_v2:') || raw.startsWith('fs_enc_v1:')) && vaultSyncCipherCache.get(key) === raw && vaultPlaintextCache.has(key)) {
+    return vaultPlaintextCache.get(key) ?? null;
+  }
+  const decoded = unprotectLocalStorageValue(key, raw);
+  if (decoded !== null && (raw.startsWith('fs_enc_v2:') || raw.startsWith('fs_enc_v1:'))) {
+    vaultSyncCipherCache.set(key, raw);
+    vaultPlaintextCache.set(key, decoded);
+  }
+  return decoded;
 }
 
 function hasLegacyVaultEntriesInStorage(): boolean {
@@ -775,6 +891,7 @@ export function safeProtectedSet(key: string, plaintext: string): boolean {
   vaultAesCipherCache.delete(key);
 
   const syncCipher = protectLocalStorageValue(key, plaintext);
+  vaultSyncCipherCache.set(key, syncCipher);
   const shouldUpgradeAes =
     hasIndexedDbVaultSupport() ||
     (typeof crypto !== 'undefined' && Boolean(crypto.subtle));

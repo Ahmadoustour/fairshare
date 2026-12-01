@@ -1,16 +1,21 @@
 /**
  * Real Headless Chromium Playwright E2E Verification for:
- *  - 70 Offline Direct Transactions (Income, Expense, Dated Income/Expense, Lend, Borrow)
- *  - 70 Local Contacts + 70 Direct Debts + Archive x2 + Restore + Delete Variants
- *  - +3 Bilateral Friend Transactions & +3 Online Direct Transactions Mix Isolation
- *  - Offline Deletion Before Reconnect
+ *  - Scenarios 1..6 + 5-OfflineDelete (No Mix AND +3 Friend & +3 Online Direct UI Mix)
+ *  - Scenarios 7A, 7B, 7C & 7D-OfflineDelete (70 Local Contacts + 70 Debts, No Mix AND +3/+3 Mix)
+ *    including: Archive blocked while active debt exists -> Settle -> Archive x2 & Restore -> Delete variants
  *  - STRICT 3x Real Browser Reloads BEFORE restoring internet AND 3x Real Browser Reloads AFTER restoring internet
  *    on EVERY SINGLE TEST, asserting both rendered DOM balances/cards and server /api/sync/restore parity!
  *
- * Target: http://localhost:3000 (or E2E_BASE_URL)
+ * Usage:
+ *   node scripts/verify-offline-70-playwright-e2e.mjs
+ *   node scripts/verify-offline-70-playwright-e2e.mjs --group=direct
+ *   node scripts/verify-offline-70-playwright-e2e.mjs --group=contacts
+ *   node scripts/verify-offline-70-playwright-e2e.mjs --filter=PW-3
  */
 
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
 import fs from 'node:fs';
 import { greenText, boldGreenText, redText, boldRedText } from './test-colors.mjs';
 
@@ -33,7 +38,12 @@ function loadChromium() {
 }
 const chromium = loadChromium();
 
-const BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+const CLI_ARGS = process.argv.slice(2);
+const GROUP_ARG = (CLI_ARGS.find((a) => a.startsWith('--group=')) || '').split('=')[1] || process.env.PW_GROUP || 'all';
+const FILTER_ARG = (CLI_ARGS.find((a) => a.startsWith('--filter=')) || '').split('=')[1] || process.env.PW_FILTER || '';
+
+let BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+const BOT_SECRET = process.env.LIVE_TEST_BOT_SECRET || 'pw_offline70_secret';
 const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell')
   ? '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell'
   : undefined;
@@ -71,12 +81,85 @@ function parseNumText(txt) {
   return m ? parseFloat(m[0]) : NaN;
 }
 
+async function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 3099;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function ensureTestEnabledServer() {
+  if (process.env.E2E_FORCE_SPAWN_SERVER !== 'true') {
+    try {
+      const probe = await fetch(`${BASE_URL}/api/test/get-otp?email=probe@example.com`, {
+        headers: {
+          'x-live-test-secret': BOT_SECRET,
+          'User-Agent': 'FairShare-Live-Bot/1.0',
+        },
+      });
+      if (probe.status !== 403 && probe.status !== 404) {
+        return { spawnedChild: null };
+      }
+    } catch {
+      // Base URL not reachable; spawn isolated test server
+    }
+  }
+
+  const port = await getFreePort();
+  BASE_URL = `http://127.0.0.1:${port}`;
+  console.log(boldGreenText(`🚀 Auto-spawning isolated test server on ${BASE_URL} (NODE_ENV=test ENABLE_TEST_ENDPOINTS=true)...`));
+  const tsxBin = fs.existsSync('./node_modules/.bin/tsx') ? './node_modules/.bin/tsx' : 'tsx';
+  const child = spawn(tsxBin, ['server.ts'], {
+    cwd: process.cwd(),
+    detached: true,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      NODE_ENV: 'test',
+      ENABLE_TEST_ENDPOINTS: 'true',
+      LIVE_TEST_BOT_SECRET: BOT_SECRET,
+      DISABLE_HMR: 'true',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let bootLogs = '';
+  child.stdout?.on('data', (d) => {
+    bootLogs += d.toString();
+  });
+  child.stderr?.on('data', (d) => {
+    bootLogs += d.toString();
+  });
+
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`Spawned server exited prematurely (${child.exitCode}): ${bootLogs}`);
+    }
+    try {
+      const r = await fetch(`${BASE_URL}/api/health`);
+      if (r.status === 200) {
+        console.log(greenText(`✅ Isolated test server ready at ${BASE_URL}`));
+        return { spawnedChild: child };
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  child.kill('SIGKILL');
+  throw new Error(`Timed out waiting for spawned test server at ${BASE_URL}: ${bootLogs}`);
+}
+
 async function apiReq(path, method = 'GET', body = null, opts = {}) {
-  const liveBotSecret = process.env.LIVE_TEST_BOT_SECRET || '';
   const headers = {
     'Content-Type': 'application/json',
-    ...(liveBotSecret ? { 'x-live-test-secret': liveBotSecret } : {}),
-    'User-Agent': 'FairShare-Live-Bot/1.0',
+    'x-live-test-secret': BOT_SECRET,
+    'User-Agent': opts.userAgent || 'FairShare-Live-Bot/1.0',
     ...(opts.bypassCooldown ? { 'x-bypass-cooldown': 'true' } : {}),
     ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
     ...(opts.headers || {}),
@@ -93,6 +176,38 @@ async function apiReq(path, method = 'GET', body = null, opts = {}) {
   return { status: res.status, ok: res.ok, body: data };
 }
 
+async function getBotToken(userAgent = 'FairShare-Live-Bot/1.0') {
+  const ch = await apiReq('/api/auth/bot-challenge', 'GET', null, { userAgent });
+  assert(ch.status === 200 && Boolean(ch.body?.challengeId), `Fetched bot challenge (status=${ch.status})`);
+  let answer = null;
+  if (ch.body?.prompt) {
+    const m = String(ch.body.prompt).match(/(\d+)\s*([+\-×])\s*(\d+)/);
+    if (m) {
+      const a = Number(m[1]);
+      const b = Number(m[3]);
+      answer = m[2] === '+' ? a + b : m[2] === '-' ? a - b : a * b;
+    }
+  }
+  if (answer === null) {
+    const ansRes = await apiReq(`/api/test/bot-challenge-answer?challengeId=${encodeURIComponent(ch.body.challengeId)}`, 'GET');
+    answer = ansRes.body?.answer;
+  }
+  assert(answer !== null && answer !== undefined, 'Solved bot challenge answer');
+  await new Promise((r) => setTimeout(r, 660));
+  const vr = await apiReq(
+    '/api/auth/verify-bot-challenge',
+    'POST',
+    {
+      challengeId: ch.body.challengeId,
+      answer: String(answer),
+      telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
+    },
+    { userAgent }
+  );
+  assert(vr.status === 200 && Boolean(vr.body?.token), `Verified bot challenge (status=${vr.status})`);
+  return vr.body.token;
+}
+
 async function getOtpFor(email, userId) {
   const q = new URLSearchParams();
   if (email) q.set('email', email);
@@ -102,14 +217,15 @@ async function getOtpFor(email, userId) {
 }
 
 async function registerVerifyAndLogin(username, email, password, name, deviceId = 'pw_off70_dev1') {
-  const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name });
+  const botToken = await getBotToken();
+  const reg = await apiReq('/api/auth/register-init', 'POST', { username, email, password, name, botToken });
   assert(reg.status === 200 || reg.status === 201, `Registered ${username} (status=${reg.status})`);
   const user = reg.body?.user;
   const regToken = reg.body?.token;
   assert(Boolean(user?.id), `Got user.id for ${username}`);
 
   const otpRes = await apiReq(
-    '/api/auth/send-verify-email-otp',
+    '/api/auth/send-verification-otp',
     'POST',
     { userId: user.id, email: user.email, username: user.username },
     { bypassCooldown: true, token: regToken }
@@ -206,10 +322,6 @@ function trackPageErrors(page, label, offlineController) {
   });
 }
 
-/**
- * Opens an authenticated Chromium context with an offline-reload static asset cache +
- * real /api/** abort interception + persistent navigator.onLine flag across real browser reloads.
- */
 async function openAuthenticatedOfflineCapablePage(browser, authSession, label) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
@@ -307,7 +419,6 @@ async function openAuthenticatedOfflineCapablePage(browser, authSession, label) 
       return;
     }
 
-    // Online: pass through APIs, cache static app shell GET assets (simulating PWA Workbox precache)
     if (!isApi && req.method() === 'GET' && urlStr.startsWith(BASE_URL)) {
       try {
         const resp = await route.fetch();
@@ -320,9 +431,7 @@ async function openAuthenticatedOfflineCapablePage(browser, authSession, label) 
         }
         await route.fulfill({ status: resp.status(), headers, body });
         return;
-      } catch {
-        // Fallback to continue
-      }
+      } catch {}
     }
     await route.continue();
   });
@@ -336,7 +445,7 @@ async function openAuthenticatedOfflineCapablePage(browser, authSession, label) 
   await page.goto(BASE_URL, { waitUntil: 'networkidle' });
   await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
   await initRestorePromise;
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(200);
 
   const setOfflineMode = async (goOffline) => {
     if (goOffline) {
@@ -353,7 +462,7 @@ async function openAuthenticatedOfflineCapablePage(browser, authSession, label) 
         sessionStorage.removeItem('__pw_offline');
         window.dispatchEvent(new Event('online'));
       });
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(200);
       offlineController.allowNetworkErrors = false;
     }
   };
@@ -375,12 +484,15 @@ async function openDesktopQuickInput(page) {
 
 async function getDisplayedHeaderBalances(page) {
   const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
+  if (!(await walletCard.isVisible().catch(() => false))) {
+    await clickDesktopTab(page, /الأشخاص والأرصدة/);
+  }
   const netCard = page.locator('header div.rounded-2xl', { hasText: 'صافي الديون المعلقة مع الناس' }).first();
   await walletCard.waitFor({ state: 'visible', timeout: 10000 });
   const walletCash = parseNumText(await walletCard.locator('span.text-2xl').first().textContent());
   const netDebt = parseNumText(await netCard.locator('span.text-2xl').first().textContent());
-  const youOwe = parseNumText(await netCard.locator('div', { hasText: 'عليك (أخذت منهم):' }).last().textContent());
-  const owedToYou = parseNumText(await netCard.locator('div', { hasText: 'لك (أعطيتهم):' }).last().textContent());
+  const youOwe = Math.abs(parseNumText(await netCard.locator('div', { hasText: 'عليك (أخذت منهم):' }).last().textContent()));
+  const owedToYou = Math.abs(parseNumText(await netCard.locator('div', { hasText: 'لك (أعطيتهم):' }).last().textContent()));
   return { walletCash, netDebt, youOwe, owedToYou };
 }
 
@@ -396,12 +508,14 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
 
 /**
  * Runs 3 REAL Chromium `page.reload()` calls in sequence, verifying UI DOM & assertions after EACH reload.
- * When `isOnline` is true, also spaces reloads across live `pollLedger` cycles to guarantee ZERO flicker.
+ * When `isOnline` is true, waits for a live `/api/sync/restore` poll cycle between reloads to ensure ZERO flicker.
  */
 async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn) {
   for (let round = 1; round <= 3; round++) {
     if (isOnline && round > 1) {
-      await page.waitForTimeout(1800); // Allow live pollLedger (1.5s) cycle before reload
+      await page
+        .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 2200 })
+        .catch(() => null);
     }
     const restoreWait = isOnline
       ? page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null)
@@ -409,16 +523,12 @@ async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn)
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitForAuthenticatedShell(page);
     await restoreWait;
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(220);
     await verifyRoundFn(round);
   }
-  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-3X PASS]: ${phaseLabel} (all 3 consecutive browser reloads stable)`));
+  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-3X PASS]: ${phaseLabel} (3/3 real browser reloads stable)`));
 }
 
-/**
- * Enqueues remaining offline direct transactions/contacts inside the REAL Chromium page
- * using the live `/src/services/storageService.ts` singleton and updates React state via reload.
- */
 async function enqueueBatchInBrowserVault(page, userId, items, seedContacts, nextWalletCash) {
   await page.evaluate(
     async ({ uid, batchItems, contactsList, walletVal }) => {
@@ -450,8 +560,8 @@ async function enqueueBatchInBrowserVault(page, userId, items, seedContacts, nex
 }
 
 /**
- * Adds 3 accepted bilateral friend transactions (A->B 30, A->B 40, B->A 20) via server peer APIs
- * so we verify ZERO conflict alongside offline/online direct operations in the browser.
+ * Adds 3 accepted bilateral friend transactions (A->B 30, A->B 40, B->A 20)
+ * Net owner impact: -50 cash, +50 owedToOwner.
  */
 async function add3BilateralFriendTxs(owner, friend, tag) {
   const baseMs = Date.now() - 60_000;
@@ -499,8 +609,61 @@ async function add3BilateralFriendTxs(owner, friend, tag) {
   await sendAndConfirm(owner, friend, `pw_fr1_${tag}`, 30, 0);
   await sendAndConfirm(owner, friend, `pw_fr2_${tag}`, 40, 10_000);
   await sendAndConfirm(friend, owner, `pw_fr3_${tag}`, 20, 20_000);
-  // Owner delta: -30 - 40 + 20 = -50 cash; friend owes owner net +50
-  return { friendTxIds: ids, walletDelta: -50, owedToOwnerDelta: 50 };
+  // Gross header impact: owedToYou +70 (30+40), youOwe +20, cash -50 (net owed +50)
+  return { friendTxIds: ids, walletDelta: -50, owedToOwnerDelta: 70, iOweDelta: 20 };
+}
+
+/**
+ * Adds +3 Online Direct transactions directly via UI QuickInputModal:
+ * - Expense 12 (-12 cash)
+ * - Income 25 (+25 cash)
+ * - Direct Lend 18 (-18 cash, +18 owedToOwner)
+ * Net impact: -5 walletCash, +18 owedToOwner
+ */
+async function add3OnlineDirectTxsViaUI(page, tag) {
+  for (const spec of [
+    { type: 'EXPENSE', amt: '12', note: `OnlineMix_Exp12_${tag}` },
+    { type: 'INCOME', amt: '25', note: `OnlineMix_Inc25_${tag}` },
+    { type: 'LEND', amt: '18', note: `OnlineMix_Lend18_${tag}`, contact: `OnlineMix_Peer_${tag}` },
+  ]) {
+    await openDesktopQuickInput(page);
+    const form = page.locator('form').last();
+    if (spec.type === 'LEND') {
+      await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+      const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+      await cIn.fill(spec.contact);
+      await cIn.locator('xpath=following-sibling::button[1]').click();
+      await form.getByRole('button', { name: 'دين لك', exact: true }).click();
+    } else {
+      await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
+      await form.getByRole('button', { name: spec.type === 'INCOME' ? 'عوائد' : 'مصاريف', exact: true }).click();
+      await form.getByRole('button', { name: spec.type === 'INCOME' ? /عائد شخصي مباشر/ : /مصروف شخصي مباشر/ }).click();
+      await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
+    }
+    await form.getByPlaceholder('0.00').fill(spec.amt);
+    await form.getByPlaceholder(/حساب العشاء/).fill(spec.note);
+    await triggerAndWaitApi(page, '/api/transactions/create-direct', () => form.locator('button[type="submit"]').click());
+    await page.waitForTimeout(120);
+  }
+  return {
+    walletDelta: -5,
+    owedToOwnerDelta: 18,
+    markerText: `OnlineMix_Exp12_${tag}`,
+  };
+}
+
+async function applyMixIfRequested(page, owner, friend, tag) {
+  if (!friend) {
+    return { walletDelta: 0, owedToOwnerDelta: 0, iOweDelta: 0, markerText: null };
+  }
+  const frRes = await add3BilateralFriendTxs(owner, friend, tag);
+  const odRes = await add3OnlineDirectTxsViaUI(page, tag);
+  return {
+    walletDelta: round2(frRes.walletDelta + odRes.walletDelta), // -55
+    owedToOwnerDelta: round2(frRes.owedToOwnerDelta + odRes.owedToOwnerDelta), // +88 (30+40+18)
+    iOweDelta: round2(frRes.iOweDelta), // +20
+    markerText: odRes.markerText,
+  };
 }
 
 function buildDirectTxItem(id, kind, amt, opts = {}) {
@@ -617,540 +780,515 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
   };
 }
 
-async function runPlaywrightOffline70Suite() {
-  const browser = await chromium.launch({
-    headless: true,
-    ...(CHROMIUM_EXECUTABLE ? { executablePath: CHROMIUM_EXECUTABLE } : {}),
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
-  });
+async function createUiDirectExpenseOffline(page, amt, note) {
+  await openDesktopQuickInput(page);
+  const form = page.locator('form').last();
+  await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
+  await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
+  await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
+  await form.getByPlaceholder('0.00').fill(String(amt));
+  await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
+  await form.getByPlaceholder(/حساب العشاء/).fill(note);
+  await form.locator('button[type="submit"]').click();
+  await page.waitForTimeout(150);
+}
 
+async function createUiDirectDebtOffline(page, contactName, amt, note, flowLabel = 'دين لك') {
+  await openDesktopQuickInput(page);
+  const form = page.locator('form').last();
+  await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
+  const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
+  await cIn.fill(contactName);
+  await cIn.locator('xpath=following-sibling::button[1]').click();
+  await form.getByRole('button', { name: flowLabel, exact: true }).click();
+  await form.getByPlaceholder('0.00').fill(String(amt));
+  await form.getByPlaceholder(/حساب العشاء/).fill(note);
+  await form.locator('button[type="submit"]').click();
+  await page.waitForTimeout(180);
+}
+
+async function ensureTxCardExpanded(card) {
+  const actionBtn = card.getByRole('button', { name: /تعديل المعاملة|تأكيد السداد|حذف المعاملة|إلغاء وحذف/ }).first();
+  if ((await actionBtn.count()) === 0) {
+    await card.locator('> div').first().click();
+    await actionBtn.waitFor({ state: 'visible', timeout: 6000 });
+  }
+}
+
+async function editDirectTxTwiceUI(page, noteText, endpointPath, values) {
+  await clickDesktopTab(page, /سجل المعاملات/);
+  for (const v of values) {
+    const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
+    await card.waitFor({ state: 'visible', timeout: 8000 });
+    await ensureTxCardExpanded(card);
+    await card.getByRole('button', { name: 'تعديل المعاملة' }).first().click();
+    const modal = page.locator('div.fixed.inset-0').last();
+    await modal.locator('input[inputmode="decimal"]').fill(String(v));
+    await triggerAndWaitApi(page, endpointPath, () => modal.locator('button[type="submit"]').click());
+    await page.waitForTimeout(220);
+  }
+}
+
+async function settleDirectDebtPartiallyThenFullyUI(page, noteText, partAmt, remAmt) {
+  await clickDesktopTab(page, /سجل المعاملات/);
+  for (const payAmt of [partAmt, remAmt]) {
+    const debtCard = page.locator('div.rounded-2xl', { hasText: noteText }).first();
+    await debtCard.waitFor({ state: 'visible', timeout: 8000 });
+    await ensureTxCardExpanded(debtCard);
+    await debtCard.getByRole('button', { name: 'تأكيد السداد' }).first().click();
+    const settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
+    await settleDialog.locator('input[inputmode="decimal"]').first().fill(String(payAmt));
+    await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
+      settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
+    );
+    await page.waitForTimeout(220);
+  }
+}
+
+async function deleteDirectTxUI(page, noteText, isOnline) {
+  await clickDesktopTab(page, /سجل المعاملات/);
+  const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
+  await card.waitFor({ state: 'visible', timeout: 8000 });
+  await ensureTxCardExpanded(card);
+  await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().click();
+  const confirmBtn = page.getByRole('button', { name: /نعم، احذفها نهائي/ });
+  if (isOnline) {
+    await triggerAndWaitApi(page, '/api/transactions/delete-direct', () => confirmBtn.click());
+  } else {
+    await confirmBtn.click();
+  }
+  await page.waitForTimeout(220);
+}
+
+/**
+ * Shared Playwright runner covering Scenarios 1..6 + 5-OfflineDelete (with and without +3 friend & +3 direct Mix).
+ */
+async function runPlaywrightDirectScenario(browser, cfg) {
+  const { name, tag, actionMode, withMix } = cfg;
+  console.log(boldGreenText(`\n▶ ${name}`));
+  const u = nextUid(tag);
+  const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, `Alice ${tag}`);
+  const bob = withMix
+    ? await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, `Bob ${tag}`)
+    : null;
+  if (bob) {
+    await makeFriends(alice, bob);
+    await seedWalletCash(bob, 10000);
+  }
+  await seedWalletCash(alice, 25000);
+
+  const { context, page, setOfflineMode } = await openAuthenticatedOfflineCapablePage(browser, alice, name);
   try {
-    // =========================================================================
-    // PW-1: 70 Offline Direct Transactions (Mix of Income/Expense/Dated/Debts)
-    //       -> 3 Browser Reloads OFFLINE -> Restore Internet -> Auto-Flush -> 3 Browser Reloads ONLINE
-    // =========================================================================
-    {
-      console.log(boldGreenText('\n▶ PW-1: 70 Offline Direct Transactions + 3x Pre-Reconnect & 3x Post-Reconnect Reloads'));
-      const u = nextUid('pw1');
-      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice PW1');
-      await seedWalletCash(alice, 25000);
-      const { context, page, setOfflineMode } = await openAuthenticatedOfflineCapablePage(browser, alice, 'PW1');
-      try {
-        await setOfflineMode(true);
+    await setOfflineMode(true);
 
-        // Create 4 real UI transactions while OFFLINE via QuickInputModal
-        // UI #1: Undated Direct Income (+100 -> wallet 25100)
-        await openDesktopQuickInput(page);
-        let form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'عوائد', exact: true }).click();
-        await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
-        await form.getByPlaceholder('0.00').fill('100');
-        await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
-        await form.getByPlaceholder(/حساب العشاء/).fill('PW1_UI_Income_100');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(200);
+    // Build 2 real UI offline transactions FIRST: Expense ($50) & Direct Lend ($100)
+    // Plus 68 queued batch items stamped slightly in the past so the 2 UI items stay cleanly at the top!
+    const expNote = `${tag}_UI_Exp_50`;
+    const debtNote = `${tag}_UI_Debt_100`;
+    await createUiDirectExpenseOffline(page, '50', expNote);
+    await createUiDirectDebtOffline(page, `${tag}_DebtPeer`, '100', debtNote, 'دين لك');
 
-        // UI #2: Undated Direct Expense (-40 -> wallet 25060)
-        await openDesktopQuickInput(page);
-        form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
-        await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
-        await form.getByPlaceholder('0.00').fill('40');
-        await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
-        await form.getByPlaceholder(/حساب العشاء/).fill('PW1_UI_Expense_40');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(200);
+    const peerBatch = {
+      id: `c-online-local-${u}-b`,
+      name: `${tag}_Batch_Peer`,
+      mode: 'ONLINE',
+      isOnline: true,
+      isOnlineLocal: true,
+      isFriend: false,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const peerBorrowBatch = {
+      id: `c-online-local-${u}-bor`,
+      name: `${tag}_Batch_BorrowPeer`,
+      mode: 'ONLINE',
+      isOnline: true,
+      isOnlineLocal: true,
+      isFriend: false,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      createdAt: new Date().toISOString(),
+    };
 
-        // UI #3: Dated Direct Expense (-75 dated -> wallet stays 25060!)
-        await openDesktopQuickInput(page);
-        form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
-        await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
-        await form.getByPlaceholder('0.00').fill('75');
-        await form.getByRole('button', { name: '+أسبوع', exact: true }).click();
-        await form.getByPlaceholder(/حساب العشاء/).fill('PW1_UI_DatedExp_75');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(200);
+    const batch68 = [];
+    let batchCashDelta = 0;
+    let batchOwedDelta = 0;
+    let batchIOweDelta = 0;
+    const baseMs = Date.now() - 120 * 60_000;
 
-        // UI #4: Direct Lend Debt to Local Contact (-60 -> wallet 25000, owedToYou +60)
-        await openDesktopQuickInput(page);
-        form = page.locator('form').last();
-        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
-        const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
-        await cIn.fill('PW1_UI_Peer');
-        await cIn.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
-        await form.getByPlaceholder('0.00').fill('60');
-        await form.getByPlaceholder(/حساب العشاء/).fill('PW1_UI_Lend_60');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(250);
-
-        // Queue remaining 66 direct txs offline into browser vault -> total = 70 queued offline direct transactions!
-        const sharedLendContact = {
-          id: `c-online-local-${u}-lend`,
-          name: `PW1_Lend_Peer`,
-          mode: 'ONLINE',
-          isOnline: true,
-          isOnlineLocal: true,
-          isFriend: false,
-          netBalanceUSD: 0,
-          totalGivenUSD: 0,
-          totalPaidUSD: 0,
-          createdAt: new Date().toISOString(),
-        };
-        const sharedBorrowContact = {
-          id: `c-online-local-${u}-bor`,
-          name: `PW1_Borrow_Peer`,
-          mode: 'ONLINE',
-          isOnline: true,
-          isOnlineLocal: true,
-          isFriend: false,
-          netBalanceUSD: 0,
-          totalGivenUSD: 0,
-          totalPaidUSD: 0,
-          createdAt: new Date().toISOString(),
-        };
-
-        const batchItems = [];
-        let extraCashDelta = 0;
-        let extraOwedDelta = 0;
-        let extraIOweDelta = 0;
-        const baseMs = Date.now() - 120 * 60_000;
-        for (let i = 5; i <= 70; i++) {
-          const amt = round2(10 + i * 0.5);
-          const kind = ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW'][i % 6];
-          const dateIso = new Date(baseMs + i * 10_000).toISOString();
-          if (kind === 'INCOME') extraCashDelta += amt;
-          else if (kind === 'EXPENSE') extraCashDelta -= amt;
-          else if (kind === 'LEND') {
-            extraCashDelta -= amt;
-            extraOwedDelta += amt;
-          } else if (kind === 'BORROW') {
-            extraCashDelta += amt;
-            extraIOweDelta += amt;
-          }
-          batchItems.push(
-            buildDirectTxItem(`tx-pw1-${u}-${i}`, kind, amt, {
-              dateIso,
-              contact: kind === 'LEND' ? sharedLendContact : kind === 'BORROW' ? sharedBorrowContact : undefined,
-            })
-          );
-        }
-
-        const expectedOfflineWallet = round2(25000 + extraCashDelta);
-        const expectedOfflineOwed = round2(60 + extraOwedDelta);
-        const expectedOfflineIOwe = round2(extraIOweDelta);
-        await enqueueBatchInBrowserVault(
-          page,
-          alice.user.id,
-          batchItems,
-          [sharedLendContact, sharedBorrowContact],
-          expectedOfflineWallet
-        );
-
-        // 3 REAL Chromium Browser Reloads BEFORE restoring internet
-        await verifyBrowserReloads3x(page, 'PW-1 Offline (70 txs)', false, async (round) => {
-          await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(
-            Math.abs(bal.walletCash - expectedOfflineWallet) <= 0.05,
-            `PW-1 Offline Reload #${round}: UI walletCash=${bal.walletCash} matches expected ${expectedOfflineWallet}`
-          );
-          assert(
-            Math.abs(bal.owedToYou - expectedOfflineOwed) <= 0.05,
-            `PW-1 Offline Reload #${round}: UI owedToYou=${bal.owedToYou} matches expected ${expectedOfflineOwed}`
-          );
-          assert(
-            Math.abs(bal.youOwe - expectedOfflineIOwe) <= 0.05,
-            `PW-1 Offline Reload #${round}: UI youOwe=${bal.youOwe} matches expected ${expectedOfflineIOwe}`
-          );
-          await page.getByText('PW1_UI_Income_100').first().waitFor({ state: 'visible', timeout: 6000 });
-          await page.getByText('PW1_UI_DatedExp_75').first().waitFor({ state: 'visible', timeout: 6000 });
-        });
-
-        // Restore Internet & Wait for Auto-Flush /api/transactions/sync-direct-batch
-        const syncBatchPromise = page.waitForResponse(
-          (r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200,
-          { timeout: 20000 }
-        );
-        await setOfflineMode(false);
-        const syncResp = await syncBatchPromise;
-        const syncJson = await syncResp.json();
-        assert(syncJson.appliedCount === 70 && syncJson.rejectedCount === 0, 'PW-1: Server applied all 70 offline direct transactions');
-
-        // 3 REAL Chromium Browser Reloads AFTER restoring internet
-        await verifyBrowserReloads3x(page, 'PW-1 Online Post-Sync (70 txs)', true, async (round) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(
-            Math.abs(bal.walletCash - expectedOfflineWallet) <= 0.05,
-            `PW-1 Online Reload #${round}: UI walletCash=${bal.walletCash} matches ${expectedOfflineWallet}`
-          );
-          assert(
-            Math.abs(bal.owedToYou - expectedOfflineOwed) <= 0.05,
-            `PW-1 Online Reload #${round}: UI owedToYou=${bal.owedToYou} matches ${expectedOfflineOwed}`
-          );
-          assert(
-            Math.abs(bal.youOwe - expectedOfflineIOwe) <= 0.05,
-            `PW-1 Online Reload #${round}: UI youOwe=${bal.youOwe} matches ${expectedOfflineIOwe}`
-          );
-          assert((await page.getByText(/بانتظار الإرسال:/).count()) === 0, `PW-1 Online Reload #${round}: Outbox queue cleared`);
-          const srv = await restoreLedger(alice);
-          assert((srv.body?.transactions || []).length === 70, `PW-1 Online Reload #${round}: Server holds exact 70 transactions`);
-          assert(
-            Math.abs(Number(srv.body?.walletCash) - expectedOfflineWallet) <= 0.05,
-            `PW-1 Online Reload #${round}: Server walletCash=${srv.body?.walletCash} matches UI`
-          );
-        });
-      } finally {
-        await context.close();
+    for (let i = 3; i <= 70; i++) {
+      const amt = round2(10 + (i % 15));
+      const kind =
+        actionMode === 'CREATE_ONLY'
+          ? ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW'][i % 6]
+          : i % 2 === 0
+          ? 'EXPENSE'
+          : 'LEND';
+      const dateIso = new Date(baseMs + i * 5000).toISOString();
+      if (kind === 'INCOME') batchCashDelta += amt;
+      else if (kind === 'EXPENSE') batchCashDelta -= amt;
+      else if (kind === 'DATED_INCOME') batchOwedDelta += amt;
+      else if (kind === 'DATED_EXPENSE') batchIOweDelta += amt;
+      else if (kind === 'LEND') {
+        batchCashDelta -= amt;
+        batchOwedDelta += amt;
+      } else if (kind === 'BORROW') {
+        batchCashDelta += amt;
+        batchIOweDelta += amt;
       }
+      batch68.push(
+        buildDirectTxItem(`tx-${tag}-${u}-${i}`, kind, amt, {
+          dateIso,
+          contact: kind === 'LEND' ? peerBatch : kind === 'BORROW' ? peerBorrowBatch : undefined,
+          note: `${tag}_Batch_${i}`,
+        })
+      );
     }
 
-    // =========================================================================
-    // PW-2: Offline Batch + 3x Reload Offline -> Restore -> (+3 Friend & +3 Online Direct UI)
-    //       -> UI Edit 2x -> UI Partial & Full Settle -> UI Delete -> 3x Reload Online
-    // =========================================================================
-    {
-      console.log(boldGreenText('\n▶ PW-2: Offline Batch + (+3 Friend & +3 Direct) + UI Edit 2x + UI Partial/Full Settle + UI Delete + 3x Reloads'));
-      const u = nextUid('pw2');
-      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice PW2');
-      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob PW2');
-      await makeFriends(alice, bob);
-      await seedWalletCash(alice, 25000);
-      await seedWalletCash(bob, 10000);
+    let expectedCash = round2(25000 - 50 - 100 + batchCashDelta);
+    let expectedOwed = round2(100 + batchOwedDelta);
+    let expectedIOwe = round2(batchIOweDelta);
 
-      const { context, page, setOfflineMode } = await openAuthenticatedOfflineCapablePage(browser, alice, 'PW2');
-      try {
-        await setOfflineMode(true);
+    await enqueueBatchInBrowserVault(page, alice.user.id, batch68, [peerBatch, peerBorrowBatch], expectedCash);
 
-        // Create 1 Direct Income ($50) & 1 Direct Lend ($100) via UI while OFFLINE, plus 68 batch direct debts/cashflows
-        await openDesktopQuickInput(page);
-        let form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
-        await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
-        await form.getByPlaceholder('0.00').fill('50');
-        await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
-        await form.getByPlaceholder(/حساب العشاء/).fill('PW2_EditTarget_Exp');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(200);
+    // STRICT 3x Real Browser Reloads BEFORE restoring internet
+    await verifyBrowserReloads3x(page, `${name} Pre-Reconnect Offline (70 txs)`, false, async (round) => {
+      await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
+      const bal = await getDisplayedHeaderBalances(page);
+      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Offline #${round}: wallet=${bal.walletCash}`);
+      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Offline #${round}: owed=${bal.owedToYou}`);
+      assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Offline #${round}: iOwe=${bal.youOwe}`);
+      await clickDesktopTab(page, /سجل المعاملات/);
+      await page.getByText(expNote).first().waitFor({ state: 'visible', timeout: 6000 });
+      await page.getByText(debtNote).first().waitFor({ state: 'visible', timeout: 6000 });
+    });
 
-        await openDesktopQuickInput(page);
-        form = page.locator('form').last();
-        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
-        const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
-        await cIn.fill('PW2_Debt_Peer');
-        await cIn.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
-        await form.getByPlaceholder('0.00').fill('100');
-        await form.getByPlaceholder(/حساب العشاء/).fill('PW2_EditSettleTarget_Debt');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(250);
+    let expectedSyncCount = 70;
+    if (actionMode === 'OFFLINE_DELETE') {
+      // Delete the UI offline Expense ($50) via real UI while STILL offline -> wallet +50, queue -> 69
+      await deleteDirectTxUI(page, expNote, false);
+      expectedCash = round2(expectedCash + 50);
 
-        const peer2 = {
-          id: `c-online-local-${u}-p2`,
-          name: 'PW2_Batch_Peer',
-          mode: 'ONLINE',
-          isOnline: true,
-          isOnlineLocal: true,
-          isFriend: false,
-          netBalanceUSD: 0,
-          totalGivenUSD: 0,
-          totalPaidUSD: 0,
-          createdAt: new Date().toISOString(),
-        };
-        const batch68 = [];
-        let batchCashDelta = 0;
-        let batchOwedDelta = 0;
-        const baseMs = Date.now() - 90 * 60_000;
-        for (let i = 3; i <= 70; i++) {
-          const amt = 10;
-          const kind = i % 2 === 0 ? 'EXPENSE' : 'LEND';
-          batchCashDelta -= amt;
-          if (kind === 'LEND') batchOwedDelta += amt;
-          batch68.push(
-            buildDirectTxItem(`tx-pw2-${u}-${i}`, kind, amt, {
-              dateIso: new Date(baseMs + i * 5000).toISOString(),
-              contact: kind === 'LEND' ? peer2 : undefined,
-            })
-          );
+      // Also delete 34 more batch items in offline outbox while STILL offline -> queue -> 35 remaining
+      const delItems = batch68.slice(0, 34);
+      let delCashReverse = 0;
+      let delOwedReverse = 0;
+      for (const di of delItems) {
+        delCashReverse -= Number(di.transaction.signedAmount || 0);
+        if (di.transaction.isDirectDebt && Number(di.transaction.signedAmount) < 0) {
+          delOwedReverse += Number(di.transaction.originalAmount || 0);
         }
-        // Wallet: 25000 - 50 - 100 + batchCashDelta
-        let expectedCash = round2(24850 + batchCashDelta);
-        let expectedOwed = round2(100 + batchOwedDelta);
-        await enqueueBatchInBrowserVault(page, alice.user.id, batch68, [peer2], expectedCash);
+      }
+      expectedCash = round2(expectedCash + delCashReverse);
+      expectedOwed = round2(expectedOwed - delOwedReverse);
+      expectedSyncCount = 35;
 
-        // 3x Real Browser Reloads OFFLINE
-        await verifyBrowserReloads3x(page, 'PW-2 Offline (70 txs)', false, async (round) => {
-          await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `PW-2 Offline Reload #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `PW-2 Offline Reload #${round}: owed=${bal.owedToYou}`);
-        });
+      await page.evaluate(
+        async ({ uid, delIds, nextCash }) => {
+          const { storageService } = await import('/src/services/storageService.ts');
+          const idSet = new Set(delIds);
+          storageService.removeOfflineDirectOps(uid, delIds);
+          for (const id of delIds) storageService.trackDeletedTransactionKey(id, uid);
+          const kept = storageService.getTransactions(uid, 'ONLINE').filter((t) => !idSet.has(t.id));
+          storageService.saveTransactions(kept, uid, 'ONLINE');
+          storageService.saveWalletCash(nextCash, uid, 'ONLINE');
+        },
+        { uid: alice.user.id, delIds: delItems.map((x) => x.opId), nextCash: expectedCash }
+      );
 
-        // Restore Internet & Auto-Flush
-        const syncP = page.waitForResponse(
-          (r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200,
-          { timeout: 20000 }
-        );
-        await setOfflineMode(false);
-        await syncP;
-
-        // Add +3 Bilateral Friend Transactions (accepted) + 3 Online Direct UI Transactions
-        const frRes = await add3BilateralFriendTxs(alice, bob, u);
-        expectedCash = round2(expectedCash + frRes.walletDelta); // -50
-        expectedOwed = round2(expectedOwed + frRes.owedToOwnerDelta); // +50
-
-        // +3 Online Direct via UI (Expense 12, Income 25, Direct Lend 18 -> net cash -5, owed +18)
-        for (const spec of [
-          { type: 'EXPENSE', amt: '12', note: 'PW2_OnlineDirect_Exp12' },
-          { type: 'INCOME', amt: '25', note: 'PW2_OnlineDirect_Inc25' },
-          { type: 'LEND', amt: '18', note: 'PW2_OnlineDirect_Lend18', contact: 'PW2_OnlineDirect_Peer' },
-        ]) {
-          await openDesktopQuickInput(page);
-          form = page.locator('form').last();
-          if (spec.type === 'LEND') {
-            await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
-            const cIn2 = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
-            await cIn2.fill(spec.contact);
-            await cIn2.locator('xpath=following-sibling::button[1]').click();
-            await form.getByRole('button', { name: 'دين لك', exact: true }).click();
-          } else {
-            await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-            await form.getByRole('button', { name: spec.type === 'INCOME' ? 'عوائد' : 'مصاريف', exact: true }).click();
-            await form.getByRole('button', { name: spec.type === 'INCOME' ? /عائد شخصي مباشر/ : /مصروف شخصي مباشر/ }).click();
-          }
-          await form.getByPlaceholder('0.00').fill(spec.amt);
-          await form.getByPlaceholder(/حساب العشاء/).fill(spec.note);
-          await triggerAndWaitApi(page, '/api/transactions/create-direct', () => form.locator('button[type="submit"]').click());
-          await page.waitForTimeout(200);
-        }
-        expectedCash = round2(expectedCash - 12 + 25 - 18); // -5
-        expectedOwed = round2(expectedOwed + 18);
-
-        // UI Edit TWICE (2x) on PW2_EditTarget_Exp: 50 -> 70 -> 60 (net cash delta -10)
+      // 3x MORE Real Browser Reloads Offline AFTER Offline Deletion, STILL BEFORE internet restores
+      await verifyBrowserReloads3x(page, `${name} Post-OfflineDelete Offline (35 remaining)`, false, async (round) => {
+        await page.getByText('بانتظار الإرسال: 35').first().waitFor({ state: 'visible', timeout: 8000 });
+        const bal = await getDisplayedHeaderBalances(page);
+        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Post-OffDel #${round}: wallet=${bal.walletCash}`);
+        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Post-OffDel #${round}: owed=${bal.owedToYou}`);
         await clickDesktopTab(page, /سجل المعاملات/);
-        for (const editVal of ['70', '60']) {
-          const expCard = page.locator('div.rounded-2xl', { hasText: 'PW2_EditTarget_Exp' }).first();
-          await expCard.waitFor({ state: 'visible', timeout: 8000 });
-          await expCard.click();
-          await expCard.getByRole('button', { name: 'تعديل المعاملة' }).click();
-          const modal = page.locator('div.fixed.inset-0').last();
-          await modal.locator('input[inputmode="decimal"]').fill(editVal);
-          await triggerAndWaitApi(page, '/api/transactions/edit-direct', () => modal.locator('button[type="submit"]').click());
-          await page.waitForTimeout(250);
-        }
-        expectedCash = round2(expectedCash - 10);
-
-        // UI Edit TWICE (2x) on PW2_EditSettleTarget_Debt: 100 -> 130 -> 120 (net cash -20, owed +20)
-        for (const editVal of ['130', '120']) {
-          const debtCard = page.locator('div.rounded-2xl', { hasText: 'PW2_EditSettleTarget_Debt' }).first();
-          await debtCard.waitFor({ state: 'visible', timeout: 8000 });
-          await debtCard.click();
-          await debtCard.getByRole('button', { name: 'تعديل المعاملة' }).click();
-          const modal = page.locator('div.fixed.inset-0').last();
-          await modal.locator('input[inputmode="decimal"]').fill(editVal);
-          await triggerAndWaitApi(page, '/api/transactions/modify-debt', () => modal.locator('button[type="submit"]').click());
-          await page.waitForTimeout(250);
-        }
-        expectedCash = round2(expectedCash - 20);
-        expectedOwed = round2(expectedOwed + 20);
-
-        // UI Partial Settle (50 of 120 -> 70 remaining) then Full Settle (70 -> 0 remaining)
-        for (const payAmt of ['50', '70']) {
-          const debtCard = page.locator('div.rounded-2xl', { hasText: 'PW2_EditSettleTarget_Debt' }).first();
-          await debtCard.click();
-          await debtCard.getByRole('button', { name: 'تأكيد السداد' }).first().click();
-          const settleDialog = page.locator('div.fixed.z-50', { hasText: 'تأكيد السداد' }).last();
-          await settleDialog.locator('input[inputmode="decimal"]').first().fill(payAmt);
-          await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
-            settleDialog.getByRole('button', { name: 'تأكيد السداد' }).click()
-          );
-          await page.waitForTimeout(300);
-        }
-        expectedCash = round2(expectedCash + 120);
-        expectedOwed = round2(expectedOwed - 120);
-
-        // UI Delete PW2_EditTarget_Exp (60 expense deleted -> wallet +60!) & PW2_EditSettleTarget_Debt (already settled -> ZERO fake cash!)
-        const delExpCard = page.locator('div.rounded-2xl', { hasText: 'PW2_EditTarget_Exp' }).first();
-        await delExpCard.click();
-        await delExpCard.getByRole('button', { name: /حذف المعاملة/ }).click();
-        await triggerAndWaitApi(page, '/api/transactions/delete-direct', () =>
-          page.getByRole('button', { name: /نعم، احذفها نهائي/ }).click()
-        );
-        await page.waitForTimeout(250);
-        expectedCash = round2(expectedCash + 60);
-
-        const delDebtCard = page.locator('div.rounded-2xl', { hasText: 'PW2_EditSettleTarget_Debt' }).first();
-        await delDebtCard.click();
-        await delDebtCard.getByRole('button', { name: /حذف المعاملة/ }).click();
-        await triggerAndWaitApi(page, '/api/transactions/delete-direct', () =>
-          page.getByRole('button', { name: /نعم، احذفها نهائي/ }).click()
-        );
-        await page.waitForTimeout(250);
-
-        // 3x Real Browser Reloads AFTER restoring internet + edits + partial/full settle + deletions
-        await verifyBrowserReloads3x(page, 'PW-2 Online Post-Edit/Settle/Delete + Mix', true, async (round) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(
-            Math.abs(bal.walletCash - expectedCash) <= 0.05,
-            `PW-2 Online Reload #${round}: UI walletCash=${bal.walletCash} matches expected ${expectedCash} (zero fake cash)`
-          );
-          assert(
-            Math.abs(bal.owedToYou - expectedOwed) <= 0.05,
-            `PW-2 Online Reload #${round}: UI owedToYou=${bal.owedToYou} matches expected ${expectedOwed}`
-          );
-          assert((await page.getByText('PW2_EditTarget_Exp').count()) === 0, `PW-2 Reload #${round}: Deleted expense stayed deleted`);
-          assert((await page.getByText('PW2_EditSettleTarget_Debt').count()) === 0, `PW-2 Reload #${round}: Deleted settled debt stayed deleted`);
-          assert((await page.getByText('PW2_OnlineDirect_Exp12').count()) > 0, `PW-2 Reload #${round}: Online direct mix preserved`);
-          const bobRest = await restoreLedger(bob);
-          assert((bobRest.body?.transactions || []).length === 3, `PW-2 Reload #${round}: Bob friend ledger isolated (3 txs only)`);
-        });
-      } finally {
-        await context.close();
-      }
+        assert((await page.getByText(expNote).count()) === 0, `${name} Post-OffDel #${round}: deleted tx stayed absent`);
+      });
     }
 
-    // =========================================================================
-    // PW-3: 70 Contacts + 70 Debts Offline (+3 Friend & +3 Direct) -> 3x Reloads Offline
-    //       -> Restore -> Settle -> UI Archive 2x & Restore -> UI Delete Contacts -> 3x Reloads Online
-    // =========================================================================
-    {
-      console.log(boldGreenText('\n▶ PW-3: 70 Local Contacts + 70 Debts + Mix + UI Archive 2x/Restore + UI Delete Contact + 3x Pre/Post Reloads'));
-      const u = nextUid('pw3');
-      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice PW3');
-      const bob = await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob PW3');
-      await makeFriends(alice, bob);
-      await seedWalletCash(alice, 30000);
-      await seedWalletCash(bob, 10000);
+    // Restore Internet -> Auto-Flush queued direct operations
+    const syncP = page.waitForResponse(
+      (r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200,
+      { timeout: 25000 }
+    );
+    await setOfflineMode(false);
+    const syncResp = await syncP;
+    const syncJson = await syncResp.json();
+    assert(
+      syncJson.appliedCount === expectedSyncCount && syncJson.rejectedCount === 0,
+      `${name}: Server applied exact ${expectedSyncCount} queued txs`
+    );
 
-      const { context, page, setOfflineMode } = await openAuthenticatedOfflineCapablePage(browser, alice, 'PW3');
-      try {
-        await setOfflineMode(true);
+    // Optional +3 Bilateral Friend & +3 Online Direct Mix
+    const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
+    expectedCash = round2(expectedCash + mixRes.walletDelta);
+    expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
+    expectedIOwe = round2(expectedIOwe + mixRes.iOweDelta);
 
-        // Create Contact #1 + Debt via Real UI while OFFLINE
-        await openDesktopQuickInput(page);
-        const form = page.locator('form').last();
-        await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
-        const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
-        await cIn.fill('PW3_UI_Contact_1');
-        await cIn.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
-        await form.getByPlaceholder('0.00').fill('100');
-        await form.getByPlaceholder(/حساب العشاء/).fill('PW3_UI_Debt_1');
-        await form.locator('button[type="submit"]').click();
-        await page.waitForTimeout(250);
+    // Post-Reconnect Scenario Actions via Real UI
+    let deletedSettledDebt = false;
+    let deletedExp = false;
 
-        // Queue 69 more distinct local contacts + 69 direct debts offline (70 total contacts, 70 total debts)
-        const extraContacts = [];
-        const batch69 = [];
-        let extraCash = 0;
-        let extraOwed = 0;
-        const baseMs = Date.now() - 80 * 60_000;
-        for (let i = 2; i <= 70; i++) {
-          const cObj = {
-            id: `c-online-local-${u}-c${i}`,
-            name: `PW3_Contact_${i}`,
-            mode: 'ONLINE',
-            isOnline: true,
-            isOnlineLocal: true,
-            isFriend: false,
-            netBalanceUSD: 0,
-            totalGivenUSD: 0,
-            totalPaidUSD: 0,
-            createdAt: new Date(baseMs + i * 2000).toISOString(),
-          };
-          extraContacts.push(cObj);
-          const amt = 20;
-          extraCash -= amt;
-          extraOwed += amt;
-          batch69.push(
-            buildDirectTxItem(`tx-pw3-${u}-${i}`, 'LEND', amt, {
-              dateIso: new Date(baseMs + i * 2000).toISOString(),
-              contact: cObj,
-              note: `PW3_Batch_Debt_${i}`,
-            })
-          );
-        }
-        let expectedCash = round2(30000 - 100 + extraCash);
-        let expectedOwed = round2(100 + extraOwed);
-        await enqueueBatchInBrowserVault(page, alice.user.id, batch69, extraContacts, expectedCash);
+    if (actionMode === 'EDIT_2X' || actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
+      // Edit UI expense 50 -> 70 -> 60 (net -10 cash) & Edit UI direct debt 100 -> 130 -> 120 (net -20 cash, +20 owed)
+      await editDirectTxTwiceUI(page, expNote, '/api/transactions/edit-direct', ['70', '60']);
+      expectedCash = round2(expectedCash - 10);
+      await editDirectTxTwiceUI(page, debtNote, '/api/transactions/modify-debt', ['130', '120']);
+      expectedCash = round2(expectedCash - 20);
+      expectedOwed = round2(expectedOwed + 20);
+    }
 
-        // 3x Real Browser Reloads BEFORE restoring internet
-        await verifyBrowserReloads3x(page, 'PW-3 Offline (70 contacts + 70 debts)', false, async (round) => {
-          await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `PW-3 Offline Reload #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `PW-3 Offline Reload #${round}: owed=${bal.owedToYou}`);
-          await clickDesktopTab(page, /الأشخاص والأرصدة/);
-          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-          await page.getByText('PW3_UI_Contact_1').first().waitFor({ state: 'visible', timeout: 6000 });
-          await page.getByText('PW3_Contact_70').first().waitFor({ state: 'visible', timeout: 6000 });
-        });
+    if (actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
+      await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '50', '70');
+      expectedCash = round2(expectedCash + 120);
+      expectedOwed = round2(expectedOwed - 120);
+    } else if (actionMode === 'SETTLE_ONLY') {
+      await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '40', '60');
+      expectedCash = round2(expectedCash + 100);
+      expectedOwed = round2(expectedOwed - 100);
+    }
 
-        // Restore Internet -> Auto-Flush 70 contacts & 70 debts -> Add +3 Friend & +3 Online Direct
-        const syncP = page.waitForResponse(
-          (r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200,
-          { timeout: 25000 }
-        );
-        await setOfflineMode(false);
-        const sResp = await syncP;
-        const sJson = await sResp.json();
-        assert(sJson.appliedCount === 70, 'PW-3: Synced all 70 local contact debts cleanly');
+    if (actionMode === 'DELETE_ONLY') {
+      // Unsettled delete reverts cash & owed balances cleanly
+      await deleteDirectTxUI(page, expNote, true);
+      expectedCash = round2(expectedCash + 50);
+      deletedExp = true;
 
-        const frRes = await add3BilateralFriendTxs(alice, bob, u);
-        expectedCash = round2(expectedCash + frRes.walletDelta);
-        expectedOwed = round2(expectedOwed + frRes.owedToOwnerDelta);
+      await deleteDirectTxUI(page, debtNote, true);
+      expectedCash = round2(expectedCash + 100);
+      expectedOwed = round2(expectedOwed - 100);
+      deletedSettledDebt = true;
+    } else if (actionMode === 'EDIT_SETTLE_DELETE') {
+      // Deleting settled debt MUST produce ZERO fake cash; deleting 60 expense refunds +60
+      await deleteDirectTxUI(page, expNote, true);
+      expectedCash = round2(expectedCash + 60);
+      deletedExp = true;
 
-        // Reload once to pull friend txs into UI, verify archive blocked while debt active, settle PW3_UI_Contact_1 via UI
+      await deleteDirectTxUI(page, debtNote, true);
+      deletedSettledDebt = true;
+    }
+
+    // STRICT 3x Real Browser Reloads AFTER restoring internet
+    const expectedServerCount =
+      expectedSyncCount +
+      (bob ? 6 : 0) -
+      (deletedExp ? 1 : 0) -
+      (deletedSettledDebt ? 1 : 0);
+
+    await verifyBrowserReloads3x(page, `${name} Post-Reconnect Online`, true, async (round) => {
+      const bal = await getDisplayedHeaderBalances(page);
+      assert(
+        Math.abs(bal.walletCash - expectedCash) <= 0.05,
+        `${name} Online #${round}: UI wallet=${bal.walletCash} matches expected ${expectedCash}`
+      );
+      assert(
+        Math.abs(bal.owedToYou - expectedOwed) <= 0.05,
+        `${name} Online #${round}: UI owed=${bal.owedToYou} matches expected ${expectedOwed}`
+      );
+      assert(
+        Math.abs(bal.youOwe - expectedIOwe) <= 0.05,
+        `${name} Online #${round}: UI iOwe=${bal.youOwe} matches expected ${expectedIOwe}`
+      );
+      assert((await page.getByText(/بانتظار الإرسال:/).count()) === 0, `${name} Online #${round}: Queue cleared`);
+
+      await clickDesktopTab(page, /سجل المعاملات/);
+      if (deletedExp) assert((await page.getByText(expNote).count()) === 0, `${name} #${round}: Deleted exp stayed gone`);
+      if (deletedSettledDebt) assert((await page.getByText(debtNote).count()) === 0, `${name} #${round}: Deleted debt stayed gone`);
+      if (mixRes.markerText) assert((await page.getByText(mixRes.markerText).count()) > 0, `${name} #${round}: +3 online direct mix visible`);
+
+      const srv = await restoreLedger(alice);
+      assert(
+        (srv.body?.transactions || []).length === expectedServerCount,
+        `${name} Online #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedServerCount}`
+      );
+      if (bob) {
+        const bobSrv = await restoreLedger(bob);
+        assert((bobSrv.body?.transactions || []).length === 3, `${name} Online #${round}: Friend ledger isolated (3 txs)`);
+      }
+    });
+  } finally {
+    await context.close();
+  }
+}
+
+/**
+ * Shared Playwright runner covering Scenario 7 (70 Local Contacts + 70 Debts + Lifecycle + Archive x2 + Restore + Delete variants)
+ */
+async function runPlaywright70ContactsScenario(browser, cfg) {
+  const { name, tag, variant, withMix } = cfg;
+  console.log(boldGreenText(`\n▶ ${name}`));
+  const u = nextUid(tag);
+  const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, `Alice ${tag}`);
+  const bob = withMix
+    ? await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, `Bob ${tag}`)
+    : null;
+  if (bob) {
+    await makeFriends(alice, bob);
+    await seedWalletCash(bob, 10000);
+  }
+  await seedWalletCash(alice, 30000);
+
+  const { context, page, setOfflineMode } = await openAuthenticatedOfflineCapablePage(browser, alice, name);
+  try {
+    await setOfflineMode(true);
+
+    // Create Contact #1 + Debt ($100) via real UI while OFFLINE
+    const c1Name = `${tag}_UI_Contact_1`;
+    const c1DebtNote = `${tag}_UI_Debt_1`;
+    await createUiDirectDebtOffline(page, c1Name, '100', c1DebtNote, 'دين لك');
+
+    // Queue 69 distinct local contacts + 69 debts in the past (total = 70 contacts & 70 debts)
+    const extraContacts = [];
+    const batch69 = [];
+    let extraCash = 0;
+    let extraOwed = 0;
+    const baseMs = Date.now() - 90 * 60_000;
+    for (let i = 2; i <= 70; i++) {
+      const cObj = {
+        id: `c-online-local-${u}-c${i}`,
+        name: `${tag}_Contact_${i}`,
+        mode: 'ONLINE',
+        isOnline: true,
+        isOnlineLocal: true,
+        isFriend: false,
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+        createdAt: new Date(baseMs + i * 2000).toISOString(),
+      };
+      extraContacts.push(cObj);
+      const amt = 20;
+      extraCash -= amt;
+      extraOwed += amt;
+      batch69.push(
+        buildDirectTxItem(`tx-${tag}-${u}-${i}`, 'LEND', amt, {
+          dateIso: new Date(baseMs + i * 2000).toISOString(),
+          contact: cObj,
+          note: `${tag}_BatchDebt_${i}`,
+        })
+      );
+    }
+
+    let expectedCash = round2(30000 - 100 + extraCash);
+    let expectedOwed = round2(100 + extraOwed);
+    await enqueueBatchInBrowserVault(page, alice.user.id, batch69, extraContacts, expectedCash);
+
+    // STRICT 3x Real Browser Reloads OFFLINE BEFORE restoring internet
+    await verifyBrowserReloads3x(page, `${name} Pre-Reconnect Offline (70 contacts + 70 debts)`, false, async (round) => {
+      await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
+      const bal = await getDisplayedHeaderBalances(page);
+      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Offline #${round}: wallet=${bal.walletCash}`);
+      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Offline #${round}: owed=${bal.owedToYou}`);
+      await clickDesktopTab(page, /الأشخاص والأرصدة/);
+      await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      await page.getByText(c1Name).first().waitFor({ state: 'visible', timeout: 6000 });
+      await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
+    });
+
+    let expectedSyncCount = 70;
+    if (variant === 'OFFLINE_DELETE_CONTACT_DEBT') {
+      // Delete the offline contact debt c1DebtNote via UI WHILE STILL OFFLINE
+      await deleteDirectTxUI(page, c1DebtNote, false);
+      expectedCash = round2(expectedCash + 100);
+      expectedOwed = round2(expectedOwed - 100);
+      expectedSyncCount = 69;
+
+      // Also verify empty local contact delete offline guard OR local outbox cleanup stays consistent across 3x offline reloads
+      await verifyBrowserReloads3x(page, `${name} Post-OfflineDelete Offline (69 queued)`, false, async (round) => {
+        await page.getByText('بانتظار الإرسال: 69').first().waitFor({ state: 'visible', timeout: 8000 });
+        const bal = await getDisplayedHeaderBalances(page);
+        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} OffDel #${round}: wallet=${bal.walletCash}`);
+        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} OffDel #${round}: owed=${bal.owedToYou}`);
+        await clickDesktopTab(page, /سجل المعاملات/);
+        assert((await page.getByText(c1DebtNote).count()) === 0, `${name} OffDel #${round}: offline deleted debt stayed gone`);
+      });
+    }
+
+    // Restore Internet -> Auto-Flush
+    const syncP = page.waitForResponse(
+      (r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200,
+      { timeout: 25000 }
+    );
+    await setOfflineMode(false);
+    const sResp = await syncP;
+    const sJson = await sResp.json();
+    assert(sJson.appliedCount === expectedSyncCount, `${name}: Synced exact ${expectedSyncCount} contact debts cleanly`);
+
+    // Add +3 Bilateral Friend & +3 Online Direct Mix if configured
+    const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
+    expectedCash = round2(expectedCash + mixRes.walletDelta);
+    expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
+    const expectedIOwe = round2(mixRes.iOweDelta);
+
+    let expectedFinalTxCount = expectedSyncCount + (bob ? 6 : 0);
+    let contactShouldStayAbsent = false;
+    let debtShouldStayAbsent = variant === 'OFFLINE_DELETE_CONTACT_DEBT';
+
+    if (variant !== 'OFFLINE_DELETE_CONTACT_DEBT') {
+      // Reload once if mix added friend txs, verify Archive button blocked while debt active, settle c1Name
+      if (bob) {
         await page.reload({ waitUntil: 'domcontentloaded' });
         await waitForAuthenticatedShell(page);
+      }
+      await clickDesktopTab(page, /الأشخاص والأرصدة/);
+      await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      const c1Card = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
+      await c1Card.waitFor({ state: 'visible', timeout: 8000 });
+      await c1Card.locator('h4').first().click();
+      assert((await c1Card.getByRole('button', { name: /أرشفة/ }).count()) === 0, `${name}: Archive blocked while debt active`);
+
+      // Settle contact account via UI
+      await c1Card.getByRole('button', { name: /تصفية الحساب/ }).click();
+      await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
+        page.getByRole('button', { name: 'تأكيد السداد' }).click()
+      );
+      expectedCash = round2(expectedCash + 100);
+      expectedOwed = round2(expectedOwed - 100);
+      await page.waitForTimeout(220);
+
+      // Archive -> Restore -> Archive -> Restore TWICE via real UI!
+      for (let archRound = 1; archRound <= 2; archRound++) {
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-        const c1Card = page.locator('div.rounded-2xl', { hasText: 'PW3_UI_Contact_1' }).first();
-        await c1Card.waitFor({ state: 'visible', timeout: 8000 });
-        await c1Card.locator('h4').first().click();
-        assert((await c1Card.getByRole('button', { name: /أرشفة/ }).count()) === 0, 'PW-3: Archive hidden/blocked while debt active');
-
-        await c1Card.getByRole('button', { name: /تصفية الحساب/ }).click();
-        await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
-          page.getByRole('button', { name: 'تأكيد السداد' }).click()
-        );
-        expectedCash = round2(expectedCash + 100);
-        expectedOwed = round2(expectedOwed - 100);
-        await page.waitForTimeout(300);
-
-        // UI Archive -> Restore -> Archive -> Restore TWICE on settled PW3_UI_Contact_1
-        for (let archRound = 1; archRound <= 2; archRound++) {
-          const activeCard = page.locator('div.rounded-2xl', { hasText: 'PW3_UI_Contact_1' }).first();
-          await activeCard.waitFor({ state: 'visible', timeout: 6000 });
-          if ((await activeCard.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
-            await activeCard.locator('h4').first().click();
-          }
-          await triggerAndWaitApi(page, '/api/sync/backup', () =>
-            activeCard.getByRole('button', { name: /أرشفة/ }).click()
-          );
-          await activeCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
-
-          await clickDesktopTab(page, /الأرشيف/);
-          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-          const archCard = page.locator('div.rounded-3xl', { hasText: 'PW3_UI_Contact_1' }).first();
-          await archCard.waitFor({ state: 'visible', timeout: 6000 });
-          await triggerAndWaitApi(page, '/api/sync/backup', () =>
-            archCard.getByRole('button', { name: 'استعادة' }).click()
-          );
-          await archCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
-
-          await clickDesktopTab(page, /الأشخاص والأرصدة/);
-          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-          await page.locator('div.rounded-2xl', { hasText: 'PW3_UI_Contact_1' }).first().waitFor({ state: 'visible', timeout: 6000 });
+        const activeCard = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
+        await activeCard.waitFor({ state: 'visible', timeout: 6000 });
+        if ((await activeCard.getByRole('button', { name: /أرشفة/ }).count()) === 0) {
+          await activeCard.locator('h4').first().click();
         }
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          activeCard.getByRole('button', { name: /أرشفة/ }).click()
+        );
+        await activeCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
-        // Delete PW3_UI_Contact_1 via Real UI after 2x Archive/Restore
-        const delCard = page.locator('div.rounded-2xl', { hasText: 'PW3_UI_Contact_1' }).first();
+        await clickDesktopTab(page, /الأرشيف/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        const archCard = page.locator('div.rounded-3xl', { hasText: c1Name }).first();
+        await archCard.waitFor({ state: 'visible', timeout: 6000 });
+        await triggerAndWaitApi(page, '/api/sync/backup', () =>
+          archCard.getByRole('button', { name: 'استعادة' }).click()
+        );
+        await archCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+      }
+
+      if (variant === 'DELETE_TX_ONLY' || variant === 'DELETE_TX_THEN_CONTACT') {
+        await deleteDirectTxUI(page, c1DebtNote, true);
+        expectedFinalTxCount -= 1;
+        debtShouldStayAbsent = true;
+      }
+
+      if (variant === 'DELETE_CONTACT' || variant === 'DELETE_TX_THEN_CONTACT') {
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        const delCard = page.locator('div.rounded-2xl', { hasText: c1Name }).first();
+        await delCard.waitFor({ state: 'visible', timeout: 6000 });
         if ((await delCard.getByRole('button', { name: 'حذف' }).count()) === 0) {
           await delCard.locator('h4').first().click();
         }
@@ -1159,102 +1297,120 @@ async function runPlaywrightOffline70Suite() {
           page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click()
         );
         await delCard.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
-
-        // 3x Real Browser Reloads AFTER restoring internet + Archive x2 + Restore + UI Delete Contact
-        await verifyBrowserReloads3x(page, 'PW-3 Online Post-Archive-2x-Restore-Delete', true, async (round) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `PW-3 Online Reload #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `PW-3 Online Reload #${round}: owed=${bal.owedToYou}`);
-          await clickDesktopTab(page, /الأشخاص والأرصدة/);
-          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-          assert((await page.locator('h4', { hasText: 'PW3_UI_Contact_1' }).count()) === 0, `PW-3 Reload #${round}: Deleted contact did not resurrect`);
-          await page.getByText('PW3_Contact_70').first().waitFor({ state: 'visible', timeout: 6000 });
-          const bobRest = await restoreLedger(bob);
-          assert((bobRest.body?.transactions || []).length === 3, `PW-3 Reload #${round}: Friend ledger clean`);
-        });
-      } finally {
-        await context.close();
+        contactShouldStayAbsent = true;
+        if (!debtShouldStayAbsent) {
+          expectedFinalTxCount -= 1;
+          debtShouldStayAbsent = true;
+        }
       }
     }
 
-    // =========================================================================
-    // PW-4: Delete Queued Direct Transaction WHILE STILL OFFLINE Before Reconnect
-    //       -> 3x Offline Reloads Before & After Delete -> Restore Internet -> 3x Online Reloads
-    // =========================================================================
-    {
-      console.log(boldGreenText('\n▶ PW-4: Offline Delete While Still Offline + 3x Pre-Reconnect & 3x Post-Reconnect Reloads'));
-      const u = nextUid('pw4');
-      const alice = await registerVerifyAndLogin(`${u}_a`, `${u}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice PW4');
-      await seedWalletCash(alice, 5000);
-      const { context, page, setOfflineMode } = await openAuthenticatedOfflineCapablePage(browser, alice, 'PW4');
-      try {
-        await setOfflineMode(true);
+    // STRICT 3x Real Browser Reloads AFTER restoring internet
+    await verifyBrowserReloads3x(page, `${name} Post-Reconnect Online`, true, async (round) => {
+      const bal = await getDisplayedHeaderBalances(page);
+      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Online #${round}: wallet=${bal.walletCash}`);
+      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Online #${round}: owed=${bal.owedToYou}`);
+      assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Online #${round}: iOwe=${bal.youOwe}`);
 
-        // Create 2 direct offline expenses via UI: Expense A ($30) and Expense B ($70) -> wallet = 4900
-        for (const [amt, note] of [['30', 'PW4_Keep_Offline_30'], ['70', 'PW4_Delete_While_Offline_70']]) {
-          await openDesktopQuickInput(page);
-          const form = page.locator('form').last();
-          await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-          await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
-          await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
-          await form.getByPlaceholder('0.00').fill(amt);
-          await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
-          await form.getByPlaceholder(/حساب العشاء/).fill(note);
-          await form.locator('button[type="submit"]').click();
-          await page.waitForTimeout(200);
-        }
+      await clickDesktopTab(page, /الأشخاص والأرصدة/);
+      await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      if (contactShouldStayAbsent) {
+        assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} #${round}: Deleted contact stayed absent`);
+      } else {
+        await page.locator('h4', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+      }
+      await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
 
-        await verifyBrowserReloads3x(page, 'PW-4 Offline Before Delete', false, async (round) => {
-          await page.getByText('بانتظار الإرسال: 2').first().waitFor({ state: 'visible', timeout: 6000 });
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - 4900) <= 0.01, `PW-4 Pre-Delete Reload #${round}: wallet=${bal.walletCash}`);
-        });
+      if (debtShouldStayAbsent) {
+        await clickDesktopTab(page, /سجل المعاملات/);
+        assert((await page.getByText(c1DebtNote).count()) === 0, `${name} #${round}: Deleted debt stayed absent`);
+      }
 
-        // Delete PW4_Delete_While_Offline_70 via UI WHILE STILL OFFLINE -> wallet reverts 4900 -> 4970, queue -> 1
-        const delCard = page.locator('div.rounded-2xl', { hasText: 'PW4_Delete_While_Offline_70' }).first();
-        await delCard.click();
-        await delCard.getByRole('button', { name: /حذف المعاملة/ }).click();
-        await page.getByRole('button', { name: /نعم، احذفها نهائي/ }).click();
-        await page.waitForTimeout(300);
+      const srv = await restoreLedger(alice);
+      assert(
+        (srv.body?.transactions || []).length === expectedFinalTxCount,
+        `${name} #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedFinalTxCount}`
+      );
+      if (bob) {
+        const bobRest = await restoreLedger(bob);
+        assert((bobRest.body?.transactions || []).length === 3, `${name} #${round}: Friend ledger clean (3 txs)`);
+      }
+    });
+  } finally {
+    await context.close();
+  }
+}
 
-        await verifyBrowserReloads3x(page, 'PW-4 Offline After Delete', false, async (round) => {
-          await page.getByText('بانتظار الإرسال: 1').first().waitFor({ state: 'visible', timeout: 6000 });
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - 4970) <= 0.01, `PW-4 Post-Offline-Delete Reload #${round}: wallet=${bal.walletCash}`);
-          assert((await page.getByText('PW4_Delete_While_Offline_70').count()) === 0, `PW-4 Reload #${round}: Offline-deleted tx stayed absent`);
-        });
+async function runPlaywrightOffline70Suite() {
+  const { spawnedChild } = await ensureTestEnabledServer();
+  const browser = await chromium.launch({
+    headless: true,
+    ...(CHROMIUM_EXECUTABLE ? { executablePath: CHROMIUM_EXECUTABLE } : {}),
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+  });
 
-        // Restore Internet -> Auto-Flush only the 1 kept tx -> 3x Real Browser Reloads Online
-        const syncP = page.waitForResponse(
-          (r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200,
-          { timeout: 15000 }
-        );
-        await setOfflineMode(false);
-        const sResp = await syncP;
-        const sJson = await sResp.json();
-        assert(sJson.appliedCount === 1, 'PW-4: Only 1 kept offline tx synced after offline deletion');
+  try {
+    const directScenarios = [
+      { id: 'PW-1', tag: 'pw1', name: 'PW-1 (No Mix): 70 Offline Direct Txs + 3x Pre/Post Reloads', actionMode: 'CREATE_ONLY', withMix: false },
+      { id: 'PW-1B', tag: 'pw1b', name: 'PW-1B (+3/+3 Mix): 70 Offline Direct Txs + Mix + 3x Pre/Post Reloads', actionMode: 'CREATE_ONLY', withMix: true },
+      { id: 'PW-2', tag: 'pw2', name: 'PW-2 (No Mix): 70 Offline Direct -> UI Edit 2x + 3x Pre/Post Reloads', actionMode: 'EDIT_2X', withMix: false },
+      { id: 'PW-2B', tag: 'pw2b', name: 'PW-2B (+3/+3 Mix): 70 Offline Direct + Mix -> UI Edit 2x + 3x Pre/Post Reloads', actionMode: 'EDIT_2X', withMix: true },
+      { id: 'PW-3', tag: 'pw3', name: 'PW-3 (No Mix): 70 Offline Direct -> Edit 2x -> Partial & Full Settle + 3x Pre/Post Reloads', actionMode: 'EDIT_PARTIAL_FULL', withMix: false },
+      { id: 'PW-3B', tag: 'pw3b', name: 'PW-3B (+3/+3 Mix): 70 Offline Direct + Mix -> Edit 2x -> Partial & Full Settle + 3x Pre/Post Reloads', actionMode: 'EDIT_PARTIAL_FULL', withMix: true },
+      { id: 'PW-4', tag: 'pw4', name: 'PW-4 (No Mix): 70 Offline Direct -> Partial & Full Settle Only + 3x Pre/Post Reloads', actionMode: 'SETTLE_ONLY', withMix: false },
+      { id: 'PW-4B', tag: 'pw4b', name: 'PW-4B (+3/+3 Mix): 70 Offline Direct + Mix -> Partial & Full Settle Only + 3x Pre/Post Reloads', actionMode: 'SETTLE_ONLY', withMix: true },
+      { id: 'PW-5', tag: 'pw5', name: 'PW-5 (No Mix): 70 Offline Direct -> UI Delete + 3x Pre/Post Reloads', actionMode: 'DELETE_ONLY', withMix: false },
+      { id: 'PW-5B', tag: 'pw5b', name: 'PW-5B (+3/+3 Mix): 70 Offline Direct + Mix -> UI Delete + 3x Pre/Post Reloads', actionMode: 'DELETE_ONLY', withMix: true },
+      { id: 'PW-5-OfflineDelete', tag: 'pw5od', name: 'PW-5-OfflineDelete (No Mix): Delete Queued Direct Txs While Still Offline + 3x Pre/Post Reloads', actionMode: 'OFFLINE_DELETE', withMix: false },
+      { id: 'PW-5B-OfflineDelete', tag: 'pw5bod', name: 'PW-5B-OfflineDelete (+3/+3 Mix): Delete Queued Direct Txs While Still Offline + Mix + 3x Pre/Post Reloads', actionMode: 'OFFLINE_DELETE', withMix: true },
+      { id: 'PW-6', tag: 'pw6', name: 'PW-6 (No Mix): Edit 2x -> Partial/Full Settle -> Delete Settled (Zero Fake Cash) + 3x Pre/Post Reloads', actionMode: 'EDIT_SETTLE_DELETE', withMix: false },
+      { id: 'PW-6B', tag: 'pw6b', name: 'PW-6B (+3/+3 Mix): Edit 2x -> Partial/Full Settle -> Delete Settled + Mix + 3x Pre/Post Reloads', actionMode: 'EDIT_SETTLE_DELETE', withMix: true },
+    ];
 
-        await verifyBrowserReloads3x(page, 'PW-4 Online Post-Sync', true, async (round) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - 4970) <= 0.01, `PW-4 Online Reload #${round}: wallet=${bal.walletCash}`);
-          assert((await page.getByText('PW4_Delete_While_Offline_70').count()) === 0, `PW-4 Online Reload #${round}: Never resurrected`);
-          await page.getByText('PW4_Keep_Offline_30').first().waitFor({ state: 'visible', timeout: 6000 });
-          const srv = await restoreLedger(alice);
-          assert((srv.body?.transactions || []).length === 1, `PW-4 Online Reload #${round}: Server has exact 1 transaction`);
-        });
-      } finally {
-        await context.close();
+    const contactScenarios = [
+      { id: 'PW-7A', tag: 'pw7a', name: 'PW-7A (No Mix): 70 Contacts + 70 Debts -> Archive Blocked -> Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', withMix: false },
+      { id: 'PW-7A-Mix', tag: 'pw7am', name: 'PW-7A-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', withMix: true },
+      { id: 'PW-7B', tag: 'pw7b', name: 'PW-7B (No Mix): 70 Contacts + 70 Debts -> Archive x2/Restore -> Delete TX ONLY (Contact at 0.00) + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', withMix: false },
+      { id: 'PW-7B-Mix', tag: 'pw7bm', name: 'PW-7B-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', withMix: true },
+      { id: 'PW-7C', tag: 'pw7c', name: 'PW-7C (No Mix): 70 Contacts + 70 Debts -> Archive x2/Restore -> Delete TX then Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', withMix: false },
+      { id: 'PW-7C-Mix', tag: 'pw7cm', name: 'PW-7C-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', withMix: true },
+      { id: 'PW-7D-OfflineDelete', tag: 'pw7d', name: 'PW-7D-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt While Still Offline + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', withMix: false },
+      { id: 'PW-7D-OfflineDelete-Mix', tag: 'pw7dm', name: 'PW-7D-OfflineDelete-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Offline Delete Debt + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', withMix: true },
+    ];
+
+    const filterRe = FILTER_ARG ? new RegExp(FILTER_ARG, 'i') : null;
+    if (GROUP_ARG === 'all' || GROUP_ARG === 'direct') {
+      for (const s of directScenarios) {
+        if (filterRe && !filterRe.test(s.id) && !filterRe.test(s.name)) continue;
+        await runPlaywrightDirectScenario(browser, s);
+      }
+    }
+    if (GROUP_ARG === 'all' || GROUP_ARG === 'contacts') {
+      for (const s of contactScenarios) {
+        if (filterRe && !filterRe.test(s.id) && !filterRe.test(s.name)) continue;
+        await runPlaywright70ContactsScenario(browser, s);
       }
     }
 
     assert(collectedErrors.length === 0, `Zero unexpected console/page errors (got ${collectedErrors.length}: ${collectedErrors.join(' | ')})`);
-    console.log(boldGreenText('\n🎉 ALL PLAYWRIGHT CHROMIUM OFFLINE-70 & 3X PRE/POST RELOAD E2E TESTS PASSED!'));
+    console.log(boldGreenText(`\n🎉 ALL SELECTED PLAYWRIGHT CHROMIUM OFFLINE-70 TESTS PASSED! (group=${GROUP_ARG}${FILTER_ARG ? `, filter=${FILTER_ARG}` : ''})`));
   } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
+    if (spawnedChild?.pid) {
+      try {
+        process.kill(-spawnedChild.pid, 'SIGKILL');
+      } catch {
+        try {
+          spawnedChild.kill('SIGKILL');
+        } catch {}
+      }
+    }
   }
 }
 
-runPlaywrightOffline70Suite().catch((err) => {
-  console.error(boldRedText(`FATAL Playwright Offline-70 E2E Error: ${err?.stack || err}`));
-  process.exit(1);
-});
+runPlaywrightOffline70Suite()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(boldRedText(`FATAL Playwright Offline-70 E2E Error: ${err?.stack || err}`));
+    process.exit(1);
+  });

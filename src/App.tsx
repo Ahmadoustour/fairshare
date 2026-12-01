@@ -4609,7 +4609,7 @@ export default function App() {
       mode: 'ONLINE',
       status: ((!isDirect || isRequestCashflow) && !isDirectDebt) ? 'PENDING_APPROVAL' : 'CONFIRMED',
       initiatedBy: activeAccount.name,
-      senderUsername: authUser ? authUser.username : txData.senderUsername,
+      senderUsername: !isDirect ? (authUser ? authUser.username : txData.senderUsername) : undefined,
       targetUsername: !isDirectDebt ? txData.targetUsername : undefined,
       isImmutable: isDirect ? false : Boolean(txData.isImmutable),
       isRequestCashflow: isRequestCashflow,
@@ -8520,7 +8520,7 @@ export default function App() {
               forcedLogoutHandlerRef.current(res.error);
               return;
             }
-            if (!res || res.success === false) {
+            if (!res || res.success === false || res.requiresApproval || res.appliedImmediately === false) {
               rollbackCase2A(res?.error);
               return;
             }

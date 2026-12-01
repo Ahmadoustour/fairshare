@@ -25465,6 +25465,9 @@ app.post('/api/transactions/create-direct', async (req, res) => {
       sanitizedPayload.isDirectCashflow = isDirectCashflowTx;
       sanitizedPayload.isDirectDebt = isDirectDebtTx;
       delete sanitizedPayload.targetUsername;
+      delete sanitizedPayload.targetUserId;
+      delete sanitizedPayload.senderUsername;
+      delete sanitizedPayload.senderUserId;
       sanitizedPayload.originalAmount = normOrigAmt;
       sanitizedPayload.originalCurrency = txCurr;
       sanitizedPayload.signedAmount = rawSigned;
@@ -26088,6 +26091,9 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
         sanitizedPayload.isDirectCashflow = isDirectCashflowTx;
         sanitizedPayload.isDirectDebt = isDirectDebtTx;
         delete sanitizedPayload.targetUsername;
+        delete sanitizedPayload.targetUserId;
+        delete sanitizedPayload.senderUsername;
+        delete sanitizedPayload.senderUserId;
         sanitizedPayload.originalAmount = normOrigAmt;
         sanitizedPayload.originalCurrency = txCurr;
         sanitizedPayload.signedAmount = rawSigned;
@@ -28032,9 +28038,9 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         const isSinglePartyDirectDebt = Boolean(
           refTx.isDirectDebt &&
           !refTx.targetUsername &&
-          !refTx.senderUsername &&
           !refTx.targetUserId &&
-          !refTx.senderUserId
+          (!refTx.senderUsername || sanitizeUsername(refTx.senderUsername) === cleanActor) &&
+          (!refTx.senderUserId || String(refTx.senderUserId).trim().toLowerCase() === String(actorUser?.id || '').trim().toLowerCase())
         );
         const forceRequireApproval = Boolean(
           req.body?.requireApproval === true ||
