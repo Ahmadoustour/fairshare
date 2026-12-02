@@ -338,6 +338,7 @@ export function flushPendingBackupsOnUnload(): void {
       const reqPromise = fetch('/api/sync/backup', {
         method: 'POST',
         headers,
+        credentials: 'include',
         body: bodyToSend,
         ...(canKeepAlive ? { keepalive: true } : {}),
       });
@@ -421,6 +422,7 @@ export function flushPendingBackupsNow(): void {
       fetch('/api/sync/backup', {
         method: 'POST',
         headers,
+        credentials: 'include',
         body: bodyToSend,
         ...(canKeepAlive ? { keepalive: true } : {}),
       })
@@ -1220,6 +1222,7 @@ export const apiService = {
             Accept: 'application/json',
             'Cache-Control': 'no-cache',
           },
+          credentials: 'include',
         });
         if (res.ok) {
           const data = await res.json();
@@ -1315,6 +1318,7 @@ export const apiService = {
       const res = await fetch(`/api/auth/check-availability?${q.toString()}`, {
         method: 'POST',
         headers: reqHeaders,
+        credentials: 'include',
         body: JSON.stringify({
           username: cleanUser,
           email: cleanEmail,
@@ -1473,6 +1477,7 @@ export const apiService = {
           'x-device-id': getOrCreateDeviceId(),
           ...(params.lang ? { 'x-lang': params.lang } : {}),
         },
+        credentials: 'include',
         body: JSON.stringify(cleanParams),
         signal: controller.signal,
       });
@@ -1649,7 +1654,9 @@ export const apiService = {
             headers: {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
+              'x-device-id': getOrCreateDeviceId(),
             },
+            credentials: 'include',
             body: JSON.stringify({ email: cleanEmail, otp: cleanOtp }),
           });
 
@@ -1700,7 +1707,9 @@ export const apiService = {
             headers: {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
+              'x-device-id': getOrCreateDeviceId(),
             },
+            credentials: 'include',
             body: JSON.stringify({ email: cleanEmail }),
           });
 
@@ -3320,19 +3329,27 @@ export const apiService = {
    * Fetches an in-app randomized anti-bot challenge ("أنا لست روبوتًا")
    */
   async getBotChallenge(): Promise<{
-    challengeId: string;
-    question: string;
-    questionEn: string;
-    prompt: string;
+    challengeId?: string;
+    question?: string;
+    questionEn?: string;
+    prompt?: string;
     challengeSvg?: string;
     turnstileSiteKey?: string;
     turnstileRequired?: boolean;
+    error?: string;
+    rateLimitExceeded?: boolean;
   } | null> {
     try {
-      const res = await fetch('/api/auth/bot-challenge');
-      const data = await res.json();
+      const res = await fetch('/api/auth/bot-challenge', { credentials: 'include' });
+      const data = await res.json().catch(() => null);
       if (data && data.success && data.challengeId) {
         return data;
+      }
+      if (data && typeof data === 'object' && data.error) {
+        return {
+          error: safeString(data.error),
+          rateLimitExceeded: Boolean(data.rateLimitExceeded),
+        };
       }
       return null;
     } catch {
@@ -3356,6 +3373,7 @@ export const apiService = {
       const res = await fetch('/api/auth/verify-bot-challenge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
           challengeId,
           answer,

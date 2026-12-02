@@ -67,14 +67,26 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
 
     try {
       const serverChallenge = await apiService.getBotChallenge();
-      if (serverChallenge) {
+      if (serverChallenge && serverChallenge.challengeId) {
         setChallengeId(serverChallenge.challengeId);
-        setQuestion(isAr ? serverChallenge.question : serverChallenge.questionEn);
+        setQuestion(isAr ? (serverChallenge.question || '') : (serverChallenge.questionEn || ''));
         setChallengeSvg(typeof serverChallenge.challengeSvg === 'string' ? serverChallenge.challengeSvg : '');
         const envSiteKey = String((import.meta as any)?.env?.VITE_TURNSTILE_SITE_KEY || '').trim();
         const effectiveSiteKey = String(serverChallenge.turnstileSiteKey || envSiteKey || '').trim();
         setTurnstileSiteKey(effectiveSiteKey);
         setLocalAnswer(null);
+        setLoading(false);
+        return;
+      }
+      if (serverChallenge?.error) {
+        setTurnstileSiteKey('');
+        setChallengeId('');
+        setQuestion('');
+        setChallengeSvg('');
+        setLocalAnswer(null);
+        if (!preserveError) {
+          setErrorMsg(translateServerMessage(serverChallenge.error, lang));
+        }
         setLoading(false);
         return;
       }
@@ -385,87 +397,103 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
         </div>
       </div>
 
-      {isOpen && !isVerified && (
-        <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800/80 animate-in fade-in duration-200">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Bot className="w-4 h-4 text-emerald-500" />
-              {loading
-                ? (isAr ? 'جاري تجهيز الاختبار...' : 'Preparing challenge...')
-                : (question || (isAr ? 'أدخل ناتج العملية الظاهرة في الصورة' : 'Enter the result shown in the image'))}
-            </span>
-            <button
-              type="button"
-              onClick={() => void fetchNewChallenge()}
-              disabled={loading}
-              className="p-1 text-slate-400 hover:text-emerald-500 transition-colors rounded-md"
-              title={isAr ? 'تغيير السؤال' : 'Change question'}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </button>
+      {isOpen && !isVerified && (() => {
+        const hasChallengeVisual = Boolean(challengeSvg || question);
+        return (
+          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800/80 animate-in fade-in duration-200">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <Bot className="w-4 h-4 text-emerald-500" />
+                {loading
+                  ? (isAr ? 'جاري تجهيز الاختبار...' : 'Preparing challenge...')
+                  : hasChallengeVisual
+                  ? (question || (isAr ? 'أدخل ناتج العملية الظاهرة في الصورة' : 'Enter the result shown in the image'))
+                  : (isAr ? 'تعذر تحميل اختبار التحقق' : 'Unable to load verification challenge')}
+              </span>
+              <button
+                type="button"
+                onClick={() => void fetchNewChallenge()}
+                disabled={loading}
+                className="p-1 text-slate-400 hover:text-emerald-500 transition-colors rounded-md"
+                title={isAr ? 'تغيير السؤال' : 'Change question'}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+            {!loading && challengeSvg && (
+              <div className="mb-2 flex justify-center">
+                <img
+                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(challengeSvg)}`}
+                  alt={isAr ? 'تحدي التحقق البشري' : 'Human verification challenge'}
+                  className="h-11 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+              </div>
+            )}
+
+            {turnstileSiteKey && hasChallengeVisual && (
+              <div className="mb-2.5 flex flex-col items-center">
+                <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
+                {turnstileScriptError && (
+                  <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    {isAr ? 'تعذر تحميل اختبار التحقق، حاول تحديث الاختبار.' : 'Unable to load verification challenge; please refresh.'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {(loading || hasChallengeVisual) ? (
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  value={userAnswer}
+                  onChange={(e) => {
+                    recordHumanInteraction();
+                    setUserAnswer(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleVerify(e);
+                    }
+                  }}
+                  placeholder={isAr ? 'اكتب الناتج هنا...' : 'Type the result here...'}
+                  autoFocus
+                  className="flex-1 px-3 py-1.5 text-sm rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 text-center font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleVerify(e);
+                  }}
+                  disabled={loading || !userAnswer.trim() || (Boolean(turnstileSiteKey) && !turnstileToken)}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors shadow-sm"
+                >
+                  {isAr ? 'تأكيد' : 'Confirm'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void fetchNewChallenge()}
+                className="w-full py-1.5 text-xs font-semibold rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{isAr ? 'إعادة تحميل اختبار التحقق' : 'Reload verification challenge'}</span>
+              </button>
+            )}
+
+            {errorMsg && (
+              <div className="mt-2 text-xs text-rose-500 dark:text-rose-400 flex items-center gap-1">
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
           </div>
-          {!loading && challengeSvg && (
-            <div className="mb-2 flex justify-center">
-              <img
-                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(challengeSvg)}`}
-                alt={isAr ? 'تحدي التحقق البشري' : 'Human verification challenge'}
-                className="h-11 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-              />
-            </div>
-          )}
-
-          {turnstileSiteKey && (
-            <div className="mb-2.5 flex flex-col items-center">
-              <div ref={turnstileContainerRef} className="min-h-[65px] flex items-center justify-center" />
-              {turnstileScriptError && (
-                <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                  {isAr ? 'تعذر تحميل اختبار التحقق، حاول تحديث الاختبار.' : 'Unable to load verification challenge; please refresh.'}
-                </p>
-              )}
-            </div>
-          )}
-
-          <div className="flex gap-2">
-            <input
-              type="number"
-              value={userAnswer}
-              onChange={(e) => {
-                recordHumanInteraction();
-                setUserAnswer(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  handleVerify(e);
-                }
-              }}
-              placeholder={isAr ? 'اكتب الناتج هنا...' : 'Type the result here...'}
-              autoFocus
-              className="flex-1 px-3 py-1.5 text-sm rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 text-center font-mono"
-            />
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                handleVerify(e);
-              }}
-              disabled={loading || !userAnswer.trim() || (Boolean(turnstileSiteKey) && !turnstileToken)}
-              className="px-4 py-1.5 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors shadow-sm"
-            >
-              {isAr ? 'تأكيد' : 'Confirm'}
-            </button>
-          </div>
-
-          {errorMsg && (
-            <div className="mt-2 text-xs text-rose-500 dark:text-rose-400 flex items-center gap-1">
-              <AlertCircle className="w-3.5 h-3.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

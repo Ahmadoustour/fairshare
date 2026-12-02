@@ -27,7 +27,7 @@ import {
   deleteOtpFromCloudflare,
   deleteCloudflareKVByPrefix,
   clearCloudflareDatabase as clearBaseCloudflareDatabase,
-} from './cloudflare.ts';
+} from './cloudflare.js';
 
 export {
   type CloudflareConfig,
@@ -107,6 +107,8 @@ if (fs.existsSync(envFilePath)) {
 }
 
 const app = express();
+const isVercel = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const isTest = process.env.NODE_ENV === 'test';
 
 function isProdRuntime(): boolean {
   return (
@@ -144,6 +146,18 @@ const LARGE_BODY_ROUTE_PATHS = new Set([
 ]);
 
 function normalizeProxyUrl(req: any): void {
+  const outerParams = new URLSearchParams();
+  if (typeof req.url === 'string' && req.url.includes('?')) {
+    try {
+      const u = new URL(req.url, 'http://localhost');
+      for (const [k, v] of u.searchParams.entries()) {
+        if (k !== '__url') {
+          outerParams.append(k, v);
+        }
+      }
+    } catch {}
+  }
+
   let forwardedUri = (req.headers?.['x-forwarded-uri'] ||
     req.headers?.['x-vercel-original-url']) as string | undefined;
   if (!forwardedUri && typeof req.url === 'string' && req.url.includes('__url=')) {
@@ -153,14 +167,30 @@ function normalizeProxyUrl(req: any): void {
     } catch {}
   }
   const safeFwd = forwardedUri ? String(forwardedUri).trim() : '';
+  let candidateTarget = '';
   if (safeFwd && safeFwd.startsWith('/') && !safeFwd.startsWith('//') && (req.url === '/api' || req.url === '/' || req.url.startsWith('/api?') || req.url.startsWith('/?'))) {
-    req.url = safeFwd;
+    candidateTarget = safeFwd;
   } else if (req.query && req.query.__url) {
     const qUrl = String(req.query.__url).trim();
     if (qUrl.startsWith('/') && !qUrl.startsWith('//')) {
-      req.url = qUrl;
+      candidateTarget = qUrl;
     }
   }
+
+  if (candidateTarget) {
+    try {
+      const targetUrl = new URL(candidateTarget, 'http://localhost');
+      for (const [k, v] of outerParams.entries()) {
+        if (!targetUrl.searchParams.has(k)) {
+          targetUrl.searchParams.append(k, v);
+        }
+      }
+      req.url = targetUrl.pathname + (targetUrl.search || '');
+    } catch {
+      req.url = candidateTarget;
+    }
+  }
+
   try {
     const rawTarget = req.url || forwardedUri || '';
     if (rawTarget.includes('?')) {
@@ -446,8 +476,6 @@ app.get(['/api/health', '/health', '/api', '/api/ping', '/ping'], (_req, res) =>
   return res.status(200).json({ status: 'ok', serverTime: new Date().toISOString() });
 });
 
-const isVercel = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-const isTest = process.env.NODE_ENV === 'test';
 const ROOT_SERVER_DATA = path.join(process.cwd(), 'server-data');
 const DATA_DIR = (isVercel || isTest)
   ? path.join(os.tmpdir(), isTest ? `fairshare-test-data-${process.pid}` : 'fairshare-server-data')

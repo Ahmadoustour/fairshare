@@ -131,7 +131,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setUsernameCheckStatus('CHECKING');
       try {
         const avail = await apiService.checkAvailability({ username: clean });
-        if (avail.botBlocked || avail.tokenExpired) {
+        if (!avail.serverVerified || avail.botBlocked || avail.tokenExpired) {
           setUsernameCheckStatus('IDLE');
           setUsernameCheckMsg(null);
           return;
@@ -1661,7 +1661,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       const cleanU = username.trim().toLowerCase().replace(/^@+/, '');
                       if (cleanU.length >= 3) {
                         apiService.checkAvailability({ username: cleanU }).then((res) => {
-                          if (!res.usernameTaken && !res.botBlocked) {
+                          if (res.serverVerified && !res.usernameTaken && !res.botBlocked) {
                             setUsernameCheckStatus('AVAILABLE');
                             setUsernameCheckMsg(isArabic ? 'اسم المستخدم متاح' : 'Username is available');
                             setRegisterFieldErrors((prev) => ({ ...prev, username: undefined }));
