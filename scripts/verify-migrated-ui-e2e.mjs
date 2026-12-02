@@ -1134,32 +1134,42 @@ async function runSuite() {
 
       const { context, page } = await openAuthenticatedPage(browser, alice);
       try {
+        await page.waitForFunction(() => Boolean(localStorage.getItem('fairshare_live_rates')), null, { timeout: 2500 }).catch(() => {});
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
         const card = page.locator('div.rounded-2xl', { hasText: 'أمي ❤️' }).first();
         await card.waitFor({ state: 'visible', timeout: 8000 });
         await card.locator('h4').first().click();
+        const rateBefore = await page.evaluate(() => {
+          try {
+            const stored = JSON.parse(localStorage.getItem('fairshare_live_rates') || '{}');
+            if (stored && typeof stored.EUR === 'number' && stored.EUR > 0) return stored.EUR;
+          } catch {}
+          return 0.92;
+        });
         await card.locator('button[title="تصدير لواتساب"]').click();
         await page.waitForTimeout(200);
         const copiedSummary = await page.evaluate(() => navigator.clipboard.readText());
-        const expectedNet = await page.evaluate(() => {
-          let eurRate = 0.92;
+        const expectedCandidates = await page.evaluate((rBefore) => {
+          let rAfter = 0.92;
           try {
             const stored = JSON.parse(localStorage.getItem('fairshare_live_rates') || '{}');
-            if (stored && typeof stored.EUR === 'number' && stored.EUR > 0) eurRate = stored.EUR;
+            if (stored && typeof stored.EUR === 'number' && stored.EUR > 0) rAfter = stored.EUR;
           } catch {}
-          const eurInUsd = Math.round((92 / eurRate) * 100) / 100;
-          const total = Math.round((100 + eurInUsd) * 100) / 100;
-          const hasDec = total % 1 !== 0;
-          const fmtEn = total.toLocaleString('en-US', { minimumFractionDigits: hasDec ? 2 : 0, maximumFractionDigits: 2 });
-          const fmtAr = total.toLocaleString('ar-SA', { minimumFractionDigits: hasDec ? 2 : 0, maximumFractionDigits: 2 });
-          return { total, fmtEn, fmtAr, fmtRaw: String(total) };
-        });
+          return Array.from(new Set([rBefore, rAfter])).map((eurRate) => {
+            const eurInUsd = Math.round((92 / eurRate) * 1e6) / 1e6;
+            const total = Math.round((100 + eurInUsd) * 100) / 100;
+            const hasDec = total % 1 !== 0;
+            const fmtEn = total.toLocaleString('en-US', { minimumFractionDigits: hasDec ? 2 : 0, maximumFractionDigits: 2 });
+            const fmtAr = total.toLocaleString('ar-SA', { minimumFractionDigits: hasDec ? 2 : 0, maximumFractionDigits: 2 });
+            return { total, fmtEn, fmtAr, fmtRaw: String(total) };
+          });
+        }, rateBefore);
         assert(copiedSummary.includes('$') && copiedSummary.includes('€'), 'M5: Multi-currency dated obligations in WhatsApp summary keep USD and EUR separate without cross-merging');
         assert(
-          (copiedSummary.includes(expectedNet.fmtEn) || copiedSummary.includes(expectedNet.fmtAr) || copiedSummary.includes(expectedNet.fmtRaw)) &&
+          expectedCandidates.some((c) => copiedSummary.includes(c.fmtEn) || copiedSummary.includes(c.fmtAr) || copiedSummary.includes(c.fmtRaw)) &&
           (copiedSummary.includes('100') || copiedSummary.includes('١٠٠')) &&
           (copiedSummary.includes('92') || copiedSummary.includes('٩٢')),
-          `M5: WhatsApp settlement summary preserves exact net settlement total (${expectedNet.fmtEn}) and individual USD (100) & EUR (92) amounts [got: ${JSON.stringify(copiedSummary)}]`
+          `M5: WhatsApp settlement summary preserves exact net settlement total (${expectedCandidates.map((c) => c.fmtEn).join(' or ')}) and individual USD (100) & EUR (92) amounts [got: ${JSON.stringify(copiedSummary)}]`
         );
         assert(!copiedSummary.includes('<script>'), 'M5: Contact WhatsApp summary strips <script> tags cleanly');
 

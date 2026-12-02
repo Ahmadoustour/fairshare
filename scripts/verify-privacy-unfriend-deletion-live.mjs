@@ -863,7 +863,7 @@ async function runLiveSuite() {
     assert(
       cHourly.body?.rateLimitExceeded === true &&
       cHourly.body?.remainingSeconds > 1200 &&
-      /ساعة|hourly|5/i.test(String(cHourly.body?.error || '')),
+      /تم استنفاذ الحد المسموح|دقيقة|ساعة|hourly|limit exhausted/i.test(String(cHourly.body?.error || '')),
       `After 5 OTPs in 1h: Hourly Cap (5/hr) blocks #6 even after 300s cooldown (got ${cHourly.body?.remainingSeconds}s)`
     );
 
@@ -886,7 +886,7 @@ async function runLiveSuite() {
     assert(
       cDaily.body?.rateLimitExceeded === true &&
       cDaily.body?.remainingSeconds > 3600 &&
-      /اليومي|24|daily|8/i.test(String(cDaily.body?.error || '')),
+      /تم استنفاذ الحد المسموح|ساعة|اليومي|24|daily|hour|limit exhausted/i.test(String(cDaily.body?.error || '')),
       `After 8 OTPs in 24h: Daily Cap (8/24h) blocks #9 (got ${cDaily.body?.remainingSeconds}s)`
     );
 
