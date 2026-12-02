@@ -1227,7 +1227,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </form>
               ) : (
                 <form onSubmit={handleConfirmForgotReset} className="space-y-3">
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                       {isArabic ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6 digits)'}
                     </label>
@@ -1242,6 +1242,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         placeholder="••••••"
                         className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                       />
+                    </div>
+                    <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
+                      <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
+                        {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={forgotCooldown > 0 || loading}
+                        onClick={() => handleSendForgotOtp()}
+                        className={`flex items-center gap-1 cursor-pointer font-bold ${
+                          forgotCooldown > 0
+                            ? 'text-slate-400 cursor-not-allowed'
+                            : 'text-emerald-600 dark:text-emerald-400 hover:underline'
+                        }`}
+                      >
+                        <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                        <span>
+                          {forgotCooldown > 0
+                            ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${forgotCooldown < 10 ? '0' : ''}${forgotCooldown})`
+                            : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                        </span>
+                      </button>
                     </div>
                   </div>
 
@@ -1325,7 +1347,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     )}
                   </button>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                  <div className="flex items-center justify-center pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                     <button
                       type="button"
                       onClick={() => {
@@ -1337,24 +1359,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     >
                       <ArrowRight className={`w-3.5 h-3.5 ${isArabic ? '' : 'rotate-180'}`} />
                       <span>{isArabic ? 'تعديل البريد' : 'Edit email'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={forgotCooldown > 0 || loading}
-                      onClick={() => handleSendForgotOtp()}
-                      className={`flex items-center gap-1 cursor-pointer font-bold ${
-                        forgotCooldown > 0
-                          ? 'text-slate-400 cursor-not-allowed'
-                          : 'text-emerald-600 dark:text-emerald-400 hover:underline'
-                      }`}
-                    >
-                      <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-                      <span>
-                        {forgotCooldown > 0
-                          ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${forgotCooldown < 10 ? '0' : ''}${forgotCooldown})`
-                          : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
-                      </span>
                     </button>
                   </div>
                 </form>
@@ -1757,6 +1761,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                   />
                 </div>
+                <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
+                  <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
+                    {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={resendCooldown > 0 || loading}
+                    onClick={handleResendOtp}
+                    className={`flex items-center gap-1 cursor-pointer font-bold ${
+                      resendCooldown > 0
+                        ? 'text-slate-400 cursor-not-allowed'
+                        : 'text-emerald-600 dark:text-emerald-400 hover:underline'
+                    }`}
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                    <span>
+                      {resendCooldown > 0
+                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} ${resendCooldown}s`
+                        : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                    </span>
+                  </button>
+                </div>
               </div>
 
               <button
@@ -1774,7 +1800,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 )}
               </button>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+              <div className="flex items-center justify-center pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                 <button
                   type="button"
                   onClick={() => {
@@ -1786,24 +1812,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 >
                   <ArrowRight className={`w-3.5 h-3.5 ${isArabic ? '' : 'rotate-180'}`} />
                   <span>{isArabic ? 'تعديل البيانات' : 'Edit details'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={resendCooldown > 0 || loading}
-                  onClick={handleResendOtp}
-                  className={`flex items-center gap-1 cursor-pointer font-bold ${
-                    resendCooldown > 0
-                      ? 'text-slate-400 cursor-not-allowed'
-                      : 'text-emerald-600 dark:text-emerald-400 hover:underline'
-                  }`}
-                >
-                  <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
-                  <span>
-                    {resendCooldown > 0
-                      ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} ${resendCooldown}s`
-                      : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
-                  </span>
                 </button>
               </div>
             </form>

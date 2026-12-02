@@ -2112,7 +2112,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
                             <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                               {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
@@ -2133,36 +2133,39 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             placeholder="••••••"
                             className="w-full px-3 py-2 text-center tracking-[6px] rounded-xl bg-white dark:bg-[#121622] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white"
                           />
+                          <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
+                            <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
+                              {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleResendVerifyEmailOtp}
+                              disabled={verifyLoading || verifyResendCooldown > 0}
+                              className={`text-xs font-bold flex items-center gap-1.5 transition-all ${
+                                verifyResendCooldown > 0
+                                  ? 'text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                  : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
+                              }`}
+                            >
+                              <RotateCcw className={`w-3.5 h-3.5 ${verifyLoading ? 'animate-spin' : ''}`} />
+                              <span>
+                                {verifyResendCooldown > 0
+                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${verifyResendCooldown < 10 ? '0' : ''}${verifyResendCooldown})`
+                                  : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                              </span>
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="submit"
-                            disabled={verifyLoading || verifyOtpInput.length < 6}
-                            className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-all"
-                          >
-                            {verifyLoading
-                              ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
-                              : (isArabic ? 'تأكيد الرمز وتوثيق البريد' : 'Confirm Code & Verify Email')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleResendVerifyEmailOtp}
-                            disabled={verifyLoading || verifyResendCooldown > 0}
-                            className={`px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                              verifyResendCooldown > 0
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed border border-transparent'
-                                : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 cursor-pointer'
-                            }`}
-                          >
-                            <RotateCcw className={`w-3.5 h-3.5 ${verifyLoading ? 'animate-spin' : ''}`} />
-                            <span>
-                              {verifyResendCooldown > 0
-                                ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${verifyResendCooldown < 10 ? '0' : ''}${verifyResendCooldown})`
-                                : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
-                            </span>
-                          </button>
-                        </div>
+                        <button
+                          type="submit"
+                          disabled={verifyLoading || verifyOtpInput.length < 6}
+                          className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-all"
+                        >
+                          {verifyLoading
+                            ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
+                            : (isArabic ? 'تأكيد الرمز وتوثيق البريد' : 'Confirm Code & Verify Email')}
+                        </button>
                       </form>
                     )}
                   </div>
@@ -2301,7 +2304,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
                             <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                               {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
@@ -2322,36 +2325,39 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             placeholder="••••••"
                             className="w-full px-3 py-2 text-center tracking-[6px] rounded-xl bg-white dark:bg-[#121622] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white"
                           />
+                          <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
+                            <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
+                              {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleResendEmailChangeOtp}
+                              disabled={emailLoading || emailResendCooldown > 0}
+                              className={`text-xs font-bold flex items-center gap-1.5 transition-all ${
+                                emailResendCooldown > 0
+                                  ? 'text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                  : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
+                              }`}
+                            >
+                              <RotateCcw className={`w-3.5 h-3.5 ${emailLoading ? 'animate-spin' : ''}`} />
+                              <span>
+                                {emailResendCooldown > 0
+                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`
+                                  : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                              </span>
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="submit"
-                            disabled={emailLoading || emailOtpInput.trim().length < 6}
-                            className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-all"
-                          >
-                            {emailLoading
-                              ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
-                              : (isArabic ? 'تأكيد التغيير' : 'Confirm Change')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleResendEmailChangeOtp}
-                            disabled={emailLoading || emailResendCooldown > 0}
-                            className={`px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                              emailResendCooldown > 0
-                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed border border-transparent'
-                                : 'bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 cursor-pointer'
-                            }`}
-                          >
-                            <RotateCcw className={`w-3.5 h-3.5 ${emailLoading ? 'animate-spin' : ''}`} />
-                            <span>
-                              {emailResendCooldown > 0
-                                ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`
-                                : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
-                            </span>
-                          </button>
-                        </div>
+                        <button
+                          type="submit"
+                          disabled={emailLoading || emailOtpInput.trim().length < 6}
+                          className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs disabled:opacity-50 transition-all"
+                        >
+                          {emailLoading
+                            ? (isArabic ? 'جارٍ التأكيد...' : 'Verifying...')
+                            : (isArabic ? 'تأكيد التغيير' : 'Confirm Change')}
+                        </button>
 
                         <div className="text-center pt-1">
                           <button
@@ -3050,11 +3056,25 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     )}
 
                     {delPreflight.hasVerifiedEmail && (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            {isArabic ? 'رمز التحقق عبر البريد الإلكتروني (6 أرقام)' : 'Email Verification Code (6 digits)'}
-                          </label>
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {isArabic ? 'رمز التحقق عبر البريد الإلكتروني (6 أرقام)' : 'Email Verification Code (6 digits)'}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={delOtp}
+                          onChange={(e) => setDelOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder={isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                        />
+                        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
+                          <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                            {delOtpSent
+                              ? (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")
+                              : (isArabic ? 'اطلب رمز التحقق أولاً:' : 'Request code first:')}
+                          </span>
                           <button
                             type="button"
                             disabled={delOtpLoading || (delPreflight.hasPassword !== false && !delPassword)}
@@ -3108,15 +3128,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               : (isArabic ? 'إرسال رمز التحقق' : 'Send Code')}
                           </button>
                         </div>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={delOtp}
-                          onChange={(e) => setDelOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                          placeholder={isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
-                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
-                        />
                       </div>
                     )}
 
