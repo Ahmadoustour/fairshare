@@ -358,7 +358,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
                       {renderPeerAvatar(tx, requester)}
-                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'من المستخدم:' : 'From:'}</span>
+                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'من المستخدم:' : 'From user:'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-blue-600 dark:text-blue-400 break-all">@{requester}</bdi>
                     </div>
                     <div className="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 flex items-center gap-1">
@@ -611,7 +611,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
                       {renderPeerAvatar(tx, sender)}
-                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'من المستخدم:' : 'From:'}</span>
+                      <span className="text-slate-500 dark:text-slate-400">{isArabic ? 'من المستخدم:' : 'From user:'}</span>
                       <bdi className="font-mono dir-ltr font-bold text-blue-600 dark:text-blue-400 break-all">@{sender}</bdi>
                     </div>
                     <div

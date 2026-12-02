@@ -1539,13 +1539,13 @@ export default function App() {
             showToast(
               curLangIsAr
                 ? `✓ تم إرسال ومزامنة (${syncedTotal}) معاملة مباشرة للسيرفر بنجاح`
-                : `✓ Synced (${syncedTotal}) offline direct transactions to the server`
+                : `✓ Successfully sent and synced (${syncedTotal}) direct transaction(s) to the server`
             );
           } else {
             showToast(
               curLangIsAr
                 ? `✓ تم إرسال (${syncedTotal}) معاملة وتعذر اعتماد (${totalRejected}) معاملة لحماية الرصيد والحدود`
-                : `Synced (${syncedTotal}) transaction(s); (${totalRejected}) rejected for wallet/limit protection`
+                : `✓ Sent (${syncedTotal}) transaction(s) and failed to approve (${totalRejected}) transaction(s) for balance and limits protection`
             );
           }
         }
@@ -5328,7 +5328,7 @@ export default function App() {
               transactionId: id,
               amount: Math.abs(tx.originalAmount || tx.signedAmount || 0),
               currency: tx.originalCurrency || updatedSettings.currency || 'USD',
-              reason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender',
+              reason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner',
             });
             if (!resp || resp.conflict || !resp.success) {
               await rollbackCancelledPending(Boolean(resp?.conflict));
@@ -7122,7 +7122,7 @@ export default function App() {
     }
 
     showToast(
-      isArabic ? `تم تحويل العملة إلى ${code}` : `Currency converted to ${code}`
+      isArabic ? `تم تحويل العملة إلى ${code}` : `Currency switched to ${code}`
     );
   };
 
@@ -8363,7 +8363,7 @@ export default function App() {
           showToast(
             isArabic
               ? `⛔ لا يمكن تعديل مبلغ الدين لأن الرصيد المتبقي بعد احتساب الدفعات السابقة سيكون (${remAfter} ${txCurr}) وهو أقل من الحد الأدنى 0.05. يرجى ضبط المبلغ ليكون مساوياً للمسدد (${formatRawInCurrency(actualRepaid, txCurr, true)}) لتصفية الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
-              : `⛔ Cannot modify debt: remaining amount after previous repayments would be (${remAfter} ${txCurr}), which is below 0.05. Either set it to (${formatRawInCurrency(actualRepaid, txCurr, false)}) to settle or increase so remaining is at least 0.05.`
+              : `⛔ Cannot edit debt amount because the remaining balance after counting previous payments will be (${remAfter} ${txCurr}), which is below the minimum of 0.05. Please adjust the amount to equal the settled amount (${formatRawInCurrency(actualRepaid, txCurr, false)}) to settle the debt or increase it so at least 0.05 remains.`
           );
           return;
         }
@@ -8443,7 +8443,7 @@ export default function App() {
                 showToast(
                   isArabic
                     ? `⛔ لا يمكن تخفيض مبلغ الدين عليك بهذا المقدار لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ لخصم الفارق (${formattedDiff}) وسيؤدي لعجز نقدي قدره (${formattedDeficit}).`
-                    : `⛔ Cannot decrease debt on you: remaining wallet cash (${formattedCurrent}) is insufficient to deduct (${formattedDiff}), causing deficit (${formattedDeficit}).`
+                    : `⛔ Cannot decrease the debt on you by this amount because your remaining wallet balance (${formattedCurrent}) is insufficient to deduct the difference (${formattedDiff}) and will lead to a cash deficit of (${formattedDeficit}).`
                 );
                 return;
               }
@@ -9555,7 +9555,7 @@ export default function App() {
         showToast(
           isArabic
             ? '⏳ يوجد طلب تعديل مبلغ قيد الانتظار أرسلته بالفعل لهذه المعاملة وبانتظار رد الطرف الآخر'
-            : '⏳ You already have a pending modification request awaiting counterparty approval'
+            : '⏳ You already have a pending amount modification request sent for this transaction awaiting counterparty response'
         );
         return;
       }
@@ -10170,7 +10170,7 @@ export default function App() {
         transactionId: txId,
         amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
         currency: targetTx?.originalCurrency || currencyCode,
-        reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender') : undefined),
+        reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner') : undefined),
       }).then((res) => {
         if (mutEpoch !== activeAccountEpochRef.current) return;
         if (res && res.conflict && actionType === 'CONFIRM') {
@@ -10247,7 +10247,7 @@ export default function App() {
                 ...t,
                 status: 'REJECTED' as const,
                 canceledBy: authUser?.username || activeAccount.name,
-                rejectionReason: reason || (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by sender'),
+                rejectionReason: reason || (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner'),
               };
             }
             return t;
@@ -10339,7 +10339,7 @@ export default function App() {
       actionType === 'CONFIRM'
         ? (isArabic
             ? '✓ تم تأكيد صحة المعاملة رسمياً، وأصبح السجل موثقاً وغير قابل للحذف!'
-            : '✓ Transaction officially verified, and the record is now permanently locked against deletion!')
+            : '✓ Transaction accuracy officially confirmed, and the record is now verified and non-deletable!')
         : isSenderCancelling
         ? (isArabic ? '✓ تم إلغاء المعاملة المعلقة بنجاح' : '✓ Pending transaction cancelled successfully')
         : (isArabic ? 'تم رفض المعاملة' : 'Transaction rejected')
@@ -12469,13 +12469,13 @@ export default function App() {
                 <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80">
                   {isArabic
                     ? 'طلبات الأصدقاء متوقفة مؤقتاً. يمكنك تسجيل المعاملات المباشرة فقط الآن وسيتم إرسالها للسيرفر تلقائياً فور عودة الاتصال.'
-                    : 'Friend requests are paused offline. Direct transactions remain enabled and will auto-sync once internet returns.'}
+                    : 'Friend requests are temporarily paused. You can record direct transactions only now and they will be sent to the server automatically once connection returns.'}
                 </p>
               </div>
             </div>
             {offlineDirectOutboxCount > 0 && (
               <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/30 text-[11px] font-bold whitespace-nowrap flex-shrink-0">
-                {isArabic ? `بانتظار الإرسال: ${offlineDirectOutboxCount}` : `Queued: ${offlineDirectOutboxCount}`}
+                {isArabic ? `بانتظار الإرسال: ${offlineDirectOutboxCount}` : `Awaiting send: ${offlineDirectOutboxCount}`}
               </span>
             )}
           </div>
@@ -12486,7 +12486,7 @@ export default function App() {
             <span className="font-semibold">
               {isArabic
                 ? `يوجد (${offlineDirectOutboxCount}) معاملة مباشرة محفوظة محلياً بانتظار المزامنة مع السيرفر`
-                : `${offlineDirectOutboxCount} offline direct transaction(s) waiting to sync with the server`}
+                : `There are (${offlineDirectOutboxCount}) direct transaction(s) saved locally awaiting sync with the server`}
             </span>
             <button
               type="button"

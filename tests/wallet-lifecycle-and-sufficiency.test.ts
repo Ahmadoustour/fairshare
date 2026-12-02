@@ -100,7 +100,7 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
 
       expect(arSub).toBe('إذا كنت تريد زيادة الأموال إلى محفظتك، أضف معاملة استلام عوائد.');
       expect(arSub).not.toContain('وستُخصم المصاريف');
-      expect(enSub).toBe('To increase your wallet funds, add an income transaction.');
+      expect(enSub).toBe('If you want to increase your wallet funds, add an income receipt transaction.');
       expect(enSub).not.toContain('Expenses and payments are deducted');
     });
   });

@@ -124,7 +124,7 @@ export const TRANSLATIONS = {
 
     // Financial Cards & Wallet Logic
     activeWalletTitle: 'Your Wallet',
-    activeWalletSub: 'To increase your wallet funds, add an income transaction.',
+    activeWalletSub: 'If you want to increase your wallet funds, add an income receipt transaction.',
     netWorthTitle: 'Your Net Funds After Settling Debts & Expenses',
 
     // Smart Multi-Currency Features
@@ -137,7 +137,7 @@ export const TRANSLATIONS = {
     overallNetTitle: 'Net Pending Debts with People',
     youOweInTotal: 'Total debts you need to pay',
     youAreOwedInTotal: 'Total money owed to you by people',
-    allSettled: 'Your financial standing is fully settled (0.00)',
+    allSettled: 'Your financial balance is completely settled (0.00)',
 
     // Quick Input Modes
     tabDebt: 'Debt Transaction',
@@ -356,7 +356,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر التحقق من الرمز': 'Could not verify code.',
     'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً': 'No internet connection. Please check your network and try again.',
     'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً': 'Weak internet connection or unable to reach the server. Please try again.',
-    'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً': 'Weak internet connection or unable to reach the server. Please try again.',
+    'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً': 'Connection to the mail server is weak or timed out, please try again.',
     'تعذر الاتصال بالسيرفر لتغيير كلمة المرور': 'Could not connect to server to change password.',
     'تعذر تغيير كلمة المرور': 'Could not change password.',
     'تعذر مزامنة السجلات مع السيرفر': 'Could not sync records with server.',
@@ -411,7 +411,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم إلغاء جميع الجلسات النشطة على الأجهزة الأخرى فور تغيير كلمة المرور عدا الجهاز الحالي.': 'All active sessions on other devices were revoked after changing password.',
     'لا يمكن حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى': 'Cannot delete a contact with an active unsettled balance.',
     'يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى. يرجى تصفية الحساب أولاً لحماية السجلات المالية.': 'The system strictly prohibits deleting a contact linked to an active unsettled balance. Please settle the account first to protect financial records.',
-    'يمنع النظام حذف الصديق قبل تصفية جميع الأرصدة (0.00) وإغلاق كافة الطلبات والديون المعلقة.': 'Cannot unfriend until all balances are 0.00 and all pending requests and debts are closed.',
+    'يمنع النظام حذف الصديق قبل تصفية جميع الأرصدة (0.00) وإغلاق كافة الطلبات والديون المعلقة.': 'The system prohibits removing the friend before settling all balances (0.00) and closing all pending requests and debts.',
     'لا يمكنك إلغاء الصداقة طالما أن هناك معاملات أو ديوناً قائمة غير مسوّاة بينكما': 'Cannot unfriend while there are unsettled transactions or debts between you.',
     'تعذر حذف الحساب من الخادم، يرجى المحاولة لاحقاً': 'Failed to delete account from server, please try again later.',
     'لا يمكن تعديل هذه المعاملة لأن رصيد المحفظة سيصبح سالباً بعجز نقدي': 'Cannot modify this transaction because wallet balance would become negative.',
@@ -431,9 +431,9 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'لا يمكن تسجيل معاملة دين مع حسابك نفسه (Self-Lending Shield Rejected)': 'Cannot record a debt transaction with your own account.',
     'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة': 'Cannot pay an amount less than 0.05 in any currency.',
     'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)': 'Remaining balance after partial payment cannot be less than 0.05 (please settle in full).',
-    'يوجد طلب سداد معلق بالفعل بين هذين الحسابين وبانتظار البت فيه (إما القبول أو الرفض). لا يمكن إرسال طلب سداد جديد في نفس الوقت.': 'A pending settlement request already exists between these two accounts. Please resolve it first.',
-    'يوجد طلب تصفية وسداد معلق حالياً بين هذين الحسابين وبانتظار اعتماده. لا يمكن إرسال معاملات أو ديون جديدة حتى يتم البت في طلب التصفية أولاً لمنع تضارب الحسابات.': 'A pending settlement request is awaiting approval between these two accounts. Resolve it before sending new transactions.',
-    'تعذر الاتصال بخادم البريد الإلكتروني. يرجى التأكد من ضبط متغيرات SMTP (SMTP_USER و SMTP_PASS).': 'Could not connect to mail server. Please check SMTP configuration.',
+    'يوجد طلب سداد معلق بالفعل بين هذين الحسابين وبانتظار البت فيه (إما القبول أو الرفض). لا يمكن إرسال طلب سداد جديد في نفس الوقت.': 'A pending settlement request already exists between these two accounts awaiting a decision (accept or reject). Cannot send a new settlement request at the same time.',
+    'يوجد طلب تصفية وسداد معلق حالياً بين هذين الحسابين وبانتظار اعتماده. لا يمكن إرسال معاملات أو ديون جديدة حتى يتم البت في طلب التصفية أولاً لمنع تضارب الحسابات.': 'A settlement and payment request is currently pending approval between these two accounts. New transactions or debts cannot be sent until the settlement request is decided first to prevent account conflicts.',
+    'تعذر الاتصال بخادم البريد الإلكتروني. يرجى التأكد من ضبط متغيرات SMTP (SMTP_USER و SMTP_PASS).': 'Could not connect to the email server. Please make sure SMTP variables (SMTP_USER and SMTP_PASS) are configured.',
     'تم إلغاء هذا البريد الإلكتروني بعد تغييره لحسابك. يرجى استخدام البريد الجديد أو اسم المستخدم.': 'This email was retired after changing your account email. Please use your new email or username.',
     'كلمة المرور الجديدة مطابقة لكلمة المرور القديمة! يرجى اختيار كلمة مرور مختلفة': 'New password matches the current password! Please choose a different one.',
     'الملف تالف أو غير متوافق': 'File is corrupted or incompatible.',
@@ -453,8 +453,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'كلمة المرور مطلوبة': 'Password is required.',
     'كلمة المرور طويلة جداً (الحد الأقصى 64 خانة)': 'Password is too long (maximum 64 characters).',
     'البريد الإلكتروني المستلم غير صالح': 'Invalid recipient email address.',
-    'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر (سواء كان موثقاً أم لا)': 'This email is already registered to another account on the server.',
-    'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر، لا يمكن توثيقه لهذا الحساب.': 'This email is already registered to another account and cannot be verified for this account.',
+    'عذراً، هذا البريد الإلكتروني مسجل بالفعل لحساب آخر على السيرفر (سواء كان موثقاً أم لا)': 'Sorry, this email is already registered to another account on the server (whether verified or not).',
+    'عذراً، هذا البريد الإلكتروني مسجل مسبقاً لحساب آخر على السيرفر، لا يمكن توثيقه لهذا الحساب.': 'Sorry, this email is already registered to another account on the server and cannot be verified for this account.',
     'انتهت صلاحية جلسة التحقق، يرجى المحاولة مجدداً': 'Verification session expired. Please try again.',
     'تم استنفاذ الحد المسموح للتحقق، يرجى إكمال التحقق البشري للمتابعة': 'Verification limit reached. Please complete human verification to continue.',
     'خطأ أثناء التحقق من السيرفر': 'Error during server verification.',
@@ -480,9 +480,9 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'معاملة الدين هذه مصفّاة ومغلقة بالكامل مسبقاً ولا يمكن إجراء سداد إضافي عليها': 'This debt transaction is already settled and closed in full.',
     'يجب أن يكون مبلغ التخفيض والمبلغ المتبقي أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة': 'Reduction amount and remaining balance must be greater than $0.05, or choose Full Waiver to zero out the debt.',
     'طلب تصفية متزامن قيد المعالجة لهذه المعاملة بالفعل (409 Conflict: Concurrent Transaction Settlement Detected)': 'A concurrent settlement request is already in progress for this transaction.',
-    'تمت تصفية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓': 'Debt settled and wallet cash updated atomically ✓',
+    'تمت تصفية الدين وتحديث كاش المحفظة لمرة واحدة فقط بنجاح وتأمين القفل الذري ✓': 'Debt settled and wallet cash updated once only successfully, with atomic lock secured ✓',
     'لا يمكن إجراء مقاصة ذاتية على نفس الحساب': 'Cannot perform mutual debt offset on the same account.',
-    'المقاصة الآلية تتطلب وجود ديون متبادلة قائمة في ذمة الطرفين في آن واحد لتصفية الفارق': 'Automatic offsetting requires active mutual debts between both parties simultaneously.',
+    'المقاصة الآلية تتطلب وجود ديون متبادلة قائمة في ذمة الطرفين في آن واحد لتصفية الفارق': 'Automatic offsetting requires active mutual debts owed by both parties simultaneously to settle the difference.',
     'غير مصرح بتنفيذ هذه العملية من هذا الحساب': 'You are not authorized to perform this action from this account.',
     'غير مصرح لك بتعديل حساب آخر': 'You are not authorized to modify another account.',
     'غير مصرح لك بتغيير كلمة مرور حساب آخر': 'You are not authorized to change another account password.',
@@ -577,7 +577,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'صيغة البريد الإلكتروني غير صحيحة': 'Invalid email format.',
     'يجب أن تحتوي كلمة المرور على حرف إنجليزي واحد على الأقل': 'Password must contain at least one English letter.',
     'يجب أن تحتوي كلمة المرور على رقم واحد على الأقل': 'Password must contain at least one number.',
-    'تعذر الاتصال بخادم البريد: فشل التحقق من خادم البريد': 'Could not connect to mail server.',
+    'تعذر الاتصال بخادم البريد: فشل التحقق من خادم البريد': 'Could not connect to mail server: mail server verification failed.',
     '✓ تم قبول طلب الصداقة': '✓ Friend request accepted',
     'تم تمديد مهلة المعاملة': 'Transaction due date extended',
     'تم تخفيض مبلغ المعاملة': 'Transaction amount reduced',
@@ -808,6 +808,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'يرجى تغيير البريد الإلكتروني من القسم المخصص له': 'Please change your email from the dedicated email section',
     'يرجى إدخال كلمة المرور الحالية لإعداد رمز الحماية': 'Current password is required to set up security lock',
     'يرجى إدخال كلمة المرور الحالية لتفعيل البصمة': 'Please enter your current password to enable biometrics.',
+    'تعذر حفظ المعاملة المباشرة على السيرفر': 'Could not save direct transaction on the server.',
+    'لا يوجد اتصال بالإنترنت، تعذر مزامنة المعاملات المباشرة المعلقة': 'No internet connection, could not sync pending direct transactions.',
+    'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة': 'Could not reach the server to sync direct transactions.',
+    'تعذر تسوية المعاملة المباشرة على السيرفر': 'Could not settle the direct transaction on the server.',
+    'تعذر تصدير النسخة الاحتياطية': 'Could not export backup.',
   };
 
   const toArMap: Record<string, string> = {};
@@ -817,9 +822,13 @@ export function translateServerMessage(msg: any, lang: Language): string {
 
   if (!isAr) {
     if (toEnMap[trimmed]) return toEnMap[trimmed];
-    const mailErrMatch = trimmed.match(/^تعذر إرسال رمز (?:التحقق|تغيير كلمة المرور):\s*(.+)$/);
-    if (mailErrMatch) {
-      return `Could not send verification code: ${mailErrMatch[1]}`;
+    const mailVerifyErrMatch = trimmed.match(/^تعذر إرسال رمز التحقق:\s*(.+)$/);
+    if (mailVerifyErrMatch) {
+      return `Could not send verification code: ${mailVerifyErrMatch[1]}`;
+    }
+    const mailPassErrMatch = trimmed.match(/^تعذر إرسال رمز تغيير كلمة المرور:\s*(.+)$/);
+    if (mailPassErrMatch) {
+      return `Could not send password change code: ${mailPassErrMatch[1]}`;
     }
     const serverStatusErrMatch = trimmed.match(/^خطأ في استجابة الخادم \((\d+)\)$/);
     if (serverStatusErrMatch) {
@@ -1034,15 +1043,22 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (otpHourlyLimitMatch) {
       return `Verification code request limit reached. Please wait ${otpHourlyLimitMatch[1]} minute(s).`;
     }
+    const formatFreezeTimeEn = (rawTime: string) =>
+      rawTime
+        .replace(/(\d+)\s*ساعة/g, (_, n) => `${n} ${Number(n) === 1 ? 'hour' : 'hours'}`)
+        .replace(/(\d+)\s*دقيقة/g, (_, n) => `${n} ${Number(n) === 1 ? 'minute' : 'minutes'}`)
+        .replace(/ساعة/g, 'hours')
+        .replace(/دقيقة/g, 'minutes')
+        .replace(/\s+و\s+/g, ' and ');
     const sensitiveFreezeMatch = trimmed.match(/^العمليات الحساسة مجمدة مؤقتاً بعد تغيير كلمة المرور، يرجى المحاولة بعد (.+?)\.?$/);
     if (sensitiveFreezeMatch) {
-      const timeEn = sensitiveFreezeMatch[1].replace(/ساعة/g, 'h').replace(/دقيقة/g, 'm').replace(/\s+و\s+/g, ' ');
+      const timeEn = formatFreezeTimeEn(sensitiveFreezeMatch[1]);
       return `Sensitive operations are temporarily frozen after changing your password. Please try again in ${timeEn}.`;
     }
     const legacySensitiveFreezeMatch = trimmed.match(/^العمليات المالية الحساسة مجمدة مؤقتاً لمدة 24 ساعة \(يوم كامل\) لأسباب أمنية إثر تغيير كلمة المرور حديثاً\. الوقت المتبقي:\s*(.+?)\.?$/);
     if (legacySensitiveFreezeMatch) {
-      const timeEn = legacySensitiveFreezeMatch[1].replace(/ساعة/g, 'h').replace(/دقيقة/g, 'm').replace(/\s+و\s+/g, ' ');
-      return `Sensitive operations are temporarily frozen after changing your password. Please try again in ${timeEn}.`;
+      const timeEn = formatFreezeTimeEn(legacySensitiveFreezeMatch[1]);
+      return `Sensitive financial operations are temporarily frozen for 24 hours (a full day) for security reasons following a recent password change. Time remaining: ${timeEn}.`;
     }
     const resendFailMatch = trimmed.match(/^تعذر (?:إعادة )?إرسال رمز (?:التحقق|تغيير كلمة المرور)(?: إلى بريدك الإلكتروني)?[،.]\s*(.+)$/);
     if (resendFailMatch) {
@@ -1065,15 +1081,17 @@ export function translateServerMessage(msg: any, lang: Language): string {
         .replace(/ثانية/g, 'seconds');
       return `Temporarily exhausted allowed limit. Please try again in ${waitPart}.`;
     }
-    const secCodeOldEmailSentMatch = trimmed.match(/^(تم إرسال|تمت إعادة إرسال) رمز التحقق \(6 أرقام\) إلى بريدك الحالي \(([^)]+)\) بنجاح.*$/);
+    const secCodeOldEmailSentMatch = trimmed.match(/^(تم إرسال|تمت إعادة إرسال) رمز التحقق \(6 أرقام\) إلى بريدك الحالي \(([^)]+)\) بنجاح(.*)$/);
     if (secCodeOldEmailSentMatch) {
       const verb = secCodeOldEmailSentMatch[1] === 'تمت إعادة إرسال' ? 'resent' : 'sent';
-      return `Verification code (6 digits) ${verb} to your current email (${secCodeOldEmailSentMatch[2]}) successfully — valid for 15 minutes (check Inbox & Spam).`;
+      const has15 = /15 دقيقة/.test(secCodeOldEmailSentMatch[3] || '');
+      return `Verification code (6 digits) ${verb} to your current email (${secCodeOldEmailSentMatch[2]}) successfully${has15 ? ' — valid for 15 minutes (check Inbox & Spam)' : ''}.`;
     }
-    const verCodeNewEmailSentMatch = trimmed.match(/^(تم إرسال|تمت إعادة إرسال) رمز التحقق \(6 أرقام\) إلى بريدك الجديد \(([^)]+)\) بنجاح.*$/);
+    const verCodeNewEmailSentMatch = trimmed.match(/^(تم إرسال|تمت إعادة إرسال) رمز التحقق \(6 أرقام\) إلى بريدك الجديد \(([^)]+)\) بنجاح(.*)$/);
     if (verCodeNewEmailSentMatch) {
       const verb = verCodeNewEmailSentMatch[1] === 'تمت إعادة إرسال' ? 'resent' : 'sent';
-      return `Verification code (6 digits) ${verb} to your new email (${verCodeNewEmailSentMatch[2]}) successfully — valid for 15 minutes (check Inbox & Spam).`;
+      const has15 = /15 دقيقة/.test(verCodeNewEmailSentMatch[3] || '');
+      return `Verification code (6 digits) ${verb} to your new email (${verCodeNewEmailSentMatch[2]}) successfully${has15 ? ' — valid for 15 minutes (check Inbox & Spam)' : ''}.`;
     }
     const emailChangedSuccessUnverifiedMatch = trimmed.match(/^تم تغيير البريد الإلكتروني إلى \(([^)]+)\) بنجاح[،.]\s*يمكنك توثيقه الآن\.?$/);
     if (emailChangedSuccessUnverifiedMatch) {

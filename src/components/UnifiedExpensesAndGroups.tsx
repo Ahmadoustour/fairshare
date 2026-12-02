@@ -736,7 +736,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const paymentPhrase = getPaymentMethodPhrase(tx.flowType || (tx.signedAmount >= 0), tx.originalCurrency || 'USD', isArabic);
     const text = isArabic
       ? `*إيصال FairShare*\n👤 الاسم / الجهة: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${translateCategory(tx.category, 'ar')}\n${tx.note ? `💬 ملاحظة: ${translateServerMessage(tx.note, 'ar')}\n` : ''}عبر تطبيق FairShare`
-      : `*FairShare Receipt*\n👤 Name / Source: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Movement: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${tx.note ? `💬 Note: ${translateServerMessage(tx.note, 'en')}\n` : ''}via FairShare App`;
+      : `*FairShare Receipt*\n👤 Name / Entity: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Movement: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${tx.note ? `💬 Note: ${translateServerMessage(tx.note, 'en')}\n` : ''}via FairShare App`;
 
     if (navigator.clipboard) {
       navigator.clipboard.writeText(text);
@@ -1539,7 +1539,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               title={
                                 tx.settlementRateType === 'FIXED_AT_CREATION'
                                   ? (isArabic ? 'اتفاق السداد: مثبت بسعر تاريخ الإنشاء' : 'Settlement Agreement: Fixed at creation date rate')
-                                  : (isArabic ? 'اتفاق السداد: سعر الصرف وقت السداد الفعلي' : 'Settlement Agreement: Exchange rate on actual payment day')
+                                  : (isArabic ? 'اتفاق السداد: سعر الصرف وقت السداد الفعلي' : 'Settlement Agreement: Exchange rate at actual payment time')
                               }
                             >
                               <span>{tx.settlementRateType === 'FIXED_AT_CREATION' ? '🔒' : '📈'}</span>
@@ -1911,7 +1911,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               <span className="font-bold text-slate-800 dark:text-zinc-200">
                                 {tx.settlementRateType === 'FIXED_AT_CREATION'
                                   ? (isArabic ? '🔒 تثبيت المقابل بسعر اليوم (سعر ثابت)' : "🔒 Fix Equivalent at Today's Rate (Fixed)")
-                                  : (isArabic ? '📈 سعر الصرف وقت السداد الفعلي (سعر عائم)' : '📈 Exchange Rate on Actual Payment Day (Floating)')}
+                                  : (isArabic ? '📈 سعر الصرف وقت السداد الفعلي (سعر عائم)' : '📈 Exchange Rate at Actual Payment Time (Floating)')}
                               </span>
                             </div>
                           )}

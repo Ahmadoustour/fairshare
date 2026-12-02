@@ -211,7 +211,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           title: arabicMode ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
           message: arabicMode
             ? `مرحباً بك! تم تسجيل حسابك الجديد${name ? ` "${name}"` : ''} بنجاح في تطبيق FairShare.`
-            : `Welcome! Your new account${name ? ` "${name}"` : ''} was registered successfully in FairShare.`,
+            : `Welcome! Your new account${name ? ` "${name}"` : ''} was registered successfully in FairShare app.`,
         };
       }
       case 'SECURITY_PASSWORD_CHANGED': {
@@ -255,7 +255,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           });
         }
         return {
-          title: item.title || (arabicMode ? '✅ تم قبول معاملة مالية جديدة' : '✅ New Transaction Accepted'),
+          title: item.title || (arabicMode ? '✅ تم قبول معاملة مالية جديدة' : '✅ New Financial Transaction Accepted'),
           message: item.message,
         };
       }
@@ -297,7 +297,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           });
         }
         return {
-          title: item.title || (arabicMode ? '❌ تم رفض معاملة مالية جديدة' : '❌ New Transaction Rejected'),
+          title: item.title || (arabicMode ? '❌ تم رفض معاملة مالية جديدة' : '❌ New Financial Transaction Rejected'),
           message: item.message,
         };
       }
@@ -321,7 +321,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           });
         }
         return {
-          title: item.title || (arabicMode ? '📩 لديك معاملة مالية جديدة' : '📩 New Financial Transaction'),
+          title: item.title || (arabicMode ? '📩 لديك معاملة مالية جديدة' : '📩 You Have a New Financial Transaction'),
           message: item.message,
         };
       }
@@ -789,7 +789,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                       className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
                     >
                       <Clock className="w-3 h-3 flex-shrink-0" />
-                      <span>{isArabic ? 'عرض في صفحة المعاملات للبت بالطلب 📋' : 'View in Transactions to Respond 📋'}</span>
+                      <span>{isArabic ? 'عرض في صفحة المعاملات للبت بالطلب 📋' : 'View in Transactions page to decide on the request 📋'}</span>
                     </button>
                   </div>
                 )}

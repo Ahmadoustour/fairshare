@@ -70,7 +70,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
         setError(
           isArabic
             ? 'يجب أن يكون مبلغ التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
-            : 'Reduction amount must be strictly greater than $0.05 USD, or choose Full Waiver to zero out'
+            : 'Reduction amount must be greater than $0.05, or choose Full Waiver to zero out the transaction'
         );
         return;
       }
@@ -78,7 +78,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
         setError(
           isArabic
             ? 'مبلغ التخفيض يغطي كامل المبلغ أو يزيد عنه، يرجى اختيار التنازل الكامل لتصفير المعاملة'
-            : 'Reduction covers the whole amount, please choose Full Waiver to zero out'
+            : 'Reduction amount covers or exceeds the entire amount, please choose Full Waiver to zero out the transaction'
         );
         return;
       }
@@ -87,7 +87,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
         setError(
           isArabic
             ? 'يجب أن يكون المبلغ المتبقي بعد التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
-            : 'Remaining balance after reduction must be strictly greater than $0.05 USD, or choose Full Waiver to zero out'
+            : 'Remaining amount after reduction must be greater than $0.05, or choose Full Waiver to zero out the transaction'
         );
         return;
       }
@@ -219,7 +219,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
               {validReduction > 0 && (
                 <div className="pt-1 text-xs space-y-1">
                   <div className="flex items-center justify-between text-slate-500 dark:text-zinc-400">
-                    <span>{isArabic ? 'المبلغ المخفض:' : 'Reduction:'}</span>
+                    <span>{isArabic ? 'المبلغ المخفض:' : 'Reduced Amount:'}</span>
                     <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
                       -{formatRawInCurrency(validReduction, activeCurrency, isArabic)}
                     </span>

@@ -354,7 +354,7 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                 <span>{isArabic ? 'مبلغ وعملة السداد:' : 'Payment Amount & Currency:'}</span>
                 {paymentCurrency !== debtCurrency && (
                   <span className={`font-mono text-[10px] ${accentText}`}>
-                    {isArabic ? `عملة أصل الدين: ${debtCurrency}` : `Original debt currency: ${debtCurrency}`}
+                    {isArabic ? `عملة أصل الدين: ${debtCurrency}` : `Debt principal currency: ${debtCurrency}`}
                   </span>
                 )}
               </div>
@@ -411,14 +411,14 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                       <strong className={`font-mono ${accentText}`}>{formattedRawAmount}</strong>
                     </div>
                     <div className="flex justify-between items-center">
-                      <span className="opacity-80">{isArabic ? 'المبلغ المراد دفعه:' : 'Entered Payment:'}</span>
+                      <span className="opacity-80">{isArabic ? 'المبلغ المراد دفعه:' : 'Amount to pay:'}</span>
                       <strong className="font-mono text-rose-700 dark:text-rose-300">
                         {formattedEnteredPay}
                         {paymentCurrency !== debtCurrency && ` (${formattedEnteredInDebt})`}
                       </strong>
                     </div>
                     <div className="flex justify-between items-center pt-1 border-t border-rose-500/20 font-bold">
-                      <span className="text-rose-900 dark:text-rose-200">{isArabic ? 'قيمة الزيادة المرفوضة:' : 'Excess Amount (Blocked):'}</span>
+                      <span className="text-rose-900 dark:text-rose-200">{isArabic ? 'قيمة الزيادة المرفوضة:' : 'Rejected excess amount:'}</span>
                       <strong className="font-mono text-rose-600 dark:text-rose-400">
                         +{formattedExcessInPay}
                         {paymentCurrency !== debtCurrency && ` (${isArabic ? 'يعادل' : 'equiv.'} +${formattedExcessInDebt})`}
@@ -428,7 +428,7 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                   <p className="text-[10px] text-rose-700/90 dark:text-rose-300/80 leading-normal">
                     {isArabic
                       ? '⛔ غير مسموح بسداد مبلغ يتجاوز قيمة الدين. تم تعطيل زر التأكيد، يرجى تعديل المبلغ ليكون مساوياً للدين أو أقل منه للسداد الجزئي.'
-                      : '⛔ Overpayment is not allowed. The confirmation button is disabled; adjust the payment to equal or be less than the remaining debt.'}
+                      : '⛔ Paying an amount exceeding the debt value is not allowed. The confirmation button is disabled; please adjust the amount to equal the debt or be less for partial settlement.'}
                   </p>
                 </div>
               )}

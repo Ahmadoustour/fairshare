@@ -1149,10 +1149,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     {onlineCashflowType === 'REQUEST'
                       ? (isArabic
                           ? '🔒 طلبات الأصدقاء مغلقة بدون إنترنت. اختر «مباشر» لتسجيلها محلياً وإرسالها تلقائياً عند عودة الاتصال.'
-                          : '🔒 Friend requests are locked offline. Select Direct to queue locally and auto-sync when back online.')
+                          : '🔒 Friend requests are locked without internet. Choose Direct to record it locally and send it automatically when connection returns.')
                       : (isArabic
                           ? '📶 وضع عدم الاتصال: تُحفظ المعاملة المباشرة بأمان في جهازك وتُرسل تلقائياً للسيرفر فور عودة الإنترنت.'
-                          : '📶 Offline Mode: Direct transaction is saved securely locally and will auto-sync once internet is restored.')}
+                          : '📶 Offline mode: The direct transaction is saved securely on your device and sent automatically to the server as soon as internet returns.')}
                   </p>
                 ) : onlineCashflowType === 'REQUEST' ? (
                   <p className="text-blue-800 dark:text-blue-300 font-medium">
@@ -1258,10 +1258,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     {onlineDebtType === 'REQUEST'
                       ? (isArabic
                           ? '🔒 طلبات الأصدقاء مغلقة بدون إنترنت. اختر «دين شخصي مباشر» لحفظه وإرساله تلقائياً عند عودة الاتصال.'
-                          : '🔒 Friend requests are locked offline. Select Direct Personal Debt to save offline and auto-sync when online.')
+                          : '🔒 Friend requests are locked without internet. Choose "Direct Personal Debt" to save it and send it automatically when connection returns.')
                       : (isArabic
                           ? '📶 وضع عدم الاتصال: يُحفظ الدين الشخصي المباشر في جهازك ويُرسل تلقائياً للسيرفر فور استعادة الإنترنت.'
-                          : '📶 Offline Mode: Direct personal debt saves offline locally and will auto-sync as soon as internet recovers.')}
+                          : '📶 Offline mode: The direct personal debt is saved on your device and sent automatically to the server as soon as internet is restored.')}
                   </p>
                 ) : onlineDebtType === 'DIRECT' ? (
                   <p className="text-emerald-800 dark:text-emerald-300 font-medium">
@@ -1985,7 +1985,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 {isSubmitting
                   ? (isArabic ? 'جاري التحقق وتسجيل المعاملة...' : 'Verifying and recording transaction...')
                   : (activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode)
-                  ? (isArabic ? 'يتطلب الإنترنت لإرسال طلب لصديق' : 'Internet required for friend requests')
+                  ? (isArabic ? 'يتطلب الإنترنت لإرسال طلب لصديق' : 'Requires internet to send a friend request')
                   : `${t.recordEntry} (${amountSign}${rawAmountValue || '0'} ${currentSymbol})`}
               </span>
             </button>

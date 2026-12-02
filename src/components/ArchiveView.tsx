@@ -1236,9 +1236,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                             ? isArabic
                               ? 'مدين لك'
                               : 'Owes you'
-                            : isArabic
-                            ? ''
-                            : 'Settled'}
+                            : ''}
                         </div>
                         <div
                           className={`font-mono font-bold text-xs tabular-nums ${

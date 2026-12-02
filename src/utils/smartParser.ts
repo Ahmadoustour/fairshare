@@ -256,10 +256,8 @@ export function calculateNetBalance(
   const formattedAbs = formatCurrencyValue(netSum, currencyCode, isArabic);
 
   let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
-  let humanReadableText = isArabic
-    ? ''
-    : `All settled up with ${contactName}`;
-  let shortSummary = isArabic ? '' : 'Settled';
+  let humanReadableText = '';
+  let shortSummary = '';
 
   if (netSum > 0) {
     status = 'YOU_OWE';

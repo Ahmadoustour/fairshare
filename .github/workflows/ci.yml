@@ -37,10 +37,10 @@ jobs:
       - name: Build Application
         run: npm run build
 
-      - name: Run Experimental Tests (Jest Suite - 717 Tests)
+      - name: Run Experimental Tests (Jest Suite - 982 Tests / 43 Suites)
         run: npm test
 
-      - name: Run Real Live Bot Tests (2358 Live Tests)
+      - name: Run Real Live Bot Tests (2686 Live Tests)
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key
           MAIL_MODE: mock

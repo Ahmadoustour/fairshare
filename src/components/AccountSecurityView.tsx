@@ -1586,7 +1586,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 );
               })
               .catch(() => {
-                setErrorMsg(isArabic ? 'تعذر تشفير رمز الحماية على هذا المتصفح' : 'Could not hash PIN in this browser');
+                setErrorMsg(isArabic ? 'تعذر تشفير رمز الحماية على هذا المتصفح' : 'Could not encrypt the security PIN on this browser');
               });
           } else {
             setErrorMsg(isArabic ? 'الرمز غير متطابق، أعد المحاولة' : 'PIN does not match, please try again');
@@ -1631,7 +1631,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
             );
           })
           .catch(() => {
-            setErrorMsg(isArabic ? 'تعذر تشفير النمط على هذا المتصفح' : 'Could not hash pattern in this browser');
+            setErrorMsg(isArabic ? 'تعذر تشفير النمط على هذا المتصفح' : 'Could not encrypt the pattern on this browser');
           });
       } else {
         setErrorMsg(isArabic ? 'النمط غير متطابق، حاول مجدداً' : 'Pattern does not match, try again');
@@ -2067,8 +2067,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                       {isArabic
-                        ? 'سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك لتأكيد ملكيته.'
-                        : 'A 6-digit verification code will be sent to your email to verify ownership.'}
+                        ? 'سيتم إرسال رمز التحقق إلى بريدك لتأكيد ملكيته.'
+                        : 'A verification code will be sent to your email to verify ownership.'}
                     </p>
 
                     {verifyError && (
@@ -2101,8 +2101,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-300 text-center font-medium leading-relaxed">
                           <div>
                             {isArabic
-                              ? 'تم إرسال رمز التحقق (6 أرقام) إلى:'
-                              : 'Verification code (6 digits) sent to:'}
+                              ? 'تم إرسال رمز التحقق إلى:'
+                              : 'Verification code sent to:'}
                           </div>
                           <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
                             {activeAccount?.email || authUser?.email}
@@ -2423,7 +2423,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
-                        {isArabic ? 'عبر كلمة المرور القديمة' : 'With Old Password'}
+                        {isArabic ? 'عبر كلمة المرور القديمة' : 'Via Old Password'}
                       </button>
                       <button
                         type="button"
@@ -2963,7 +2963,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {isArabic
                       ? `سيتم حذف حساب "${accountToDelete.name}" فقط من السيرفر وكافة الأجهزة وإبطال جلساته فوراً دون المساس ببقية الحسابات المسجلة. بينما ستبقى معاملاتك عند الطرف الآخر مؤرشفة ومقفلة باسم المستخدم وبجانبه «الحساب محذوف».`
-                      : `Permanently deletes only "${accountToDelete.name}" from servers & all devices and revokes its sessions immediately without affecting other registered accounts. Counterparty records remain archived & locked with username alongside «Deleted Account».`}
+                      : `Account "${accountToDelete.name}" only will be deleted from the server & all devices and its sessions revoked immediately without affecting other registered accounts. Meanwhile, your transactions at the counterparty will remain archived & locked with username alongside «Deleted Account».`}
                   </p>
                 </div>
 
@@ -2980,7 +2980,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 {delPreflightLoading ? (
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{isArabic ? 'جارٍ فحص الديون والطلبات المفتوحة لهذا الحساب...' : 'Checking balances & pending requests for this account...'}</span>
+                    <span>{isArabic ? 'جارٍ فحص الديون والطلبات المفتوحة لهذا الحساب...' : 'Checking open debts & requests for this account...'}</span>
                   </div>
                 ) : delPreflight && !delPreflight.canDelete ? (
                   <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs space-y-1.5 text-start">
@@ -3342,7 +3342,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                       }}
                       className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                     >
-                      {lockSyncLoading ? (isArabic ? 'جاري...' : '...') : (isArabic ? 'تأكيد' : 'Confirm')}
+                      {lockSyncLoading ? (isArabic ? 'جاري...' : 'Processing...') : (isArabic ? 'تأكيد' : 'Confirm')}
                     </button>
                     <button
                       type="button"
@@ -3576,7 +3576,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             }}
                             className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                           >
-                            {bioPasswordLoading ? (isArabic ? 'جاري...' : '...') : (isArabic ? 'تأكيد' : 'Confirm')}
+                            {bioPasswordLoading ? (isArabic ? 'جاري...' : 'Processing...') : (isArabic ? 'تأكيد' : 'Confirm')}
                           </button>
                           <button
                             type="button"
@@ -3605,7 +3605,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                 {!isConfirmingPin
                   ? isArabic ? 'أدخل رمز PIN الجديد (4 أرقام)' : 'Enter New 4-Digit PIN'
-                  : isArabic ? 'أعد إدخال رمز PIN للتأكيد' : 'Confirm 4-Digit PIN'}
+                  : isArabic ? 'أعد إدخال رمز PIN للتأكيد' : 'Re-enter PIN to confirm'}
               </h4>
 
 
@@ -3643,7 +3643,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
               <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                 {!isConfirmingPattern
                   ? isArabic ? 'ارسم نمط القفل الجديد (وصل 4 نقاط على الأقل)' : 'Draw new lock pattern (connect at least 4 dots)'
-                  : isArabic ? 'أعد رسم النمط للتأكيد' : 'Confirm Pattern'}
+                  : isArabic ? 'أعد رسم النمط للتأكيد' : 'Redraw pattern to confirm'}
               </h4>
 
               {errorMsg && (

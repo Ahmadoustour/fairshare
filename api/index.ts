@@ -27,7 +27,7 @@ import {
   deleteOtpFromCloudflare,
   deleteCloudflareKVByPrefix,
   clearCloudflareDatabase as clearBaseCloudflareDatabase,
-} from './cloudflare.js';
+} from './cloudflare.ts';
 
 export {
   type CloudflareConfig,
@@ -10644,7 +10644,7 @@ app.post(['/api/auth/switch-session', '/auth/switch-session'], async (req, res) 
 
     return res.status(401).json({
       success: false,
-      error: isAr ? 'تنتظر هذه الجلسة إعادة المصادقة للتبديل' : 'Active verified session required to switch accounts',
+      error: isAr ? 'تنتظر هذه الجلسة إعادة المصادقة للتبديل' : 'This session is awaiting re-authentication to switch',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Session switch failed') });
@@ -13453,7 +13453,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
           action: 'CHANGE_PASSWORD',
           error: isAr
             ? 'غير مصرح بتنفيذ هذه العملية من هذا الحساب'
-            : 'Sub-account is not permitted to perform this action',
+            : 'Not authorized to perform this action from this account',
         });
       }
     } else {
@@ -16703,7 +16703,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
       return res.status(403).json({ success: false, error: isAr ? 'اسم المستخدم لا يطابق الجلسة المصرح بها' : 'Forbidden: username mismatch' });
     }
     if (walletCash !== undefined && (typeof walletCash !== 'number' || !Number.isFinite(walletCash) || walletCash < 0)) {
-      return res.status(400).json({ success: false, error: isAr ? 'رصيد المحفظة يجب أن يكون رقماً صالحاً غير سالب' : 'walletCash must be a valid non-negative number' });
+      return res.status(400).json({ success: false, error: isAr ? 'رصيد المحفظة يجب أن يكون رقماً صالحاً غير سالب' : 'Wallet balance must be a valid non-negative number' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
 
@@ -17836,10 +17836,10 @@ app.post(['/api/sync/wallet-cash', '/sync/wallet-cash', '/api/ledger/sync-wallet
     const isArWallet = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
     const { userId, walletCash, currency, walletCurrency, secondaryCurrency } = req.body || {};
     if (!userId) {
-      return res.status(400).json({ success: false, error: isArWallet ? 'معرف المستخدم مطلوب' : 'userId is required' });
+      return res.status(400).json({ success: false, error: isArWallet ? 'معرف المستخدم مطلوب' : 'User ID is required' });
     }
     if (walletCash !== undefined && (typeof walletCash !== 'number' || !Number.isFinite(walletCash) || walletCash < 0)) {
-      return res.status(400).json({ success: false, error: isArWallet ? 'رصيد غير سالب صالح مطلوب' : 'Valid non-negative walletCash required' });
+      return res.status(400).json({ success: false, error: isArWallet ? 'رصيد غير سالب صالح مطلوب' : 'Valid non-negative balance required' });
     }
     if (!(await canActForUser(auth.authUser, String(userId)))) {
       return res.status(403).json({ success: false, error: 'غير مصرح لك بتحديث بيانات محفظة مستخدم آخر' });
@@ -19455,7 +19455,7 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
             success: false,
             error: isAr
               ? 'بيانات الحساب الفرعي غير مكتملة أو غير موثقة (البريد أو اسم المستخدم مطلوب)'
-              : 'Unvalidated sub-account entry requires valid ownership or username/email',
+              : 'Sub-account details are incomplete or unverified (email or username required)',
           });
         }
       }
@@ -21859,7 +21859,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           debtTransactionIdRequired: true,
           error: isAr
             ? 'يجب تحديد معرّف الدين المراد تسويته صراحةً.'
-            : 'Explicit debtTransactionId or settledDebtIds is required for settlement.',
+            : 'The ID of the debt to settle must be explicitly specified.',
         });
       }
       const expandedDebtIds = new Set<string>();
@@ -25045,7 +25045,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               insufficientWalletCash: true,
               error: isAr
                 ? `رصيد المحفظة غير كافٍ لتعديل مبلغ المعاملة (${senderW.cash} ${senderW.currency}). الزيادة المطلوبة: ${deltaNeeded} ${senderW.currency}`
-                : `Insufficient wallet balance (${senderW.cash} ${senderW.currency}) for amount increase.`,
+                : `Insufficient wallet balance to edit transaction amount (${senderW.cash} ${senderW.currency}). Required increase: ${deltaNeeded} ${senderW.currency}`,
             });
           }
           prepaidNextWalletCash = roundServerCurrency(senderW.cash - deltaNeeded, senderW.currency);
@@ -25347,7 +25347,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
     ) {
       return res.status(403).json({
         success: false,
-        error: isArCreate ? 'لا يمكن تسجيل دين مباشر على حساب صديق مقبول؛ يرجى إرسال طلب معاملة أو اختيار جهة اتصال شخصية' : 'Cannot record direct debt on a friend contact; send a transaction request or use a local contact',
+        error: isArCreate ? 'لا يمكن تسجيل دين مباشر على حساب صديق مقبول؛ يرجى إرسال طلب معاملة أو اختيار جهة اتصال شخصية' : 'Cannot record direct debt on an accepted friend account; please send a transaction request or select a personal contact',
       });
     }
 
@@ -25369,7 +25369,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
       return res.status(400).json({
         success: false,
         belowMinimumAmount: rawOrigAmt > 0 && rawOrigAmt < minThresh,
-        error: isArCreate ? 'مبلغ المعاملة غير صالح أو أقل من الحد الأدنى المسموح' : 'Invalid transaction amount',
+        error: isArCreate ? 'مبلغ المعاملة غير صالح أو أقل من الحد الأدنى المسموح' : 'Transaction amount is invalid or below the minimum allowed',
       });
     }
     const normOrigAmt = isZeroDec ? Math.round(rawOrigAmt) : Math.round(rawOrigAmt * 100) / 100;
@@ -25399,7 +25399,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
     if (transaction.dueDate !== undefined && transaction.dueDate !== null && String(transaction.dueDate).trim() !== '') {
       normalizedDueDate = normalizeValidIsoDateServer(transaction.dueDate);
       if (!normalizedDueDate) {
-        return res.status(400).json({ success: false, invalidDueDate: true, error: isArCreate ? 'تاريخ الاستحقاق غير صالح' : 'Invalid dueDate' });
+        return res.status(400).json({ success: false, invalidDueDate: true, error: isArCreate ? 'تاريخ الاستحقاق غير صالح' : 'Invalid due date' });
       }
     }
 
@@ -26023,7 +26023,7 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
         ) {
           rejectItem(
             'PEER_CONTACT_FORBIDDEN',
-            isArBatch ? 'لا يمكن تسجيل دين مباشر على صديق مقبول' : 'Direct debt cannot target an online friend contact'
+            isArBatch ? 'لا يمكن تسجيل دين مباشر على صديق مقبول' : 'Cannot record direct debt on an accepted friend'
           );
           continue;
         }
@@ -26086,7 +26086,7 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
         if (!metricCheck.valid) {
           rejectItem(
             metricCheck.invalidCurrency ? 'INVALID_CURRENCY' : 'INVALID_AMOUNT',
-            metricCheck.error || (isArBatch ? 'بيانات المعاملة غير صالحة' : 'Invalid transaction payload metrics')
+            metricCheck.error || (isArBatch ? 'بيانات المعاملة غير صالحة' : 'Invalid transaction details')
           );
           continue;
         }
@@ -27115,7 +27115,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       ) {
         return res.status(400).json({
           success: false,
-          error: isArEdit ? 'لا يمكن تغيير اتجاه المعاملة المالية بعد إنشائها' : 'Cannot change flowType on cashflow transactions',
+          error: isArEdit ? 'لا يمكن تغيير اتجاه المعاملة المالية بعد إنشائها' : 'Cannot change financial transaction direction after creation',
         });
       }
 
@@ -27126,7 +27126,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             invalidDueDate: true,
             error: isArEdit
               ? 'لا يمكن تبديل المعاملة بين معاملة فورية ومعاملة بأجل بعد إنشائها'
-              : 'Cannot toggle dueDate presence on an existing transaction',
+              : 'Cannot switch transaction between instant and dated after creation',
           });
         }
         if (updates.dueDate) {
@@ -27135,7 +27135,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             return res.status(400).json({
               success: false,
               invalidDueDate: true,
-              error: isArEdit ? 'تاريخ الاستحقاق المدخل غير صالح' : 'Invalid dueDate provided',
+              error: isArEdit ? 'تاريخ الاستحقاق المدخل غير صالح' : 'Entered due date is invalid',
             });
           }
           const minAllowedEditDue = Date.now() + 3 * 60 * 60 * 1000 - 2 * 60 * 1000;
@@ -27253,7 +27253,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           insufficientWalletCash: true,
           error: isArEdit
             ? `رصيد المحفظة غير كافٍ لتعديل مبلغ المعاملة (${senderW.cash} ${senderW.currency}).`
-            : `Insufficient wallet balance (${senderW.cash} ${senderW.currency}) for amount increase.`,
+            : `Insufficient wallet balance to edit transaction amount (${senderW.cash} ${senderW.currency}).`,
         });
       }
       computedEditWalletCash = roundServerCurrency(senderW.cash - deltaNeeded, senderW.currency);
@@ -29494,7 +29494,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
             payerMismatchForbidden: true,
             error: isArPr
               ? 'اسم الدافع المحدد لا يطابق المدين الفعلي لهذا الدين'
-              : 'Specified payerUsername does not match the actual debtor on this debt',
+              : 'Specified payer name does not match the actual debtor for this debt',
           });
         }
       }
@@ -30663,7 +30663,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
             payerMismatchForbidden: true,
             error: isArMulti
               ? 'اسم الدافع المحدد لا يطابق المدين الفعلي للديون المحددة'
-              : 'Specified payerUsername does not match the actual debtor of the selected debts',
+              : 'Specified payer name does not match the actual debtor for the selected debts',
           });
         }
       }
@@ -32981,7 +32981,7 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
         success: false,
         error: isArBatchAuth
           ? 'حجم دفعة المعاملات يتجاوز الحد الأقصى المسموح به للدفعة الواحدة (2000 معاملة)'
-          : 'transactionsChunk exceeds the maximum allowed size of 2000 items per chunk',
+          : 'Transactions batch size exceeds the maximum allowed per chunk (2000 transactions)',
       });
     }
 
@@ -33855,7 +33855,7 @@ app.post('/api/auth/2fa/setup', async (req, res) => {
     const { userId, identifier, currentPassword, password } = req.body || {};
     const cleanId = String(userId || identifier || auth.authUser.id || '').trim().toLowerCase();
     if (cleanId && !(await canActForUser(auth.authUser, cleanId))) {
-      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية إعداد المصادقة الثنائية لحساب آخر' : 'Forbidden' });
+      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية إعداد المصادقة الثنائية لحساب آخر' : 'You do not have permission to set up two-factor authentication for another account' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
@@ -33934,7 +33934,7 @@ app.post(['/api/auth/2fa/enable', '/api/auth/2fa/verify'], async (req, res) => {
     const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
 
     if (cleanId && !(await canActForUser(auth.authUser, cleanId))) {
-      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تفعيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
+      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تفعيل المصادقة الثنائية لحساب آخر' : 'You do not have permission to enable two-factor authentication for another account' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;
@@ -34022,7 +34022,7 @@ app.post('/api/auth/2fa/disable', async (req, res) => {
     const { userId, password, totpCode } = req.body || {};
     const cleanId = String(userId || auth.authUser.id || '').trim().toLowerCase();
     if (cleanId && !(await canActForUser(auth.authUser, cleanId))) {
-      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تعطيل المصادقة الثنائية لحساب آخر' : 'Forbidden' });
+      return res.status(403).json({ success: false, error: isAr ? 'لا تملك صلاحية تعطيل المصادقة الثنائية لحساب آخر' : 'You do not have permission to disable two-factor authentication for another account' });
     }
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isAr)) return;
     if (!(await requireStepUpFor2FA(req, res, auth.authUser, cleanId))) return;

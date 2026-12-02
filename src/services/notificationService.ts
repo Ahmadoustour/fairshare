@@ -258,7 +258,7 @@ export function buildUnifiedDeadlineNotification(params: {
     title: isArabic ? '🚨 انتهى موعد الاستحقاق' : '🚨 Due Date Expired',
     message: isArabic
       ? `انتهى موعد ${params.txKindLabelAr}${partyAr} بمبلغ (${amtStr}) دون سداد حتى الآن.`
-      : `Due date expired for ${params.txKindLabelEn}${partyEn} (${amtStr}) without settlement yet.`,
+      : `Due date expired for ${params.txKindLabelEn.replace(/\s+due\s+date$/i, '')}${partyEn} in the amount of (${amtStr}) without settlement yet.`,
   };
 }
 

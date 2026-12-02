@@ -226,9 +226,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
         const formattedAbs = formatCurrencyValue(Math.abs(netAmount), currencyCode, isArabic);
 
         let status: 'YOU_OWE' | 'OWES_YOU' | 'SETTLED' = 'SETTLED';
-        let humanReadableText = isArabic
-          ? ''
-          : `All settled up with ${contact.name}`;
+        let humanReadableText = '';
         let shortSummary = isArabic ? 'مسوّى 0.00 ✓' : 'Settled 0.00 ✓';
 
         if (netAmount > 0.01) {
@@ -428,7 +426,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                 <p className="text-xs text-slate-500 dark:text-zinc-500 mt-1 max-w-sm mx-auto">
                   {isArabic
                     ? 'أضف أصدقاءك باسم المستخدم (@username) أو اقبل طلبات الصداقة للمزامنة الحية المتبادلة'
-                    : 'Add friends via @username or accept incoming friend requests for mutual sync'}
+                    : 'Add your friends via username (@username) or accept friend requests for live mutual sync'}
                 </p>
                 {onOpenFriendRequests && (
                   <button
@@ -1120,7 +1118,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 {isArabic
                   ? `هل تريد إلغاء الصداقة مع ${friendToUnfriend.name}؟ ستختفي بطاقة الصديق من الطرفين وتبقى كافة المعاملات الموثقة والمسددة محفوظة ومقفلة في السجل بوسم (صديق سابق) دون مساس برصيد المحفظة.`
-                  : `Unfriend ${friendToUnfriend.name}? Both friend cards will be removed while all verified and settled transactions remain permanently preserved and locked in History tagged (Former Friend) without affecting wallet cash.`}
+                  : `Do you want to unfriend ${friendToUnfriend.name}? The friend card will disappear from both sides while all verified and settled transactions remain preserved and locked in History tagged (Former Friend) without affecting wallet balance.`}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isArabic
@@ -1160,7 +1158,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                           res.error ||
                             (isArabic
                               ? 'تعذر إلغاء الصداقة: يرجى تصفية جميع الأرصدة والطلبات المعلقة أولاً'
-                              : 'Cannot unfriend: please settle all balances and pending requests first'),
+                              : 'Could not unfriend: please settle all balances and pending requests first'),
                           lang
                         )
                       );

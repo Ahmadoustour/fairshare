@@ -646,7 +646,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setLoading(false);
         const emailExistsMsg = isArabic
           ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.'
-          : 'Account already exists. Please sign in instead.';
+          : 'Account already exists. Please login instead.';
         const usernameTakenMsg = isArabic
           ? 'اسم المستخدم مستخدم بالفعل، يرجى اختيار اسم آخر'
           : 'Username is already in use. Please choose another one.';
@@ -715,7 +715,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
           : 'Weak internet connection or unable to reach the server. Please try again.';
         const rawErr = existsConflict
-          ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please sign in instead.')
+          ? (isArabic ? 'الحساب موجود بالفعل. يرجى تسجيل الدخول بدلاً من ذلك.' : 'Account already exists. Please login instead.')
           : (translatedErr || safeString(res.error) || genericFallback);
         if (
           originalErr.includes('كلمة المرور') ||
@@ -1820,7 +1820,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <p className="text-[10px] text-center text-slate-400 dark:text-slate-500 pt-1 leading-relaxed">
             {isArabic
               ? 'ملاحظة: يُستخدم رمز القفل لتأمين الدخول والعمليات الحساسة.'
-              : 'Note: Your lock PIN or pattern secures app access and sensitive actions.'}
+              : 'Note: Your lock code is used to secure sign-in and sensitive operations.'}
           </p>
         </div>
       </div>
