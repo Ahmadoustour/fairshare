@@ -795,22 +795,22 @@ async function runSuite() {
         // 5. Offline network guard (context.setOffline(true)) blocks Online Friend Request in QuickInput/Banner
         await context.setOffline(true);
         await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-        await openDesktopQuickInput(page);
-        form = page.locator('form').last();
-        await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-        const offFriendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
-        await offFriendInput.fill(`@${bob.user.username}`);
-        await offFriendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
-        await form.getByPlaceholder('0.00').fill('19');
-        await form.getByPlaceholder(/حساب العشاء/).fill('OfflineBlockTx_M3');
-        await form.locator('button[type="submit"]').click();
         const offlineErrEl = page.getByText(/لا يوجد اتصال بالإنترنت/).first();
         await offlineErrEl.waitFor({ state: 'visible', timeout: 5000 });
-        assert(await offlineErrEl.isVisible(), 'M3: context.setOffline(true) triggers Offline Internet Guard blocking online peer request');
+        await openDesktopQuickInput(page);
+        form = page.locator('form').last();
+        const offlinePeerBtn = form.getByRole('button', { name: /طلب دين من صديق/ });
+        await offlinePeerBtn.waitFor({ state: 'visible', timeout: 5000 });
+        const offlineModalHint = form.getByText(/وضع عدم الاتصال|طلبات الأصدقاء مغلقة بدون إنترنت/).first();
+        await offlineModalHint.waitFor({ state: 'visible', timeout: 5000 });
+        assert(
+          (await offlineErrEl.isVisible()) && (await offlinePeerBtn.isDisabled()) && (await offlineModalHint.isVisible()),
+          'M3: context.setOffline(true) triggers Offline Internet Guard blocking online peer request'
+        );
         await page.locator('[role="dialog"]').last().locator('button').first().click().catch(() => {});
         await context.setOffline(false);
         await page.evaluate(() => window.dispatchEvent(new Event('online')));
+        await offlineErrEl.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
         const afterOfflineRest = await restoreLedger(alice);
         assert(
           !(afterOfflineRest.body?.transactions || []).some((t) => t.note === 'OfflineBlockTx_M3'),

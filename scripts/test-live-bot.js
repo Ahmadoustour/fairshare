@@ -13426,7 +13426,10 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(botRes.status === 403, '19.L Check 1: Naked bot probe blocked with HTTP 403 Forbidden');
     assert(botRes.body?.botBlocked === true, '19.L Check 2: Server response confirms botBlocked: true');
-    assert(String(botRes.body?.error).includes('درع الأمان'), '19.L Check 3: Security shield message displayed against automated activity');
+    assert(
+      String(botRes.body?.error).includes('تم حظر الطلب مؤقتاً') && String(botRes.body?.error).includes('التحقق البشري'),
+      '19.L Check 3: Security shield message displayed against automated activity'
+    );
 
     // 2. Forged / Fake Handshake Token
     const forgedRes = await api('/api/auth/check-availability', 'POST', { username: `attacker_${hsSfx}` }, {
