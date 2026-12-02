@@ -52,8 +52,8 @@ export function validateUsernameFormat(
     return {
       valid: false,
       message: isArabic
-        ? 'أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
-        : 'English letters, numbers, dots, or underscores only without spaces',
+        ? 'اسم المستخدم: أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات'
+        : 'Username: English letters, numbers, dots, or underscores only without spaces',
     };
   }
   if (!/^[a-zA-Z0-9]/.test(clean)) {
@@ -172,7 +172,7 @@ export function validatePasswordClient(
       ...base,
       valid: false,
       message: isArabic
-        ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
+        ? 'يجب أن تحتوي كلمة المرور على 3 أنواع من: أحرف كبيرة، صغيرة، أرقام، رموز'
         : 'Password must contain at least 3 character classes (uppercase, lowercase, numbers, symbols)',
     };
   }

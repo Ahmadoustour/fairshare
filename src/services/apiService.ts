@@ -1563,7 +1563,7 @@ export const apiService = {
         }
 
         if (!result.ok) {
-          const errMsg = result.data?.error || result.text || 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً';
+          const errMsg = result.data?.error || 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً';
           return { success: false, error: safeString(errMsg) };
         }
       } catch (err: any) {

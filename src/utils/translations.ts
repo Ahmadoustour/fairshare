@@ -356,7 +356,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر التحقق من الرمز': 'Could not verify code.',
     'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً': 'No internet connection. Please check your network and try again.',
     'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً': 'Weak internet connection or unable to reach the server. Please try again.',
-    'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً': 'Mail server connection timed out. Please try again.',
+    'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً': 'Weak internet connection or unable to reach the server. Please try again.',
     'تعذر الاتصال بالسيرفر لتغيير كلمة المرور': 'Could not connect to server to change password.',
     'تعذر تغيير كلمة المرور': 'Could not change password.',
     'تعذر مزامنة السجلات مع السيرفر': 'Could not sync records with server.',
@@ -407,7 +407,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة.': 'This account was deleted or your session was invalidated on all devices.',
     'جلسة الدخول غير صالحة أو منتهية الصلاحية': 'Invalid or expired login session.',
     'جلسة الدخول غير صالحة أو الحساب غير موجود': 'Invalid login session or account not found.',
-    'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.': 'Account verification period expired and account was deleted. Please register again.',
+    'تم إبطال هذه الجلسة أو حذف الحساب': 'Session revoked or account deleted.',
     'تم إلغاء جميع الجلسات النشطة على الأجهزة الأخرى فور تغيير كلمة المرور عدا الجهاز الحالي.': 'All active sessions on other devices were revoked after changing password.',
     'لا يمكن حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى': 'Cannot delete a contact with an active unsettled balance.',
     'يمنع النظام منعاً باتاً حذف جهة اتصال مرتبطة برصيد مالي قائم غير مسوّى. يرجى تصفية الحساب أولاً لحماية السجلات المالية.': 'The system strictly prohibits deleting a contact linked to an active unsettled balance. Please settle the account first to protect financial records.',
@@ -460,11 +460,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'خطأ أثناء التحقق من السيرفر': 'Error during server verification.',
     'تم التحقق من البريد الإلكتروني وإنشاء الحساب بنجاح!': 'Email verified and account created successfully!',
     'لا يوجد طلب تسجيل معلق لهذا البريد، يرجى ملء بيانات التسجيل أولاً': 'No pending registration found for this email. Please complete the registration details first.',
-    'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)': 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).',
+    'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)': 'Verification code (6 digits) resent to your email successfully — valid for 15 minutes (check Inbox & Spam).',
     'يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور': 'Please enter username or email and password.',
     'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)': 'All fields are required (current password, new password, and confirmation).',
     'هذا الحساب لا يملك كلمة مرور سابقة مسجلة، يرجى استخدام تغيير كلمة المرور عبر البريد الإلكتروني': 'This account has no previous password set. Please use email verification to change your password.',
-    'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)': 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
+    'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)': 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).',
     'يُمنع منعاً باتاً حذف معاملات الديون النشطة لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية': 'Deleting active debt transactions is strictly prohibited for both parties (creditor and debtor) to protect rights and financial integrity.',
     'لا تملك صلاحية حذف معاملة تخص حساباً آخر': 'You do not have permission to delete another account’s transaction.',
     'تم حذف معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓': 'Income/expense transaction deleted and wallet balance updated successfully ✓',
@@ -780,6 +780,34 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'خطأ في التحقق من التحدي': 'Error verifying challenge',
     'تعارض في الطلب': 'Conflict',
     'التحدي غير صالح أو منتهي الصلاحية': 'Invalid or expired challenge',
+    'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً.': 'Password changed, please sign in again.',
+    'تأكيد رمز الحماية (PIN / النمط / البصمة) مطلوب للمتابعة': 'Security lock verification (PIN / Pattern / Biometrics) required to continue.',
+    'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests)': 'Too many requests, please try again shortly.',
+    'يرجى اختيار صورة صالحة (JPEG, PNG, WebP)': 'Please select a valid image file (JPEG, PNG, WebP)',
+    'حجم الصورة كبير جداً (الحد الأقصى 2 ميجابايت)': 'Image too large (max 2MB)',
+    'تم تسجيل الخروج أو إبطال هذه الجلسة.': 'Signed out or session revoked.',
+    'كلمة المرور ضعيفة، يرجى اختيار كلمة مرور أقوى': 'Password is too weak. Please choose a stronger password.',
+    'يجب أن تحتوي كلمة المرور على 3 أنواع من: أحرف كبيرة، صغيرة، أرقام، رموز': 'Password must contain at least 3 character classes (uppercase, lowercase, numbers, symbols)',
+    'كلمة المرور ضعيفة، يرجى تنويع الأحرف والرموز': 'Password is too weak. Please mix characters and symbols.',
+    'اسم المستخدم: أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات': 'Username: English letters, numbers, dots, or underscores only without spaces',
+    'لا يمكن تكرار النقاط أو الشرطات المتتالية': 'Consecutive dots or underscores are not allowed',
+    'اسم المستخدم غير متاح، يرجى اختيار اسم آخر': 'Username is unavailable, please choose another one.',
+    'انتهت صلاحية التحقق، يرجى إعادة المحاولة': 'Verification expired, please try again.',
+    'يرجى تعبئة جميع الحقول المطلوبة': 'Please fill in all required fields',
+    'تم إنشاء الحساب بنجاح ✓': 'Account created successfully ✓',
+    'بيانات الحساب غير متطابقة': 'Account details do not match',
+    'رمز التحقق غير صالح لهذا الطلب': 'Verification code is invalid for this request',
+    'لا يوجد طلب تسجيل معلق، يرجى التسجيل أولاً': 'No pending registration found. Please register first.',
+    'يرجى ملء جميع الحقول المطلوبة': 'Please fill in all required fields',
+    'لا يمكن استخدام كلمة مرور تم استخدامها مسبقاً': 'Cannot reuse a previously used password.',
+    'يرجى تغيير كلمة المرور عبر البريد الإلكتروني': 'Please change your password via email',
+    'تم إرسال رمز التحقق (6 أرقام) إذا كان البريد مسجلاً وموثقاً': 'If this email is registered and verified, a 6-digit verification code has been sent.',
+    'تم تغيير البريد الإلكتروني بنجاح ✓': 'Email changed successfully ✓',
+    'تم تغيير البريد الإلكتروني وتوثيقه بنجاح ✓': 'Email changed and verified successfully ✓',
+    'يرجى إدخال كلمة المرور الحالية لتغيير اسم المستخدم': 'Current password is required to change username',
+    'يرجى تغيير البريد الإلكتروني من القسم المخصص له': 'Please change your email from the dedicated email section',
+    'يرجى إدخال كلمة المرور الحالية لإعداد رمز الحماية': 'Current password is required to set up security lock',
+    'يرجى إدخال كلمة المرور الحالية لتفعيل البصمة': 'Please enter your current password to enable biometrics.',
   };
 
   const toArMap: Record<string, string> = {};
@@ -1028,13 +1056,24 @@ export function translateServerMessage(msg: any, lang: Language): string {
     if (verCodeNewEmailFailMatch) {
       return `Could not send verification code to your new email (${verCodeNewEmailFailMatch[1]}). ${verCodeNewEmailFailMatch[2] === 'يرجى المحاولة مجدداً' ? 'Please try again.' : verCodeNewEmailFailMatch[2]}`;
     }
-    const secCodeOldEmailSentMatch = trimmed.match(/^تم إرسال رمز التحقق \(6 أرقام\) إلى بريدك الحالي \(([^)]+)\) بنجاح.*$/);
-    if (secCodeOldEmailSentMatch) {
-      return `Verification code (6 digits) sent to your current email (${secCodeOldEmailSentMatch[1]}) successfully (check Inbox & Spam).`;
+    const tempIpExhaustMatch = trimmed.match(/^تم استنفاذ الحد المسموح مؤقتاً، يرجى المحاولة بعد (.+?)\.?$/);
+    if (tempIpExhaustMatch) {
+      const waitPart = tempIpExhaustMatch[1]
+        .replace(/دقيقتين/g, '2 minutes')
+        .replace(/دقيقة/g, 'minute')
+        .replace(/دقائق/g, 'minutes')
+        .replace(/ثانية/g, 'seconds');
+      return `Temporarily exhausted allowed limit. Please try again in ${waitPart}.`;
     }
-    const verCodeNewEmailSentMatch = trimmed.match(/^تم إرسال رمز التحقق \(6 أرقام\) إلى بريدك الجديد \(([^)]+)\) بنجاح.*$/);
+    const secCodeOldEmailSentMatch = trimmed.match(/^(تم إرسال|تمت إعادة إرسال) رمز التحقق \(6 أرقام\) إلى بريدك الحالي \(([^)]+)\) بنجاح.*$/);
+    if (secCodeOldEmailSentMatch) {
+      const verb = secCodeOldEmailSentMatch[1] === 'تمت إعادة إرسال' ? 'resent' : 'sent';
+      return `Verification code (6 digits) ${verb} to your current email (${secCodeOldEmailSentMatch[2]}) successfully — valid for 15 minutes (check Inbox & Spam).`;
+    }
+    const verCodeNewEmailSentMatch = trimmed.match(/^(تم إرسال|تمت إعادة إرسال) رمز التحقق \(6 أرقام\) إلى بريدك الجديد \(([^)]+)\) بنجاح.*$/);
     if (verCodeNewEmailSentMatch) {
-      return `Verification code (6 digits) sent to your new email (${verCodeNewEmailSentMatch[1]}) successfully (check Inbox & Spam).`;
+      const verb = verCodeNewEmailSentMatch[1] === 'تمت إعادة إرسال' ? 'resent' : 'sent';
+      return `Verification code (6 digits) ${verb} to your new email (${verCodeNewEmailSentMatch[2]}) successfully — valid for 15 minutes (check Inbox & Spam).`;
     }
     const emailChangedSuccessUnverifiedMatch = trimmed.match(/^تم تغيير البريد الإلكتروني إلى \(([^)]+)\) بنجاح[،.]\s*يمكنك توثيقه الآن\.?$/);
     if (emailChangedSuccessUnverifiedMatch) {
@@ -1137,10 +1176,10 @@ export function translateServerMessage(msg: any, lang: Language): string {
       return 'Weak internet connection or unable to reach the server. Please try again.';
     }
     if (trimmed.includes('تم إرسال رمز التحقق') && trimmed.includes('الجديد')) {
-      return 'Verification code sent to your new email (check Inbox & Spam).';
+      return 'Verification code sent to your new email — valid for 15 minutes (check Inbox & Spam).';
     }
     if (trimmed.includes('تم إرسال رمز التحقق')) {
-      return 'Verification code sent (check Inbox & Spam).';
+      return 'Verification code sent — valid for 15 minutes (check Inbox & Spam).';
     }
     if (trimmed.toLowerCase().includes('caller does not have permission') || trimmed.toLowerCase().includes('permission denied')) {
       return 'Permission denied: Please ensure you are viewing inside AI Studio or logged in with the authorized Google account.';
@@ -1163,6 +1202,15 @@ export function translateServerMessage(msg: any, lang: Language): string {
     }
     if (lower.includes('cannot send a friend request to yourself')) {
       return 'لا يمكنك إرسال طلب صداقة لنفسك';
+    }
+    const tempIpExhaustEnMatch = lower.match(/^temporarily exhausted allowed limit\. please try again in (\d+)\s*(minute|minutes|second|seconds)\.?$/);
+    if (tempIpExhaustEnMatch) {
+      const n = Number(tempIpExhaustEnMatch[1]);
+      const isMin = tempIpExhaustEnMatch[2].startsWith('minute');
+      const arUnit = isMin
+        ? (n === 1 ? 'دقيقة' : n === 2 ? 'دقيقتين' : n <= 10 ? `${n} دقائق` : `${n} دقيقة`)
+        : `${n} ثانية`;
+      return `تم استنفاذ الحد المسموح مؤقتاً، يرجى المحاولة بعد ${arUnit}.`;
     }
     if (lower.includes('cannot send or record a financial transaction to yourself')) {
       return 'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.';

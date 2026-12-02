@@ -218,8 +218,8 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         return {
           title: arabicMode ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: arabicMode
-            ? 'تم تغيير كلمة مرور حسابك بنجاح، وتم تفعيل التجميد المؤقت للعمليات الحساسة.'
-            : 'Your account password has been changed successfully, and sensitive operations are temporarily frozen.',
+            ? 'تم تغيير كلمة مرور حسابك بنجاح.'
+            : 'Your account password has been changed successfully.',
         };
       }
       case 'SECURITY_EMAIL_CHANGED': {

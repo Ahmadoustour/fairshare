@@ -304,8 +304,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setForgotCooldown(60);
         setSuccessNotice(
           isArabic
-            ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-            : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'
+            ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+            : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).'
         );
       } else {
         if ((res as any).remainingSeconds) {
@@ -411,7 +411,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           setAuthMode('LOGIN');
           setIdentifier(cleanEmail);
           setPassword(cleanNew);
-          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓ (تم تفعيل التجميد المؤقت للعمليات الحساسة)' : 'Password changed successfully ✓ (Sensitive operations are temporarily frozen)');
+          setSuccessNotice(isArabic ? 'تم تغيير كلمة المرور بنجاح ✓' : 'Password changed successfully ✓');
         }
       } else {
         setLoading(false);
@@ -610,8 +610,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
     if (!passHas3Types) {
       const msg = isArabic
-        ? 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة'
-        : 'Password must contain at least 3 different types of: uppercase letters, lowercase letters, numbers, special symbols';
+        ? 'يجب أن تحتوي كلمة المرور على 3 أنواع من: أحرف كبيرة، صغيرة، أرقام، رموز'
+        : 'Password must contain at least 3 character classes (uppercase, lowercase, numbers, symbols)';
       setRegisterFieldErrors({ password: msg });
       setErrorMessage(msg);
       return;
@@ -686,8 +686,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setSuccessNotice(
           translateServerMessage(res.message, lang) ||
             (isArabic
-              ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-              : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).')
+              ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+              : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).')
         );
         if (containerRef.current) {
           containerRef.current.scrollTop = 0;
@@ -831,8 +831,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setOtpInput('');
         setSuccessNotice(
           isArabic
-            ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-            : 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).'
+            ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+            : 'Verification code (6 digits) resent to your email successfully — valid for 15 minutes (check Inbox & Spam).'
         );
       } else {
         if ((res as any).remainingSeconds) {
@@ -1739,8 +1739,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <div className="p-3 rounded-2xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 text-[12px] text-slate-600 dark:text-slate-300 text-center leading-relaxed">
                 <p>
                   {isArabic
-                    ? '💡 يرجى مراجعة صندوق الوارد في بريدك الإلكتروني ومجلد الرسائل غير المرغوب فيها (Spam) للحصول على رمز التحقق المكون من 6 أرقام.'
-                    : '💡 Please check your email inbox and Spam folder for the 6-digit verification code.'}
+                    ? 'تفقد صندوق الوارد وSpam في بريدك الإلكتروني (الرمز صالح لمدة 15 دقيقة).'
+                    : 'Please check your email Inbox and Spam folder (code valid for 15 minutes).'}
                 </p>
               </div>
 
@@ -1757,9 +1757,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                   />
                 </div>
-                <p className="text-[10px] text-slate-400 text-center">
-                  {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
-                </p>
               </div>
 
               <button
@@ -1814,8 +1811,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
           <p className="text-[10px] text-center text-slate-400 dark:text-slate-500 pt-1 leading-relaxed">
             {isArabic
-              ? 'ملاحظة: يتم حفظ رمز القفل أو النمط بشكل مشفّر لتأمين الدخول والعمليات الحساسة.'
-              : 'Note: Your lock PIN or pattern is stored encrypted to protect app access and sensitive actions.'}
+              ? 'ملاحظة: يُستخدم رمز القفل لتأمين الدخول والعمليات الحساسة.'
+              : 'Note: Your lock PIN or pattern secures app access and sensitive actions.'}
           </p>
         </div>
       </div>

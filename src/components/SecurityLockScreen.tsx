@@ -359,12 +359,18 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
             return;
           }
           if (srvRes.rateLimitExceeded) {
-            recordFailedAttempt(srvRes.retryAfter || 60);
+            const waitSec = srvRes.retryAfter || 60;
+            const failInfo = recordFailedAttempt(waitSec);
             setIsError(true);
+            const lockedNowSec = failInfo.lockedUntil > Date.now() ? Math.ceil((failInfo.lockedUntil - Date.now()) / 1000) : waitSec;
             setErrorMessage(
-              isArabic
-                ? 'تم تجاوز الحد المسموح للمحاولات، يرجى الانتظار مؤقتاً'
-                : 'Too many attempts. Please wait temporarily.'
+              failInfo.forceResetTriggered
+                ? isArabic
+                  ? 'تم تجاوز الحد المسموح للمحاولات، سيتم تسجيل الخروج للمتابعة'
+                  : 'Attempt limit exceeded. Signing out to continue.'
+                : isArabic
+                ? `تم قفل المحاولات مؤقتاً، يرجى الانتظار ${lockedNowSec} ثانية`
+                : `Attempts temporarily locked. Please wait ${lockedNowSec}s.`
             );
             return;
           }
@@ -372,9 +378,22 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
             return;
           }
           if (srvRes.status === 401 || srvRes.status === 403 || sess?.user?.biometricsEnabled) {
-            recordFailedAttempt();
+            const failInfo = recordFailedAttempt();
             setIsError(true);
-            setErrorMessage(isArabic ? 'تعذر التحقق بالبصمة، يرجى المحاولة مجدداً' : 'Biometric verification failed. Please try again.');
+            const lockedNowSec = failInfo.lockedUntil > Date.now() ? Math.ceil((failInfo.lockedUntil - Date.now()) / 1000) : 0;
+            setErrorMessage(
+              failInfo.forceResetTriggered
+                ? isArabic
+                  ? 'تم تجاوز الحد المسموح للمحاولات، سيتم تسجيل الخروج للمتابعة'
+                  : 'Attempt limit exceeded. Signing out to continue.'
+                : lockedNowSec > 0
+                ? isArabic
+                  ? `تم قفل المحاولات مؤقتاً، يرجى الانتظار ${lockedNowSec} ثانية`
+                  : `Attempts temporarily locked. Please wait ${lockedNowSec}s.`
+                : isArabic
+                ? 'تعذر التحقق بالبصمة، يرجى المحاولة مجدداً'
+                : 'Biometric verification failed. Please try again.'
+            );
             return;
           }
           return;
@@ -452,8 +471,8 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
         setErrorMessage(
           failInfo.forceResetTriggered
             ? isArabic
-              ? 'تم تجاوز الحد الأقصى لمحاولات فتح القفل، سيتم تسجيل الخروج للمتابعة.'
-              : 'Maximum unlock attempts exceeded. Logging out to continue.'
+              ? 'تم تجاوز الحد المسموح للمحاولات، سيتم تسجيل الخروج للمتابعة'
+              : 'Attempt limit exceeded. Signing out to continue.'
             : lockedNowSec > 0
             ? isArabic
               ? `تم قفل المحاولات مؤقتاً، يرجى الانتظار ${lockedNowSec} ثانية`
@@ -516,8 +535,8 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
       setErrorMessage(
         failInfo.forceResetTriggered
           ? isArabic
-            ? 'تم تجاوز الحد الأقصى لمحاولات فتح القفل، سيتم تسجيل الخروج للمتابعة.'
-            : 'Maximum unlock attempts exceeded. Logging out to continue.'
+            ? 'تم تجاوز الحد المسموح للمحاولات، سيتم تسجيل الخروج للمتابعة'
+            : 'Attempt limit exceeded. Signing out to continue.'
           : lockedNowSec > 0
           ? isArabic
             ? `تم قفل المحاولات مؤقتاً، يرجى الانتظار ${lockedNowSec} ثانية`
@@ -657,8 +676,8 @@ export const SecurityLockScreen: React.FC<SecurityLockScreenProps> = ({
               </h4>
               <p className="text-xs text-slate-300 leading-relaxed font-normal px-2">
                 {isArabic
-                  ? 'سيتم تسجيل الخروج من الحساب وإلغاء القفل لتسجيل الدخول مجدداً ببياناتك المعتمدة.'
-                  : 'You will be logged out and the lock will be removed so you can log in again with your verified credentials.'}
+                  ? 'سيتم تسجيل الخروج من الحساب لتسجيل الدخول مجدداً.'
+                  : 'You will be logged out so you can sign in again.'}
               </p>
             </div>
             <div className="flex items-center gap-2.5 justify-center pt-1.5">

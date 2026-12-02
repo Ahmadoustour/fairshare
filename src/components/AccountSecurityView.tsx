@@ -534,7 +534,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     );
 
     setIsEditingProfile(false);
-    onShowToast(isArabic ? 'تم حفظ وتحديث بياناتك الشخصية بنجاح ✓' : 'Profile updated successfully ✓');
+    onShowToast(isArabic ? 'تم تحديث البيانات بنجاح ✓' : 'Profile updated successfully ✓');
   };
 
   const triggerPhotoUpload = () => {
@@ -630,8 +630,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
         onShowToast(
           isArabic
-            ? '✓ تم ضغط وحفظ صورة البروفايل في السيرفر بنجاح'
-            : '✓ Profile picture compressed and saved to the server successfully'
+            ? '✓ تم تحديث صورة البروفايل بنجاح'
+            : '✓ Profile picture updated successfully'
         );
       } catch (err: any) {
         const msg = String(err?.message || '');
@@ -700,7 +700,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         onUpdateAuthUser(res.user);
       }
 
-      onShowToast(isArabic ? '✓ تمت إزالة صورة البروفايل من السيرفر والرجوع للشعار الملون' : '✓ Profile photo removed from the server and reverted to colored avatar');
+      onShowToast(isArabic ? '✓ تمت إزالة صورة البروفايل' : '✓ Profile photo removed');
     } catch {
       onShowToast(
         isArabic
@@ -844,11 +844,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(
         isAccountVerified
           ? (isArabic
-              ? `تم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${recipient}) بنجاح (تفقد الوارد وSpam)`
-              : `Verification code (6 digits) sent to your current email (${recipient}) successfully (check Inbox & Spam).`)
+              ? `تم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${recipient}) بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)`
+              : `Verification code (6 digits) sent to your current email (${recipient}) successfully — valid for 15 minutes (check Inbox & Spam).`)
           : (isArabic
-              ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-              : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).')
+              ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+              : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).')
       );
     } else {
       setIsEmailChangeBotVerified(false);
@@ -912,11 +912,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(
         isAccountVerified
           ? (isArabic
-              ? `تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${recipient}) بنجاح (تفقد الوارد وSpam)`
-              : `Verification code (6 digits) resent to your current email (${recipient}) successfully (check Inbox & Spam).`)
+              ? `تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${recipient}) بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)`
+              : `Verification code (6 digits) resent to your current email (${recipient}) successfully — valid for 15 minutes (check Inbox & Spam).`)
           : (isArabic
-              ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-              : 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).')
+              ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+              : 'Verification code (6 digits) resent to your email successfully — valid for 15 minutes (check Inbox & Spam).')
       );
     } else {
       if ((res as any).remainingSeconds) {
@@ -1001,8 +1001,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         type: 'SECURITY_EMAIL_CHANGED',
         title: isArabic ? '✉️ تم تغيير البريد الإلكتروني' : '✉️ Email Address Changed',
         message: isArabic
-          ? `تم تحديث عنوان البريد الإلكتروني لحسابك إلى (${res.user.email}) بنجاح.`
-          : `Your account email address was successfully updated to (${res.user.email}).`,
+          ? 'تم تحديث البريد الإلكتروني بنجاح.'
+          : 'Your account email address was updated successfully.',
         meta: {
           email: res.user.email,
           oldEmail: currentEmail,
@@ -1013,8 +1013,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           type: 'SECURITY_EMAIL_CHANGED',
           title: isArabic ? '✉️ تم تغيير البريد الإلكتروني' : '✉️ Email Address Changed',
           message: isArabic
-            ? `تم تحديث عنوان البريد الإلكتروني لحسابك إلى (${res.user.email}) بنجاح.`
-            : `Your account email address was successfully updated to (${res.user.email}).`,
+            ? 'تم تحديث البريد الإلكتروني بنجاح.'
+            : 'Your account email address was updated successfully.',
           meta: {
             email: res.user.email,
             oldEmail: currentEmail,
@@ -1028,11 +1028,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(
         !res.user.emailVerified
           ? (isArabic
-              ? `تم تغيير البريد إلى (${res.user.email}) بنجاح. الحساب الآن غير موثق بالبريد الجديد، يمكنك توثيقه الآن ✓`
-              : `Email changed to (${res.user.email}) successfully. The account is now unverified with the new email; you can verify it now ✓`)
+              ? 'تم تغيير البريد الإلكتروني بنجاح ✓'
+              : 'Email changed successfully ✓')
           : (isArabic
-              ? 'تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بالبريد الجديد ✓'
-              : 'Email confirmed and updated successfully; your account is now verified with the new email ✓')
+              ? 'تم تغيير البريد الإلكتروني وتوثيقه بنجاح ✓'
+              : 'Email changed and verified successfully ✓')
       );
     } else {
       const err = translateServerMessage(res.error, lang);
@@ -1072,8 +1072,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setVerifyResendCooldown(60);
       onShowToast(
         isArabic
-          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-          : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'
+          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+          : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).'
       );
     } else {
       if ((res as any).remainingSeconds) {
@@ -1117,8 +1117,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setVerifyResendCooldown(60);
       onShowToast(
         isArabic
-          ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-          : 'Verification code (6 digits) resent to your email successfully (check Inbox & Spam).'
+          ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+          : 'Verification code (6 digits) resent to your email successfully — valid for 15 minutes (check Inbox & Spam).'
       );
     } else {
       if ((res as any).remainingSeconds) {
@@ -1265,16 +1265,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
         type: 'SECURITY_PASSWORD_CHANGED',
         title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
         message: isArabic
-          ? 'تم تغيير كلمة مرور حسابك بنجاح، وتم تفعيل التجميد المؤقت للعمليات الحساسة.'
-          : 'Your account password has been changed successfully, and temporary freeze for sensitive operations is now active.',
+          ? 'تم تغيير كلمة مرور حسابك بنجاح.'
+          : 'Your account password has been changed successfully.',
       }, targetUserId);
       if (activeAccount?.id && activeAccount.id !== targetUserId) {
         notificationService.addNotification({
           type: 'SECURITY_PASSWORD_CHANGED',
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
-            ? 'تم تغيير كلمة مرور حسابك بنجاح، وتم تفعيل التجميد المؤقت للعمليات الحساسة.'
-            : 'Your account password has been changed successfully, and temporary freeze for sensitive operations is now active.',
+            ? 'تم تغيير كلمة مرور حسابك بنجاح.'
+            : 'Your account password has been changed successfully.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);
@@ -1283,8 +1283,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setConfirmPasswordInput('');
       onShowToast(
         isArabic
-          ? 'تم تغيير كلمة المرور بنجاح ✓ (تم تفعيل التجميد المؤقت للعمليات الحساسة)'
-          : 'Password changed successfully ✓ (Sensitive operations are temporarily frozen)'
+          ? 'تم تغيير كلمة المرور بنجاح ✓'
+          : 'Password changed successfully ✓'
       );
     } else {
       if (res.requires2FA) {
@@ -1341,8 +1341,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setResetOtpCooldown(60);
       onShowToast(
         isArabic
-          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-          : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'
+          ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+          : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).'
       );
     } else {
       if ((res as any).remainingSeconds) {
@@ -1423,8 +1423,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           type: 'SECURITY_PASSWORD_CHANGED',
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
-            ? 'تم تغيير كلمة مرور حسابك بنجاح، وتم تفعيل التجميد المؤقت للعمليات الحساسة.'
-            : 'Your account password has been changed successfully, and temporary freeze for sensitive operations is now active.',
+            ? 'تم تغيير كلمة مرور حسابك بنجاح.'
+            : 'Your account password has been changed successfully.',
         }, resolvedResetAccountId);
       }
       if (activeAccount?.id && activeAccount.id !== resolvedResetAccountId) {
@@ -1432,8 +1432,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
           type: 'SECURITY_PASSWORD_CHANGED',
           title: isArabic ? '🔐 تم تغيير كلمة المرور' : '🔐 Password Changed',
           message: isArabic
-            ? 'تم تغيير كلمة مرور حسابك بنجاح، وتم تفعيل التجميد المؤقت للعمليات الحساسة.'
-            : 'Your account password has been changed successfully, and temporary freeze for sensitive operations is now active.',
+            ? 'تم تغيير كلمة مرور حسابك بنجاح.'
+            : 'Your account password has been changed successfully.',
         }, activeAccount.id);
       }
       setIsEditingPassword(false);
@@ -1444,8 +1444,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       setConfirmPasswordInput('');
       onShowToast(
         isArabic
-          ? 'تم تغيير كلمة المرور بنجاح ✓ (تم تفعيل التجميد المؤقت للعمليات الحساسة)'
-          : 'Password changed successfully ✓ (Sensitive operations are temporarily frozen)'
+          ? 'تم تغيير كلمة المرور بنجاح ✓'
+          : 'Password changed successfully ✓'
       );
     } else {
       setPasswordError(
@@ -2067,8 +2067,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                       {isArabic
-                        ? `انقر لإرسال رمز التحقق (6 أرقام) إلى بريدك (${authUser.email}) لتأكيد ملكيته.`
-                        : `Click to send a 6-digit verification code to your email (${authUser.email}) to verify ownership.`}
+                        ? 'سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك لتأكيد ملكيته.'
+                        : 'A 6-digit verification code will be sent to your email to verify ownership.'}
                     </p>
 
                     {verifyError && (
@@ -2108,7 +2108,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             {activeAccount?.email || authUser?.email}
                           </div>
                           <div className="text-[11px] text-slate-500 mt-1">
-                            {isArabic ? '(يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam))' : '(Please check your Inbox and Spam folder)'}
+                            {isArabic ? '(صالح لمدة 15 دقيقة — يرجى مراجعة صندوق الوارد وSpam)' : '(Valid for 15 minutes — please check your Inbox and Spam folder)'}
                           </div>
                         </div>
 
@@ -2173,11 +2173,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
                       {authUser.emailVerified
                         ? (isArabic
-                            ? `سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${activeAccount?.email || authUser.email})، وبعد التغيير ستحتاج لتوثيق البريد الجديد.`
-                            : `A verification code (6 digits) will be sent to your current email (${activeAccount?.email || authUser.email}). After the change, you will need to verify the new email.`)
+                            ? 'سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي للمتابعة.'
+                            : 'A 6-digit verification code will be sent to your current email to continue.')
                         : (isArabic
-                            ? 'سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني الجديد لتأكيد ملكيته وتحديث الحساب به.'
-                            : 'A 6-digit verification code will be sent to your new email address to confirm its ownership and update the account with it.')}
+                            ? 'سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك الجديد لتأكيد التغيير.'
+                            : 'A 6-digit verification code will be sent to your new email to confirm the change.')}
                     </div>
 
                     {emailError && (
@@ -2297,7 +2297,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             {emailSentToRecipient || (authUser.emailVerified ? authUser.email : newEmailInput)}
                           </div>
                           <div className="text-[11px] text-slate-500 mt-1">
-                            {isArabic ? '(يرجى مراجعة صندوق الوارد ومجلد الرسائل غير المرغوب فيها (Spam))' : '(Please check your Inbox and Spam folder)'}
+                            {isArabic ? '(صالح لمدة 15 دقيقة — يرجى مراجعة صندوق الوارد وSpam)' : '(Valid for 15 minutes — please check your Inbox and Spam folder)'}
                           </div>
                         </div>
 
@@ -2546,8 +2546,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               <Lock className="w-3.5 h-3.5" />
                               <span>
                                 {isArabic
-                                  ? 'مطلوب تأكيد الأمان الثانوي (PIN / النمط) لتغيير كلمة المرور:'
-                                  : 'Secondary security lock verification (PIN / Pattern) required to change password:'}
+                                  ? 'مطلوب تأكيد رمز الحماية (PIN / النمط) للمتابعة:'
+                                  : 'Security lock verification (PIN / Pattern) required to continue:'}
                               </span>
                             </div>
                             {security.method === 'pattern' ? (
@@ -2573,7 +2573,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                       setPasswordStepUpToken(stepRes.stepUpToken);
                                       setPasswordStepUpPrompt(false);
                                       setPasswordError(null);
-                                      onShowToast(isArabic ? 'تم تأكيد الأمان الثانوي، اضغط تحديث كلمة المرور للمتابعة ✓' : 'Security lock verified, click Update Password to continue ✓');
+                                      onShowToast(isArabic ? 'تم تأكيد الحماية، اضغط تحديث كلمة المرور للمتابعة ✓' : 'Security lock verified, click Update Password to continue ✓');
                                     } else {
                                       setPasswordError(
                                         translateServerMessage(stepRes.error, lang) ||
@@ -2619,7 +2619,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                       setPasswordStepUpPrompt(false);
                                       setPasswordStepUpPin('');
                                       setPasswordError(null);
-                                      onShowToast(isArabic ? 'تم تأكيد رمز PIN، اضغط تحديث كلمة المرور للمتابعة ✓' : 'PIN verified, click Update Password to continue ✓');
+                                      onShowToast(isArabic ? 'تم تأكيد الحماية، اضغط تحديث كلمة المرور للمتابعة ✓' : 'Security lock verified, click Update Password to continue ✓');
                                     } else {
                                       setPasswordError(
                                         translateServerMessage(stepRes.error, lang) ||
@@ -2675,8 +2675,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <div className="space-y-3">
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               {isArabic
-                                ? `سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني المسجل (${authUser.email}) لتأكيد هويتك وتغيير كلمة المرور.`
-                                : `A 6-digit verification code will be sent to your registered email (${authUser.email}) to verify your identity and change your password.`}
+                                ? 'سيتم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني لتغيير كلمة المرور.'
+                                : 'A 6-digit verification code will be sent to your email to change your password.'}
                             </p>
 
                             <button
@@ -3084,8 +3084,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                       ? `${isArabic ? 'تم إرسال رمز الحذف: ' : 'Deletion Code: '}${otpRes.otp}`
                                       : (translateServerMessage(otpRes.message, lang) ||
                                           (isArabic
-                                            ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-                                            : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'))
+                                            ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+                                            : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).'))
                                   );
                                 } else {
                                   setDelError(
@@ -3271,8 +3271,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                 <div className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 space-y-2">
                   <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
                     {isArabic
-                      ? 'أدخل كلمة المرور الحالية لتأكيد تفعيل أو تعديل قفل التطبيق:'
-                      : 'Enter current password to confirm updating app lock:'}
+                      ? 'أدخل كلمة المرور الحالية للمتابعة:'
+                      : 'Enter current password to continue:'}
                   </p>
                   <div className="flex items-center gap-2">
                     <input
@@ -3501,7 +3501,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     {bioPasswordPrompt && bioPendingAction && authUser && (
                       <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/70 space-y-2">
                         <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                          {isArabic ? 'أدخل كلمة المرور الحالية لتأكيد تغيير قفل البصمة:' : 'Enter current password to confirm biometric lock change:'}
+                          {isArabic ? 'أدخل كلمة المرور الحالية للمتابعة:' : 'Enter current password to continue:'}
                         </p>
                         <div className="flex items-center gap-2">
                           <input

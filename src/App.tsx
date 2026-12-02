@@ -1855,8 +1855,8 @@ export default function App() {
     showToast(
       translateServerMessage(reason, settingsRef.current.language) ||
         (settingsRef.current.language === 'ar'
-          ? 'تم تسجيل الخروج إجبارياً بسبب حذف الحساب أو إبطال الجلسة'
-          : 'Forcefully signed out due to account deletion or session revocation')
+          ? 'تم إبطال هذه الجلسة أو حذف الحساب'
+          : 'Session revoked or account deleted')
     );
   };
 
@@ -1879,7 +1879,7 @@ export default function App() {
           forcedLogoutHandlerRef.current(
             valRes.error ||
               (valRes.accountDeleted
-                ? (settings.language === 'ar' ? 'تم حذف الحساب وإبطال الجلسة من كافة الأجهزة' : 'Account deleted and session revoked across all devices')
+                ? (settings.language === 'ar' ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted')
                 : (settings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again')),
             valUid
           );
@@ -2728,7 +2728,7 @@ export default function App() {
           forcedLogoutHandlerRef.current(
             valRes.error ||
               (valRes.accountDeleted
-                ? (loadedSettings.language === 'ar' ? 'تم حذف الحساب وإبطال الجلسة من كافة الأجهزة' : 'Account deleted and session revoked across all devices')
+                ? (loadedSettings.language === 'ar' ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted')
                 : (loadedSettings.language === 'ar' ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً' : 'Password changed, please sign in again'))
           );
         }
@@ -11285,8 +11285,8 @@ export default function App() {
 
     showToast(
       isArabic
-        ? `تم تحديث بروفايل "${updated.name}" بنجاح!`
-        : `Profile "${updated.name}" updated successfully!`
+        ? 'تم تحديث البيانات بنجاح ✓'
+        : 'Profile updated successfully ✓'
     );
   };
 
@@ -12421,9 +12421,24 @@ export default function App() {
                   {isArabic ? 'الحساب غير موثق بعد' : 'Account Not Verified Yet'}
                 </p>
                 <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 leading-snug">
-                  {isArabic
-                    ? 'سيتم حذف الحساب تلقائياً بعد 7 أيام إذا لم يتم توثيقه. وثّق بريدك لتفعيل طلبات الصداقة ومزامنة المعاملات.'
-                    : 'Your account will be automatically deleted after 7 days if not verified. Verify your email to enable friend requests and transaction sync.'}
+                  {(() => {
+                    const createdMs = authUser.createdAt ? new Date(authUser.createdAt).getTime() : NaN;
+                    const daysLeft = Number.isFinite(createdMs)
+                      ? Math.max(1, Math.ceil((createdMs + 7 * 24 * 60 * 60 * 1000 - Date.now()) / (24 * 60 * 60 * 1000)))
+                      : 7;
+                    if (isArabic) {
+                      const dayWord =
+                        daysLeft === 1
+                          ? 'يوم واحد'
+                          : daysLeft === 2
+                          ? 'يومين'
+                          : daysLeft <= 10
+                          ? `${daysLeft} أيام`
+                          : `${daysLeft} يوماً`;
+                      return `سيتم حذف الحساب تلقائياً إذا لم يتم توثيقه خلال ${dayWord}. وثّق بريدك لتفعيل طلبات الصداقة ومزامنة المعاملات.`;
+                    }
+                    return `Your account will be automatically deleted if not verified within ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}. Verify your email to enable friend requests and transaction sync.`;
+                  })()}
                 </p>
               </div>
             </div>

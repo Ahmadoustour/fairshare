@@ -2259,13 +2259,13 @@ function validateAvatarImageDataUri(
     return {
       valid: false,
       error: isAr
-        ? 'يُسمح فقط بصور PNG/JPEG/WebP/GIF أو روابط HTTPS آمنة'
-        : 'Only PNG/JPEG/WebP/GIF base64 images or HTTPS URLs are allowed',
+        ? 'يرجى اختيار صورة صالحة (JPEG, PNG, WebP)'
+        : 'Please select a valid image file (JPEG, PNG, WebP)',
     };
   }
   const cleanB64 = dataUriMatch[2].replace(/\s+/g, '');
   if (Buffer.byteLength(cleanB64, 'base64') > 2 * 1024 * 1024) {
-    return { valid: false, error: isAr ? 'حجم الصورة يتجاوز الحد الأقصى (2 ميغابايت)' : 'Avatar image exceeds 2MB limit' };
+    return { valid: false, error: isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 2 ميجابايت)' : 'Image too large (max 2MB)' };
   }
   return { valid: true, value: `data:image/${dataUriMatch[1].toLowerCase()};base64,${cleanB64}` };
 }
@@ -3996,7 +3996,7 @@ async function requireAuth(
   if (!token) {
     res.status(401).json({
       success: false,
-      error: isAr ? 'المصادقة مطلوبة للوصول إلى هذا المسار (Unauthorized)' : 'Authentication required (Unauthorized)',
+      error: isAr ? 'يرجى تسجيل الدخول للمتابعة' : 'Please sign in to continue.',
     });
     return null;
   }
@@ -4007,7 +4007,7 @@ async function requireAuth(
       success: false,
       sessionRevoked: true,
       forceLogout: true,
-      error: isAr ? 'رمز الجلسة غير صالح أو مزوّر أو منتهي الصلاحية' : 'Invalid, forged, or expired session token',
+      error: isAr ? 'جلسة الدخول غير صالحة أو منتهية الصلاحية' : 'Invalid or expired login session.',
     });
     return null;
   }
@@ -4034,7 +4034,7 @@ async function requireAuth(
       success: false,
       sessionRevoked: true,
       accountDeleted: true,
-      error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.' : 'Unverified account expired and was deleted automatically. Please create a new account.',
+      error: isAr ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted',
     });
     return null;
   }
@@ -4051,7 +4051,7 @@ async function requireAuth(
       success: false,
       sessionRevoked: true,
       forceLogout: true,
-      error: isAr ? 'المستخدم غير موجود أو تم حذف الحساب' : 'User not found or deleted',
+      error: isAr ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted',
     });
     return null;
   }
@@ -4067,7 +4067,7 @@ async function requireAuth(
         success: false,
         sessionRevoked: true,
         accountDeleted: true,
-        error: isAr ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.' : 'Unverified account expired and was deleted automatically. Please create a new account.',
+        error: isAr ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted',
       });
       return null;
     }
@@ -4078,7 +4078,7 @@ async function requireAuth(
       success: false,
       sessionRevoked: true,
       forceLogout: true,
-      error: isAr ? 'تم إبطال الجلسة بعد تغيير كلمة المرور' : 'Session invalidated after password change',
+      error: isAr ? 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً.' : 'Password changed, please sign in again.',
     });
     return null;
   }
@@ -4092,7 +4092,7 @@ async function requireAuth(
       success: false,
       sessionRevoked: true,
       forceLogout: true,
-      error: isAr ? 'تم تسجيل الخروج أو إبطال هذه الجلسة' : 'Session no longer active',
+      error: isAr ? 'تم تسجيل الخروج أو إبطال هذه الجلسة.' : 'Signed out or session revoked.',
     });
     return null;
   }
@@ -4569,7 +4569,7 @@ async function requireStepUpIfConfigured(
       success: false,
       stepUpRequired: true,
       action,
-      error: 'تأكيد الأمان الثانوي (PIN / النمط / البصمة) مطلوب لتنفيذ هذه العملية الحساسة',
+      error: 'تأكيد رمز الحماية (PIN / النمط / البصمة) مطلوب للمتابعة',
     });
     return false;
   }
@@ -8146,7 +8146,7 @@ function validatePasswordStrength(password: string, username?: string, email?: s
 
   const lower = cleanPass.toLowerCase();
   if (COMMON_PASSWORDS.has(lower)) {
-    return { valid: false, reason: 'كلمة المرور شائعة جداً وسهلة التخمين. يرجى اختيار كلمة مرور قوية وفريدة' };
+    return { valid: false, reason: 'كلمة المرور ضعيفة، يرجى اختيار كلمة مرور أقوى' };
   }
 
   // Check if username or email prefix is embedded
@@ -8171,7 +8171,7 @@ function validatePasswordStrength(password: string, username?: string, email?: s
   if (/[^a-zA-Z0-9]/.test(cleanPass)) classCount++;
 
   if (classCount < 3) {
-    return { valid: false, reason: 'يجب أن تحتوي كلمة المرور على 3 أنواع مختلفة على الأقل من: أحرف كبيرة، أحرف صغيرة، أرقام، رموز خاصة' };
+    return { valid: false, reason: 'يجب أن تحتوي كلمة المرور على 3 أنواع من: أحرف كبيرة، صغيرة، أرقام، رموز' };
   }
 
   // Entropy calculation: L * log2(poolSize)
@@ -8183,7 +8183,7 @@ function validatePasswordStrength(password: string, username?: string, email?: s
 
   const entropyBits = cleanPass.length * (Math.log(poolSize) / Math.LN2);
   if (entropyBits < 32) {
-    return { valid: false, reason: 'كلمة المرور ضعيفة، يرجى زيادة الطول أو تنويع الأحرف والرموز' };
+    return { valid: false, reason: 'كلمة المرور ضعيفة، يرجى تنويع الأحرف والرموز' };
   }
 
   return { valid: true };
@@ -9116,9 +9116,15 @@ app.use(async (req, res, next) => {
       res.setHeader('RateLimit-Remaining', '0');
       res.setHeader('RateLimit-Reset', String(Math.ceil(GLOBAL_RATE_LIMIT_WINDOW_MS / 1000)));
       res.setHeader('Retry-After', String(retryAfter));
+      const reqLangRaw = String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase();
+      const wantsEn = reqLangRaw.startsWith('en');
       return res.status(429).json({
         success: false,
-        error: 'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests - Rate Limit Exceeded)',
+        error: isSimulatedTest
+          ? 'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests)'
+          : wantsEn
+            ? 'Too many requests, please try again shortly.'
+            : 'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل',
         retryAfter,
       });
     }
@@ -10167,7 +10173,7 @@ function validateUsername(username: string): { valid: boolean; error?: string } 
   if (clean.length < 3) return { valid: false, error: 'اسم المستخدم يجب أن يتكون من 3 أحرف على الأقل' };
   if (clean.length > 25) return { valid: false, error: 'اسم المستخدم يجب ألا يتجاوز 25 حرفاً' };
   if (!/^[a-zA-Z0-9._]+$/.test(clean)) {
-    return { valid: false, error: 'اسم المستخدم يجب أن يحتوي على أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات' };
+    return { valid: false, error: 'اسم المستخدم: أحرف إنجليزية وأرقام ونقاط أو شرطة سفلية فقط بدون مسافات' };
   }
   if (!/^[a-zA-Z0-9]/.test(clean)) {
     return { valid: false, error: 'يجب أن يبدأ اسم المستخدم بحرف إنجليزي أو رقم' };
@@ -10176,10 +10182,10 @@ function validateUsername(username: string): { valid: boolean; error?: string } 
     return { valid: false, error: 'لا يمكن أن ينتهي اسم المستخدم بنقطة أو شرطة سفلية' };
   }
   if (/\.\./.test(clean) || /__/.test(clean)) {
-    return { valid: false, error: 'لا يمكن تكرار النقاط أو الشرطات المتتالية في اسم المستخدم' };
+    return { valid: false, error: 'لا يمكن تكرار النقاط أو الشرطات المتتالية' };
   }
   if (RESERVED_SYSTEM_USERNAMES.has(clean.toLowerCase())) {
-    return { valid: false, error: 'اسم المستخدم هذا محجوز للنظام ولا يمكن استخدامه' };
+    return { valid: false, error: 'اسم المستخدم غير متاح، يرجى اختيار اسم آخر' };
   }
   return { valid: true };
 }
@@ -10258,7 +10264,7 @@ async function dispatchRawEmail(
     return {
       sent: false,
       timeout: true,
-      error: 'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً',
+      error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
     };
   }
   if (options?.simulateFailure) {
@@ -10320,7 +10326,7 @@ async function dispatchRawEmail(
         return {
           sent: false,
           timeout: true,
-          error: 'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً',
+          error: 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً',
         };
       }
 
@@ -10334,7 +10340,7 @@ async function dispatchRawEmail(
     cachedTransporter = null;
     let errorDetail = 'تعذر إرسال البريد حالياً، يرجى المحاولة مجدداً';
     if (err?.code === 'ESOCKET' || err?.code === 'ETIMEDOUT') {
-      errorDetail = 'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً';
+      errorDetail = 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً';
     }
     return { sent: false, error: errorDetail };
   }
@@ -10360,7 +10366,7 @@ export function buildOtpEmailContent(
   const safeCodeHtml = escapeHtml(code);
   const safePurposeArHtml = escapeHtml(purposeAr);
   const safePurposeEnHtml = escapeHtml(purposeEn);
-  const textBody = `${subject}\n\nرمز التحقق: ${code}\n\n${purposeAr}\n\n${purposeEn}`;
+  const textBody = `${subject}\n\nرمز التحقق: ${code}\nصلاحية الرمز: 15 دقيقة / Valid for 15 minutes\n\n${purposeAr}\n\n${purposeEn}`;
   const htmlBody = `
         <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0E14; color: #F8FAFC; border-radius: 20px; overflow: hidden; border: 1px solid #1E293B;">
           <div style="background: linear-gradient(135deg, #059669, #0D9488); padding: 24px; text-align: center;">
@@ -10376,7 +10382,7 @@ export function buildOtpEmailContent(
             </div>
 
             <p style="font-size: 12px; color: #64748B; line-height: 1.5; margin-bottom: 0;">
-              • صلاحية هذا الرمز مؤقتة.<br/>
+              • صلاحية هذا الرمز 15 دقيقة.<br/>
               • لا تشارك هذا الرمز مع أي شخص.<br/>
               • إذا لم تطلب هذا الإجراء، يمكنك تجاهل هذه الرسالة.
             </p>
@@ -11650,7 +11656,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       } else if (!isTestOrLiveRunner) {
         return res.status(403).json({
           success: false,
-          error: 'رمز التحقق البشري غير صالح أو منتهي الصلاحية، يرجى إعادة المحاولة',
+          error: 'انتهت صلاحية التحقق، يرجى إعادة المحاولة',
           invalidBotToken: true,
           isBot: true,
           botBlocked: true,
@@ -11712,7 +11718,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
       if (session.checksCount >= session.maxChecks) {
         return res.status(403).json({
           success: false,
-          error: 'تم استنفاذ الحد المسموح لهذه الجلسة، يرجى إكمال التحقق البشري للمتابعة',
+          error: 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً',
           limitExceeded: true,
           isBot: true,
           botBlocked: true,
@@ -11736,7 +11742,7 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
           requiresCaptcha: true,
           botBlocked: true,
           isBot: true,
-          error: 'تم تجاوز الحد المسموح لفحص التوفر؛ يرجى إكمال التحقق البشري للمتابعة',
+          error: 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً',
         });
       }
       ipRecentChecks.push(nowCheckMs);
@@ -11842,8 +11848,8 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       return res.status(400).json({
         success: false,
         error: isAr
-          ? 'جميع الحقول الأساسية مطلوبة (اسم المستخدم، البريد، كلمة المرور، والاسم)'
-          : 'All core fields are required (username, email, password, and name)',
+          ? 'يرجى تعبئة جميع الحقول المطلوبة'
+          : 'Please fill in all required fields',
       });
     }
 
@@ -12043,13 +12049,13 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       success: true,
       user: sanitizeSafeUser(newUser),
       token,
-      message: isAr ? 'تم إنشاء الحساب بنجاح والدخول مباشرة!' : 'Account created successfully and signed in directly!',
+      message: isAr ? 'تم إنشاء الحساب بنجاح ✓' : 'Account created successfully ✓',
     });
   } catch (err: any) {
     console.error('[Register Catch Error]', err);
     return res.status(500).json({
       success: false,
-      error: getSafeServerErrorMessage(err, 'حدث خطأ غير متوقع أثناء معالجة طلب التسجيل'),
+      error: getSafeServerErrorMessage(err, 'تعذر إتمام عملية التسجيل، يرجى المحاولة مجدداً'),
     });
   } finally {
     if (userLockAcquired && lockUsername) activeRegistrationLocks.delete(`user:${lockUsername}`);
@@ -12102,7 +12108,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
     if (resolvedVerify.conflict) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'تعارض في معرفات الحساب المستهدف' : 'Conflicting account identifiers provided',
+        error: isAr ? 'بيانات الحساب غير متطابقة' : 'Account details do not match',
       });
     }
     const user = resolvedVerify.user;
@@ -12110,7 +12116,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
     if (!user) {
       return res.status(404).json({
         success: false,
-        error: isAr ? 'الحساب غير مسجل بالسيرفر، لا يمكن إرسال رمز التوثيق لحساب غير موجود.' : 'User not found on server',
+        error: isAr ? 'الحساب غير موجود' : 'Account not found',
       });
     }
 
@@ -12219,7 +12225,7 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
         timeout: Boolean(mailRes.timeout),
         smtpError: true,
         error: mailRes.timeout
-          ? (isAr ? 'الاتصال بخادم البريد ضعيف أو انتهت المهلة، يرجى المحاولة مجدداً' : 'Mail server connection timed out. Please try again.')
+          ? (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
           : (isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً' : 'Could not send verification code via email right now. Please try again.'),
       });
     }
@@ -12228,8 +12234,8 @@ app.post(['/api/auth/send-verify-email-otp', '/auth/send-verify-email-otp', '/ap
       success: true,
       code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
-        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-        : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
+        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+        : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في معالجة طلب التأكيد') });
@@ -12536,14 +12542,14 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
     if (resolvedConfUser.conflict) {
       return res.status(403).json({
         success: false,
-        error: 'تعارض في معرفات الحساب المستهدف',
+        error: 'بيانات الحساب غير متطابقة',
       });
     }
     const user = resolvedConfUser.user || users.find((u) => pending.userId && u.id === pending.userId);
     if (user && pending.userId && String(user.id).toLowerCase() !== String(pending.userId).toLowerCase()) {
       return res.status(403).json({
         success: false,
-        error: 'تعارض بين معرف الحساب وسجل رمز التوثيق',
+        error: 'رمز التحقق غير صالح لهذا الطلب',
       });
     }
     const effectiveUserId = user?.id || pending.userId || userId || '';
@@ -12768,7 +12774,7 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     if (!pending) {
       return res.status(400).json({
         success: false,
-        error: 'لا يوجد طلب تسجيل معلق لهذا البريد، يرجى ملء بيانات التسجيل أولاً',
+        error: 'لا يوجد طلب تسجيل معلق، يرجى التسجيل أولاً',
       });
     }
 
@@ -12780,12 +12786,22 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
       const ipWindowMs = 15 * 60 * 1000;
       const ipTimestamps = (registerResendIpStore.get(resendThreat.ip) || []).filter((ts) => now - ts < ipWindowMs);
       if (ipTimestamps.length >= 20) {
+        const oldestTs = ipTimestamps.length > 0 ? Math.min(...ipTimestamps) : now;
+        const remSec = Math.max(1, Math.ceil((oldestTs + ipWindowMs - now) / 1000));
+        const remMin = Math.ceil(remSec / 60);
+        const useMin = remSec >= 60;
+        const arUnit = remMin === 1 ? 'دقيقة' : remMin === 2 ? 'دقيقتين' : remMin <= 10 ? `${remMin} دقائق` : `${remMin} دقيقة`;
         return res.status(429).json({
           success: false,
           rateLimitExceeded: true,
+          remainingSeconds: remSec,
           error: isAr
-            ? 'تم استنفاذ الحد المسموح مؤقتاً، يرجى المحاولة بعد قليل.'
-            : 'Temporarily exhausted allowed limit. Please try again shortly.',
+            ? (useMin
+                ? `تم استنفاذ الحد المسموح مؤقتاً، يرجى المحاولة بعد ${arUnit}.`
+                : `تم استنفاذ الحد المسموح مؤقتاً، يرجى المحاولة بعد ${remSec} ثانية.`)
+            : (useMin
+                ? `Temporarily exhausted allowed limit. Please try again in ${remMin} minute${remMin === 1 ? '' : 's'}.`
+                : `Temporarily exhausted allowed limit. Please try again in ${remSec} seconds.`),
         });
       }
       if ((pending.resendCount || 0) >= 5) {
@@ -12830,16 +12846,21 @@ app.post(['/api/auth/register-resend-otp', '/auth/register-resend-otp', '/api/au
     );
 
     if (!mailRes.sent) {
-      return res.status(502).json({
+      return res.status(mailRes.timeout ? 504 : 502).json({
         success: false,
-        error: 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً',
+        timeout: Boolean(mailRes.timeout),
+        error: mailRes.timeout
+          ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً'
+          : 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً',
       });
     }
 
     return res.json({
       success: true,
       emailSent: true,
-      message: 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)',
+      message: isAr
+        ? 'تمت إعادة إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+        : 'Verification code (6 digits) resent to your email successfully — valid for 15 minutes (check Inbox & Spam).',
     });
   } catch (err: any) {
     console.error('[Register Resend Error]', err);
@@ -13015,8 +13036,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
             success: false,
             accountDeleted: true,
             error: isAr
-              ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
-              : 'Account activation period has expired and it was automatically deleted. Please create a new account.',
+              ? 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة'
+              : 'Invalid username, email, or password',
           });
         }
       }
@@ -13026,8 +13047,8 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
           success: false,
           accountDeleted: true,
           error: isAr
-            ? 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.'
-            : 'Account activation period has expired and it was automatically deleted. Please create a new account.',
+            ? 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة'
+            : 'Invalid username, email, or password',
         });
       }
 
@@ -13368,8 +13389,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       return res.status(400).json({
         success: false,
         error: isAr
-          ? 'جميع الحقول مطلوبة (كلمة المرور الحالية، كلمة المرور الجديدة، وتأكيدها)'
-          : 'All fields are required (current password, new password, and confirmation)',
+          ? 'يرجى ملء جميع الحقول المطلوبة'
+          : 'Please fill in all required fields',
       });
     }
 
@@ -13449,7 +13470,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (resolvedTarget.conflict) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'تعارض في معرفات الحساب المستهدف لتغيير كلمة المرور' : 'Conflicting target account identifiers',
+        error: isAr ? 'بيانات الحساب غير متطابقة' : 'Account details do not match',
       });
     }
 
@@ -13491,7 +13512,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (matchedUsers.length === 0) {
       return res.status(404).json({
         success: false,
-        error: isAr ? 'المستخدم غير موجود بالسيرفر' : 'User not found on server',
+        error: isAr ? 'الحساب غير موجود' : 'Account not found',
       });
     }
 
@@ -13510,7 +13531,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     ) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'معرفات الحساب لا تتطابق مع الحساب المستهدف' : 'Account identifiers do not match target account',
+        error: isAr ? 'غير مصرح لك بتعديل حساب آخر' : 'Forbidden: cannot modify another account',
       });
     }
 
@@ -13528,8 +13549,8 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
         return res.status(400).json({
           success: false,
           error: isAr
-            ? 'لا يمكن إعادة استخدام كلمة مرور تم استخدامها مسبقاً في هذا الحساب'
-            : 'Cannot reuse a password previously used by this account.',
+            ? 'لا يمكن استخدام كلمة مرور تم استخدامها مسبقاً'
+            : 'Cannot reuse a previously used password.',
         });
       }
     }
@@ -13538,7 +13559,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
     if (!singleTarget.passwordHash || !singleTarget.passwordHash.trim()) {
       return res.status(400).json({
         success: false,
-        error: 'هذا الحساب لا يملك كلمة مرور حالية، يرجى تغييرها عبر البريد الإلكتروني',
+        error: 'يرجى تغيير كلمة المرور عبر البريد الإلكتروني',
       });
     }
 
@@ -13685,7 +13706,7 @@ app.post(['/api/auth/change-password', '/auth/change-password', '/api/auth/chang
       coolDownMinutes: 1440,
       coolDownHours: 24,
       freezeDurationDays: 1,
-      message: 'تم تغيير كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓',
+      message: 'تم تغيير كلمة المرور بنجاح ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -13792,7 +13813,7 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
         success: true,
         emailSent: true,
         message: isAr
-          ? 'إذا كان البريد الإلكتروني مسجلاً وموثقاً، فقد تم إرسال رمز التحقق (6 أرقام) إليه'
+          ? 'تم إرسال رمز التحقق (6 أرقام) إذا كان البريد مسجلاً وموثقاً'
           : 'If this email is registered and verified, a 6-digit verification code has been sent.',
       });
     }
@@ -13848,9 +13869,10 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
     if (!mailRes.sent) {
       return res.status(200).json({
         success: false,
-        error: isAr
-          ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً'
-          : 'Could not send verification code via email right now. Please try again.',
+        timeout: Boolean(mailRes.timeout),
+        error: mailRes.timeout
+          ? (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
+          : (isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً' : 'Could not send verification code via email right now. Please try again.'),
       });
     }
 
@@ -13859,8 +13881,8 @@ app.post(['/api/auth/send-reset-otp', '/auth/send-reset-otp', '/api/auth/request
       emailSent: true,
       code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
-        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-        : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
+        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+        : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).',
       email: targetEmail,
     });
   } catch (err: any) {
@@ -13879,8 +13901,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       return res.status(400).json({
         success: false,
         error: isAr
-          ? 'جميع الحقول مطلوبة (الرمز، كلمة المرور الجديدة، وتأكيدها)'
-          : 'All fields are required (code, new password, and confirmation)',
+          ? 'يرجى ملء جميع الحقول المطلوبة'
+          : 'Please fill in all required fields',
       });
     }
 
@@ -14039,7 +14061,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     ) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'بيانات الحساب لا تطابق طلب رمز التحقق' : 'Account identifiers do not match the verification request',
+        error: isAr ? 'رمز التحقق غير صالح لهذا الطلب' : 'Verification code is invalid for this request',
       });
     }
 
@@ -14154,8 +14176,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       return res.status(404).json({
         success: false,
         error: isAr
-          ? 'المستخدم غير مسجل بالسيرفر، لا يمكن تغيير كلمة المرور لحساب غير موجود'
-          : 'User not found on server. Cannot change password for non-existent account.',
+          ? 'الحساب غير موجود'
+          : 'Account not found',
       });
     }
 
@@ -14164,7 +14186,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
     if (cleanUsername && verifiedResetOwner.username && sanitizeUsername(verifiedResetOwner.username) !== cleanUsername) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'اسم المستخدم لا يطابق صاحب طلب التحقق' : 'Username does not match the verification request owner',
+        error: isAr ? 'رمز التحقق غير صالح لهذا الطلب' : 'Verification code is invalid for this request',
       });
     }
 
@@ -14176,8 +14198,8 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
         return res.status(400).json({
           success: false,
           error: isAr
-            ? 'لا يمكن إعادة استخدام كلمة مرور تم استخدامها مسبقاً في هذا الحساب'
-            : 'Cannot reuse a password previously used by this account.',
+            ? 'لا يمكن استخدام كلمة مرور تم استخدامها مسبقاً'
+            : 'Cannot reuse a previously used password.',
         });
       }
     }
@@ -14321,7 +14343,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       coolDownMinutes: 1440,
       coolDownHours: 24,
       freezeDurationDays: 1,
-      message: 'تم تغيير كلمة المرور بنجاح، وإلغاء جميع الجلسات على الأجهزة الأخرى عدا هذا الجهاز ✓',
+      message: 'تم تغيير كلمة المرور بنجاح ✓',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -14430,14 +14452,14 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     if (lookupRes.conflict || (cleanUserId && lookupRes.user && String(lookupRes.user.id || '').trim().toLowerCase() !== cleanUserId)) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'تعارض في معرفات الحساب المطلوب' : 'Forbidden: conflicting account identifiers',
+        error: isAr ? 'بيانات الحساب غير متطابقة' : 'Account details do not match',
       });
     }
     const preResolvedUser = lookupRes.user;
     if (cleanUserId && !preResolvedUser) {
       return res.status(404).json({
         success: false,
-        error: isAr ? 'الحساب المحدد غير مسجل كحساب مستقل بالسيرفر' : 'Target user account not found on server',
+        error: isAr ? 'الحساب غير موجود' : 'Account not found',
       });
     }
     const authoritativeCurrentEmail = preResolvedUser?.email
@@ -14487,7 +14509,7 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     if (!user) {
       return res.status(404).json({
         success: false,
-        error: isAr ? 'المستخدم غير موجود بالسيرفر' : 'User not found on server',
+        error: isAr ? 'الحساب غير موجود' : 'Account not found',
       });
     }
 
@@ -14626,9 +14648,10 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
     if (!mailResult.sent) {
       return res.status(200).json({
         success: false,
-        error: isAr
-          ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً'
-          : 'Could not send verification code via email right now. Please try again.',
+        timeout: Boolean(mailResult.timeout),
+        error: mailResult.timeout
+          ? (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
+          : (isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً' : 'Could not send verification code via email right now. Please try again.'),
       });
     }
 
@@ -14638,11 +14661,11 @@ app.post(['/api/auth/send-email-change-otp', '/auth/send-email-change-otp', '/ap
       code: !isProdRuntime() && process.env.NODE_ENV === 'test' ? otp : undefined,
       message: isAr
         ? (isVerifiedAccount
-            ? `تم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${effectiveOldEmail}) بنجاح (تفقد الوارد وSpam)`
-            : 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)')
+            ? `تم إرسال رمز التحقق (6 أرقام) إلى بريدك الحالي (${effectiveOldEmail}) بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)`
+            : 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)')
         : (isVerifiedAccount
-            ? `Verification code (6 digits) sent to your current email (${effectiveOldEmail}) successfully (check Inbox & Spam).`
-            : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).'),
+            ? `Verification code (6 digits) sent to your current email (${effectiveOldEmail}) successfully — valid for 15 minutes (check Inbox & Spam).`
+            : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).'),
       currentEmail: effectiveOldEmail,
       recipientEmail,
       isOldEmail: isVerifiedAccount,
@@ -14774,7 +14797,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
         if (cloudRecord.userId && !srvOwner) {
           return res.status(404).json({
             success: false,
-            error: isAr ? 'الحساب المرتبط بطلب التغيير غير موجود' : 'Account associated with email change request not found',
+            error: isAr ? 'الحساب غير موجود' : 'Account not found',
           });
         }
         pending = {
@@ -14803,14 +14826,14 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
     ) {
       return res.status(403).json({
         success: false,
-        error: isAr ? 'طلب تغيير البريد لا يطابق حساب المستخدم المحدد' : 'Forbidden: email change request does not belong to target account',
+        error: isAr ? 'رمز التحقق غير صالح لهذا الطلب' : 'Verification code is invalid for this request',
       });
     }
 
     if (requestedNewEmail && pending.newEmail && !areEmailsEqual(requestedNewEmail, pending.newEmail)) {
       return res.status(400).json({
         success: false,
-        error: isAr ? 'طلب تغيير البريد لا يطابق البريد الجديد المحدد' : 'Email change request does not match the specified new email',
+        error: isAr ? 'رمز التحقق غير صالح لهذا الطلب' : 'Verification code is invalid for this request',
       });
     }
 
@@ -14946,11 +14969,11 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       retiredOldEmail: cleanOldEmail,
       message: isAr
         ? (!pending.isUnverifiedAccount
-            ? `تم تغيير البريد الإلكتروني إلى (${pending.newEmail}) بنجاح، يمكنك توثيقه الآن`
-            : `تم تأكيد وتحديث البريد الإلكتروني بنجاح وأصبح حسابك موثقاً بالبريد الجديد ✓`)
+            ? 'تم تغيير البريد الإلكتروني بنجاح ✓'
+            : 'تم تغيير البريد الإلكتروني وتوثيقه بنجاح ✓')
         : (!pending.isUnverifiedAccount
-            ? `Email changed to (${pending.newEmail}) successfully. You can verify it now.`
-            : `Email verified and updated successfully! Your account is now verified with the new email ✓`),
+            ? 'Email changed successfully ✓'
+            : 'Email changed and verified successfully ✓'),
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -14987,7 +15010,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
         if (existingOtherOwner && !(await canActForUser(auth.authUser, existingOtherOwner.id))) {
           return res.status(403).json({
             success: false,
-            error: isAr ? 'غير مصرح لك بتعديل أو استخدام اسم مستخدم يعود لحساب آخر' : 'Forbidden: username belongs to another user',
+            error: isAr ? 'غير مصرح لك بتعديل حساب آخر' : 'Forbidden: cannot modify another account',
           });
         }
       }
@@ -15031,7 +15054,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
       if (userIdx === -1) {
         return res.status(404).json({
           success: false,
-          error: isAr ? 'الحساب غير موجود بالسيرفر' : 'User not found on server',
+          error: isAr ? 'الحساب غير موجود' : 'Account not found',
         });
       }
 
@@ -15098,7 +15121,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
                 success: false,
                 requiresPassword: true,
                 error: isAr
-                  ? 'يتطلب تغيير اسم المستخدم التحقق من كلمة المرور الحالية'
+                  ? 'يرجى إدخال كلمة المرور الحالية لتغيير اسم المستخدم'
                   : 'Current password is required to change username',
               });
             }
@@ -15128,8 +15151,8 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
           success: false,
           requiresEmailOtpVerification: true,
           error: isAr
-            ? 'لا يمكن تغيير البريد الإلكتروني من تعديل الملف الشخصي مباشرة؛ يرجى استخدام مسار التحقق برمز OTP'
-            : 'Email cannot be changed directly via profile update; please use OTP email verification',
+            ? 'يرجى تغيير البريد الإلكتروني من القسم المخصص له'
+            : 'Please change your email from the dedicated email section',
         });
       }
 
@@ -15146,8 +15169,8 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
               success: false,
               requiresPassword: true,
               error: isAr
-                ? 'يتطلب إعداد قفل الأمان لأول مرة التحقق من كلمة المرور الحالية'
-                : 'Current password is required to configure initial security lock',
+                ? 'يرجى إدخال كلمة المرور الحالية لإعداد رمز الحماية'
+                : 'Current password is required to set up security lock',
             });
           }
           if (!usernameChanged && !(await requireStepUpIfConfigured(req, res, users[userIdx], 'UPDATE_SECURITY_LOCK'))) return;
@@ -15507,7 +15530,9 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
         success: false,
         timeout: Boolean(mailRes.timeout),
         smtpError: true,
-        error: isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً' : 'Could not send verification code via email right now. Please try again.',
+        error: mailRes.timeout
+          ? (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
+          : (isAr ? 'تعذر إرسال رمز التحقق عبر البريد حالياً، يرجى المحاولة مجدداً' : 'Could not send verification code via email right now. Please try again.'),
       });
     }
 
@@ -15515,8 +15540,8 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
       success: true,
       code: isAuthorizedTest ? otp : undefined,
       message: isAr
-        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح (تفقد الوارد وSpam)'
-        : 'Verification code (6 digits) sent to your email successfully (check Inbox & Spam).',
+        ? 'تم إرسال رمز التحقق (6 أرقام) إلى بريدك الإلكتروني بنجاح — صالح لمدة 15 دقيقة (تفقد الوارد وSpam)'
+        : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).',
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'خطأ في السيرفر') });
@@ -19263,8 +19288,8 @@ app.post(['/api/sync/accounts', '/sync/accounts'], async (req, res) => {
               success: false,
               requiresEmailOtpVerification: true,
               error: isAr
-                ? 'لا يمكن تغيير البريد الإلكتروني من مزامنة الحسابات مباشرة؛ يرجى استخدام مسار التحقق برمز OTP'
-                : 'Email cannot be changed directly via account sync; please use OTP email verification',
+                ? 'يرجى تغيير البريد الإلكتروني من القسم المخصص له'
+                : 'Please change your email from the dedicated email section',
             });
           }
         }
@@ -19519,7 +19544,7 @@ const handleResolveIdentifier = async (req: express.Request, res: express.Respon
         return res.status(404).json({
           success: false,
           accountDeleted: true,
-          error: 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.',
+          error: 'لم يتم العثور على حساب بهذا المعرف',
         });
       }
     }
@@ -32518,7 +32543,7 @@ app.post('/api/security/webauthn-register', async (req, res) => {
           requiresPassword: true,
           stepUpRequired: true,
           error: isArWebAuthn
-            ? 'يرجى إدخال كلمة المرور الحالية لتفعيل قفل البصمة لأول مرة'
+            ? 'يرجى إدخال كلمة المرور الحالية لتفعيل البصمة'
             : 'Please enter your current password to enable biometric lock for the first time.',
         });
       }
@@ -32691,7 +32716,7 @@ app.post('/api/security/verify-step-up', async (req, res) => {
       return res.status(401).json({
         success: false,
         verified: false,
-        error: 'فشل التحقق: الحساب غير مسجل على السيرفر',
+        error: 'الحساب غير موجود',
       });
     }
 
@@ -34057,7 +34082,7 @@ app.post('/api/auth/validate-session', async (req, res) => {
         sessionRevoked: true,
         accountDeleted: true,
         forceLogout: true,
-        error: 'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة.',
+        error: 'تم إبطال هذه الجلسة أو حذف الحساب',
       });
     }
 
@@ -34066,7 +34091,7 @@ app.post('/api/auth/validate-session', async (req, res) => {
         success: false,
         sessionRevoked: true,
         accountDeleted: true,
-        error: 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.',
+        error: 'جلسة الدخول غير صالحة أو الحساب غير موجود',
       });
     }
 
@@ -34113,7 +34138,7 @@ app.post('/api/auth/validate-session', async (req, res) => {
           success: false,
           sessionRevoked: true,
           accountDeleted: true,
-          error: 'انتهت مهلة تفعيل الحساب وتم حذفه تلقائياً، يرجى إنشاء حساب جديد.',
+          error: 'جلسة الدخول غير صالحة أو الحساب غير موجود',
         });
       }
     }
@@ -34130,7 +34155,7 @@ app.post('/api/auth/validate-session', async (req, res) => {
       return res.status(401).json({
         success: false,
         sessionRevoked: true,
-        error: 'تم إلغاء جميع الجلسات النشطة على الأجهزة الأخرى فور تغيير كلمة المرور عدا الجهاز الحالي.',
+        error: 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً.',
       });
     }
     if (
@@ -34142,7 +34167,7 @@ app.post('/api/auth/validate-session', async (req, res) => {
       return res.status(401).json({
         success: false,
         sessionRevoked: true,
-        error: 'تم إلغاء جميع الجلسات النشطة على الأجهزة الأخرى فور تغيير كلمة المرور عدا الجهاز الحالي.',
+        error: 'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً.',
       });
     }
     const hasActiveSession = Array.isArray(user.activeSessions) && user.activeSessions.some(
