@@ -1646,11 +1646,11 @@ async function main() {
           await page.getByRole('button', { name: 'إرسال رمز التحقق' }).click();
           await page.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
           const delOtp = await getOtpFor(charlie.user.email, charlie.user.id);
-          await page.getByPlaceholder('أدخل رمز OTP المكون من 6 أرقام').fill(delOtp);
+          await page.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(delOtp);
           await triggerAndWaitApi(page, '/api/auth/delete-account', () =>
             page.getByRole('button', { name: 'حذف الحساب نهائياً' }).click()
           );
-          await page.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
+          await page.getByText('الحذف النهائي للحساب').waitFor({ state: 'hidden', timeout: 8000 });
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /الحساب والأمان/);

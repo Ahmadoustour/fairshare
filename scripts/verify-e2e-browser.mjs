@@ -544,12 +544,12 @@ async function main() {
           await swPage.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
           const otpCode = await getOtpFor(targetAcc.user.email, targetAcc.user.id);
           assert(Boolean(otpCode && otpCode.length === 6), `Got OTP for ${targetAcc.user.username}`);
-          await swPage.getByPlaceholder('أدخل رمز OTP المكون من 6 أرقام').fill(otpCode);
+          await swPage.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(otpCode);
           await swPage.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
         }
 
         await deleteAccountRowInUI(accNew);
-        await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
+        await swPage.getByText('الحذف النهائي للحساب').waitFor({ state: 'hidden', timeout: 8000 });
         assert((await swPage.evaluate(() => localStorage.getItem('fairshare_active_account_id_v1'))) === accMid.user.id, 'Spec 6a: Deleting non-active account leaves active account untouched');
         const oldCheckAfterNewDel = await restoreLedger(accOld);
         const midCheckAfterNewDel = await restoreLedger(accMid);
@@ -562,7 +562,7 @@ async function main() {
         );
 
         await deleteAccountRowInUI(accMid);
-        await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
+        await swPage.getByText('الحذف النهائي للحساب').waitFor({ state: 'hidden', timeout: 8000 });
         await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accOld.user.id, { timeout: 10000 });
         await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
         await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
@@ -577,7 +577,7 @@ async function main() {
         await clickDesktopTab(swPage, /الحساب والأمان/);
         await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
         await deleteAccountRowInUI(accOld);
-        await swPage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'hidden', timeout: 8000 });
+        await swPage.getByText('الحذف النهائي للحساب').waitFor({ state: 'hidden', timeout: 8000 });
         await swPage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accRem.user.id, { timeout: 10000 });
         await clickDesktopTab(swPage, /الأشخاص والأرصدة/);
         await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
@@ -1234,7 +1234,7 @@ async function main() {
     await clickDesktopTab(alicePage, /الحساب والأمان/);
     await alicePage.getByRole('button', { name: /الحسابات/ }).first().click();
     await alicePage.getByTitle('حذف الحساب').first().click();
-    await alicePage.getByText('الحذف النهائي والآمن للحساب').waitFor({ state: 'visible', timeout: 5000 });
+    await alicePage.getByText('الحذف النهائي للحساب').waitFor({ state: 'visible', timeout: 5000 });
     await alicePage.getByText('يتعذر حذف الحساب حالياً لوجود التزامات مفتوحة:').waitFor({ state: 'visible', timeout: 8000 });
     assert(await alicePage.getByRole('button', { name: 'حذف الحساب نهائياً' }).isDisabled(), 'Delete account button DISABLED while EUR blocker open');
 
@@ -2011,12 +2011,12 @@ async function main() {
     await alicePage.getByRole('button', { name: 'إرسال رمز التحقق' }).click();
     await alicePage.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
 
-    await alicePage.getByPlaceholder('أدخل رمز OTP المكون من 6 أرقام').fill('000000');
+    await alicePage.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill('000000');
     await alicePage.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
     await alicePage.locator('.bg-rose-500\\/10.border-rose-500\\/30').first().waitFor({ state: 'visible', timeout: 5000 });
 
     const realDelOtp = await getOtpFor(alice.user.email, alice.user.id);
-    await alicePage.getByPlaceholder('أدخل رمز OTP المكون من 6 أرقام').fill(realDelOtp);
+    await alicePage.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(realDelOtp);
     await alicePage.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
 
     await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
