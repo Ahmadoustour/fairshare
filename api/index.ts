@@ -26677,7 +26677,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     let locatedTx: any = null;
     let locatedOwnerKey = '';
 
-    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
+    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
       const found = entry.transactions.find(
@@ -26702,7 +26702,13 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           error: 'لا يمكن حذف هذه المعاملة لأنها موثقة في السجل التاريخي المغلق لحماية الحقوق المالية والمصداقية.',
         });
       }
+      const isRejectedOrCancelledTx = Boolean(
+        locatedTx.status === 'REJECTED' ||
+        locatedTx.status === 'CANCELLED' ||
+        locatedTx.canceledBy
+      );
       const isConfirmedRequestCashflow = Boolean(
+        !isRejectedOrCancelledTx &&
         locatedTx.isRequestCashflow &&
         (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
       );
@@ -26723,9 +26729,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         const isSettledOrClosed = Boolean(
           locatedTx.settled ||
           locatedTx.isSettled ||
-          locatedTx.status === 'REJECTED' ||
-          locatedTx.status === 'CANCELLED' ||
-          locatedTx.canceledBy
+          isRejectedOrCancelledTx
         );
         if (!isSettledOrClosed) {
           return res.status(403).json({
@@ -26736,11 +26740,22 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         }
       }
 
+      const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+      const txTarget = String(locatedTx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
+      const callerIsPartyToClosedTx = Boolean(
+        isRejectedOrCancelledTx &&
+        (
+          (cleanUsername && (txSender === cleanUsername || txTarget === cleanUsername)) ||
+          (authUnameDelLow && (txSender === authUnameDelLow || txTarget === authUnameDelLow)) ||
+          (effectiveUserId && (String(locatedTx.senderUserId || '') === effectiveUserId || String(locatedTx.targetUserId || '') === effectiveUserId))
+        )
+      );
+
       // Sub-account ledger isolation: never allow sub-account to delete primary tx, or primary to delete sub-account tx
       if (isSubAccDelTarget && locatedOwnerKey) {
         const subLockObj = await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId);
         const subAccUname = subLockObj?.username ? String(subLockObj.username) : undefined;
-        if (!doesLedgerEntryMatchSubAccountOnlyServer(locatedOwnerKey, ledgers[locatedOwnerKey], cleanAccId, subAccUname)) {
+        if (!callerIsPartyToClosedTx && !doesLedgerEntryMatchSubAccountOnlyServer(locatedOwnerKey, ledgers[locatedOwnerKey], cleanAccId, subAccUname)) {
           return res.status(403).json({
             success: false,
             subAccountForbidden: true,
@@ -26755,11 +26770,10 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         });
       }
 
-      // Ownership verification for direct cashflow
+      // Ownership verification for direct cashflow & bilateral closed transactions
       const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
       if (locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet)) {
-        const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
-        if (!cleanUsername || txSender !== cleanUsername) {
+        if (!callerIsPartyToClosedTx && (!cleanUsername || txSender !== cleanUsername)) {
           return res.status(403).json({
             success: false,
             error: 'لا تملك صلاحية حذف معاملة تخص حساباً آخر',
@@ -26818,7 +26832,12 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         typeof locatedTx.serverWalletDelta === 'number' &&
         Number.isFinite(locatedTx.serverWalletDelta)
       );
-      if (isDirectCash || locatedTx.isDirectDebt) {
+      const isClosedTxNoWallet = Boolean(
+        locatedTx.status === 'REJECTED' ||
+        locatedTx.status === 'CANCELLED' ||
+        locatedTx.canceledBy
+      );
+      if (!isClosedTxNoWallet && (isDirectCash || locatedTx.isDirectDebt)) {
         if (locatedTx.isDirectDebt && locatedTx.settled === true) {
           resolvedWalletCash = baseCash;
         } else if (hasServerAppliedWallet) {

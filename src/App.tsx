@@ -5018,8 +5018,14 @@ export default function App() {
       return;
     }
 
+    const isClosedRejectedOrCancelled = Boolean(
+      tx.status === 'REJECTED' ||
+      (tx.status as any) === 'CANCELLED' ||
+      tx.canceledBy
+    );
     const isRequestCashflow = Boolean(tx.isRequestCashflow);
     const isConfirmedRequest = Boolean(
+      !isClosedRejectedOrCancelled &&
       isRequestCashflow &&
       (tx.status === 'CONFIRMED' || tx.isImmutable)
     );
@@ -5039,7 +5045,7 @@ export default function App() {
     const isDirectDebtOnly = Boolean(tx.isDirectDebt);
 
     // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled (confirmed)
-    if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
+    if (!isDirect && !isDirectDebtOnly && !tx.settled && !isClosedRejectedOrCancelled && tx.status !== 'PENDING_APPROVAL') {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها أو إلغاء الطلب.'
@@ -5050,7 +5056,7 @@ export default function App() {
 
     // Guard 2: Online bilateral debts cannot be deleted unilaterally once confirmed
     const isBilateralDebt = !isDirect && !tx.isDirectDebt && Boolean(tx.targetUsername);
-    if (isBilateralDebt && tx.status === 'CONFIRMED') {
+    if (isBilateralDebt && tx.status === 'CONFIRMED' && !isClosedRejectedOrCancelled) {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق.'
@@ -5122,8 +5128,8 @@ export default function App() {
       }
     }
 
-    // Direct Debt Deletion OR Pending/Rejected Bilateral Transaction Deletion
-    if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL')) {
+    // Direct Debt Deletion OR Pending/Cancelled/Rejected Transaction Deletion
+    if (isClosedRejectedOrCancelled || (!isDirect && (tx.isDirectDebt || tx.status === 'PENDING_APPROVAL'))) {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       let updatedSettings = settings;
       // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
@@ -5158,7 +5164,7 @@ export default function App() {
         settingsRef.current = updatedSettings;
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         setSettings(updatedSettings);
-      } else if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
+      } else if (tx.isDirectDebt && !tx.settled && !isClosedRejectedOrCancelled && tx.status !== 'PENDING_APPROVAL') {
         const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
           ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
@@ -5394,18 +5400,25 @@ export default function App() {
               apiService.updateSessionUser({ walletCash: resolvedCash });
               saveRegisteredUser({ ...authUser, walletCash: resolvedCash });
             }
-            syncCurrentLedger(updatedContacts, remainingTxs, resolvedCash, resolvedSettings, [id]);
+            const syncDelIds = !isSettlementTx && tx.originalTxId ? [id, tx.originalTxId] : [id];
+            syncCurrentLedger(updatedContacts, remainingTxs, resolvedCash, resolvedSettings, syncDelIds);
           }).catch(() => {
             rollbackDirectDebtDelete();
           });
         }
       } else {
-        syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
+        const syncDelIds = !isSettlementTx && tx.originalTxId ? [id, tx.originalTxId] : [id];
+        syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, syncDelIds);
       }
+      const isCancelledToast = Boolean(
+        tx.canceledBy ||
+        (tx.status as any) === 'CANCELLED' ||
+        (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
+      );
       showToast(
         isArabic
-          ? (tx.status === 'REJECTED'
-              ? '✓ تم حذف المعاملة المرفوضة من السجل بنجاح'
+          ? (isClosedRejectedOrCancelled
+              ? (isCancelledToast ? '✓ تم حذف المعاملة الملغاة من السجل بنجاح' : '✓ تم حذف المعاملة المرفوضة من السجل بنجاح')
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ تم إلغاء وسحب طلب المعاملة المعلق بنجاح'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
@@ -5413,8 +5426,8 @@ export default function App() {
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
               ? '✓ تم حذف معاملة الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
               : '✓ تم حذف المعاملة وتحديث السجل بنجاح')
-          : (tx.status === 'REJECTED'
-              ? '✓ Rejected transaction deleted from log successfully'
+          : (isClosedRejectedOrCancelled
+              ? (isCancelledToast ? '✓ Cancelled transaction deleted from log successfully' : '✓ Rejected transaction deleted from log successfully')
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ Pending transaction request cancelled and withdrawn successfully'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
@@ -9816,7 +9829,7 @@ export default function App() {
             status: 'REJECTED' as const,
             canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
             rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
-            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)' : 'Rejected by you (payment receipt not confirmed)')),
+            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'قمت بإلغاء المعاملة' : 'You cancelled the transaction') : (isArabic ? 'قمت برفض المعاملة' : 'You rejected the transaction')),
             updatedAt: verifyNowIso,
           };
         }
@@ -10109,6 +10122,7 @@ export default function App() {
               return {
                 ...t,
                 status: 'REJECTED' as const,
+                canceledBy: t.canceledBy || counterTarget || t.senderUsername,
                 isImmutable: false,
                 rejectionReason: isArabic ? 'ملغاة من قِبل الطرف الآخر قبل الموافقة' : 'Cancelled by counterparty before confirmation',
               };

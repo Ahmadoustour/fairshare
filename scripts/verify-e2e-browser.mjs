@@ -1479,8 +1479,8 @@ async function main() {
     await formerArchBobCard.locator('button').last().click();
 
     // Verify Exact Canceled & Rejected status badges
-    await alicePage.getByText('ملغاة من قِبلك').first().waitFor({ state: 'visible', timeout: 5000 });
-    await alicePage.getByText('مرفوضة من الطرف الآخر').first().waitFor({ state: 'visible', timeout: 5000 });
+    await alicePage.getByText('قمت بإلغاء المعاملة').first().waitFor({ state: 'visible', timeout: 5000 });
+    await alicePage.getByText(`قام @${bob.user.username} برفض طلبك`).first().waitFor({ state: 'visible', timeout: 5000 });
     await alicePage.getByText('مسدد بالكامل ✓').first().waitFor({ state: 'visible', timeout: 5000 });
 
     // Expand 'Historical Older EUR' to inspect full Spec 4 details
