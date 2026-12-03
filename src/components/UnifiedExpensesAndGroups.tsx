@@ -1594,13 +1594,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </span>
                           )}
 
-                          {cancelRejectInfo.isClosed && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
-                              <XCircle className="w-2.5 h-2.5" />
-                              <span>{cancelRejectInfo.statusLabel}</span>
-                            </span>
-                          )}
-
                           {/* Extension Badge if Present */}
                           {tx.dueDate && !isTransactionSettled(tx) && !cancelRejectInfo.isClosed && (() => {
                             const hasExtension = tx.extensionHistory && tx.extensionHistory.some((h) => h.status !== 'REJECTED');
@@ -1614,23 +1607,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           })()}
                         </div>
 
-                        {/* Interactive Countdown & Urgency Strip (Stopped to Date-Only when Cancelled or Rejected) */}
-                        {tx.dueDate && !isTransactionSettled(tx) && (() => {
+                        {/* Interactive Countdown & Urgency Strip (Hidden when Cancelled, Rejected, or Settled) */}
+                        {tx.dueDate && !isTransactionSettled(tx) && !cancelRejectInfo.isClosed && (() => {
                           const dateFormatted = new Date(tx.dueDate).toLocaleDateString(
                             isArabic ? 'ar-SA' : 'en-US',
                             { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
                           );
-                          if (cancelRejectInfo.isClosed) {
-                            return (
-                              <div className="mt-1.5 px-3 py-1.5 rounded-xl border bg-slate-100/80 dark:bg-zinc-800/60 border-slate-200 dark:border-zinc-700/70 text-slate-600 dark:text-zinc-300 flex items-center justify-between text-xs font-semibold">
-                                <span className="flex items-center gap-1.5">
-                                  <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
-                                  <span>{isArabic ? 'التاريخ:' : 'Date:'}</span>
-                                </span>
-                                <span className="text-[10px] font-mono">{dateFormatted}</span>
-                              </div>
-                            );
-                          }
                           const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                           return (
                             <div className={`mt-1.5 px-3 py-1.5 rounded-xl border flex items-center justify-between text-xs font-semibold ${

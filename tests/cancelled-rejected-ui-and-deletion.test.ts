@@ -113,6 +113,18 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       signedAmount: 100,
       flowType: 'THEY_GAVE_YOU',
     };
+    const recipientCancelCollapsedHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [recipientSeeCancelTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'bob',
+        activeSyncMode: 'ONLINE',
+      })
+    );
+    expect(recipientCancelCollapsedHtml).not.toContain('قام @alice بإلغاء الطلب');
+
     const recipientCancelHtml = renderToStaticMarkup(
       React.createElement(UnifiedExpensesAndGroups, {
         transactions: [recipientSeeCancelTx],
@@ -339,7 +351,8 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
     expect(htmlLedger).not.toContain('متبقي:');
     expect(htmlLedger).not.toContain('انقضت المهلة');
     expect(htmlLedger).not.toContain('animate-pulse');
-    expect(htmlLedger).toContain('التاريخ:');
+    expect(htmlLedger).not.toContain('التاريخ:');
+    expect(htmlLedger).toContain('أجل استحقاق الدين:');
 
     // ContactCardList also stops timer when expanded
     const bobContact: Contact = {
