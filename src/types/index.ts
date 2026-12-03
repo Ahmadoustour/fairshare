@@ -86,7 +86,7 @@ export interface Transaction {
     newDueDate: string;
     extendedAt: string;
     reason?: string;
-    status?: 'ACCEPTED' | 'REJECTED' | 'DIRECT';
+    status?: 'ACCEPTED' | 'REJECTED' | 'DIRECT' | 'CANCELLED';
   }>;
   lastExtensionStatus?: 'ACCEPTED' | 'REJECTED';
   lastExtensionRejectedBy?: string;
