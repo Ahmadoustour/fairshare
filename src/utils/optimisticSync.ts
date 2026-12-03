@@ -1,0 +1,229 @@
+import { Contact, CurrencyCode, Transaction } from '../types';
+import { convertBetweenCurrencies, roundCurrencyAmount } from './currencyRates';
+import { isLocalContact } from './debtMatching';
+
+/**
+ * Computes net wallet cash delta from pending unsynced local transactions during mount restore,
+ * strictly excluding dated cashflows (which settle on maturity/payment rather than creation)
+ * and pending incoming obligations.
+ */
+export function computePreSyncOfflineWalletDelta(
+  unsyncedTxs: Transaction[],
+  baseWalletCurr: CurrencyCode
+): number {
+  let netDelta = 0;
+  for (const ut of unsyncedTxs) {
+    if (!ut) continue;
+    const isUndatedDirectCf = Boolean(ut.isDirectCashflow && !ut.dueDate);
+    if (ut.status === 'REJECTED' || (ut.settled && !isUndatedDirectCf)) continue;
+    const isDatedCf = Boolean(
+      (ut.isRequestCashflow ||
+        ut.isDirectCashflow ||
+        (!ut.isDirectDebt && (ut.flowType === 'INCOME' || ut.flowType === 'EXPENSE'))) &&
+      ut.dueDate
+    );
+    if (isDatedCf) continue;
+    if (ut.status === 'PENDING_APPROVAL') {
+      const isPendingOut =
+        !ut.isDirectDebt &&
+        !ut.debtTransactionId &&
+        !ut.id?.startsWith('tx-settle-') &&
+        ut.subType !== 'SETTLEMENT' &&
+        (ut.flowType === 'YOU_PAID_THEM' ||
+          ut.flowType === 'EXPENSE' ||
+          ut.requestCashflowKind === 'EXPENSE' ||
+          (ut.signedAmount || 0) < 0);
+      if (!isPendingOut) continue;
+    }
+    const amtInWallet = convertBetweenCurrencies(
+      ut.originalAmount !== undefined ? ut.originalAmount : Math.abs(ut.signedAmount || 0),
+      ut.originalCurrency || 'USD',
+      baseWalletCurr
+    );
+    if (ut.flowType === 'INCOME' || ut.flowType === 'THEY_GAVE_YOU' || (ut.signedAmount || 0) > 0) {
+      netDelta += amtInWallet;
+    } else if (ut.flowType === 'EXPENSE' || ut.flowType === 'YOU_PAID_THEM' || (ut.signedAmount || 0) < 0) {
+      netDelta -= amtInWallet;
+    }
+  }
+  return netDelta;
+}
+
+export function resolveMountRestoreWalletCash(
+  serverWalletCash: number,
+  unsyncedTxs: Transaction[],
+  baseWalletCurr: CurrencyCode
+): number {
+  const netDelta = computePreSyncOfflineWalletDelta(unsyncedTxs, baseWalletCurr);
+  return Math.max(0, roundCurrencyAmount(serverWalletCash + netDelta, baseWalletCurr));
+}
+
+/**
+ * Evaluates whether a local-only contact created while offline (and its associated
+ * offline-queued / rejected transactions) may be safely deleted while still offline.
+ */
+export function canDeleteOfflineLocalContactSafely(params: {
+  isOfflineMode: boolean;
+  targetContact: Contact;
+  currentTxs: Transaction[];
+  authUserId?: string | null;
+  isTxQueuedOffline: (userId: string, txId: string) => boolean;
+}): { canDeleteOfflineLocalContact: boolean; mustRequireNetwork: boolean } {
+  const { isOfflineMode, targetContact, currentTxs, authUserId, isTxQueuedOffline } = params;
+  const associatedTxsForContact = currentTxs.filter((t) =>
+    t.contactId
+      ? t.contactId === targetContact.id
+      : !t.targetUsername &&
+        !t.isRequestCashflow &&
+        t.contactName.replace(/^@+/, '').toLowerCase() === targetContact.name.replace(/^@+/, '').toLowerCase()
+  );
+  const hasOnlyOfflineOrRejectedTxs = associatedTxsForContact.every(
+    (t) =>
+      t.status === 'REJECTED' ||
+      Boolean(authUserId && isTxQueuedOffline(authUserId, t.id))
+  );
+  const canDeleteOfflineLocalContact = Boolean(
+    isOfflineMode &&
+      targetContact.offlinePendingSync &&
+      isLocalContact(targetContact) &&
+      hasOnlyOfflineOrRejectedTxs
+  );
+  return {
+    canDeleteOfflineLocalContact,
+    mustRequireNetwork: isOfflineMode && !canDeleteOfflineLocalContact,
+  };
+}
+
+/**
+ * Identifies whether a transaction represents a bilateral friend debt/cashflow
+ * that must hit peer bilateral settlement endpoints rather than direct single-party endpoints.
+ */
+export function isBilateralPeerDebtTransaction(tx: Transaction | undefined | null): boolean {
+  if (!tx) return false;
+  return Boolean(
+    !tx.isDirectDebt &&
+      !tx.isDirectCashflow &&
+      (tx.targetUsername || tx.senderUsername) &&
+      !tx.contactId?.startsWith('c-local-') &&
+      !tx.contactId?.startsWith('c-online-local-')
+  );
+}
+
+export interface OptimisticMutationResponseShape {
+  success?: boolean;
+  accountDeleted?: boolean;
+  sessionRevoked?: boolean;
+  error?: string;
+  walletCash?: number;
+  requiresApproval?: boolean;
+  appliedImmediately?: boolean;
+  networkError?: boolean;
+}
+
+export type OptimisticServerResolution =
+  | { kind: 'FORCE_LOGOUT'; error?: string }
+  | { kind: 'ROLLBACK'; error?: string }
+  | { kind: 'COMMIT'; serverWalletCash?: number };
+
+/**
+ * Resolves a server mutation response for optimistic UI updates.
+ * Crucially, network errors (`networkError: true` with `success: false`) ALWAYS trigger
+ * rollback rather than leaving unconfirmed optimistic state in place.
+ */
+export function resolveOptimisticServerOutcome(
+  res: OptimisticMutationResponseShape | null | undefined,
+  options?: { requireAppliedImmediately?: boolean }
+): OptimisticServerResolution {
+  if (res && (res.accountDeleted || res.sessionRevoked)) {
+    return { kind: 'FORCE_LOGOUT', error: res.error };
+  }
+  if (
+    !res ||
+    res.success === false ||
+    !res.success ||
+    (options?.requireAppliedImmediately && (res.requiresApproval || res.appliedImmediately === false))
+  ) {
+    return { kind: 'ROLLBACK', error: res?.error };
+  }
+  const serverWalletCash =
+    typeof res.walletCash === 'number' && !isNaN(res.walletCash) ? res.walletCash : undefined;
+  return { kind: 'COMMIT', serverWalletCash };
+}
+
+export async function executeOptimisticMutationWithRollback<
+  TRes extends OptimisticMutationResponseShape
+>(params: {
+  mutate: () => Promise<TRes | null | undefined>;
+  requireAppliedImmediately?: boolean;
+  onForceLogout: (err?: string) => void;
+  onRollback: (err?: string) => void;
+  onCommit: (serverWalletCash: number | undefined, res: TRes) => void;
+}): Promise<OptimisticServerResolution> {
+  try {
+    const res = await params.mutate();
+    const outcome = resolveOptimisticServerOutcome(res, {
+      requireAppliedImmediately: params.requireAppliedImmediately,
+    });
+    if (outcome.kind === 'FORCE_LOGOUT') {
+      params.onForceLogout(outcome.error);
+      return outcome;
+    }
+    if (outcome.kind === 'ROLLBACK') {
+      params.onRollback(outcome.error);
+      return outcome;
+    }
+    params.onCommit(outcome.serverWalletCash, res as TRes);
+    return outcome;
+  } catch {
+    params.onRollback(undefined);
+    return { kind: 'ROLLBACK', error: undefined };
+  }
+}
+
+export function resolveAuthoritativeDirectCash(
+  resWalletCash: unknown,
+  optimisticCash: number
+): { serverCash: number; differsFromOptimistic: boolean } {
+  const serverCash =
+    typeof resWalletCash === 'number' && !isNaN(resWalletCash) ? resWalletCash : optimisticCash;
+  return {
+    serverCash,
+    differsFromOptimistic: Math.abs(serverCash - optimisticCash) > 0.0001,
+  };
+}
+
+export async function executeSequentialDirectTxDeletes<
+  TRes extends OptimisticMutationResponseShape
+>(params: {
+  directTxs: Transaction[];
+  deleteTx: (tx: Transaction) => Promise<TRes | null | undefined>;
+  onForceLogout: (err?: string) => void;
+  onRollback: (err?: string, succeededIds?: Set<string>, latestCash?: number) => void;
+  onComplete: (succeededIds: Set<string>, serverResolvedCash: number | undefined) => void;
+}): Promise<'FORCE_LOGOUT' | 'ROLLBACK' | 'COMPLETED'> {
+  const succeededIds = new Set<string>();
+  let serverResolvedCash: number | undefined = undefined;
+  try {
+    for (const dtx of params.directTxs) {
+      const delRes = await params.deleteTx(dtx);
+      if (delRes && (delRes.accountDeleted || delRes.sessionRevoked)) {
+        params.onForceLogout(delRes.error);
+        return 'FORCE_LOGOUT';
+      }
+      if (!delRes || !delRes.success) {
+        params.onRollback(delRes?.error, succeededIds, serverResolvedCash);
+        return 'ROLLBACK';
+      }
+      if (dtx.id) succeededIds.add(dtx.id);
+      if (dtx.originalTxId) succeededIds.add(dtx.originalTxId);
+      if (typeof delRes.walletCash === 'number' && !isNaN(delRes.walletCash)) {
+        serverResolvedCash = delRes.walletCash;
+      }
+    }
+    params.onComplete(succeededIds, serverResolvedCash);
+    return 'COMPLETED';
+  } catch {
+    params.onRollback(undefined, succeededIds, serverResolvedCash);
+    return 'ROLLBACK';
+  }
+}
