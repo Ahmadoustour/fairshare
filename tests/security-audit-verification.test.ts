@@ -11,6 +11,16 @@ import {
   txWriteRateLimitStore,
 } from '../api/index.ts';
 import { apiService } from '../src/services/apiService';
+import {
+  BotChallengeControllerDeps,
+  BotChallengeStatePatch,
+  runBotChallengeFetch,
+  runBotChallengeVerification,
+} from '../src/utils/botChallengeController';
+import {
+  executeOptimisticMutationWithRollback,
+  isBilateralPeerDebtTransaction,
+} from '../src/utils/optimisticSync';
 
 async function solveChallengeAndRegister(prefix: string, seed: number) {
   const username = `${prefix}_${seed}`;
@@ -44,7 +54,25 @@ async function solveChallengeAndRegister(prefix: string, seed: number) {
       botToken: vr.body.token,
     });
   expect(reg.status).toBe(201);
-  return { user: reg.body.user, token: reg.body.token as string, username, email, password };
+  const token = reg.body.token as string;
+  const userId = reg.body.user?.id as string;
+
+  const otpSend = await request(app)
+    .post('/api/auth/send-verification-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .set('x-bypass-cooldown', 'true')
+    .send({ email, userId });
+  expect(otpSend.status).toBe(200);
+  const otpFetch = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(email)}`);
+  const otpCode = otpSend.body?.code || otpFetch.body?.otp;
+  expect(otpCode).toBeTruthy();
+  const otpConf = await request(app)
+    .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId, otp: otpCode });
+  expect(otpConf.status).toBe(200);
+
+  return { user: reg.body.user, token, username, email, password };
 }
 
 describe('Deep Audit Remediation Verification Suite (Turnstile, Step-Up, CSP, Rollback, KV Persistence, Sync-Batch)', () => {
@@ -70,19 +98,52 @@ describe('Deep Audit Remediation Verification Suite (Turnstile, Step-Up, CSP, Ro
       const pageRes = await request(spaHost).get('/spa-turnstile-check');
       expect(pageRes.status).toBe(200);
       expect(pageRes.headers['content-security-policy']).toContain('https://challenges.cloudflare.com');
+      // Verify AntiBotChallenge controller surfaces turnstileSiteKey and apiService.verifyBotChallenge forwards turnstileToken
+      let fetchedState: BotChallengeStatePatch = {};
+      const deps: BotChallengeControllerDeps = {
+        lang: 'en',
+        requireServerToken: true,
+        patchState: (p) => { fetchedState = { ...fetchedState, ...p }; },
+        resetTurnstileWidget: () => {},
+        setOpenedAt: () => {},
+        getOpenedAt: () => Date.now() - 1000,
+        setInteractionCount: () => {},
+        getInteractionCount: () => 2,
+        onVerified: () => {},
+        getBotChallenge: async () => withTs.body,
+        verifyBotChallenge: async () => ({ success: false }),
+      };
+      await runBotChallengeFetch(deps);
+      expect(fetchedState.turnstileSiteKey).toBe('0x4AAAAAA_PUBLIC_TEST_SITE_KEY');
+      expect(fetchedState.challengeId).toBe(withTs.body.challengeId);
+
+      // Verify apiService.verifyBotChallenge sends turnstileToken in payload
+      const origFetch = globalThis.fetch;
+      let capturedVerifyPayload: any = null;
+      (globalThis as any).fetch = jest.fn(async (_u: any, init: any) => {
+        capturedVerifyPayload = init?.body ? JSON.parse(String(init.body)) : null;
+        return new Response(JSON.stringify({ success: true, verified: true, token: 'tok_ts_ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+      try {
+        const verifyRes = await apiService.verifyBotChallenge(
+          withTs.body.challengeId,
+          10,
+          { elapsedMs: 900, isTrusted: true, isHeadless: false },
+          'cf_turnstile_sample_token'
+        );
+        expect(verifyRes.success).toBe(true);
+        expect(capturedVerifyPayload?.turnstileToken).toBe('cf_turnstile_sample_token');
+        expect(capturedVerifyPayload?.challengeId).toBe(withTs.body.challengeId);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
     } finally {
       if (prevSiteKey === undefined) delete process.env.TURNSTILE_SITE_KEY;
       else process.env.TURNSTILE_SITE_KEY = prevSiteKey;
     }
-
-    const antiBotSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AntiBotChallenge.tsx'), 'utf8');
-    expect(antiBotSrc).toContain('challenges.cloudflare.com/turnstile/v0/api.js');
-    expect(antiBotSrc).toContain('turnstileToken');
-    expect(antiBotSrc).toContain('turnstileSiteKey');
-
-    const apiServiceSrc = fs.readFileSync(path.join(process.cwd(), 'src/services/apiService.ts'), 'utf8');
-    expect(apiServiceSrc).toContain('turnstileToken');
-    expect(apiServiceSrc).toContain('turnstileSiteKey');
   });
 
   it('[2] automatically resolves Step-Up biometrics and retries on 403 stepUpRequired across editDirect, modifyDebt, partialRepay, settleMulti, unfriend, and changePassword', async () => {
@@ -167,7 +228,7 @@ describe('Deep Audit Remediation Verification Suite (Turnstile, Step-Up, CSP, Ro
     }
   });
 
-  it('[3] aligns vercel.json CSP header to permit open.er-api.com and challenges.cloudflare.com while preserving security headers', () => {
+  it('[3] aligns vercel.json CSP header and live Express security headers to permit open.er-api.com and challenges.cloudflare.com', async () => {
     const vercelCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8'));
     const headersList = vercelCfg.headers[0].headers as Array<{ key: string; value: string }>;
     const csp = headersList.find((h) => h.key === 'Content-Security-Policy')?.value || '';
@@ -179,16 +240,69 @@ describe('Deep Audit Remediation Verification Suite (Turnstile, Step-Up, CSP, Ro
     expect(csp).toContain('https://challenges.cloudflare.com');
     expect(csp).toContain('https://fonts.googleapis.com');
     expect(csp).toContain('https://fonts.gstatic.com');
+
+    // Verify live Express runtime security headers on non-API SPA routes
+    const spaHost = express();
+    spaHost.use(app);
+    spaHost.get('/spa-csp-verify', (_req, res) => res.status(200).type('html').send('<html></html>'));
+    const res = await request(spaHost).get('/spa-csp-verify');
+    expect(res.status).toBe(200);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-security-policy']).toContain('https://challenges.cloudflare.com');
+    expect(res.headers['content-security-policy']).toContain('https://fonts.googleapis.com');
+    expect(res.headers['content-security-policy']).toContain('https://fonts.gstatic.com');
+    expect(res.headers['content-security-policy']).toContain("frame-ancestors 'self'");
   });
 
-  it('[4] enforces rollback and forced-logout checks on optimistic settleMultiDebt, partialRepay, and editDirect in App.tsx', () => {
-    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('rollbackMultiSettle');
-    expect(appSrc).toContain('rollbackSingleRepay');
-    expect(appSrc).toContain('rollbackDirectEdit');
-    expect(appSrc).toContain('prevContactsBeforeSettle');
-    expect(appSrc).toContain('prevWalletCashBeforeSingle');
-    expect(appSrc).toContain('prevWalletCashBeforeDirectEdit');
+  it('[4] enforces rollback and forced-logout behavior across optimistic settleMultiDebt, partialRepay, and editDirect failures', async () => {
+    // 1. Real server endpoints reject invalid/unauthenticated payloads without mutating ledger
+    const unauthMulti = await request(app)
+      .post('/api/transactions/settle-multi-debt')
+      .send({ payerUsername: 'ghost_p', recipientUsername: 'ghost_r', paymentAmount: 10 });
+    expect(unauthMulti.status).toBe(401);
+
+    const unauthPartial = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .send({ debtTransactionId: 'tx_none', payerUsername: 'ghost_p', recipientUsername: 'ghost_r', paymentAmount: 10 });
+    expect(unauthPartial.status).toBe(401);
+
+    const unauthEdit = await request(app)
+      .post('/api/transactions/edit-direct')
+      .send({ userId: 'ghost_u', transactionId: 'tx_none', updates: { originalAmount: 50 } });
+    expect(unauthEdit.status).toBe(401);
+
+    // 2. Shared client optimistic handler executes rollback on server error / networkError and force-logout on revocation
+    for (const flowLabel of ['settleMultiDebt', 'partialRepay', 'editDirect'] as const) {
+      let state = { contacts: ['c1'], txs: ['t1_optimistic'], walletCash: 750 };
+      const preSnap = { contacts: ['c1'], txs: ['t1_orig'], walletCash: 900 };
+      let rolledBackErr: string | undefined;
+      let forcedLogoutErr: string | undefined;
+
+      // Rejection / error -> full rollback
+      const errOut = await executeOptimisticMutationWithRollback({
+        mutate: async () => ({ success: false, networkError: true, error: `${flowLabel} failed` }),
+        onForceLogout: (err) => { forcedLogoutErr = err; },
+        onRollback: (err) => {
+          rolledBackErr = err;
+          state = { ...preSnap };
+        },
+        onCommit: () => { throw new Error('Must not commit failed optimistic mutation'); },
+      });
+      expect(errOut.kind).toBe('ROLLBACK');
+      expect(rolledBackErr).toBe(`${flowLabel} failed`);
+      expect(state).toEqual(preSnap);
+      expect(forcedLogoutErr).toBeUndefined();
+
+      // Session revocation -> forced logout, no commit/rollback loop
+      const revOut = await executeOptimisticMutationWithRollback({
+        mutate: async () => ({ success: false, sessionRevoked: true, error: `${flowLabel} revoked` }),
+        onForceLogout: (err) => { forcedLogoutErr = err; },
+        onRollback: () => { throw new Error('Must not rollback instead of forced logout'); },
+        onCommit: () => { throw new Error('Must not commit on sessionRevoked'); },
+      });
+      expect(revOut.kind).toBe('FORCE_LOGOUT');
+      expect(forcedLogoutErr).toBe(`${flowLabel} revoked`);
+    }
   });
 
   it('[5] persists botChallenges, botVerifiedTokens, registrationHandshakeTokens, and txWriteRateLimitStore to Cloudflare KV across worker resets', async () => {
@@ -302,14 +416,66 @@ describe('Deep Audit Remediation Verification Suite (Turnstile, Step-Up, CSP, Ro
         });
       expect(replayReg.status).toBe(403);
 
-      // Verify KV cleanup prefixes exist in both files
-      const cfSrc = fs.readFileSync(path.join(process.cwd(), 'api/cloudflare.ts'), 'utf8');
-      const idxSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
-      for (const prefix of ['fairshare_bot_ch:', 'fairshare_bot_tok:', 'fairshare_hs:', 'fairshare_bot_rate:', 'fairshare_rl:']) {
-        expect(cfSrc).toContain(prefix);
-        expect(idxSrc).toContain(prefix);
+      // C. txWriteRateLimitStore persists to fairshare_rl: in Cloudflare KV and survives cold memory clear
+      txWriteRateLimitStore.clear();
+      const kvUserKey = `txw:sub:${String(reg.body.user.id).trim().toLowerCase()}`;
+      for (let idx = 0; idx < 13; idx++) {
+        const wRes = await request(app)
+          .post('/api/transactions/sync-batch')
+          .set('Authorization', `Bearer ${reg.body.token}`)
+          .set('User-Agent', ua)
+          .set('X-Forwarded-For', ip)
+          .send({
+            userId: reg.body.user.id,
+            accountId: reg.body.user.id,
+            batchId: `kv_rl_${baseSeed}_${idx}`,
+            chunkIndex: 0,
+            totalChunks: 1,
+            transactionsChunk: [{
+              id: `tx_kv_rl_${baseSeed}_${idx}`,
+              contactName: `Vendor ${idx}`,
+              signedAmount: -5,
+              originalAmount: 5,
+              originalCurrency: 'USD',
+              category: 'General',
+              date: new Date().toISOString(),
+              settled: true,
+              flowType: 'EXPENSE',
+              isDirectCashflow: true,
+              mode: 'ONLINE',
+            }],
+          });
+        expect(wRes.status).toBe(200);
       }
-      expect(txWriteRateLimitStore).toBeDefined();
+      expect(Array.from(kvBacking.keys()).some((k) => k.startsWith('fairshare_rl:'))).toBe(true);
+      txWriteRateLimitStore.delete(kvUserKey); // Simulate cold worker memory reset before 14th write
+      const blockedAfterRestart = await request(app)
+        .post('/api/transactions/sync-batch')
+        .set('Authorization', `Bearer ${reg.body.token}`)
+        .set('User-Agent', ua)
+        .set('X-Forwarded-For', ip)
+        .send({
+          userId: reg.body.user.id,
+          accountId: reg.body.user.id,
+          batchId: `kv_rl_${baseSeed}_14`,
+          chunkIndex: 0,
+          totalChunks: 1,
+          transactionsChunk: [{
+            id: `tx_kv_rl_${baseSeed}_14`,
+            contactName: 'Vendor 14',
+            signedAmount: -5,
+            originalAmount: 5,
+            originalCurrency: 'USD',
+            category: 'General',
+            date: new Date().toISOString(),
+            settled: true,
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            mode: 'ONLINE',
+          }],
+        });
+      expect(blockedAfterRestart.status).toBe(429);
+      expect(blockedAfterRestart.body.rateLimitExceeded).toBe(true);
     } finally {
       globalThis.fetch = origFetch;
       if (prevEnv.TEST_CLOUDFLARE === undefined) delete process.env.TEST_CLOUDFLARE;
@@ -483,30 +649,265 @@ describe('Deep Audit Remediation Verification Suite (Turnstile, Step-Up, CSP, Ro
     }
   });
 
-  it('[9] refreshes AntiBotChallenge challengeId automatically after failed verification while preserving error feedback', () => {
-    const antiBotSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AntiBotChallenge.tsx'), 'utf8');
-    expect(antiBotSrc).toContain('preserveError?: boolean');
-    expect(antiBotSrc).toContain('void fetchNewChallenge({ preserveError: true })');
-    expect(antiBotSrc).toContain('onClick={() => void fetchNewChallenge()}');
+  it('[9] refreshes AntiBotChallenge challengeId automatically after failed verification while preserving error feedback', async () => {
+    let fetchCount = 0;
+    let clockMs = 10_000;
+    let openedAt = 0;
+    let interactions = 2;
+    let resetCalls = 0;
+    const verifiedCalls: Array<{ ok: boolean; token?: string }> = [];
+    const uiState: BotChallengeStatePatch = {
+      challengeId: 'ch_initial_1',
+      question: '2 + 3',
+      userAnswer: '99',
+      turnstileToken: 'ts_old',
+      errorMsg: null,
+      isVerified: false,
+      isBotDetected: false,
+      loading: false,
+    };
+
+    const deps: BotChallengeControllerDeps = {
+      lang: 'en',
+      requireServerToken: true,
+      now: () => clockMs,
+      isNavigatorOffline: () => false,
+      isWebDriverHeadless: () => false,
+      patchState: (patch) => Object.assign(uiState, patch),
+      resetTurnstileWidget: () => {
+        resetCalls += 1;
+        uiState.turnstileToken = '';
+      },
+      setOpenedAt: (ts) => { openedAt = ts; },
+      getOpenedAt: () => openedAt,
+      setInteractionCount: (c) => { interactions = c; },
+      getInteractionCount: () => interactions,
+      onVerified: (ok, token) => verifiedCalls.push({ ok, token }),
+      getBotChallenge: async () => {
+        fetchCount += 1;
+        return {
+          challengeId: `ch_refreshed_${fetchCount}`,
+          questionEn: `What is ${fetchCount} + 5?`,
+        };
+      },
+      verifyBotChallenge: async () => ({
+        success: false,
+        error: 'Incorrect math challenge answer',
+      }),
+    };
+
+    openedAt = clockMs - 1200;
+    const verifiedOk = await runBotChallengeVerification(deps, {
+      userAnswer: uiState.userAnswer!,
+      challengeId: uiState.challengeId!,
+      localAnswer: null,
+      turnstileSiteKey: '',
+      turnstileToken: uiState.turnstileToken!,
+      isEventTrusted: true,
+    });
+
+    expect(verifiedOk).toBe(false);
+    expect(verifiedCalls).toEqual([{ ok: false, token: undefined }]);
+    expect(fetchCount).toBe(1);
+    expect(resetCalls).toBe(1);
+    // New challengeId fetched, input & turnstile reset, while error feedback is preserved
+    expect(uiState.challengeId).toBe('ch_refreshed_1');
+    expect(uiState.userAnswer).toBe('');
+    expect(uiState.turnstileToken).toBe('');
+    expect(uiState.errorMsg).toBeTruthy();
+
+    // Manual refresh (default preserveError=false) clears previous errorMsg
+    await runBotChallengeFetch(deps);
+    expect(fetchCount).toBe(2);
+    expect(uiState.challengeId).toBe('ch_refreshed_2');
+    expect(uiState.errorMsg).toBeNull();
+    expect(uiState.isBotDetected).toBe(false);
   });
 
-  it('[10] enforces bilateral settlement wallet ordering and rollback + forced-logout guards across netting, edit, and extension flows', () => {
-    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('isBilateralPeerSingle');
-    expect(appSrc).toContain('rollbackNetting');
-    expect(appSrc).toContain('rollbackCase2A');
-    expect(appSrc).toContain('rollbackExtDirect');
-    expect(appSrc).toContain('rollbackExtReq');
-    expect(appSrc).toContain('rollbackExtAccept');
-    expect(appSrc).toContain('rollbackExtReject');
-    expect(appSrc).toContain('rollbackModAccept');
-    expect(appSrc).toContain('rollbackModReject');
-    expect(appSrc).toContain('rollbackWaiver');
+  it('[10] enforces bilateral settlement wallet ordering and rollback + forced-logout guards across netting, edit, and extension flows', async () => {
+    // 1. Client bilateral detector & rollback/forced-logout guard across netting, Case 2A modification, mod accept/reject, extension, and waiver
+    expect(isBilateralPeerDebtTransaction({
+      id: 'tx_peer_1',
+      contactName: '@alice',
+      signedAmount: -50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      category: 'Loan',
+      date: new Date().toISOString(),
+      targetUsername: 'alice',
+    })).toBe(true);
+    expect(isBilateralPeerDebtTransaction({
+      id: 'tx_direct_1',
+      contactId: 'c-online-local-1',
+      contactName: 'Local Vendor',
+      signedAmount: -50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      category: 'General',
+      date: new Date().toISOString(),
+      isDirectDebt: true,
+    })).toBe(false);
 
-    const idxSrc = fs.readFileSync(path.join(process.cwd(), 'api/index.ts'), 'utf8');
-    expect(idxSrc).toContain('if (!(await checkTxWriteRateLimit(req, res)))');
-    expect(idxSrc).toContain('newlyAddedDirectMerge.length > 0 && !(await checkTxWriteRateLimit(req, res))');
-    expect(idxSrc).toContain('newDirectBatch.length > 0 && !(await checkTxWriteRateLimit(req, res))');
+    // Case 2A requires immediate application: if server responds requiresApproval=true, client must roll back optimistic state
+    let modRolledBack = false;
+    const case2aOut = await executeOptimisticMutationWithRollback({
+      mutate: async () => ({ success: true, requiresApproval: true, appliedImmediately: false }),
+      requireAppliedImmediately: true,
+      onForceLogout: () => { throw new Error('Unexpected force logout'); },
+      onRollback: () => { modRolledBack = true; },
+      onCommit: () => { throw new Error('Case 2A must roll back when approval is required'); },
+    });
+    expect(case2aOut.kind).toBe('ROLLBACK');
+    expect(modRolledBack).toBe(true);
+
+    // Netting, Extension, Modification & Waiver all roll back on rejection and force-logout on accountDeleted/sessionRevoked
+    for (const op of ['netting', 'modAccept', 'modReject', 'extDirect', 'extReq', 'extAccept', 'extReject', 'waiver']) {
+      let rb = false;
+      let fl = false;
+      const r1 = await executeOptimisticMutationWithRollback({
+        mutate: async () => ({ success: false, error: `${op} rejected` }),
+        onForceLogout: () => { fl = true; },
+        onRollback: () => { rb = true; },
+        onCommit: () => { throw new Error(`${op} committed unexpectedly`); },
+      });
+      expect(r1.kind).toBe('ROLLBACK');
+      expect(rb).toBe(true);
+      expect(fl).toBe(false);
+
+      rb = false;
+      const r2 = await executeOptimisticMutationWithRollback({
+        mutate: async () => ({ success: false, accountDeleted: true, error: `${op} deleted` }),
+        onForceLogout: () => { fl = true; },
+        onRollback: () => { rb = true; },
+        onCommit: () => { throw new Error(`${op} committed unexpectedly`); },
+      });
+      expect(r2.kind).toBe('FORCE_LOGOUT');
+      expect(fl).toBe(true);
+      expect(rb).toBe(false);
+    }
+
+    // 2. Server bilateral settlement ordering: debtor balance check & debit strictly precede creditor wallet credit
+    const creditor = await solveChallengeAndRegister('bil_cred', baseSeed + 90);
+    const debtor = await solveChallengeAndRegister('bil_deb', baseSeed + 91);
+    const outsider = await solveChallengeAndRegister('bil_out', baseSeed + 92);
+
+    // Make creditor and debtor friends
+    const fr = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({ senderUserId: creditor.user.id, senderUsername: creditor.username, targetUsername: debtor.username });
+    expect(fr.status).toBe(200);
+    const acceptFr = await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({ userId: debtor.user.id, username: debtor.username, requestId: fr.body.request?.id, senderUsername: creditor.username, action: 'ACCEPT' });
+    expect(acceptFr.status).toBe(200);
+
+    // Seed creditor=200 USD, debtor=10 USD (insufficient to repay 80 USD debt)
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${creditor.token}`).send({ userId: creditor.user.id, walletCash: 200, currency: 'USD' });
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debtor.token}`).send({ userId: debtor.user.id, walletCash: 10, currency: 'USD' });
+
+    const debtId = `tx_bil_${baseSeed}`;
+    const crDebt = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        senderUserId: creditor.user.id,
+        senderUsername: creditor.username,
+        targetUsername: debtor.username,
+        transaction: {
+          id: debtId,
+          contactName: debtor.username,
+          flowType: 'YOU_PAID_THEM',
+          signedAmount: -80,
+          originalAmount: 80,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(crDebt.status).toBe(200);
+
+    const confDebt = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        responderUserId: debtor.user.id,
+        responderUsername: debtor.username,
+        senderUsername: creditor.username,
+        transactionId: debtId,
+        actionType: 'CONFIRM',
+      });
+    expect(confDebt.status).toBe(200);
+    // Creditor had 200 -> lent 80 -> 120; Debtor had 10 -> borrowed 80 -> 90; now drain debtor to 10 USD so 80 repayment fails
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debtor.token}`).send({ userId: debtor.user.id, walletCash: 10, currency: 'USD' });
+
+    // Debtor cannot settle directly without creditor approval (403)
+    const debtorDirectRepay = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        debtTransactionId: debtId,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 80,
+        currency: 'USD',
+      });
+    expect(debtorDirectRepay.status).toBe(403);
+    expect(debtorDirectRepay.body.debtorDirectSettleForbidden).toBe(true);
+
+    // Creditor records partial repayment while debtor has only 10 USD -> fails BEFORE crediting creditor
+    const failRepay = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: debtId,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 80,
+        currency: 'USD',
+      });
+    expect(failRepay.status).toBe(400);
+    expect(failRepay.body.insufficientWalletCash).toBe(true);
+
+    // Verify creditor wallet was NOT credited (stays 120) and debtor stayed 10
+    const credRestAfterFail = await request(app).get('/api/sync/restore').set('Authorization', `Bearer ${creditor.token}`).query({ userId: creditor.user.id, mode: 'ONLINE' });
+    const debRestAfterFail = await request(app).get('/api/sync/restore').set('Authorization', `Bearer ${debtor.token}`).query({ userId: debtor.user.id, mode: 'ONLINE' });
+    expect(credRestAfterFail.body.walletCash).toBe(120);
+    expect(debRestAfterFail.body.walletCash).toBe(10);
+
+    // Outsider cannot invoke netting or extension on peer debt
+    const unauthNet = await request(app)
+      .post('/api/debts/netting')
+      .set('Authorization', `Bearer ${outsider.token}`)
+      .send({ userA: creditor.username, userB: debtor.username, mode: 'ONLINE', debtTransactionIds: [debtId] });
+    expect(unauthNet.status).toBe(403);
+
+    const unauthExt = await request(app)
+      .post('/api/transactions/extend-debt')
+      .set('Authorization', `Bearer ${outsider.token}`)
+      .send({ transactionId: debtId, requestedBy: outsider.username, actionType: 'DIRECT_EXTEND', newDueDate: new Date(Date.now() + 86400000).toISOString() });
+    expect(unauthExt.status).toBe(403);
+
+    // Seed sufficient debtor funds (100 USD) and verify atomic debtor debit -> creditor credit on partial-repayment
+    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debtor.token}`).send({ userId: debtor.user.id, walletCash: 100, currency: 'USD' });
+    const okRepay = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: debtId,
+        payerUsername: debtor.username,
+        recipientUsername: creditor.username,
+        paymentAmount: 80,
+        currency: 'USD',
+      });
+    expect(okRepay.status).toBe(200);
+    expect(okRepay.body.success).toBe(true);
+
+    const credRestAfterOk = await request(app).get('/api/sync/restore').set('Authorization', `Bearer ${creditor.token}`).query({ userId: creditor.user.id, mode: 'ONLINE' });
+    const debRestAfterOk = await request(app).get('/api/sync/restore').set('Authorization', `Bearer ${debtor.token}`).query({ userId: debtor.user.id, mode: 'ONLINE' });
+    expect(credRestAfterOk.body.walletCash).toBe(200);
+    expect(debRestAfterOk.body.walletCash).toBe(20);
   });
 });
 

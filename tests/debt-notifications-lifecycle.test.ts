@@ -337,7 +337,7 @@ function request(target: any) {
     t.then = ((onFulfilled?: any, onRejected?: any) => {
       const genericSeedAccIds = new Set(['', 'acc_current', 'acc_main', 'acc_default', 'default', 'current', 'main']);
       const prep = async () => {
-        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|resolve-identifier|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/)/.test(url);
+        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|resolve-identifier|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/(?!seed-wallet-cash))/.test(url);
 
         if (!isPublic && sentBody && typeof sentBody === 'object') {
           if (typeof sentBody.userId === 'string') sentBody.userId = mapAliasId(sentBody.userId);
@@ -395,31 +395,6 @@ function request(target: any) {
         if (!hasExplicitAuth && !isPublic) {
           attachedTok = resolveAutoAuthToken(url, sentBody, devId, sentQuery);
           if (attachedTok) origSet('Authorization', `Bearer ${attachedTok}`);
-        }
-        const effectiveTokForSeed = attachedTok || explicitAuthHeader.replace(/^Bearer\s+/i, '').trim() || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
-        if (
-          url.includes('/sync/wallet-cash') &&
-          sentBody &&
-          typeof sentBody.walletCash === 'number' &&
-          Number.isFinite(sentBody.walletCash) &&
-          sentBody.walletCash >= 0 &&
-          sentBody.userId &&
-          effectiveTokForSeed &&
-          process.env.NODE_ENV === 'test'
-        ) {
-          const seedAccountId = genericSeedAccIds.has(String(sentBody.accountId || '').trim().toLowerCase()) ? undefined : sentBody.accountId;
-          await rawRequest(target)
-            .post('/api/test/seed-wallet-cash')
-            .set('Authorization', `Bearer ${effectiveTokForSeed}`)
-            .send({
-              userId: sentBody.userId,
-              ...(seedAccountId ? { accountId: seedAccountId } : {}),
-              walletCash: sentBody.walletCash,
-              currency: sentBody.currency,
-              walletCurrency: sentBody.walletCurrency,
-              secondaryCurrency: sentBody.secondaryCurrency,
-              mode: sentBody.mode || 'ONLINE',
-            });
         }
       };
 
@@ -3987,7 +3962,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       describe('Journey 5: Currency Switching Impact (4 Ways)', () => {
         test('WAY 1, 2, 3, 4: Preserves exact originalAmount and originalCurrency across server restore, storage, Header and UnifiedExpensesAndGroups when switching display currency', async () => {
           for (const accU of [uRegA, uRegB, uSubA, uSubB]) {
-            await request(app).post('/api/sync/wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+            await request(app).post('/api/test/seed-wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
           }
 
           const pairs = [
@@ -4594,8 +4569,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(matchesB).toHaveLength(1);
           expect(matchesA[0].dueDate).toBe(initDue);
           expect(matchesB[0].dueDate).toBe(initDue);
-          expect(matchesA[0].pendingExtension?.status).not.toBe('PENDING');
-          expect(matchesB[0].pendingExtension?.status).not.toBe('PENDING');
+          expect(matchesA[0].pendingExtension).toBeUndefined();
+          expect(matchesB[0].pendingExtension).toBeUndefined();
+          expect(matchesA[0].lastExtensionStatus).toBe('REJECTED');
+          expect(matchesB[0].lastExtensionStatus).toBe('REJECTED');
         });
 
         test('WAY 4 (Cross-Origin New Reg <-> Sub-Account): Cross-origin direct extension succeeds with symmetrical synchronization', async () => {
@@ -6614,7 +6591,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
         expect(syncCred.status).toBe(200);
         const mappedCredId = syncCred.body?.accounts?.[0]?.id || subCredId;
-        await request(app).post('/api/sync/wallet-cash').send({ userId: mappedCredId, accountId: mappedCredId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        await request(app).post('/api/test/seed-wallet-cash').send({ userId: mappedCredId, accountId: mappedCredId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 2.1: Target sub-account unregistered -> availability is false, attempt incremented', async () => {
@@ -6825,7 +6802,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
         expect(syncSub4.status).toBe(200);
         const mappedCred4Id = syncSub4.body?.accounts?.[0]?.id || `acc_c4_${dTs}`;
-        await request(app).post('/api/sync/wallet-cash').send({ userId: mappedCred4Id, accountId: mappedCred4Id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        await request(app).post('/api/test/seed-wallet-cash').send({ userId: mappedCred4Id, accountId: mappedCred4Id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 4.1: Sub Creditor targets unregistered username -> fails and records attempt', async () => {
@@ -7590,7 +7567,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect.arrayContaining([subTx1.id, subTx2.id])
         );
 
-        await request(app).post('/api/sync/wallet-cash').send({
+        await request(app).post('/api/test/seed-wallet-cash').send({
           userId: s16SubA.id,
           accountId: s16SubA.id,
           walletCash: 500000,
@@ -7970,7 +7947,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect.arrayContaining([txReg.id, extraRegTx.id])
         );
 
-        await request(app).post('/api/sync/wallet-cash').send({
+        await request(app).post('/api/test/seed-wallet-cash').send({
           userId: s16RegA.id,
           accountId: s16RegA.id,
           walletCash: 500000,
@@ -8352,7 +8329,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(restoreSub.status).toBe(200);
         expect(restoreSub.body.walletCash).toBe(320);
 
-        await request(app).post('/api/sync/wallet-cash').send({
+        await request(app).post('/api/test/seed-wallet-cash').send({
           userId: s16SubA.id,
           accountId: s16SubA.id,
           walletCash: 500000,
@@ -11510,7 +11487,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     describe('19.9: Smart Confirmed Debt Amount Modification (Unilateral Creditor Decrease vs Bilateral Approval on Increase/Debtor Decrease) Across 4 Ways', () => {
       test('Symmetrical 4-Way Creditor decreases confirmed debt immediately without debtor approval, whereas debt increase requires counterparty approval & blocks self-approval', async () => {
         for (const accU of [reg1A, reg1B, sub2A, sub2B]) {
-          await request(app).post('/api/sync/wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+          await request(app).post('/api/test/seed-wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
         }
         const ways19_9 = [
           { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE' },
@@ -12210,8 +12187,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(pullDev2.body.walletCash).toBe(120);
           expect(pullDev2.body.transactions.length).toBeGreaterThanOrEqual(1);
 
-          // Device 2 updates wallet cash to 250 USD
-          const updateCashDev2 = await request(app)
+          // Direct client walletCash override via /api/sync/wallet-cash must be rejected (403)
+          const forgedWalletRes = await request(app)
             .post('/api/sync/wallet-cash')
             .set('Authorization', `Bearer ${tokenDev2}`)
             .set('x-device-id', `dev_tablet_${w.uName}`)
@@ -12221,9 +12198,40 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               walletCash: 250,
               mode: w.mode,
             });
-          expect(updateCashDev2.status).toBe(200);
+          expect(forgedWalletRes.status).toBe(403);
+          expect(forgedWalletRes.body.walletCashServerAuthoritative).toBe(true);
+          expect(forgedWalletRes.body.walletCash).toBe(120);
 
-          // Device 1 pulls the ledger and verifies seeing Device 2 update
+          // Device 2 records a real server-authoritative +130 USD direct income transaction (120 -> 250 USD)
+          const createIncomeDev2 = await request(app)
+            .post('/api/transactions/create-direct')
+            .set('Authorization', `Bearer ${tokenDev2}`)
+            .set('x-device-id', `dev_tablet_${w.uName}`)
+            .set('x-forwarded-for', nextUniqueIp())
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              userId: dev1UserId,
+              accountId: 'acc_current',
+              mode: w.mode,
+              transaction: {
+                id: `tx_dev2_inc_${w.uName}`,
+                contactId: 'c-cash-1',
+                contactName: 'Direct Income',
+                signedAmount: 130,
+                originalAmount: 130,
+                originalCurrency: 'USD',
+                flowType: 'INCOME',
+                isDirectCashflow: true,
+                category: 'General',
+                date: new Date().toISOString(),
+                mode: w.mode,
+              },
+            });
+          expect(createIncomeDev2.status).toBe(200);
+          expect(createIncomeDev2.body.success).toBe(true);
+          expect(createIncomeDev2.body.walletCash).toBe(250);
+
+          // Device 1 pulls the ledger and verifies seeing Device 2 authoritative update (wallet + tx)
           const pullDev1 = await request(app)
             .post('/api/sync/restore')
             .set('Authorization', `Bearer ${tokenDev1}`)
@@ -12235,6 +12243,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             });
           expect(pullDev1.status).toBe(200);
           expect(pullDev1.body.walletCash).toBe(250);
+          expect((pullDev1.body.transactions || []).some((t: any) => t.id === `tx_dev2_inc_${w.uName}`)).toBe(true);
 
           // Verify neither device was kicked out (zero 401)
           const finalVal1 = await request(app)
@@ -13403,7 +13412,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             .set('x-forwarded-for', uniqueIp)
             .send({ userId: 'any_dummy_id', mode: 'ONLINE' });
           expect(res.headers['ratelimit-limit']).toBe('5');
-          expect(res.status).not.toBe(429);
+          expect(res.status).toBe(401);
         }
 
         // 6th request must trigger HTTP 429

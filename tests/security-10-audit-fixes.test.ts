@@ -2087,7 +2087,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       .send({ userId: uA.user.id, walletCash: 50000, currency: 'USD', mode: 'ONLINE' });
     expect(inflW.status).toBe(403);
 
-    await request(app)
+    const backupRes = await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${uA.token}`)
       .send({
@@ -2114,18 +2114,20 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
           },
         ],
       });
+    expect(backupRes.status).toBe(200);
+
     const restA = await request(app)
       .get('/api/sync/restore')
       .set('Authorization', `Bearer ${uA.token}`)
       .query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' });
+    expect(restA.status).toBe(200);
     expect(restA.body.walletCash).toBe(70); // 100 - 30 prepaid (backup walletCash: 77777 ignored)
     const injTx = (restA.body.transactions || []).find((t: any) => t.id === `tx_d18_inj_${seed}`);
-    if (injTx) {
-      expect(injTx.status).toBe('PENDING_APPROVAL');
-      expect(injTx.settled).not.toBe(true);
-      expect(injTx.isImmutable).not.toBe(true);
-      expect(injTx.pendingSettlement).toBeUndefined();
-    }
+    expect(injTx).toBeDefined();
+    expect(injTx.status).toBe('PENDING_APPROVAL');
+    expect(injTx.settled).not.toBe(true);
+    expect(injTx.isImmutable).not.toBe(true);
+    expect(injTx.pendingSettlement).toBeUndefined();
   });
 
   // =========================================================================
