@@ -15,6 +15,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PWAInstallBanner } from '../src/components/PWAInstallButton.tsx';
 import { PendingOnlineBanner } from '../src/components/PendingOnlineBanner.tsx';
+import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups.tsx';
+import { ContactCardList } from '../src/components/ContactCardList.tsx';
+import { computeDirectDeletionWalletCash } from '../src/utils/debtMatching.ts';
 import { Contact, Transaction } from '../src/types/index.ts';
 import { calculateNetBalance } from '../src/utils/smartParser.ts';
 
@@ -664,5 +667,162 @@ describe('UI Components Render & Guard Verification Suite', () => {
     // AccountSecurityView has no duplicate inline "⏱ 00:" OTP countdown badges
     const accSecSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountSecurityView.tsx'), 'utf8');
     expect(accSecSrc).not.toContain('⏱ 00:');
+  });
+
+  it('removes peer-request badge, shows clean cancelled/rejected messages, stops due-date timers, and enables delete for both parties', () => {
+    const nowIso = new Date().toISOString();
+    const futureDue = new Date(Date.now() + 86400000 * 5).toISOString();
+
+    const cancelledDatedCashflow: Transaction = {
+      id: 'tx_ui_cancel_1',
+      contactId: 'cnt_ahmad2',
+      contactName: '@ahmad2',
+      senderUsername: 'me_user',
+      targetUsername: 'ahmad2',
+      signedAmount: -100,
+      originalAmount: 100,
+      originalCurrency: 'USD',
+      flowType: 'EXPENSE',
+      isRequestCashflow: true,
+      requestCashflowKind: 'EXPENSE',
+      isImmutable: true,
+      category: 'General',
+      dueDate: futureDue,
+      date: nowIso,
+      status: 'REJECTED',
+      canceledBy: 'me_user',
+      rejectedBy: 'me_user',
+      rejectionReason: 'ملغاة بواسطة صاحب المعاملة',
+      mode: 'ONLINE',
+    };
+
+    const rejectedDatedDebt: Transaction = {
+      id: 'tx_ui_reject_1',
+      contactId: 'cnt_ahmad2',
+      contactName: '@ahmad2',
+      senderUsername: 'me_user',
+      targetUsername: 'ahmad2',
+      signedAmount: -250,
+      originalAmount: 250,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      isImmutable: true,
+      category: 'Loan',
+      dueDate: futureDue,
+      date: nowIso,
+      status: 'REJECTED',
+      rejectedBy: 'ahmad2',
+      confirmedBy: 'ahmad2',
+      rejectionReason: 'مرفوضة من الطرف الآخر',
+      mode: 'ONLINE',
+    };
+
+    const htmlCancelSender = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [cancelledDatedCashflow],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'me_user',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: cancelledDatedCashflow.id,
+      })
+    );
+
+    // 1. Peer Request (Non-debt) badge removed
+    expect(htmlCancelSender).not.toContain('طلب متبادل (غير دين)');
+    // 2. Cancelled message is ONLY "المعاملة تم إلغائها من طرفك" (no official rejection boilerplate)
+    expect(htmlCancelSender).toContain('المعاملة تم إلغائها من طرفك');
+    expect(htmlCancelSender).not.toContain('المعاملة مرفوضة رسمياً من الطرفين');
+    expect(htmlCancelSender).not.toContain('سبب الرفض');
+    expect(htmlCancelSender).not.toContain('رُفِضت بواسطة');
+    // 3. Countdown timer stopped completely -> no remaining/overdue countdown text, no pulse, date displayed
+    expect(htmlCancelSender).not.toContain('متبقي');
+    expect(htmlCancelSender).not.toContain('متأخر');
+    expect(htmlCancelSender).not.toContain('animate-pulse');
+    expect(htmlCancelSender).toContain('التاريخ:');
+    // 4. Delete button enabled (not disabled)
+    expect(htmlCancelSender).toContain('حذف المعاملة');
+    expect(htmlCancelSender).not.toContain('cursor-not-allowed');
+
+    // Rejected by peer (@ahmad2)
+    const htmlRejectedPeer = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [rejectedDatedDebt],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'me_user',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: rejectedDatedDebt.id,
+      })
+    );
+    expect(htmlRejectedPeer).toContain('قام @ahmad2 برفض طلبك');
+    expect(htmlRejectedPeer).not.toContain('المعاملة مرفوضة رسمياً من الطرفين');
+    expect(htmlRejectedPeer).not.toContain('رُفِضت بواسطة');
+    expect(htmlRejectedPeer).not.toContain('متبقي');
+    expect(htmlRejectedPeer).not.toContain('متأخر');
+    expect(htmlRejectedPeer).not.toContain('animate-pulse');
+    expect(htmlRejectedPeer).not.toContain('cursor-not-allowed');
+
+    // Recipient deleting/viewing rejected transaction also has enabled delete button
+    const htmlRejectedAsRecipient = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [rejectedDatedDebt],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'ahmad2',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: rejectedDatedDebt.id,
+      })
+    );
+    expect(htmlRejectedAsRecipient).toContain('تم رفض الطلب من طرفك');
+    expect(htmlRejectedAsRecipient).not.toContain('cursor-not-allowed');
+
+    // ContactCardList also stops countdown timer and renders only formatted date on rejected/cancelled txs
+    const contactObj: Contact = {
+      id: 'cnt_ahmad2',
+      name: '@ahmad2',
+      username: 'ahmad2',
+      isFriend: true,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+      createdAt: nowIso,
+      mode: 'ONLINE',
+    };
+    const contactHtml = renderToStaticMarkup(
+      React.createElement(ContactCardList, {
+        contacts: [contactObj],
+        transactions: [rejectedDatedDebt, cancelledDatedCashflow],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onQuickSettle: () => {},
+        onShareWhatsApp: () => {},
+        onOpenQuickInputForContact: () => {},
+        onUpdateContact: () => {},
+        onDeleteContact: () => {},
+        onArchiveContact: () => {},
+        initialExpandedContactId: contactObj.id,
+      })
+    );
+    expect(contactHtml).not.toContain('متبقي');
+    expect(contactHtml).not.toContain('متأخر');
+
+    // Wallet sufficiency check never blocks deleting cancelled or rejected inflows even when walletCash is 0
+    const cancelledIncome: Transaction = {
+      ...cancelledDatedCashflow,
+      flowType: 'INCOME',
+      signedAmount: 500,
+      originalAmount: 500,
+    };
+    const delCheck = computeDirectDeletionWalletCash({
+      tx: cancelledIncome,
+      currentCash: 0,
+      walletCurrency: 'USD',
+    });
+    expect(delCheck.allowed).toBe(true);
+    expect(delCheck.nextCash).toBe(0);
   });
 });

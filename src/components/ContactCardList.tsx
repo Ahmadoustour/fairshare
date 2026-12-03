@@ -11,6 +11,7 @@ import {
   User,
   Edit2,
   Clock,
+  Calendar,
   Archive,
   Trash2,
   Users,
@@ -960,6 +961,22 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                       </span>
                                     )}
                                     {tx.dueDate && !tx.settled && tx.signedAmount !== 0 && (() => {
+                                      const isStoppedTimer =
+                                        tx.status === 'REJECTED' ||
+                                        (tx.status as string) === 'CANCELLED' ||
+                                        Boolean(tx.canceledBy);
+                                      if (isStoppedTimer) {
+                                        const dateFormatted = new Date(tx.dueDate).toLocaleDateString(
+                                          isArabic ? 'ar-SA' : 'en-US',
+                                          { month: 'short', day: 'numeric', year: 'numeric' }
+                                        );
+                                        return (
+                                          <span className="inline-flex items-center gap-1 text-[9px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 dark:bg-zinc-900 text-slate-500 dark:text-zinc-400 border-slate-200 dark:border-zinc-700">
+                                            <Calendar className="w-2.5 h-2.5" />
+                                            <span>{dateFormatted}</span>
+                                          </span>
+                                        );
+                                      }
                                       const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                                       return (
                                         <span className={`inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border ${dueInfo.badgeColor}`}>

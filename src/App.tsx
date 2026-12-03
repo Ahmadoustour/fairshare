@@ -5018,8 +5018,15 @@ export default function App() {
       return;
     }
 
+    const isRejectedOrCancelledTx = Boolean(
+      tx.status === 'REJECTED' ||
+      (tx.status as string) === 'CANCELLED' ||
+      tx.canceledBy
+    );
+
     const isRequestCashflow = Boolean(tx.isRequestCashflow);
     const isConfirmedRequest = Boolean(
+      !isRejectedOrCancelledTx &&
       isRequestCashflow &&
       (tx.status === 'CONFIRMED' || tx.isImmutable)
     );
@@ -5039,7 +5046,7 @@ export default function App() {
     const isDirectDebtOnly = Boolean(tx.isDirectDebt);
 
     // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled (confirmed)
-    if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
+    if (!isDirect && !isDirectDebtOnly && !tx.settled && !isRejectedOrCancelledTx && tx.status !== 'PENDING_APPROVAL') {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها أو إلغاء الطلب.'
@@ -5050,7 +5057,7 @@ export default function App() {
 
     // Guard 2: Online bilateral debts cannot be deleted unilaterally once confirmed
     const isBilateralDebt = !isDirect && !tx.isDirectDebt && Boolean(tx.targetUsername);
-    if (isBilateralDebt && tx.status === 'CONFIRMED') {
+    if (isBilateralDebt && tx.status === 'CONFIRMED' && !isRejectedOrCancelledTx) {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق.'
@@ -5122,12 +5129,13 @@ export default function App() {
       }
     }
 
-    // Direct Debt Deletion OR Pending/Rejected Bilateral Transaction Deletion
-    if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL')) {
+    // Direct Debt Deletion OR Pending/Rejected/Cancelled Transaction Deletion
+    if (isRejectedOrCancelledTx || (!isDirect && (tx.isDirectDebt || tx.status === 'PENDING_APPROVAL'))) {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       let updatedSettings = settings;
-      // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
+      // Settled debts or Pending/Rejected/Cancelled: No active un-repaid cash in wallet to reverse.
       const isPendingSenderOutflow = Boolean(
+        !isRejectedOrCancelledTx &&
         tx.status === 'PENDING_APPROVAL' &&
         !tx.canceledBy &&
         !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
@@ -5404,7 +5412,9 @@ export default function App() {
       }
       showToast(
         isArabic
-          ? (tx.status === 'REJECTED'
+          ? (tx.canceledBy || (tx.status as string) === 'CANCELLED'
+              ? '✓ تم حذف المعاملة الملغاة من السجل بنجاح'
+              : tx.status === 'REJECTED'
               ? '✓ تم حذف المعاملة المرفوضة من السجل بنجاح'
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ تم إلغاء وسحب طلب المعاملة المعلق بنجاح'
@@ -5413,7 +5423,9 @@ export default function App() {
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
               ? '✓ تم حذف معاملة الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
               : '✓ تم حذف المعاملة وتحديث السجل بنجاح')
-          : (tx.status === 'REJECTED'
+          : (tx.canceledBy || (tx.status as string) === 'CANCELLED'
+              ? '✓ Cancelled transaction deleted from log successfully'
+              : tx.status === 'REJECTED'
               ? '✓ Rejected transaction deleted from log successfully'
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ Pending transaction request cancelled and withdrawn successfully'
