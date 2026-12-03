@@ -1700,7 +1700,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer active:scale-95"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'قبول التمديد' : 'Accept Extension'}</span>
+                                  <span>{isArabic ? 'قبول' : 'Accept'}</span>
                                 </button>
                                 <button
                                   type="button"

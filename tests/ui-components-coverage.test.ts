@@ -11,7 +11,10 @@ import { LogoutConfirmModal } from '../src/components/LogoutConfirmModal.tsx';
 import { VerificationConfirmModal } from '../src/components/VerificationConfirmModal.tsx';
 import { BottomTabBar } from '../src/components/BottomTabBar.tsx';
 import { ErrorBoundary } from '../src/components/ErrorBoundary.tsx';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PWAInstallBanner } from '../src/components/PWAInstallButton.tsx';
+import { PendingOnlineBanner } from '../src/components/PendingOnlineBanner.tsx';
 import { Contact, Transaction } from '../src/types/index.ts';
 import { calculateNetBalance } from '../src/utils/smartParser.ts';
 
@@ -426,5 +429,182 @@ describe('UI Components Render & Guard Verification Suite', () => {
     } finally {
       jest.resetModules();
     }
+  });
+
+  it('renders PendingOnlineBanner with unified header/titles/shaking yellow bell/clean note+category/unified action buttons and single OTP timer', () => {
+    const store: Record<string, string> = {};
+    if (typeof (global as any).localStorage === 'undefined') {
+      (global as any).localStorage = {
+        getItem: (k: string) => (k in store ? store[k] : null),
+        setItem: (k: string, v: string) => { store[k] = String(v); },
+        removeItem: (k: string) => { delete store[k]; },
+        clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
+        key: (i: number) => Object.keys(store)[i] ?? null,
+        get length() { return Object.keys(store).length; },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const futureDue = new Date(Date.now() + 86400000 * 3).toISOString();
+    const baseAuthUser = {
+      id: 'u_me_banner',
+      username: 'me_user',
+      email: 'me@example.com',
+      name: 'Me',
+      emailVerified: true,
+      createdAt: nowIso,
+    };
+
+    const debtNoTerm: Transaction = {
+      id: 'tx_b_debt_noterm',
+      contactName: '@ahmad2',
+      senderUsername: 'ahmad2',
+      targetUsername: 'me_user',
+      note: '[معاملة من @ahmad2]',
+      signedAmount: -50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      category: 'عام',
+      date: nowIso,
+      status: 'PENDING_APPROVAL',
+      mode: 'ONLINE',
+    };
+
+    const debtWithTerm: Transaction = {
+      ...debtNoTerm,
+      id: 'tx_b_debt_term',
+      dueDate: futureDue,
+      note: '[من @ahmad2] سلفة إيجار',
+    };
+
+    const settleClaim: Transaction = {
+      ...debtNoTerm,
+      id: 'tx_b_settle',
+      category: 'Loan & Repayment',
+      note: '[من @ahmad2] طلب تأكيد سداد الدين',
+      signedAmount: 50,
+    };
+
+    const expenseWithTerm: Transaction = {
+      ...debtNoTerm,
+      id: 'tx_b_exp_term',
+      isRequestCashflow: true,
+      flowType: 'EXPENSE',
+      dueDate: futureDue,
+      note: '[معاملة من @ahmad2]',
+    };
+
+    const incomeNoTerm: Transaction = {
+      ...debtNoTerm,
+      id: 'tx_b_inc_noterm',
+      isRequestCashflow: true,
+      flowType: 'INCOME',
+      signedAmount: 80,
+      note: '[معاملة من @ahmad2]',
+    };
+
+    const extensionReq: Transaction = {
+      id: 'tx_b_ext',
+      contactName: '@ahmad2',
+      senderUsername: 'me_user',
+      targetUsername: 'ahmad2',
+      signedAmount: -40,
+      originalAmount: 40,
+      originalCurrency: 'USD',
+      category: 'عام',
+      date: nowIso,
+      dueDate: futureDue,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      pendingExtension: {
+        status: 'PENDING',
+        requestedBy: 'ahmad2',
+        requestedByRole: 'DEBTOR',
+        newDueDate: new Date(Date.now() + 86400000 * 10).toISOString(),
+        requestedAt: nowIso,
+      },
+    };
+
+    const htmlAll = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [debtNoTerm, debtWithTerm, settleClaim, expenseWithTerm, incomeNoTerm, extensionReq],
+        contacts: [],
+        authUser: baseAuthUser,
+        currencyCode: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+        onAcceptExtension: () => {},
+        onRejectExtension: () => {},
+      })
+    );
+
+    // Header & removed sort hint
+    expect(htmlAll).toContain('الطلبات المعلقة');
+    expect(htmlAll).not.toContain('الطلبات المعلقة للبت');
+    expect(htmlAll).not.toContain('مرتبة من الأحدث إلى الأقدم');
+
+    // No pulsing status dots anywhere on incoming cards
+    expect(htmlAll).not.toContain('animate-ping');
+
+    // Shaking yellow bell icon on incoming cards
+    expect(htmlAll).toContain('animate-bell-ring');
+    expect(htmlAll).toContain('text-amber-500');
+
+    // Transaction-specific dynamic titles & no legacy generic titles
+    expect(htmlAll).toContain('طلب منك دين دون أجل');
+    expect(htmlAll).toContain('طلب منك دين بأجل');
+    expect(htmlAll).toContain('طلب منك سداد الدين');
+    expect(htmlAll).toContain('طلب منك مصروف بأجل');
+    expect(htmlAll).toContain('طلب منك عائد دون أجل');
+    expect(htmlAll).not.toContain('طلب اعتماد معاملة مالية واردة (أونلاين)');
+    expect(htmlAll).not.toContain('طلب تأكيد استلام سداد دين (أونلاين)');
+    expect(htmlAll).not.toContain('طلب اعتماد تسجيل مصروف (أونلاين)');
+    expect(htmlAll).not.toContain('طلب اعتماد تسجيل عوائد (أونلاين)');
+
+    // [معاملة من @ahmad2] and [من @ahmad2] stripped, category عام preserved
+    expect(htmlAll).not.toContain('[معاملة من @ahmad2]');
+    expect(htmlAll).not.toContain('[من @ahmad2]');
+    expect(htmlAll).toContain('سلفة إيجار • عام');
+    expect(htmlAll).toContain('>عام<');
+
+    // Unified button labels & ensure Negotiate is NOT added to settlement / cashflow / extension cards
+    const settleOnlyHtml = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [settleClaim, expenseWithTerm, extensionReq],
+        contacts: [],
+        authUser: baseAuthUser,
+        currencyCode: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+        onAcceptExtension: () => {},
+        onRejectExtension: () => {},
+      })
+    );
+    expect(settleOnlyHtml).toContain('>قبول<');
+    expect(settleOnlyHtml).toContain('>رفض<');
+    expect(settleOnlyHtml).not.toContain('>مفاوضة<');
+    expect(settleOnlyHtml).not.toContain('موافقة على التمديد');
+    expect(settleOnlyHtml).not.toContain('رفض التمديد');
+    expect(settleOnlyHtml).not.toContain('تأكيد استلام المبلغ وتصفية الدين');
+    expect(settleOnlyHtml).not.toContain('قبول واعتماد المعاملة');
+
+    // Normal debt still retains Negotiate button
+    const debtOnlyHtml = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [debtNoTerm],
+        contacts: [],
+        authUser: baseAuthUser,
+        currencyCode: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+      })
+    );
+    expect(debtOnlyHtml).toContain('>قبول<');
+    expect(debtOnlyHtml).toContain('>مفاوضة<');
+    expect(debtOnlyHtml).toContain('>رفض<');
+
+    // AccountSecurityView has no duplicate inline "⏱ 00:" OTP countdown badges
+    const accSecSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountSecurityView.tsx'), 'utf8');
+    expect(accSecSrc).not.toContain('⏱ 00:');
   });
 });

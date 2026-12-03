@@ -9,7 +9,6 @@ import {
   Scale,
   Edit2,
   Undo2,
-  Calendar,
   Layers,
   AlertCircle,
 } from 'lucide-react';
@@ -61,6 +60,14 @@ function formatRelativeTime(ts: number, isArabic: boolean): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function stripAutoPeerNoteMarker(note?: string): string {
+  if (!note) return '';
+  return note
+    .replace(/^\[(?:معاملة\s+)?من\s+@\S+\]\s*/i, '')
+    .replace(/^\[(?:Transaction\s+from|From)\s+@\S+\]\s*/i, '')
+    .trim();
 }
 
 export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
@@ -261,20 +268,17 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
       aria-label={isArabic ? 'طلبات المعاملات المعلقة' : 'Pending Transaction Requests'}
       className="flex flex-col gap-3.5 animate-in fade-in slide-in-from-top-1 duration-200"
     >
-      {/* Clean section header showing count & ordering note */}
+      {/* Clean section header showing count */}
       <div className="flex items-center justify-between px-1 text-xs text-slate-500 dark:text-slate-400">
         <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
           <Layers className="w-3.5 h-3.5 text-amber-500" />
           <span>
-            {isArabic ? 'الطلبات المعلقة للبت' : 'Pending Requests for Action'}
+            {isArabic ? 'الطلبات المعلقة' : 'Pending Requests'}
           </span>
           <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/30">
             {allPendingItems.length}
           </span>
         </div>
-        <span className="text-[10px] text-slate-400 dark:text-slate-500">
-          {isArabic ? 'مرتبة من الأحدث إلى الأقدم ↓' : 'Ordered from newest to oldest ↓'}
-        </span>
       </div>
 
       {/* Cards container: Single column on mobile, 2-column balanced grid on tablet/desktop when multiple requests exist */}
@@ -327,20 +331,16 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <span className="relative flex h-2.5 w-2.5">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500" />
-                    </span>
-                    <span className="text-xs font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
-                      <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <div className="flex items-center gap-1.5">
+                    <BellRing className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 animate-bell-ring flex-shrink-0" />
+                    <span className="text-xs font-bold text-blue-700 dark:text-blue-300">
                       {isArabic
                         ? tx.isRequestCashflow
-                          ? (isIncrease ? '📈 طلب زيادة مبلغ المعاملة بأجل' : '📉 طلب تخفيض مبلغ المعاملة بأجل')
-                          : (isIncrease ? '📈 طلب زيادة مبلغ الدين' : '📉 طلب تخفيض مبلغ الدين')
+                          ? (isIncrease ? 'طلب زيادة مبلغ المعاملة بأجل' : 'طلب تخفيض مبلغ المعاملة بأجل')
+                          : (isIncrease ? 'طلب زيادة مبلغ الدين' : 'طلب تخفيض مبلغ الدين')
                         : tx.isRequestCashflow
-                        ? (isIncrease ? '📈 Dated Transaction Increase Request' : '📉 Dated Transaction Reduction Request')
-                        : (isIncrease ? '📈 Debt Increase Request' : '📉 Debt Reduction Request')}
+                        ? (isIncrease ? 'Dated Transaction Increase Request' : 'Dated Transaction Reduction Request')
+                        : (isIncrease ? 'Debt Increase Request' : 'Debt Reduction Request')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -474,14 +474,10 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <span className="relative flex h-2.5 w-2.5">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-violet-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-violet-500" />
-                    </span>
-                    <span className="text-xs font-bold text-violet-700 dark:text-violet-300 flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
-                      {isArabic ? '📅 طلب تمديد مهلة سداد الدين' : '📅 Debt Repayment Deadline Extension Request'}
+                  <div className="flex items-center gap-1.5">
+                    <BellRing className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 animate-bell-ring flex-shrink-0" />
+                    <span className="text-xs font-bold text-violet-700 dark:text-violet-300">
+                      {isArabic ? 'طلب تمديد مهلة سداد الدين' : 'Debt Repayment Deadline Extension Request'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -522,7 +518,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer whitespace-nowrap"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>{isArabic ? 'موافقة على التمديد' : 'Accept Extension'}</span>
+                    <span>{isArabic ? 'قبول' : 'Accept'}</span>
                   </button>
 
                   <button
@@ -531,7 +527,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
                   >
                     <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span>{isArabic ? 'رفض التمديد' : 'Reject Extension'}</span>
+                    <span>{isArabic ? 'رفض' : 'Reject'}</span>
                   </button>
                 </div>
               </div>
@@ -566,34 +562,29 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <span className="relative flex h-2.5 w-2.5">
-                      <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isSettlementClaim ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                      <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${isSettlementClaim ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                    </span>
-                    <span className={`text-xs font-bold flex items-center gap-1.5 ${isSettlementClaim ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
-                      {isSettlementClaim ? (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          {isArabic
-                            ? '🤝 طلب تأكيد استلام سداد دين (أونلاين)'
-                            : '🤝 Debt Repayment Receipt Confirmation Request (Online)'}
-                        </>
-                      ) : tx.isRequestCashflow ? (
-                        <>
-                          <BellRing className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                          {tx.flowType === 'EXPENSE'
-                            ? (isArabic ? '🧾 طلب اعتماد تسجيل مصروف (أونلاين)' : '🧾 Expense Approval Request (Online)')
-                            : (isArabic ? '💰 طلب اعتماد تسجيل عوائد (أونلاين)' : '💰 Income Approval Request (Online)')}
-                        </>
-                      ) : (
-                        <>
-                          <BellRing className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                          {isArabic
-                            ? 'طلب اعتماد معاملة مالية واردة (أونلاين)'
-                            : 'Incoming Financial Transaction Approval Request (Online)'}
-                        </>
-                      )}
+                  <div className="flex items-center gap-1.5">
+                    <BellRing className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 animate-bell-ring flex-shrink-0" />
+                    <span className={`text-xs font-bold ${isSettlementClaim ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
+                      {(() => {
+                        const hasTerm = Boolean(tx.dueDate && String(tx.dueDate).trim());
+                        if (isSettlementClaim) {
+                          return isArabic ? 'طلب منك سداد الدين' : 'Debt Repayment Request from You';
+                        }
+                        if (tx.isRequestCashflow) {
+                          const isExp = tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || tx.signedAmount < 0;
+                          if (isExp) {
+                            return isArabic
+                              ? (hasTerm ? 'طلب منك مصروف بأجل' : 'طلب منك مصروف دون أجل')
+                              : (hasTerm ? 'Dated Expense Request from You' : 'Undated Expense Request from You');
+                          }
+                          return isArabic
+                            ? (hasTerm ? 'طلب منك عائد بأجل' : 'طلب منك عائد دون أجل')
+                            : (hasTerm ? 'Dated Income Request from You' : 'Undated Income Request from You');
+                        }
+                        return isArabic
+                          ? (hasTerm ? 'طلب منك دين بأجل' : 'طلب منك دين دون أجل')
+                          : (hasTerm ? 'Dated Debt Request from You' : 'Undated Debt Request from You');
+                      })()}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -641,11 +632,20 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     </div>
                   </div>
 
-                  {tx.note && (
-                    <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
-                      {translateServerMessage(tx.note, lang)} • {translateCategory(tx.category, lang)}
-                    </div>
-                  )}
+                  {(() => {
+                    const cleanNote = stripAutoPeerNoteMarker(tx.note);
+                    const categoryLabel = tx.category ? translateCategory(tx.category, lang) : '';
+                    if (!cleanNote && !categoryLabel) return null;
+                    return (
+                      <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
+                        {cleanNote && categoryLabel
+                          ? `${translateServerMessage(cleanNote, lang)} • ${categoryLabel}`
+                          : cleanNote
+                          ? translateServerMessage(cleanNote, lang)
+                          : categoryLabel}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Action Buttons: For settlement claims & request cashflows, Accept / Reject buttons */}
@@ -657,7 +657,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
                     >
                       <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-                      <span>{isSettlementClaim ? (isArabic ? 'تأكيد استلام المبلغ وتصفية الدين ✓' : 'Confirm Receipt & Settle Debt ✓') : (isArabic ? 'قبول واعتماد المعاملة ✓' : 'Accept & Confirm Transaction ✓')}</span>
+                      <span>{isArabic ? 'قبول' : 'Accept'}</span>
                     </button>
                     <button
                       type="button"
@@ -665,7 +665,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                       className="py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
                     >
                       <XCircle className="w-4 h-4 flex-shrink-0" />
-                      <span>{isSettlementClaim ? (isArabic ? 'رفض طلب السداد ✗' : 'Reject Settlement Request ✗') : (isArabic ? 'رفض الطلب ✗' : 'Reject Request ✗')}</span>
+                      <span>{isArabic ? 'رفض' : 'Reject'}</span>
                     </button>
                   </div>
                 ) : (
@@ -808,11 +808,20 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     </div>
                   </div>
 
-                  {tx.note && (
-                    <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
-                      {translateServerMessage(tx.note, lang)} • {translateCategory(tx.category, lang)}
-                    </div>
-                  )}
+                  {(() => {
+                    const cleanNote = stripAutoPeerNoteMarker(tx.note);
+                    const categoryLabel = tx.category ? translateCategory(tx.category, lang) : '';
+                    if (!cleanNote && !categoryLabel) return null;
+                    return (
+                      <div className="text-xs text-slate-700 dark:text-slate-300 font-medium break-words whitespace-normal leading-relaxed bg-slate-50/70 dark:bg-zinc-900/70 p-2.5 rounded-lg border border-slate-200/70 dark:border-zinc-800/70">
+                        {cleanNote && categoryLabel
+                          ? `${translateServerMessage(cleanNote, lang)} • ${categoryLabel}`
+                          : cleanNote
+                          ? translateServerMessage(cleanNote, lang)
+                          : categoryLabel}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {(() => {

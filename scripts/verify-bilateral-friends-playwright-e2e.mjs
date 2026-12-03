@@ -679,7 +679,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       for (const noteTxt of [expNote, incNote]) {
         const c = f1Page.locator('section div.rounded-2xl', { hasText: noteTxt }).first();
         await c.waitFor({ state: 'visible', timeout: 8000 });
-        await c.getByRole('button', { name: /قبول واعتماد المعاملة/ }).click();
+        await c.getByRole('button', { name: 'قبول', exact: true }).click();
         await confirmVerificationModal(f1Page, 'CONFIRM');
         await f1Page.waitForTimeout(120);
       }
@@ -784,7 +784,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await clickDesktopTab(ownPage, /سجل المعاملات/);
       const ownExtBanner = ownPage.locator('section div.rounded-2xl', { hasText: datedDebtNote }).first();
       await ownExtBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtBanner.getByRole('button', { name: 'موافقة على التمديد' }).click());
+      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtBanner.getByRole('button', { name: 'قبول', exact: true }).click());
 
       // Verify notifications routing (Waiver & Reminder delivered ONLY to Debtor F1, NOT Creditor Owner!)
       const [ownNotifsP3, f1NotifsP3] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
@@ -834,7 +834,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await clickDesktopTab(ownPage, /سجل المعاملات/);
       const settleClaimBanner = ownPage.locator('section div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|40/ }).first();
       await settleClaimBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await settleClaimBanner.getByRole('button', { name: /تأكيد استلام المبلغ وتصفية الدين/ }).click();
+      await settleClaimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
 
       // 2. Owner settles remaining 60 USD on mainDebtNote + 80 USD on datedDebtNote via UI
