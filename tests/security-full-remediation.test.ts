@@ -142,13 +142,12 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
       .set('Authorization', `Bearer ${subToken}`)
       .send({ email: subEmail, userId: createdSub.id });
     expect(subOtpReq.status).toBe(200);
-    if (subOtpReq.body?.code) {
-      const subVer = await request(app)
-        .post('/api/auth/confirm-verify-email-otp')
-        .set('Authorization', `Bearer ${subToken}`)
-        .send({ email: subEmail, userId: createdSub.id, otp: subOtpReq.body.code });
-      expect(subVer.status).toBe(200);
-    }
+    expect(subOtpReq.body?.code).toBeTruthy();
+    const subVer = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${subToken}`)
+      .send({ email: subEmail, userId: createdSub.id, otp: subOtpReq.body.code });
+    expect(subVer.status).toBe(200);
 
     // Seed sub-account walletCash = 300 USD
     await request(app)

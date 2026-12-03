@@ -1170,7 +1170,20 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
 
     // 3. /api/cloudflare/status requires authentication in production and masks upstream error details
     const origSessionSecret = process.env.SESSION_SECRET;
+    const origCfToken = process.env.CLOUDFLARE_API_TOKEN;
+    const origFetch = globalThis.fetch;
     process.env.SESSION_SECRET = 'test_prod_session_secret_at_least_32_bytes_long!';
+    process.env.CLOUDFLARE_API_TOKEN = 'cf_secret_token_should_not_leak';
+    (globalThis as any).fetch = async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input?.url || '';
+      if (url.includes('api.cloudflare.com/client/v4/user/tokens/verify')) {
+        return new Response(
+          JSON.stringify({ success: false, errors: [{ message: 'Sensitive upstream Cloudflare failure detail' }] }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return origFetch(input, init);
+    };
     const cfUser = await createUser('cf_prod', baseSeed + 98);
     try {
       process.env.VERCEL_ENV = 'production';
@@ -1182,10 +1195,12 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
         .set('Authorization', `Bearer ${cfUser.token}`);
       expect(authCf.status).toBe(200);
       expect(authCf.body.provider).toBe('cloudflare');
-      if (authCf.body.error) {
-        expect(authCf.body.error).toBe('Cloudflare verification check failed');
-      }
+      expect(authCf.body.verified).toBe(false);
+      expect(authCf.body.error).toBe('Cloudflare verification check failed');
     } finally {
+      (globalThis as any).fetch = origFetch;
+      if (origCfToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+      else process.env.CLOUDFLARE_API_TOKEN = origCfToken;
       if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
       else process.env.VERCEL_ENV = origVercelEnv;
       if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;

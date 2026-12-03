@@ -27,7 +27,7 @@ import {
   deleteOtpFromCloudflare,
   deleteCloudflareKVByPrefix,
   clearCloudflareDatabase as clearBaseCloudflareDatabase,
-} from './cloudflare.ts';
+} from './cloudflare.js';
 
 export {
   type CloudflareConfig,

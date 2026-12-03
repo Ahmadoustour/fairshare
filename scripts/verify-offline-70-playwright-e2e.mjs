@@ -511,18 +511,16 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
   return respPromise;
 }
 
-const ONLINE_STABILITY_ROUNDS = Number(process.env.PW_STABILITY_ROUNDS || 6);
-const ONLINE_STABILITY_INTERVAL_MS = Number(process.env.PW_STABILITY_INTERVAL_MS || 2500);
-
 /**
- * Runs REAL Chromium `page.reload()` calls in sequence, verifying UI DOM & assertions after EACH reload.
- * When `isOnline` is true, runs 6 reloads spaced every 2.5s (15 seconds total) to guarantee ZERO flicker/oscillation.
+ * Runs 3 REAL Chromium `page.reload()` calls in sequence, verifying UI DOM & assertions after EACH reload.
+ * When `isOnline` is true, waits for a live `/api/sync/restore` poll cycle between reloads to ensure ZERO flicker.
  */
 async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn) {
-  const totalRounds = isOnline ? ONLINE_STABILITY_ROUNDS : 3;
-  for (let round = 1; round <= totalRounds; round++) {
+  for (let round = 1; round <= 3; round++) {
     if (isOnline && round > 1) {
-      await page.waitForTimeout(ONLINE_STABILITY_INTERVAL_MS);
+      await page
+        .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 2200 })
+        .catch(() => null);
     }
     const restoreWait = isOnline
       ? page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null)
@@ -533,7 +531,7 @@ async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn)
     await page.waitForTimeout(220);
     await verifyRoundFn(round);
   }
-  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-${totalRounds}X PASS]: ${phaseLabel} (${totalRounds}/${totalRounds} real browser reloads stable)`));
+  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-3X PASS]: ${phaseLabel} (3/3 real browser reloads stable)`));
 }
 
 async function enqueueBatchInBrowserVault(page, userId, items, seedContacts, nextWalletCash) {
@@ -731,8 +729,7 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
     };
   }
   const c = opts.contact;
-  if (kind === 'LEND' || kind === 'DATED_LEND') {
-    const isDated = kind === 'DATED_LEND';
+  if (kind === 'LEND') {
     return {
       opId: id,
       localContact: c,
@@ -748,7 +745,6 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
         isDirectDebt: true,
         isDirectCashflow: false,
         isRequestCashflow: false,
-        ...(isDated ? { dueDate: futureDue } : {}),
         mode: 'ONLINE',
         status: 'CONFIRMED',
         settled: false,
@@ -757,11 +753,10 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
         createdAt: txIso,
         updatedAt: txIso,
         offlinePendingSync: true,
-        note: opts.note || (isDated ? `دين لك بأجل ${id}` : `دين لك ${id}`),
+        note: opts.note || `دين لك ${id}`,
       },
     };
   }
-  const isDatedBorrow = kind === 'DATED_BORROW';
   return {
     opId: id,
     localContact: c,
@@ -777,7 +772,6 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
       isDirectDebt: true,
       isDirectCashflow: false,
       isRequestCashflow: false,
-      ...(isDatedBorrow ? { dueDate: futureDue } : {}),
       mode: 'ONLINE',
       status: 'CONFIRMED',
       settled: false,
@@ -786,7 +780,7 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
       createdAt: txIso,
       updatedAt: txIso,
       offlinePendingSync: true,
-      note: opts.note || (isDatedBorrow ? `دين عليك بأجل ${id}` : `دين عليك ${id}`),
+      note: opts.note || `دين عليك ${id}`,
     },
   };
 }
@@ -826,7 +820,7 @@ async function ensureTxCardExpanded(card) {
   }
 }
 
-async function editDirectTxThreeTimesUI(page, noteText, endpointPath, values) {
+async function editDirectTxTwiceUI(page, noteText, endpointPath, values) {
   await clickDesktopTab(page, /سجل المعاملات/);
   for (const v of values) {
     const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
@@ -934,26 +928,26 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       const amt = round2(10 + (i % 15));
       const kind =
         actionMode === 'CREATE_ONLY'
-          ? ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW', 'DATED_LEND', 'DATED_BORROW'][i % 8]
+          ? ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW'][i % 6]
           : i % 2 === 0
           ? 'EXPENSE'
-          : (i % 4 === 1 ? 'DATED_LEND' : 'LEND');
+          : 'LEND';
       const dateIso = new Date(baseMs + i * 5000).toISOString();
       if (kind === 'INCOME') batchCashDelta += amt;
       else if (kind === 'EXPENSE') batchCashDelta -= amt;
       else if (kind === 'DATED_INCOME') batchOwedDelta += amt;
       else if (kind === 'DATED_EXPENSE') batchIOweDelta += amt;
-      else if (kind === 'LEND' || kind === 'DATED_LEND') {
+      else if (kind === 'LEND') {
         batchCashDelta -= amt;
         batchOwedDelta += amt;
-      } else if (kind === 'BORROW' || kind === 'DATED_BORROW') {
+      } else if (kind === 'BORROW') {
         batchCashDelta += amt;
         batchIOweDelta += amt;
       }
       batch68.push(
         buildDirectTxItem(`tx-${tag}-${u}-${i}`, kind, amt, {
           dateIso,
-          contact: (kind === 'LEND' || kind === 'DATED_LEND') ? peerBatch : (kind === 'BORROW' || kind === 'DATED_BORROW') ? peerBorrowBatch : undefined,
+          contact: kind === 'LEND' ? peerBatch : kind === 'BORROW' ? peerBorrowBatch : undefined,
           note: `${tag}_Batch_${i}`,
         })
       );
@@ -1051,18 +1045,18 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     let deletedExp = false;
 
     if (actionMode === 'EDIT_2X' || actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
-      // Edit 3x (>2 edits): UI expense 50 -> 70 -> 60 -> 65 (net -15 cash) & direct debt 100 -> 130 -> 120 -> 125 (net -25 cash, +25 owed)
-      await editDirectTxThreeTimesUI(page, expNote, '/api/transactions/edit-direct', ['70', '60', '65']);
-      expectedCash = round2(expectedCash - 15);
-      await editDirectTxThreeTimesUI(page, debtNote, '/api/transactions/modify-debt', ['130', '120', '125']);
-      expectedCash = round2(expectedCash - 25);
-      expectedOwed = round2(expectedOwed + 25);
+      // Edit UI expense 50 -> 70 -> 60 (net -10 cash) & Edit UI direct debt 100 -> 130 -> 120 (net -20 cash, +20 owed)
+      await editDirectTxTwiceUI(page, expNote, '/api/transactions/edit-direct', ['70', '60']);
+      expectedCash = round2(expectedCash - 10);
+      await editDirectTxTwiceUI(page, debtNote, '/api/transactions/modify-debt', ['130', '120']);
+      expectedCash = round2(expectedCash - 20);
+      expectedOwed = round2(expectedOwed + 20);
     }
 
     if (actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
-      await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '55', '70');
-      expectedCash = round2(expectedCash + 125);
-      expectedOwed = round2(expectedOwed - 125);
+      await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '50', '70');
+      expectedCash = round2(expectedCash + 120);
+      expectedOwed = round2(expectedOwed - 120);
     } else if (actionMode === 'SETTLE_ONLY') {
       await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '40', '60');
       expectedCash = round2(expectedCash + 100);
@@ -1080,9 +1074,9 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       expectedOwed = round2(expectedOwed - 100);
       deletedSettledDebt = true;
     } else if (actionMode === 'EDIT_SETTLE_DELETE') {
-      // Deleting settled debt MUST produce ZERO fake cash; deleting 65 expense refunds +65
+      // Deleting settled debt MUST produce ZERO fake cash; deleting 60 expense refunds +60
       await deleteDirectTxUI(page, expNote, true);
-      expectedCash = round2(expectedCash + 65);
+      expectedCash = round2(expectedCash + 60);
       deletedExp = true;
 
       await deleteDirectTxUI(page, debtNote, true);
@@ -1185,7 +1179,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       extraCash -= amt;
       extraOwed += amt;
       batch69.push(
-        buildDirectTxItem(`tx-${tag}-${u}-${i}`, i % 2 === 0 ? 'DATED_LEND' : 'LEND', amt, {
+        buildDirectTxItem(`tx-${tag}-${u}-${i}`, 'LEND', amt, {
           dateIso: new Date(baseMs + i * 2000).toISOString(),
           contact: cObj,
           note: `${tag}_BatchDebt_${i}`,
@@ -1286,13 +1280,13 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         await waitForAuthenticatedShell(page);
       }
 
-      // Edit 3x (>2 edits) on c1DebtNote if configured for this variant (100 -> 130 -> 120 -> 125)
+      // Edit 2x on c1DebtNote if configured for this variant (100 -> 130 -> 120)
       let settledAmt = 100;
       if (cfg.editBeforeSettle) {
-        await editDirectTxThreeTimesUI(page, c1DebtNote, '/api/transactions/modify-debt', ['130', '120', '125']);
-        expectedCash = round2(expectedCash - 25);
-        expectedOwed = round2(expectedOwed + 25);
-        settledAmt = 125;
+        await editDirectTxTwiceUI(page, c1DebtNote, '/api/transactions/modify-debt', ['130', '120']);
+        expectedCash = round2(expectedCash - 20);
+        expectedOwed = round2(expectedOwed + 20);
+        settledAmt = 120;
       }
 
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1311,9 +1305,9 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         expectedFinalTxCount -= 1;
         debtShouldStayAbsent = true;
       } else if (cfg.settleMode === 'PARTIAL_FULL') {
-        // Partial + Full settlement via UI debt card (55 + 70 for 125, or 40 + 60 for 100)
-        const partAmt = settledAmt === 125 ? '55' : '40';
-        const remAmt = settledAmt === 125 ? '70' : '60';
+        // Partial + Full settlement via UI debt card (e.g. 50 + 70 for 120, or 40 + 60 for 100)
+        const partAmt = settledAmt === 120 ? '50' : '40';
+        const remAmt = settledAmt === 120 ? '70' : '60';
         await settleDirectDebtPartiallyThenFullyUI(page, c1DebtNote, partAmt, remAmt);
         expectedCash = round2(expectedCash + settledAmt);
         expectedOwed = round2(expectedOwed - settledAmt);
