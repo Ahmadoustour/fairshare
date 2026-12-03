@@ -10,9 +10,10 @@ env:
   FORCE_COLOR: '1'
 
 jobs:
-  build:
-    name: Build, Lint & Test (Double-Check Pipeline)
+  experimental-tests:
+    name: Build, Lint & Experimental Tests (Jest Suite)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -37,10 +38,32 @@ jobs:
       - name: Build Application
         run: npm run build
 
-      - name: Run Experimental Tests (Jest Suite - 982 Tests / 43 Suites)
+      - name: Run Experimental Tests (Jest Suite)
         run: npm test
 
-      - name: Run Real Live Bot Tests (2686 Live Tests)
+  live-bot-tests:
+    name: Real Live Bot Tests Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Run Real Live Bot Tests
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key
           MAIL_MODE: mock
@@ -48,14 +71,20 @@ jobs:
           npx tsx server.ts &
           SERVER_PID=$!
           trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          SERVER_READY=0
           for i in {1..30}; do
             if curl -s -f http://localhost:3000/api/health > /dev/null 2>&1; then
               echo "Server is ready on http://localhost:3000"
+              SERVER_READY=1
               break
             fi
             echo "Waiting for server to become ready ($i/30)..."
             sleep 1
           done
+          if [ "$SERVER_READY" -ne 1 ]; then
+            echo "Server failed to become ready within 30s"
+            exit 1
+          fi
           node scripts/test-live-bot.js http://localhost:3000
           node scripts/verify-financial-invariants-live.mjs
           node scripts/verify-modifications-and-bilateral-live.mjs
