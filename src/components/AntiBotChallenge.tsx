@@ -1,13 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, RefreshCw, CheckCircle2, Bot, AlertCircle } from 'lucide-react';
 import { apiService } from '../services/apiService';
-import { Language } from '../utils/translations';
-import {
-  BotChallengeControllerDeps,
-  BotChallengeStatePatch,
-  runBotChallengeFetch,
-  runBotChallengeVerification,
-} from '../utils/botChallengeController';
+import { Language, translateServerMessage } from '../utils/translations';
+import { getSecureRandomInt } from '../utils/debtMatching';
 
 interface AntiBotChallengeProps {
   onVerified: (isVerified: boolean, token?: string) => void;
@@ -55,44 +50,74 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
     } catch {}
   };
 
-  const applyControllerPatch = (patch: BotChallengeStatePatch) => {
-    if (patch.challengeId !== undefined) setChallengeId(patch.challengeId);
-    if (patch.question !== undefined) setQuestion(patch.question);
-    if (patch.challengeSvg !== undefined) setChallengeSvg(patch.challengeSvg);
-    if (patch.userAnswer !== undefined) setUserAnswer(patch.userAnswer);
-    if (patch.isVerified !== undefined) setIsVerified(patch.isVerified);
-    if (patch.isBotDetected !== undefined) setIsBotDetected(patch.isBotDetected);
-    if (patch.isOpen !== undefined) setIsOpen(patch.isOpen);
-    if (patch.errorMsg !== undefined) setErrorMsg(patch.errorMsg);
-    if (patch.loading !== undefined) setLoading(patch.loading);
-    if (patch.turnstileSiteKey !== undefined) setTurnstileSiteKey(patch.turnstileSiteKey);
-    if (patch.turnstileToken !== undefined) setTurnstileToken(patch.turnstileToken);
-    if (patch.turnstileScriptError !== undefined) setTurnstileScriptError(patch.turnstileScriptError);
-    if (patch.localAnswer !== undefined) setLocalAnswer(patch.localAnswer);
-  };
-
-  const buildControllerDeps = (): BotChallengeControllerDeps => ({
-    lang,
-    requireServerToken,
-    envTurnstileSiteKey: String((import.meta as any)?.env?.VITE_TURNSTILE_SITE_KEY || '').trim(),
-    patchState: applyControllerPatch,
-    resetTurnstileWidget,
-    setOpenedAt: (ts) => {
-      openedAtRef.current = ts;
-    },
-    getOpenedAt: () => openedAtRef.current,
-    setInteractionCount: (count) => {
-      interactionCountRef.current = count;
-    },
-    getInteractionCount: () => interactionCountRef.current,
-    onVerified,
-    getBotChallenge: () => apiService.getBotChallenge(),
-    verifyBotChallenge: (cId, ans, telemetry, tsToken) =>
-      apiService.verifyBotChallenge(cId, ans, telemetry, tsToken),
-  });
-
   const fetchNewChallenge = async (options?: { preserveError?: boolean }) => {
-    await runBotChallengeFetch(buildControllerDeps(), options);
+    const preserveError = Boolean(options?.preserveError);
+    setLoading(true);
+    if (!preserveError) {
+      setErrorMsg(null);
+      setIsBotDetected(false);
+    }
+    setUserAnswer('');
+    setQuestion('');
+    setChallengeSvg('');
+    setTurnstileScriptError(false);
+    resetTurnstileWidget();
+    openedAtRef.current = Date.now();
+    interactionCountRef.current = 0;
+
+    try {
+      const serverChallenge = await apiService.getBotChallenge();
+      if (serverChallenge && serverChallenge.challengeId) {
+        setChallengeId(serverChallenge.challengeId);
+        setQuestion(isAr ? (serverChallenge.question || '') : (serverChallenge.questionEn || ''));
+        setChallengeSvg(typeof serverChallenge.challengeSvg === 'string' ? serverChallenge.challengeSvg : '');
+        const envSiteKey = String((import.meta as any)?.env?.VITE_TURNSTILE_SITE_KEY || '').trim();
+        const effectiveSiteKey = String(serverChallenge.turnstileSiteKey || envSiteKey || '').trim();
+        setTurnstileSiteKey(effectiveSiteKey);
+        setLocalAnswer(null);
+        setLoading(false);
+        return;
+      }
+      if (serverChallenge?.error) {
+        setTurnstileSiteKey('');
+        setChallengeId('');
+        setQuestion('');
+        setChallengeSvg('');
+        setLocalAnswer(null);
+        if (!preserveError) {
+          setErrorMsg(translateServerMessage(serverChallenge.error, lang));
+        }
+        setLoading(false);
+        return;
+      }
+    } catch {}
+
+    setTurnstileSiteKey('');
+    if (requireServerToken) {
+      setChallengeId('');
+      setQuestion('');
+      setChallengeSvg('');
+      setLocalAnswer(null);
+      if (!preserveError) {
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        setErrorMsg(
+          isOffline
+            ? (isAr ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' : 'No internet connection. Please check your network and try again.')
+            : (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
+        );
+      }
+      setLoading(false);
+      return;
+    }
+
+    // Fallback: local random math challenge (only for optional client checks)
+    const a = getSecureRandomInt(2, 10);
+    const b = getSecureRandomInt(1, 9);
+    const sum = a + b;
+    setChallengeId(`local_${Date.now()}`);
+    setQuestion(isAr ? `ما ناتج: ${a} + ${b} ؟` : `What is ${a} + ${b} ?`);
+    setLocalAnswer(sum);
+    setLoading(false);
   };
 
   useEffect(() => {
@@ -213,14 +238,113 @@ export const AntiBotChallenge: React.FC<AntiBotChallengeProps> = ({
 
   const handleVerify = async (e?: React.SyntheticEvent) => {
     if (e) e.preventDefault();
-    await runBotChallengeVerification(buildControllerDeps(), {
-      userAnswer,
+
+    // 1. In-Browser Bot Detection Heuristics
+    const now = Date.now();
+    const elapsed = openedAtRef.current > 0 ? now - openedAtRef.current : 0;
+    const isSynthetic = e && ('isTrusted' in e) && e.isTrusted === false;
+    const isHeadless = typeof navigator !== 'undefined' && Boolean((navigator as any).webdriver);
+    const isInstant = elapsed > 0 && elapsed < 600;
+    const hasZeroInteraction = interactionCountRef.current === 0;
+
+    if (isSynthetic || isHeadless || isInstant || hasZeroInteraction) {
+      setIsVerified(false);
+      setIsBotDetected(true);
+      setErrorMsg(
+        isAr
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.'
+      );
+      onVerified(false, undefined);
+      setLoading(false);
+      return;
+    }
+
+    const ansNum = Number(userAnswer.trim());
+    if (isNaN(ansNum) || userAnswer.trim() === '') {
+      setErrorMsg(isAr ? 'يرجى إدخال رقم صحيح للإجابة' : 'Please enter a valid number for the answer');
+      return;
+    }
+
+    if (turnstileSiteKey && !turnstileToken) {
+      setErrorMsg(
+        isAr
+          ? 'يرجى تأكيد أنك لست روبوتًا للمتابعة'
+          : 'Please verify you are not a robot to continue.'
+      );
+      return;
+    }
+
+    if (requireServerToken && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMsg(
+        isAr
+          ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
+          : 'No internet connection. Please check your network and try again.'
+      );
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg(null);
+
+    // If local fallback was used
+    if (localAnswer !== null && !requireServerToken) {
+      if (ansNum === localAnswer) {
+        setIsVerified(true);
+        setIsBotDetected(false);
+        setIsOpen(false);
+        onVerified(true, `local_verified_${challengeId}`);
+      } else {
+        setErrorMsg(isAr ? 'إجابة التحقق غير صحيحة، يرجى المحاولة مجدداً' : 'Incorrect verification answer, please try again.');
+        fetchNewChallenge();
+      }
+      setLoading(false);
+      return;
+    }
+
+    if (!challengeId) {
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      setErrorMsg(
+        isOffline
+          ? (isAr ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' : 'No internet connection. Please check your network and try again.')
+          : (isAr ? 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً' : 'Weak internet connection or unable to reach the server. Please try again.')
+      );
+      setLoading(false);
+      return;
+    }
+
+    // Server verification with telemetry & optional Turnstile token
+    const res = await apiService.verifyBotChallenge(
       challengeId,
-      localAnswer,
-      turnstileSiteKey,
-      turnstileToken,
-      isEventTrusted: e && 'isTrusted' in e ? e.isTrusted : undefined,
-    });
+      ansNum,
+      {
+        elapsedMs: elapsed,
+        isTrusted: e && 'isTrusted' in e ? e.isTrusted : true,
+        isHeadless,
+      },
+      turnstileToken || undefined
+    );
+
+    if (res.isBot || !res.success || !res.token) {
+      setIsVerified(false);
+      setIsBotDetected(Boolean(res.isBot));
+      setErrorMsg(
+        translateServerMessage(res.error, lang) ||
+        (isAr
+          ? 'تم حظر الطلب مؤقتاً، يرجى إكمال التحقق البشري والمحاولة مجدداً'
+          : 'Request temporarily blocked. Please complete human verification and try again.')
+      );
+      onVerified(false, undefined);
+      setLoading(false);
+      void fetchNewChallenge({ preserveError: true });
+      return;
+    }
+
+    setIsVerified(true);
+    setIsBotDetected(false);
+    setIsOpen(false);
+    onVerified(true, res.token);
+    setLoading(false);
   };
 
   return (

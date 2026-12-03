@@ -3339,41 +3339,22 @@ export const apiService = {
     error?: string;
     rateLimitExceeded?: boolean;
   } | null> {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    try {
+      const res = await fetch('/api/auth/bot-challenge', { credentials: 'include' });
+      const data = await res.json().catch(() => null);
+      if (data && data.success && data.challengeId) {
+        return data;
+      }
+      if (data && typeof data === 'object' && data.error) {
+        return {
+          error: safeString(data.error),
+          rateLimitExceeded: Boolean(data.rateLimitExceeded),
+        };
+      }
+      return null;
+    } catch {
       return null;
     }
-    const maxAttempts = 2;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        const res = await fetch('/api/auth/bot-challenge', {
-          credentials: 'include',
-          cache: 'no-store',
-          headers: { Accept: 'application/json' },
-        });
-        const data = await res.json().catch(() => null);
-        if (data && data.success && data.challengeId) {
-          return data;
-        }
-        if (data && typeof data === 'object' && data.error) {
-          return {
-            error: safeString(data.error),
-            rateLimitExceeded: Boolean(data.rateLimitExceeded),
-          };
-        }
-        if (attempt + 1 < maxAttempts && res.status >= 500) {
-          await new Promise((r) => setTimeout(r, 350));
-          continue;
-        }
-        return null;
-      } catch {
-        if (attempt + 1 < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 350));
-          continue;
-        }
-        return null;
-      }
-    }
-    return null;
   },
 
   /**
@@ -3389,11 +3370,9 @@ export const apiService = {
       return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
     }
     try {
-      const headers = getAuthHeadersSnapshot({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/auth/verify-bot-challenge', {
         method: 'POST',
-        headers,
-        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
           challengeId,

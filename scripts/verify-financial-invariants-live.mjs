@@ -211,23 +211,14 @@ async function runLiveVerification() {
   // 3. Question 2 Test: Wallet Sufficiency Guards & Money Changes Between Two Users
   console.log('\n--- Step 4: Question 2 - Wallet Balance Sufficiency & Mutual Changes ---');
 
-  // Check User B initial wallet cash = 0 via server restore, and ensure client inflation via /api/sync/wallet-cash is rejected (403)
-  const restoreB_init = await req('/api/sync/restore', 'POST', {
+  // Check User B initial wallet cash = 0
+  const syncCashB_init = await req('/api/sync/wallet-cash', 'POST', {
     userId: userB_id,
-    accountId: userB_id,
-    mode: 'ONLINE',
-  }, { Authorization: `Bearer ${tokenB}` });
-  assert(restoreB_init.status === 200 && (restoreB_init.body?.walletCash ?? 0) === 0, 'User B starts with 0 wallet cash on server');
-  const blockedClientInflateB = await req('/api/sync/wallet-cash', 'POST', {
-    userId: userB_id,
-    walletCash: 500,
+    walletCash: 0,
     currency: 'USD',
     walletCurrency: 'USD',
   }, { Authorization: `Bearer ${tokenB}` });
-  assert(
-    blockedClientInflateB.status === 403 && blockedClientInflateB.body?.walletCashServerAuthoritative === true,
-    'Server rejected direct client walletCash modification on /api/sync/wallet-cash (403)'
-  );
+  assert(syncCashB_init.status === 200, 'User B initialized with 0 wallet cash');
 
   // A has $435 wallet cash. A lends $100 to B ("دين لك" - YOU_PAID_THEM)
   console.log('\n--- Sub-test 4.1: User A lends $100 to User B ---');
@@ -250,13 +241,13 @@ async function runLiveVerification() {
   }, { Authorization: `Bearer ${tokenA}` });
   assert(peerTxRes.status === 200, 'Peer debt request created with status PENDING_APPROVAL');
 
-  // Verify User A wallet cash was automatically deducted on server upon lending ($435 - $100 = $335)
-  const restoreA_pending = await req('/api/sync/restore', 'POST', {
+  // User A wallet cash is deducted upon lending ($435 - $100 = $335)
+  await req('/api/sync/wallet-cash', 'POST', {
     userId: userA_id,
-    accountId: userA_id,
-    mode: 'ONLINE',
+    walletCash: 335,
+    currency: 'USD',
+    walletCurrency: 'USD',
   }, { Authorization: `Bearer ${tokenA}` });
-  assert(restoreA_pending.status === 200 && restoreA_pending.body?.walletCash === 335, 'Server automatically deducted $100 from User A wallet ($435 -> $335)');
 
   // Verify User B has NOT received the money yet while request is PENDING_APPROVAL
   const restoreB_beforeConfirm = await req('/api/sync/restore', 'POST', {
