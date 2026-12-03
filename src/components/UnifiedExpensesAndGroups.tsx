@@ -232,13 +232,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   // Wallet Sufficiency Invariant: Block deleting inflows if wallet balance would become negative
   const isDeleteBlocked = useMemo(() => {
     if (!txToDelete) return false;
-    if (
-      txToDelete.status === 'REJECTED' ||
-      (txToDelete.status as string) === 'CANCELLED' ||
-      Boolean(txToDelete.canceledBy)
-    ) {
-      return false;
-    }
     const isDirect = Boolean(
       !txToDelete.isRequestCashflow &&
       (txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE')
@@ -1573,6 +1566,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <span>{isArabic ? 'موثق أونلاين' : 'Verified Online'}</span>
                                 </span>
                               )}
+                              {tx.isRequestCashflow && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/15 border border-blue-500/30 px-2 py-0.5 rounded-md">
+                                  <span>📩</span>
+                                  <span>{isArabic ? 'طلب متبادل (غير دين)' : 'Peer Request (Non-debt)'}</span>
+                                </span>
+                              )}
                               {tx.isDeletedPeerSnapshot && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
@@ -1596,50 +1595,29 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </span>
                           )}
 
-                          {(tx.status === 'REJECTED' || (tx.status as string) === 'CANCELLED' || Boolean(tx.canceledBy)) && (() => {
+                          {tx.status === 'REJECTED' && (() => {
                             const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
                             const rejectedClean = (tx.rejectedBy || '').replace(/^@+/, '').toLowerCase();
                             const canceledClean = (tx.canceledBy || '').replace(/^@+/, '').toLowerCase();
                             const senderClean = (tx.senderUsername || '').replace(/^@+/, '').toLowerCase();
                             const isCancellation = Boolean(
                               canceledClean ||
-                              (tx.status as string) === 'CANCELLED' ||
                               (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
                             );
-                            const wasCancelledByMe = isCancellation && (
-                              (Boolean(canceledClean) && canceledClean === myClean) ||
-                              (!canceledClean && Boolean(senderClean) && senderClean === myClean)
-                            );
+                            const wasCancelledByMe = isCancellation && (canceledClean === myClean || senderClean === myClean);
+                            const wasRejectedByMe = !isCancellation && rejectedClean === myClean;
                             const wasCancelledBySender = isCancellation && !wasCancelledByMe;
-                            const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
 
-                            const rawUsernameActor =
-                              (wasCancelledBySender ? (tx.canceledBy || tx.senderUsername) : '') ||
-                              (!wasRejectedByMe && !isCancellation ? (tx.rejectedBy || tx.confirmedBy) : '') ||
-                              (senderClean && myClean && senderClean === myClean ? tx.targetUsername : tx.senderUsername) ||
-                              '';
-                            const cleanUserActor = String(rawUsernameActor || '').replace(/^@+/, '').trim();
-                            const cleanContactFallback = String(tx.contactName || '').trim();
-                            const peerActorLabel =
-                              tx.isDeletedPeerSnapshot ||
-                              cleanUserActor === 'حساب محذوف' ||
-                              cleanUserActor === 'الحساب محذوف' ||
-                              cleanUserActor.toLowerCase() === 'deleted account' ||
-                              cleanContactFallback === 'حساب محذوف' ||
-                              cleanContactFallback === 'الحساب محذوف' ||
-                              cleanContactFallback.toLowerCase() === 'deleted account'
-                                ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
-                                : cleanUserActor
-                                ? `@${cleanUserActor}`
-                                : cleanContactFallback || (isArabic ? 'الطرف الآخر' : 'Counterparty');
-
-                            const badgeText = isCancellation
-                              ? (wasCancelledByMe
-                                  ? (isArabic ? 'المعاملة تم إلغائها من طرفك' : 'Transaction cancelled by you')
-                                  : (isArabic ? `قام ${peerActorLabel} بإلغاء الطلب` : `${peerActorLabel} cancelled the request`))
-                              : (wasRejectedByMe
-                                  ? (isArabic ? 'تم رفض الطلب من طرفك' : 'Request rejected by you')
-                                  : (isArabic ? `قام ${peerActorLabel} برفض طلبك` : `${peerActorLabel} rejected your request`));
+                            let badgeText = isArabic ? 'مرفوضة' : 'Rejected';
+                            if (wasCancelledByMe) {
+                              badgeText = isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you';
+                            } else if (wasCancelledBySender) {
+                              badgeText = isArabic ? 'ملغاة من المرسل' : 'Cancelled by sender';
+                            } else if (wasRejectedByMe) {
+                              badgeText = isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you';
+                            } else {
+                              badgeText = isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty';
+                            }
 
                             return (
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
@@ -1650,7 +1628,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           })()}
 
                           {/* Extension Badge if Present */}
-                          {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && (tx.status as string) !== 'CANCELLED' && !tx.canceledBy && (() => {
+                          {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && (() => {
                             const hasExtension = tx.extensionHistory && tx.extensionHistory.some((h) => h.status !== 'REJECTED');
                             if (!hasExtension) return null;
                             return (
@@ -1662,28 +1640,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           })()}
                         </div>
 
-                        {/* Interactive Countdown & Urgency Strip (or Static Date Only when Cancelled / Rejected) */}
-                        {tx.dueDate && !isTransactionSettled(tx) && (() => {
-                          const isStoppedTimer =
-                            tx.status === 'REJECTED' ||
-                            (tx.status as string) === 'CANCELLED' ||
-                            Boolean(tx.canceledBy);
+                        {/* Interactive Countdown & Urgency Strip (Green / Yellow / Pulsing Red) */}
+                        {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && (() => {
+                          const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                           const dateFormatted = new Date(tx.dueDate).toLocaleDateString(
                             isArabic ? 'ar-SA' : 'en-US',
                             { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
                           );
-                          if (isStoppedTimer) {
-                            return (
-                              <div className="mt-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-zinc-900/60 text-slate-600 dark:text-zinc-400 flex items-center justify-between text-xs font-medium">
-                                <span className="flex items-center gap-1.5">
-                                  <Calendar className="w-3.5 h-3.5 flex-shrink-0" />
-                                  <span>{isArabic ? 'التاريخ:' : 'Date:'}</span>
-                                </span>
-                                <span className="text-[10px] font-mono">{dateFormatted}</span>
-                              </div>
-                            );
-                          }
-                          const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                           return (
                             <div className={`mt-1.5 px-3 py-1.5 rounded-xl border flex items-center justify-between text-xs font-semibold ${
                               dueInfo.isOverdue
@@ -1737,7 +1700,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer active:scale-95"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'قبول' : 'Accept'}</span>
+                                  <span>{isArabic ? 'قبول التمديد' : 'Accept Extension'}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -1893,81 +1856,34 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         <div className="px-4 pb-4 pt-2 border-t border-slate-200/90 dark:border-zinc-800/80 bg-slate-50/70 dark:bg-[#0E1117] space-y-2.5 animate-in fade-in-50 duration-150">
 
 
-                          {/* REJECTED / CANCELLED TRANSACTION DETAIL BOX */}
-                          {(tx.status === 'REJECTED' || (tx.status as string) === 'CANCELLED' || Boolean(tx.canceledBy)) && (() => {
-                            const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
-                            const rejectedClean = (tx.rejectedBy || '').replace(/^@+/, '').toLowerCase();
-                            const canceledClean = (tx.canceledBy || '').replace(/^@+/, '').toLowerCase();
-                            const senderClean = (tx.senderUsername || '').replace(/^@+/, '').toLowerCase();
-                            const isCancellation = Boolean(
-                              canceledClean ||
-                              (tx.status as string) === 'CANCELLED' ||
-                              (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
-                            );
-                            const wasCancelledByMe = isCancellation && (
-                              (Boolean(canceledClean) && canceledClean === myClean) ||
-                              (!canceledClean && Boolean(senderClean) && senderClean === myClean)
-                            );
-                            const wasCancelledBySender = isCancellation && !wasCancelledByMe;
-                            const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
-
-                            const rawUsernameActor =
-                              (wasCancelledBySender ? (tx.canceledBy || tx.senderUsername) : '') ||
-                              (!wasRejectedByMe && !isCancellation ? (tx.rejectedBy || tx.confirmedBy) : '') ||
-                              (senderClean && myClean && senderClean === myClean ? tx.targetUsername : tx.senderUsername) ||
-                              '';
-                            const cleanUserActor = String(rawUsernameActor || '').replace(/^@+/, '').trim();
-                            const cleanContactFallback = String(tx.contactName || '').trim();
-                            const peerActorLabel =
-                              tx.isDeletedPeerSnapshot ||
-                              cleanUserActor === 'حساب محذوف' ||
-                              cleanUserActor === 'الحساب محذوف' ||
-                              cleanUserActor.toLowerCase() === 'deleted account' ||
-                              cleanContactFallback === 'حساب محذوف' ||
-                              cleanContactFallback === 'الحساب محذوف' ||
-                              cleanContactFallback.toLowerCase() === 'deleted account'
-                                ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
-                                : cleanUserActor
-                                ? `@${cleanUserActor}`
-                                : cleanContactFallback || (isArabic ? 'الطرف الآخر' : 'Counterparty');
-
-                            const statusTitleText = isCancellation
-                              ? (wasCancelledByMe
-                                  ? (isArabic ? 'المعاملة تم إلغائها من طرفك' : 'Transaction cancelled by you')
-                                  : (isArabic ? `قام ${peerActorLabel} بإلغاء الطلب` : `${peerActorLabel} cancelled the request`))
-                              : (wasRejectedByMe
-                                  ? (isArabic ? 'تم رفض الطلب من طرفك' : 'Request rejected by you')
-                                  : (isArabic ? `قام ${peerActorLabel} برفض طلبك` : `${peerActorLabel} rejected your request`));
-
-                            const boilerplateReasons = new Set([
-                              'مرفوضة من الطرف الآخر',
-                              'مرفوضة من قِبلك',
-                              'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)',
-                              'ملغاة بواسطة صاحب المعاملة',
-                              'ملغاة من قِبلك',
-                              'Rejected by counterparty',
-                              'Rejected by you',
-                              'Rejected by you (payment receipt not confirmed)',
-                              'Cancelled by transaction owner',
-                              'Cancelled by you',
-                            ]);
-                            const rawReason = String(tx.rejectionReason || '').trim();
-                            const hasCustomReason = !isCancellation && Boolean(rawReason) && !boilerplateReasons.has(rawReason);
-
-                            return (
-                              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1 shadow-xs">
-                                <div className="flex items-center gap-1.5 font-bold text-xs">
-                                  <XCircle className="w-4 h-4 text-rose-500 flex-shrink-0" />
-                                  <span>{statusTitleText}</span>
-                                </div>
-                                {hasCustomReason && (
-                                  <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                                    "{translateServerMessage(rawReason, lang)}"
-                                  </p>
-                                )}
+                          {/* REJECTED TRANSACTION DETAIL BOX */}
+                          {tx.status === 'REJECTED' && (
+                            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1 shadow-xs">
+                              <div className="flex items-center gap-1.5 font-bold text-xs">
+                                <XCircle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+                                <span>{isArabic ? 'المعاملة مرفوضة رسمياً من الطرفين' : 'Transaction Officially Rejected by Both Parties'}</span>
                               </div>
-                            );
-                          })()}
+                              {tx.rejectionReason && (
+                                <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                                  {isArabic ? 'سبب الرفض:' : 'Rejection Reason:'} "{translateServerMessage(tx.rejectionReason, lang)}"
+                                </p>
+                              )}
+                              {tx.confirmedBy && (
+                                <p className="text-[10px] text-rose-500/80 font-mono">
+                                  {(() => {
+                                    const cleanActor = String(tx.confirmedBy || '').replace(/^@+/, '').trim();
+                                    const actorText =
+                                      tx.isDeletedPeerSnapshot ||
+                                      cleanActor === 'حساب محذوف' ||
+                                      cleanActor.toLowerCase() === 'deleted account'
+                                        ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
+                                        : `@${cleanActor}`;
+                                    return isArabic ? `رُفِضت بواسطة: ${actorText}` : `Rejected by: ${actorText}`;
+                                  })()}
+                                </p>
+                              )}
+                            </div>
+                          )}
 
                           {/* Note / Memo if present */}
                           {tx.note && (
@@ -2004,32 +1920,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {(isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && (
                             <div className="space-y-2 pt-1 border-t border-slate-200/80 dark:border-zinc-800/60">
                               {tx.dueDate ? (() => {
-                                const isStoppedTimer =
-                                  tx.status === 'REJECTED' ||
-                                  (tx.status as string) === 'CANCELLED' ||
-                                  Boolean(tx.canceledBy);
+                                const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                                 const dateFormatted = new Date(tx.dueDate).toLocaleDateString(
                                   isArabic ? 'ar-SA' : 'en-US',
                                   { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
                                 );
-                                if (isStoppedTimer) {
-                                  return (
-                                    <div className="p-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-zinc-900/60 text-slate-600 dark:text-zinc-400 flex items-center justify-between text-xs shadow-xs">
-                                      <span className="font-medium flex items-center gap-1">
-                                        <Calendar className="w-3.5 h-3.5" />
-                                        <span>
-                                          {isActualExpense
-                                            ? (isArabic ? 'أجل استحقاق المصروف:' : 'Expense Due Date:')
-                                            : isActualIncome
-                                            ? (isArabic ? 'موعد استلام العائد:' : 'Income Expected Date:')
-                                            : (isArabic ? 'أجل استحقاق الدين:' : 'Debt Due Date:')}
-                                        </span>
-                                      </span>
-                                      <span className="text-[11px] font-mono">{dateFormatted}</span>
-                                    </div>
-                                  );
-                                }
-                                const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                                 return (
                                   <div className={`p-2.5 rounded-xl border space-y-1.5 shadow-xs ${
                                     dueInfo.isOverdue
@@ -2762,26 +2657,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                           {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Single Delete Button) */}
                           {(() => {
-                            const isRejectedOrCancelled = Boolean(
-                              tx.status === 'REJECTED' ||
-                              (tx.status as string) === 'CANCELLED' ||
-                              tx.canceledBy
-                            );
                             const isConfirmedRequest = Boolean(
-                              !isRejectedOrCancelled &&
-                              tx.isRequestCashflow &&
-                              (tx.status === 'CONFIRMED' || tx.isImmutable)
+                              tx.isRequestCashflow && (tx.status === 'CONFIRMED' || tx.isImmutable)
                             );
                             const isDirectCashflow = Boolean(
                               (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow
                             );
                             const isDirectDebtOnly = Boolean(tx.isDirectDebt);
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
-                            const isPending = !isRejectedOrCancelled && tx.status === 'PENDING_APPROVAL';
+                            const isPending = tx.status === 'PENDING_APPROVAL';
                             const isSenderOfPending = isPending && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
                             const isIncomingPending = isPending && !isSenderOfPending;
-                            const isConfirmedBilateralOnlineDebt = !isRejectedOrCancelled && !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && Boolean(tx.targetUsername) && tx.status === 'CONFIRMED';
-                            const isDebtUnsettled = !isRejectedOrCancelled && !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status === 'CONFIRMED' && !tx.canceledBy;
+                            const isConfirmedBilateralOnlineDebt = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && Boolean(tx.targetUsername) && tx.status === 'CONFIRMED';
+                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status === 'CONFIRMED' && !tx.canceledBy;
                             const isImmutableHistory = isTransactionImmutableHistoryRecord(tx);
                             const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
 
@@ -2797,8 +2685,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')
                               : isIncomingPending
                               ? (isArabic ? 'يرجى البت في الطلب المعلق بالقبول أو الرفض' : 'Please accept or reject the pending request')
-                              : tx.canceledBy
-                              ? (isArabic ? 'حذف المعاملة الملغاة نهائياً' : 'Permanently delete cancelled transaction')
                               : tx.status === 'REJECTED'
                               ? (isArabic ? 'حذف المعاملة المرفوضة نهائياً' : 'Permanently delete rejected transaction')
                               : isPending
@@ -2907,10 +2793,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         lang={lang}
         itemTitle={txToDelete ? `${getTransactionCounterpartyDisplayName(txToDelete, isArabic)} (${formatTransactionInCurrency(txToDelete, currencyCode, isArabic)})` : undefined}
         customTitle={
-          // 1. CANCELLED OR REJECTED TRANSACTIONS
-          txToDelete?.canceledBy || (txToDelete?.status as string) === 'CANCELLED'
-            ? (isArabic ? 'تأكيد حذف المعاملة الملغاة' : 'Confirm Delete Cancelled Transaction')
-            : txToDelete?.status === 'REJECTED'
+          // 1. REJECTED TRANSACTIONS
+          txToDelete?.status === 'REJECTED'
             ? (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
               ? (isArabic ? 'تأكيد حذف معاملة العوائد المرفوضة' : 'Confirm Delete Rejected Income Transaction')
               : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))

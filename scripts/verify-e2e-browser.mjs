@@ -884,9 +884,8 @@ async function main() {
 
     // Alice confirms the settlement receipt via PendingOnlineBanner on FEED tab -> VerificationConfirmModal!
     await clickDesktopTab(alicePage, /سجل المعاملات/);
-    const alicePendingAcceptBtn = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"] div.rounded-2xl').filter({ hasText: bob.user.username }).getByRole('button', { name: 'قبول', exact: true }).first();
-    await alicePendingAcceptBtn.waitFor({ state: 'visible', timeout: 8000 });
-    await alicePendingAcceptBtn.click();
+    await alicePage.getByRole('button', { name: /تأكيد استلام المبلغ وتصفية الدين/ }).first().waitFor({ state: 'visible', timeout: 8000 });
+    await alicePage.getByRole('button', { name: /تأكيد استلام المبلغ وتصفية الدين/ }).first().click();
     const aliceVerifyModal = alicePage.locator('div.fixed.inset-0').last();
     await aliceVerifyModal.locator('input[type="checkbox"]').waitFor({ state: 'visible', timeout: 5000 });
     await aliceVerifyModal.locator('input[type="checkbox"]').check();

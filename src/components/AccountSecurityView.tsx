@@ -2100,9 +2100,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         </div>
 
                         <div className="space-y-1.5">
-                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block">
-                            {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
-                          </label>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
+                            </label>
+                            {verifyResendCooldown > 0 && (
+                              <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                                ⏱ 00:{verifyResendCooldown < 10 ? '0' : ''}{verifyResendCooldown}
+                              </span>
+                            )}
+                          </div>
                           <input
                             type="text"
                             required
@@ -2285,9 +2292,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         </div>
 
                         <div className="space-y-1.5">
-                          <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block">
-                            {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
-                          </label>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
+                            </label>
+                            {emailResendCooldown > 0 && (
+                              <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                                ⏱ 00:{emailResendCooldown < 10 ? '0' : ''}{emailResendCooldown}
+                              </span>
+                            )}
+                          </div>
                           <input
                             type="text"
                             required

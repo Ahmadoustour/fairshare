@@ -26677,34 +26677,20 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     let locatedTx: any = null;
     let locatedOwnerKey = '';
 
-    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
-    const matchDelCandidateTx = (tx: any) => {
-      if (!tx) return false;
-      if (tx.id === cleanTxId) return true;
-      if (isServerSettlementTx(tx)) {
-        return String(tx.id || '').startsWith('tx_mirror_') && tx.originalTxId === cleanTxId;
-      }
-      return tx.originalTxId === cleanTxId;
-    };
+    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
-      const found = entry.transactions.find(matchDelCandidateTx);
+      const found = entry.transactions.find(
+        (tx: any) => tx && (tx.id === cleanTxId || tx.originalTxId === cleanTxId)
+      );
       if (found) {
-        const ownedByDelCaller = doesLedgerKeyBelongToKeys(key, entry, delOwnKeys);
-        if (!locatedTx || ownedByDelCaller) {
-          locatedTx = found;
-          locatedOwnerKey = key;
-          if (ownedByDelCaller) {
-            break;
-          }
+        locatedTx = found;
+        locatedOwnerKey = key;
+        if (doesLedgerKeyBelongToKeys(key, entry, delOwnKeys)) {
+          break;
         }
       }
     }
-
-    const isLocatedRejectedOrCancelled = Boolean(
-      locatedTx &&
-      (locatedTx.status === 'REJECTED' || locatedTx.status === 'CANCELLED' || locatedTx.canceledBy)
-    );
 
     // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
     if (locatedTx) {
@@ -26717,7 +26703,6 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         });
       }
       const isConfirmedRequestCashflow = Boolean(
-        !isLocatedRejectedOrCancelled &&
         locatedTx.isRequestCashflow &&
         (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
       );
@@ -26738,7 +26723,9 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         const isSettledOrClosed = Boolean(
           locatedTx.settled ||
           locatedTx.isSettled ||
-          isLocatedRejectedOrCancelled
+          locatedTx.status === 'REJECTED' ||
+          locatedTx.status === 'CANCELLED' ||
+          locatedTx.canceledBy
         );
         if (!isSettledOrClosed) {
           return res.status(403).json({
@@ -26768,19 +26755,11 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         });
       }
 
-      // Ownership verification (allow either counterparty for bilateral/rejected/cancelled txs in their own scope)
+      // Ownership verification for direct cashflow
       const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
       if (locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet)) {
         const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
-        const txTarget = String(locatedTx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
-        const txSenderUid = String(locatedTx.senderUserId || '').trim().toLowerCase();
-        const txTargetUid = String(locatedTx.targetUserId || '').trim().toLowerCase();
-        const effUidLow = String(effectiveUserId || '').trim().toLowerCase();
-        const isActorOnTx = Boolean(
-          (cleanUsername && (txSender === cleanUsername || txTarget === cleanUsername)) ||
-          (effUidLow && (txSenderUid === effUidLow || txTargetUid === effUidLow))
-        );
-        if (!isActorOnTx) {
+        if (!cleanUsername || txSender !== cleanUsername) {
           return res.status(403).json({
             success: false,
             error: 'لا تملك صلاحية حذف معاملة تخص حساباً آخر',
@@ -26839,7 +26818,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         typeof locatedTx.serverWalletDelta === 'number' &&
         Number.isFinite(locatedTx.serverWalletDelta)
       );
-      if (!isLocatedRejectedOrCancelled && (isDirectCash || locatedTx.isDirectDebt)) {
+      if (isDirectCash || locatedTx.isDirectDebt) {
         if (locatedTx.isDirectDebt && locatedTx.settled === true) {
           resolvedWalletCash = baseCash;
         } else if (hasServerAppliedWallet) {
@@ -26875,16 +26854,9 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         : doesLedgerKeyBelongToKeys(key, entry, delCallerSet);
       if (!belongsToCaller) continue;
 
-      const locatedIsSettlement = Boolean(locatedTx && isServerSettlementTx(locatedTx));
       const beforeLen = entry.transactions.length;
       entry.transactions = entry.transactions.filter((tx: any) => {
         if (!tx) return false;
-        if (locatedIsSettlement || isServerSettlementTx(tx)) {
-          const settleMatch =
-            tx.id === cleanTxId ||
-            (locatedTx && isSameServerTransactionEntity(tx, locatedTx));
-          return !settleMatch;
-        }
         const matchesId =
           tx.id === cleanTxId ||
           tx.originalTxId === cleanTxId ||
@@ -26894,17 +26866,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
 
       if (belongsToCaller) {
         if (!Array.isArray(entry.deletedTransactionIds)) entry.deletedTransactionIds = [];
-        const idsToMark = (
-          locatedIsSettlement
-            ? [
-                cleanTxId,
-                locatedTx?.id,
-                (String(locatedTx?.id || '').startsWith('tx_mirror_') || String(locatedTx?.originalTxId || '').startsWith('tx-settle-'))
-                  ? locatedTx?.originalTxId
-                  : undefined,
-              ]
-            : [cleanTxId, locatedTx?.id, locatedTx?.originalTxId]
-        ).filter(Boolean).map((s: any) => String(s).trim());
+        const idsToMark = [cleanTxId, locatedTx?.id, locatedTx?.originalTxId].filter(Boolean).map((s: any) => String(s).trim());
         for (const did of idsToMark) {
           if (!entry.deletedTransactionIds.includes(did)) {
             entry.deletedTransactionIds.push(did);

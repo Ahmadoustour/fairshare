@@ -2772,9 +2772,6 @@ export function computeDirectDeletionWalletCash(params: {
   blockedAmount: number;
 } {
   const { tx, currentCash, walletCurrency = 'USD' } = params;
-  if (tx.status === 'REJECTED' || (tx.status as string) === 'CANCELLED' || Boolean(tx.canceledBy)) {
-    return { allowed: true, oldCashDelta: 0, nextCash: currentCash, deficitAmount: 0, blockedAmount: 0 };
-  }
   const isRequestCashflow = Boolean(tx.isRequestCashflow);
   const isDirect = !isRequestCashflow && Boolean(
     tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
