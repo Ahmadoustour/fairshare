@@ -2535,6 +2535,15 @@ export default function App() {
                       }
                     }
                     const isRestoredUndatedCf = isUndatedConfirmedCashflow(mergedRestoreBase) || isUndatedConfirmedCashflow(st);
+                    const isBilateralServerTx = Boolean(
+                      (st.targetUsername || st.senderUsername || mergedRestoreBase.targetUsername || mergedRestoreBase.senderUsername) &&
+                      !st.isDirectDebt &&
+                      !st.isDirectCashflow
+                    );
+                    const isRestoredPendingApproval =
+                      mergedRestoreBase.status === 'PENDING_APPROVAL' ||
+                      st.status === 'PENDING_APPROVAL' ||
+                      mergedRestoreBase.status === 'PENDING';
                     const sameRestoredModState =
                       Math.abs((local.originalAmount || 0) - (st.originalAmount || 0)) <= 0.001 &&
                       localEditLen === stEditLen;
@@ -2544,12 +2553,16 @@ export default function App() {
                         : (mergedRestoreBase.originalAmount || 0);
                     const mergedRestoredRemaining = isRestoredUndatedCf
                       ? undefined
-                      : mergedRestoreBase.status === 'CONFIRMED' && sameRestoredModState
-                        ? Math.min(
-                            local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
-                            st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
-                          )
-                        : baseRestoredRemaining;
+                      : isRestoredPendingApproval
+                        ? (st.originalAmount ?? mergedRestoreBase.originalAmount ?? baseRestoredRemaining)
+                        : isBilateralServerTx && st.remainingAmount !== undefined && localRepayLen <= stRepayLen && localEditLen <= stEditLen
+                          ? st.remainingAmount
+                          : mergedRestoreBase.status === 'CONFIRMED' && sameRestoredModState
+                            ? Math.min(
+                                local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
+                                st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
+                              )
+                            : baseRestoredRemaining;
                     const mergedObj: any = {
                       ...mergedRestoreBase,
                       isArchived: resolvedTxArchived,
@@ -3424,6 +3437,15 @@ export default function App() {
               }
 
               const isUndatedCf = isUndatedConfirmedCashflow(baseMerged) || isUndatedConfirmedCashflow(st);
+              const isBilateralServerPollTx = Boolean(
+                (st.targetUsername || st.senderUsername || baseMerged.targetUsername || baseMerged.senderUsername) &&
+                !st.isDirectDebt &&
+                !st.isDirectCashflow
+              );
+              const isPollPendingApproval =
+                baseMerged.status === 'PENDING_APPROVAL' ||
+                st.status === 'PENDING_APPROVAL' ||
+                baseMerged.status === 'PENDING';
               const samePollModState =
                 Math.abs((local.originalAmount || 0) - (st.originalAmount || 0)) <= 0.001 &&
                 localEditLen === stEditLen;
@@ -3433,12 +3455,16 @@ export default function App() {
                   : (baseMerged.originalAmount || 0);
               const mergedRemaining = isUndatedCf
                 ? undefined
-                : baseMerged.status === 'CONFIRMED' && samePollModState
-                  ? Math.min(
-                      local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
-                      st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
-                    )
-                  : basePollRemaining;
+                : isPollPendingApproval
+                  ? (st.originalAmount ?? baseMerged.originalAmount ?? basePollRemaining)
+                  : isBilateralServerPollTx && st.remainingAmount !== undefined && localRepayLen <= stRepayLen && localEditLen <= stEditLen
+                    ? st.remainingAmount
+                    : baseMerged.status === 'CONFIRMED' && samePollModState
+                      ? Math.min(
+                          local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
+                          st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
+                        )
+                      : basePollRemaining;
 
               const mergedPollTx: any = {
                 ...baseMerged,
@@ -9675,7 +9701,9 @@ export default function App() {
     const isCreditor = isDatedRequestCashflow
       ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
       : (tx.signedAmount || 0) < 0;
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const counterReqIso = new Date(nowMs + 1).toISOString();
     const prevTimestamps = Array.isArray(tx.negotiationTimestamps) ? tx.negotiationTimestamps : [];
     const updatedTimestamps = [...prevTimestamps, nowIso];
     const currentBaseAmt = tx.originalAmount !== undefined
@@ -9697,10 +9725,10 @@ export default function App() {
       previousReasons: Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined),
       reason: reason || (isArabic ? 'اقتراح مفاوضة' : 'Negotiation proposal'),
       status: 'PENDING' as const,
-      requestedAt: nowIso,
+      requestedAt: counterReqIso,
     };
 
-    const applyLocalCounterSuperseded = (t: Transaction) => {
+    const applyLocalCounterSuperseded = (t: Transaction, targetRequestedAt?: string) => {
       const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
       const prevMod = t.pendingAmountModification;
       if (
@@ -9709,6 +9737,8 @@ export default function App() {
           String(authUser?.username || activeAccount.name || '').toLowerCase().replace(/^@+/, '')
       ) {
         const supId = prevMod.modId || `mod_sup_${Date.now()}`;
+        const targetReqMs = targetRequestedAt ? new Date(targetRequestedAt).getTime() : NaN;
+        const supModifiedMs = !isNaN(targetReqMs) ? Math.min(nowMs, targetReqMs - 1) : nowMs;
         if (!modHist.some((h) => h.modId && h.modId === supId)) {
           modHist.push({
             modId: supId,
@@ -9727,7 +9757,7 @@ export default function App() {
             newReasons: prevMod.newReasons,
             editKind: Math.abs(Number(prevMod.deltaAmount || 0)) < 0.001 ? 'METADATA' : 'AMOUNT',
             requestedAt: prevMod.requestedAt,
-            modifiedAt: nowIso,
+            modifiedAt: new Date(supModifiedMs).toISOString(),
             reason: prevMod.reason || (isArabic ? 'تم تقديم اقتراح مفاوضة مضاد' : 'Superseded by counter-proposal'),
             status: 'REJECTED',
           });
@@ -9756,8 +9786,8 @@ export default function App() {
             currency,
             reason: pendingMod.reason,
             modId: negModId,
-            requestedAt: nowIso,
-            modifiedAt: nowIso,
+            requestedAt: counterReqIso,
+            modifiedAt: counterReqIso,
             requireApproval: true,
             fromNegotiation: true,
           })
@@ -9778,14 +9808,14 @@ export default function App() {
             if (authTx) {
               return { ...t, ...authTx, signedAmount: t.signedAmount };
             }
-            const modHist = applyLocalCounterSuperseded(t);
+            const modHist = applyLocalCounterSuperseded(t, serverPendingMod?.requestedAt);
             return {
               ...t,
               negotiationCount: newRounds,
               negotiationTimestamps: updatedTimestamps,
               pendingAmountModification: serverPendingMod,
               amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
-              updatedAt: nowIso,
+              updatedAt: serverPendingMod?.requestedAt || counterReqIso,
             };
           });
           const deduped = deduplicateLedgerTransactions(mergedTxs);

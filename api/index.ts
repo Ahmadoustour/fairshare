@@ -20635,6 +20635,119 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
   }
 });
 
+app.post(['/api/friends/cancel', '/friends/cancel'], async (req, res) => {
+  try {
+    const auth = await requireAuth(req, res);
+    if (!auth) return;
+    const isAr = !String(req.body?.lang || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
+    const { requestId, username, userId, senderUsername } = req.body || {};
+
+    if (!requestId) {
+      return res.status(400).json({ success: false, error: 'requestId is required' });
+    }
+
+    const cleanUsernameOnly = sanitizeUsername(username);
+    const cleanSenderOnly = sanitizeUsername(senderUsername);
+    const cleanUser = cleanUsernameOnly || cleanSenderOnly;
+    const cleanId = String(userId || '').trim().toLowerCase();
+    if (!cleanId && !cleanUser) {
+      return res.status(400).json({ success: false, error: 'Sender identity is required' });
+    }
+    if (cleanUsernameOnly && cleanSenderOnly && cleanUsernameOnly !== cleanSenderOnly) {
+      return res.status(403).json({ success: false, error: isAr ? 'تعارض في هوية المرسل' : 'Forbidden: conflicting sender identifiers' });
+    }
+    if (!(await canActForAllIdentifiers(auth.authUser, [cleanId, cleanUsernameOnly, cleanSenderOnly]))) {
+      return res.status(403).json({ success: false, error: isAr ? 'غير مصرح لك بإلغاء الطلب نيابة عن مستخدم آخر' : 'Forbidden: cannot cancel friend request on behalf of another user' });
+    }
+
+    await getUsersByKeys([cleanId, cleanUser].filter(Boolean));
+    const senderLookup = findAuthoritativeSingleUser(getUsers(), {
+      userId: cleanId || undefined,
+      username: cleanUser || undefined,
+    });
+    if (senderLookup.conflict) {
+      return res.status(403).json({ success: false, error: isAr ? 'تعارض في معرفات المستخدم' : 'Forbidden: conflicting user identifiers' });
+    }
+
+    const initialRequests = await getUserFriendRequests([cleanUser, cleanId].filter(Boolean));
+    const initialReqItem = initialRequests.find((r) => r.id === requestId);
+    if (!initialReqItem || initialReqItem.isPhantom) {
+      return res.status(404).json({
+        success: false,
+        error: isAr ? 'طلب الصداقة غير موجود أو انتهت صلاحيته' : 'Friend request not found or expired',
+      });
+    }
+
+    const pairLockKeys = Array.from(
+      new Set([
+        sanitizeUsername(initialReqItem.senderUsername),
+        sanitizeUsername(initialReqItem.targetUsername),
+        String(initialReqItem.senderId || '').toLowerCase(),
+        String(initialReqItem.targetUserId || '').toLowerCase(),
+        cleanUser,
+        cleanId,
+      ].filter(Boolean))
+    );
+
+    return await withUserLocks(pairLockKeys, async () => {
+      const requests = await getUserFriendRequests(pairLockKeys);
+      const reqItem = requests.find((r) => r.id === requestId) || initialReqItem;
+
+      const isSender =
+        (cleanUser && sanitizeUsername(reqItem.senderUsername) === cleanUser) ||
+        (cleanId && reqItem.senderId && String(reqItem.senderId).toLowerCase() === cleanId);
+
+      if (!isSender) {
+        return res.status(403).json({
+          success: false,
+          error: isAr ? 'فقط مرسل طلب الصداقة يمكنه إلغاؤه قبل القبول' : 'Only the sender can cancel a pending friend request',
+        });
+      }
+
+      if (reqItem.status !== 'PENDING') {
+        return res.status(400).json({
+          success: false,
+          error: isAr ? 'طلب الصداقة لم يعد معلقاً ولا يمكن إلغاؤه' : 'Friend request is no longer pending',
+        });
+      }
+
+      reqItem.status = 'CANCELLED';
+      reqItem.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+      await saveFriendRequestRecords([reqItem]);
+
+      // Remove pending friend-request notification from recipient's notification bucket
+      try {
+        const targetKeys = resolveAllNotificationKeys(reqItem.targetUsername, reqItem.targetUserId);
+        if (targetKeys.length > 0) {
+          const notifId = `freq_${reqItem.id}`;
+          const store = await getUserNotificationsBucket(targetKeys);
+          let notifChanged = false;
+          for (const uKey of targetKeys) {
+            const list = store.itemsByUser[uKey] || [];
+            const nextList = list.filter((item) => item.id !== notifId);
+            if (nextList.length !== list.length) {
+              store.itemsByUser[uKey] = nextList;
+              notifChanged = true;
+            }
+          }
+          if (notifChanged) {
+            await saveNotificationsStore(store, targetKeys);
+          }
+        }
+      } catch {}
+
+      return res.json({
+        success: true,
+        action: 'CANCELLED',
+        requestId: reqItem.id,
+        message: isAr ? 'تم إلغاء طلب الصداقة قبل القبول بنجاح' : 'Friend request cancelled successfully',
+      });
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: getSafeServerErrorMessage(err, 'Error cancelling friend request') });
+  }
+});
+
 // MUTUAL FRIEND REMOVAL (Requires 0.00 balances & 0 pending across all accounts of both peers; keeps immutable locked history)
 app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/friends/unfriend'], async (req, res) => {
   let acquiredPairLock = '';
@@ -22996,6 +23109,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             if (isConfirmed && isConfirmedUndatedCf) {
               tx.settled = true;
               delete tx.remainingAmount;
+            } else if (isConfirmed && !isSettlement && !isConfirmedUndatedCf && !tx.settled && (!Array.isArray(tx.repaymentHistory) || tx.repaymentHistory.length === 0)) {
+              const fallbackRem = tx.originalAmount !== undefined ? Number(tx.originalAmount) : Math.abs(Number(tx.signedAmount || 0));
+              tx.remainingAmount = fallbackRem;
             }
 
             if (isConfirmed && isSettlement) {
@@ -24171,11 +24287,23 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       });
     }
 
-    if ((actionType === 'ACCEPT' || actionType === 'REJECT') && (!sharedPendingExt || sharedPendingExt.status !== 'PENDING')) {
+    if ((actionType === 'ACCEPT' || actionType === 'REJECT' || actionType === 'CANCEL') && (!sharedPendingExt || sharedPendingExt.status !== 'PENDING')) {
       return res.status(400).json({
         success: false,
-        error: 'لا يوجد طلب تمديد معلق لهذه المعاملة لاتخاذ قرار بشأنه',
+        error: actionType === 'CANCEL'
+          ? 'لا يوجد طلب تمديد معلق لهذه المعاملة لإلغائه'
+          : 'لا يوجد طلب تمديد معلق لهذه المعاملة لاتخاذ قرار بشأنه',
       });
+    }
+
+    if (actionType === 'CANCEL' && sharedPendingExt) {
+      const extRequester = sanitizeUsername(sharedPendingExt.requestedBy);
+      if (!extRequester || extRequester !== cleanActor) {
+        return res.status(403).json({
+          success: false,
+          error: 'فقط مقدّم طلب التمديد يمكنه سحبه وإلغاؤه قبل البت فيه',
+        });
+      }
     }
 
     if ((actionType === 'ACCEPT' || actionType === 'REJECT') && sharedPendingExt) {
@@ -24290,7 +24418,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           } else if (actionType === 'REQUEST') {
             tx.pendingExtension = {
               requestedBy: cleanActor,
-              requestedByRole: 'DEBTOR',
+              requestedByRole: extActorRole,
               newDueDate,
               reason: safeExtReason,
               status: 'PENDING',
@@ -24334,6 +24462,11 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
+          } else if (actionType === 'CANCEL') {
+            delete tx.pendingExtension;
+            tx.updatedAt = nowIso;
+            ledgerModified = true;
+            updatedCount++;
           }
         }
       }
@@ -24362,63 +24495,88 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     const resolvedCounter = (cleanCounter && cleanCounter !== cleanActor) ? cleanCounter : fallbackCounter;
     const effectiveExtNewDue = capturedEffectiveNewDueDate || matchedTargetTx?.dueDate;
     if (!isDirectTxExt && resolvedCounter && resolvedCounter !== cleanActor) {
-      const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
-      const extCurr = matchedTargetTx?.originalCurrency || 'USD';
-      const extType =
-        actionType === 'DIRECT_EXTEND'
-          ? 'DEBT_EXTENDED'
-          : actionType === 'REQUEST'
-          ? 'DEBT_EXTENSION_REQUESTED'
-          : actionType === 'ACCEPT'
-          ? 'DEBT_EXTENSION_ACCEPTED'
-          : 'DEBT_EXTENSION_REJECTED';
-      const { title: extTitle, message: extMsg } =
-        actionType === 'DIRECT_EXTEND'
-          ? buildServerExtensionAppliedNotification({
-              actorUsername: cleanActor,
-              previousDueDate: prevDueDateSnapshot,
-              newDueDate: effectiveExtNewDue,
-              amount: extAmt,
-              currency: extCurr,
-            })
-          : buildServerUnifiedNotification({
-              kind: 'EXTENSION',
-              phase:
-                actionType === 'REQUEST'
-                  ? 'INCOMING'
-                  : actionType === 'ACCEPT'
-                  ? 'ACCEPTED'
-                  : 'REJECTED',
-              actorUsername: cleanActor,
-              amount: extAmt,
-              currency: extCurr,
-            });
-      await pushServerNotification(resolvedCounter, {
-        id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
-        type: extType,
-        title: extTitle,
-        message: extMsg,
-        transactionId: cleanTxId,
-        meta: {
-          amount: extAmt,
-          currency: extCurr,
-          contactName: `@${cleanActor}`,
-          counterUsername: cleanActor,
-          requestKind: 'EXTENSION',
-          previousDueDate: prevDueDateSnapshot || undefined,
-          dueDate: effectiveExtNewDue,
-          reason: safeExtReason,
-        },
-      });
+      if (actionType === 'CANCEL') {
+        try {
+          const targetKeys = resolveAllNotificationKeys(resolvedCounter);
+          if (targetKeys.length > 0) {
+            const store = await getUserNotificationsBucket(targetKeys);
+            let notifChanged = false;
+            for (const uKey of targetKeys) {
+              const list = store.itemsByUser[uKey] || [];
+              const nextList = list.filter(
+                (item) => !(item.type === 'DEBT_EXTENSION_REQUESTED' && String(item.transactionId || '') === cleanTxId)
+              );
+              if (nextList.length !== list.length) {
+                store.itemsByUser[uKey] = nextList;
+                notifChanged = true;
+              }
+            }
+            if (notifChanged) {
+              await saveNotificationsStore(store, targetKeys);
+            }
+          }
+        } catch {}
+      } else {
+        const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
+        const extCurr = matchedTargetTx?.originalCurrency || 'USD';
+        const extType =
+          actionType === 'DIRECT_EXTEND'
+            ? 'DEBT_EXTENDED'
+            : actionType === 'REQUEST'
+            ? 'DEBT_EXTENSION_REQUESTED'
+            : actionType === 'ACCEPT'
+            ? 'DEBT_EXTENSION_ACCEPTED'
+            : 'DEBT_EXTENSION_REJECTED';
+        const { title: extTitle, message: extMsg } =
+          actionType === 'DIRECT_EXTEND'
+            ? buildServerExtensionAppliedNotification({
+                actorUsername: cleanActor,
+                previousDueDate: prevDueDateSnapshot,
+                newDueDate: effectiveExtNewDue,
+                amount: extAmt,
+                currency: extCurr,
+              })
+            : buildServerUnifiedNotification({
+                kind: 'EXTENSION',
+                phase:
+                  actionType === 'REQUEST'
+                    ? 'INCOMING'
+                    : actionType === 'ACCEPT'
+                    ? 'ACCEPTED'
+                    : 'REJECTED',
+                actorUsername: cleanActor,
+                amount: extAmt,
+                currency: extCurr,
+              });
+        await pushServerNotification(resolvedCounter, {
+          id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
+          type: extType,
+          title: extTitle,
+          message: extMsg,
+          transactionId: cleanTxId,
+          meta: {
+            amount: extAmt,
+            currency: extCurr,
+            contactName: `@${cleanActor}`,
+            counterUsername: cleanActor,
+            requestKind: 'EXTENSION',
+            previousDueDate: prevDueDateSnapshot || undefined,
+            dueDate: effectiveExtNewDue,
+            reason: safeExtReason,
+          },
+        });
+      }
     }
 
     const updatedTx = {
       ...matchedTargetTx,
+      ...(actionType === 'CANCEL' ? { pendingExtension: undefined } : {}),
       dueDate: (actionType === 'DIRECT_EXTEND' || actionType === 'ACCEPT') ? effectiveExtNewDue : matchedTargetTx.dueDate,
     };
 
     return res.json({
       success: true,
+      ...(actionType === 'CANCEL' ? { cancelled: true } : {}),
       updatedCount,
       transaction: updatedTx,
       message:
@@ -24428,6 +24586,8 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           ? 'تم إرسال طلب تمديد مهلة الدين للدائن وبانتظار موافقته'
           : actionType === 'ACCEPT'
           ? 'تم قبول واعتماد تمديد المهلة بنجاح'
+          : actionType === 'CANCEL'
+          ? 'تم سحب وإلغاء طلب تمديد المهلة بنجاح'
           : 'تم رفض طلب تمديد المهلة',
     });
     });
@@ -25089,7 +25249,9 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               const isNegative = (tx.signedAmount || 0) < 0;
               tx.originalAmount = numAmt;
               tx.signedAmount = isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd);
-              if (tx.remainingAmount !== undefined) {
+              const effectiveDueDate = newDueDate !== undefined ? newDueDate : tx.dueDate;
+              const isUndatedCfTx = Boolean(!effectiveDueDate && (tx.isDirectCashflow || tx.isRequestCashflow));
+              if (!isUndatedCfTx || tx.remainingAmount !== undefined) {
                 tx.remainingAmount = numAmt;
               }
             } else if ((newCurrency || currency || targetCurrency) && tx.originalAmount !== undefined) {
@@ -27964,7 +28126,34 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         while (existingNegIsoSet.has(new Date(serverQuotaNegMs).toISOString())) {
           serverQuotaNegMs += 1;
         }
-        const reqIso = new Date(clampedReqMs).toISOString();
+        let maxExistingHistoryMs = serverNowMs;
+        const collectMaxHistMs = (hist: any) => {
+          if (!Array.isArray(hist)) return;
+          for (const h of hist) {
+            if (!h) continue;
+            const mt = Math.max(
+              new Date(h.modifiedAt || 0).getTime(),
+              new Date(h.requestedAt || 0).getTime()
+            );
+            if (!isNaN(mt) && mt > maxExistingHistoryMs) {
+              maxExistingHistoryMs = mt;
+            }
+          }
+        };
+        collectMaxHistMs(refTx.amountModificationHistory);
+        for (const [, entry] of Object.entries(ledgers)) {
+          if (!Array.isArray(entry?.transactions)) continue;
+          for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
+            const isMatch =
+              tx.id === cleanTxId ||
+              tx.originalTxId === cleanTxId ||
+              (refTx?.originalTxId && (tx.id === refTx.originalTxId || tx.originalTxId === refTx.originalTxId)) ||
+              (refTx?.id && (tx.id === refTx.id || tx.originalTxId === refTx.id));
+            if (isMatch) collectMaxHistMs(tx.amountModificationHistory);
+          }
+        }
+        const reqIso = new Date(maxExistingHistoryMs + 1).toISOString();
         const quotaNegIso = new Date(serverQuotaNegMs).toISOString();
 
         if (refTx.pendingAmountModification?.status === 'PENDING') {
@@ -28442,12 +28631,12 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
               tx.negotiationTimestamps = updatedTimestamps;
               tx.negotiationCount = newRoundsIn24h;
               tx.pendingAmountModification = { ...pendingModPayload };
-              tx.updatedAt = nowIso;
+              tx.updatedAt = reqIso;
               modified = true;
               updatedCount++;
             }
           }
-          if (modified) entry.updatedAt = nowIso;
+          if (modified) entry.updatedAt = reqIso;
         }
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);

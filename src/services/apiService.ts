@@ -4065,6 +4065,37 @@ export const apiService = {
   },
 
   /**
+   * Cancel an outgoing pending friend request before acceptance
+   */
+  async cancelFriendRequest(params: {
+    requestId: string;
+    username: string;
+    userId?: string;
+    lang?: string;
+  }): Promise<{
+    success: boolean;
+    action?: 'CANCELLED';
+    requestId?: string;
+    message?: string;
+    error?: string;
+  }> {
+    try {
+      const bodyStr = JSON.stringify(params);
+      const res = await fetch('/api/friends/cancel', {
+        method: 'POST',
+        headers: getAuthHeadersSnapshot(),
+        credentials: 'include',
+        body: bodyStr,
+        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
+      });
+      const data = await res.json();
+      return data;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'تعذر إلغاء طلب الصداقة' };
+    }
+  },
+
+  /**
    * Get Friend System Quota & Ban Status
    */
   async getFriendStatus(username: string, userId?: string): Promise<{

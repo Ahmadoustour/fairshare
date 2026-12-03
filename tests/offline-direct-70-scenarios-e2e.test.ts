@@ -45,16 +45,18 @@ function clearRateLimitFor(userId: string) {
 async function getBotToken(ua = 'Mozilla/5.0 FairShare-70ScenariosE2E'): Promise<string> {
   const ch = await apiReq().get('/api/auth/bot-challenge').set('User-Agent', ua);
   expect(ch.status).toBe(200);
-  const [a, b] = String(ch.body.prompt || '2 + 3')
-    .split('+')
-    .map((s) => Number(s.trim()));
-  await new Promise((r) => setTimeout(r, 650));
+  const m = String(ch.body.prompt || '2 + 3').match(/(\d+)\s*([+\-×*])\s*(\d+)/);
+  const a = m ? Number(m[1]) : 2;
+  const op = m ? m[2] : '+';
+  const b = m ? Number(m[3]) : 3;
+  const answer = op === '-' ? a - b : op === '×' || op === '*' ? a * b : a + b;
+  await new Promise((r) => setTimeout(r, 660));
   const vr = await apiReq()
     .post('/api/auth/verify-bot-challenge')
     .set('User-Agent', ua)
     .send({
       challengeId: ch.body.challengeId,
-      answer: String(a + b),
+      answer: String(answer),
       telemetry: { isTrusted: true, isHeadless: false, elapsedMs: 700 },
     });
   expect(vr.status).toBe(200);
@@ -193,12 +195,22 @@ async function restoreAndVerifyNoOscillation(
       await new Promise((r) => setTimeout(r, intervalMs));
     }
     clearVaultCacheForTest();
-    const r = await restoreLedger(owner);
-    restores.push(r);
+    const [r, frRes, notifRes] = await Promise.all([
+      restoreLedger(owner),
+      apiReq()
+        .get(`/api/friends/requests?username=${encodeURIComponent(owner.username)}&userId=${encodeURIComponent(owner.user.id)}`)
+        .set('Authorization', `Bearer ${owner.token}`),
+      apiReq()
+        .get(`/api/notifications?username=${encodeURIComponent(owner.username)}`)
+        .set('Authorization', `Bearer ${owner.token}`),
+    ]);
+    expect(frRes.status).toBe(200);
+    expect(notifRes.status).toBe(200);
 
     expect(Math.abs(Number(r.walletCash) - expectedCash)).toBeLessThanOrEqual(0.05);
     const txs = (r.transactions || []) as Transaction[];
     const idSet = new Set<string>();
+    let remainingSum = 0;
     for (const t of txs) {
       if (t.id) {
         idSet.add(t.id);
@@ -206,6 +218,9 @@ async function restoreAndVerifyNoOscillation(
       }
       if (t.originalTxId) {
         idSet.add(t.originalTxId);
+      }
+      if (!t.settled && t.status !== 'REJECTED') {
+        remainingSum += Number(t.remainingAmount ?? t.originalAmount ?? Math.abs(t.signedAmount || 0));
       }
     }
     for (const reqId of expectedTxIdsPresent) {
@@ -220,6 +235,29 @@ async function restoreAndVerifyNoOscillation(
     const people = summarizePeopleBalances(r.contacts || [], txs, owner.username);
     expect(Math.abs(people.owedToMe - expectedOwed)).toBeLessThanOrEqual(0.05);
     expect(Math.abs(people.iOwe - expectedIOwe)).toBeLessThanOrEqual(0.05);
+
+    const perContactDigest = people.recalculated
+      .map((c: any) => `${c.id}:${round2(Number(c.netBalanceUSD || 0))}:${Boolean(c.isArchived)}`)
+      .sort();
+    const friendsDigest = ((frRes.body?.friends || []) as any[])
+      .map((f: any) => cleanUsername(typeof f === 'string' ? f : f.username || f.id))
+      .sort();
+    const pendingReqDigest = [
+      ...((frRes.body?.incoming || []) as any[]).map((x: any) => `in:${x.id}:${x.status}`),
+      ...((frRes.body?.outgoing || []) as any[]).map((x: any) => `out:${x.id}:${x.status}`),
+    ].sort();
+    const notifDigest = ((notifRes.body?.notifications || []) as any[])
+      .map((n: any) => `${n.id}:${Boolean(n.read)}`)
+      .sort();
+
+    restores.push({
+      ...r,
+      __remainingSum: round2(remainingSum),
+      __perContactDigest: perContactDigest,
+      __friendsDigest: friendsDigest,
+      __pendingReqDigest: pendingReqDigest,
+      __notifDigest: notifDigest,
+    });
 
     // Mirror browser local vault save & cold reload parity on every online reload
     storageService.saveTransactions(txs, owner.user.id, 'ONLINE');
@@ -242,6 +280,11 @@ async function restoreAndVerifyNoOscillation(
     expect((restores[i].contacts || []).filter((c: any) => Boolean(c.isArchived)).length).toBe(baseContactsArchived);
     expect((restores[i].transactions || []).filter((t: any) => Boolean(t.isArchived)).length).toBe(baseTxsArchived);
     expect((restores[i].transactions || []).filter((t: any) => Boolean(t.settled)).length).toBe(baseSettledCount);
+    expect(restores[i].__remainingSum).toBe(baseline.__remainingSum);
+    expect(restores[i].__perContactDigest).toEqual(baseline.__perContactDigest);
+    expect(restores[i].__friendsDigest).toEqual(baseline.__friendsDigest);
+    expect(restores[i].__pendingReqDigest).toEqual(baseline.__pendingReqDigest);
+    expect(restores[i].__notifDigest).toEqual(baseline.__notifDigest);
   }
   return restores[restores.length - 1];
 }
@@ -971,7 +1014,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
   async function runScenarioCore(
     tag: string,
     modeCfg: {
-      scenario: 'CREATE_ONLY' | 'EDIT_2X' | 'EDIT_PARTIAL_FULL' | 'SETTLE_ONLY' | 'DELETE_ONLY' | 'EDIT_SETTLE_DELETE';
+      scenario: 'CREATE_ONLY' | 'EDIT_3X' | 'EDIT_PARTIAL_FULL' | 'SETTLE_ONLY' | 'DELETE_ONLY' | 'EDIT_SETTLE_DELETE';
       withFriendAndDirectMix: boolean;
     }
   ) {
@@ -1022,15 +1065,9 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       let expectedIOwe = built.expectedIOwe;
       expect(Math.abs(Number(syncBody.primaryWalletCash) - expectedCash)).toBeLessThanOrEqual(0.02);
 
-      // Verify consecutive post-reconnect restores have ZERO missing transactions & ZERO wallet/balance oscillation
-      let restored = await restoreAndVerifyNoOscillation(
-        owner,
-        expectedCash,
-        expectedOwed,
-        expectedIOwe,
-        offlineIds
-      );
-      let people = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
+      // Immediate post-sync verification, followed by optional +3/+3 Mix, then unified 15s (6x2.5s) stability cycle
+      const immediateRest = await restoreLedger(owner);
+      expect(Math.abs(Number(immediateRest.walletCash) - expectedCash)).toBeLessThanOrEqual(0.02);
 
       // 3. Optional "+3 bilateral friend transactions + 3 online direct transactions" conflict check
       let mixInfo: Awaited<ReturnType<typeof add3FriendAnd3OnlineDirectTxs>> | null = null;
@@ -1041,23 +1078,23 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedCash = round2(expectedCash + mixInfo.ownerWalletDelta);
         expectedOwed = round2(expectedOwed + mixInfo.friendOwedDelta + mixInfo.localDirectOwedDelta);
         expectedIOwe = round2(expectedIOwe + mixInfo.friendIOweDelta);
-
-        restored = await restoreAndVerifyNoOscillation(
-          owner,
-          expectedCash,
-          expectedOwed,
-          expectedIOwe,
-          offlineIds,
-          new Set(),
-          extraMixIds
-        );
-        people = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
       }
+
+      let restored = await restoreAndVerifyNoOscillation(
+        owner,
+        expectedCash,
+        expectedOwed,
+        expectedIOwe,
+        offlineIds,
+        new Set(),
+        extraMixIds
+      );
+      let people = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
       const target70FromServer = () =>
         ((restored.transactions || []) as Transaction[]).filter((t) => offlineIds.has(t.id));
 
       // 4. Scenario Actions
-      if (modeCfg.scenario === 'EDIT_2X' || modeCfg.scenario === 'EDIT_PARTIAL_FULL' || modeCfg.scenario === 'EDIT_SETTLE_DELETE') {
+      if (modeCfg.scenario === 'EDIT_3X' || modeCfg.scenario === 'EDIT_PARTIAL_FULL' || modeCfg.scenario === 'EDIT_SETTLE_DELETE') {
         const editDelta = await editAll70ThreeTimes(owner, target70FromServer());
         expectedCash = round2(expectedCash + editDelta.walletDeltaChange);
         expectedOwed = round2(expectedOwed + editDelta.owedToMeDelta);
@@ -1136,52 +1173,52 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
   }
 
   // --- PART A: Pure 70 Offline Direct Transactions Scenarios (1 through 6) ---
-  it('Scenario 1: creates 70 direct transactions offline, restores internet, syncs all 70 with zero wallet/balance drift', async () => {
+  it('Scenario 1: creates 70 direct transactions offline, restores internet, syncs all 70 with 15s (6x2.5s) stability', async () => {
     await runScenarioCore('sc1', { scenario: 'CREATE_ONLY', withFriendAndDirectMix: false });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 2: creates 70 direct txs offline, restores internet, edits all 70 twice (2x) cleanly', async () => {
-    await runScenarioCore('sc2', { scenario: 'EDIT_2X', withFriendAndDirectMix: false });
+  it('Scenario 2: creates 70 direct txs offline, restores internet, edits all 70 three times (3x) cleanly + 15s stability', async () => {
+    await runScenarioCore('sc2', { scenario: 'EDIT_3X', withFriendAndDirectMix: false });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 3: creates 70 direct txs offline, restores internet, edits 2x, settles partially then fully', async () => {
+  it('Scenario 3: creates 70 direct txs offline, restores internet, edits 3x, settles partially then fully + 15s stability', async () => {
     await runScenarioCore('sc3', { scenario: 'EDIT_PARTIAL_FULL', withFriendAndDirectMix: false });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 4: creates 70 direct txs offline, restores internet, settles partially then fully (no edits)', async () => {
+  it('Scenario 4: creates 70 direct txs offline, restores internet, settles partially then fully (no edits) + 15s stability', async () => {
     await runScenarioCore('sc4', { scenario: 'SETTLE_ONLY', withFriendAndDirectMix: false });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 5: creates 70 direct txs offline, restores internet, deletes all 70 restoring exact wallet & people balances', async () => {
+  it('Scenario 5: creates 70 direct txs offline, restores internet, deletes all 70 restoring exact wallet & people balances + 15s stability', async () => {
     await runScenarioCore('sc5', { scenario: 'DELETE_ONLY', withFriendAndDirectMix: false });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 6: creates 70 direct txs offline, restores internet, edits 2x, settles partially+fully, then deletes all 70 with zero fake cash', async () => {
+  it('Scenario 6: creates 70 direct txs offline, restores internet, edits 3x, settles partially+fully, then deletes all 70 with zero fake cash + 15s stability', async () => {
     await runScenarioCore('sc6', { scenario: 'EDIT_SETTLE_DELETE', withFriendAndDirectMix: false });
   }, TEST_TIMEOUT_MS);
 
   // --- PART B: Same 6 Scenarios + 3 Bilateral Friend Transactions + 3 Online Direct Transactions ---
-  it('Scenario 1B (+3 friend & +3 direct): creates 70 direct txs offline + 3 friend + 3 direct online with zero conflict', async () => {
+  it('Scenario 1B (+3 friend & +3 direct): creates 70 direct txs offline + 3 friend + 3 direct online with zero conflict + 15s stability', async () => {
     await runScenarioCore('sc1b', { scenario: 'CREATE_ONLY', withFriendAndDirectMix: true });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 2B (+3 friend & +3 direct): edits all 70 twice (2x) cleanly alongside +3 friend & +3 direct', async () => {
-    await runScenarioCore('sc2b', { scenario: 'EDIT_2X', withFriendAndDirectMix: true });
+  it('Scenario 2B (+3 friend & +3 direct): edits all 70 three times (3x) cleanly alongside +3 friend & +3 direct + 15s stability', async () => {
+    await runScenarioCore('sc2b', { scenario: 'EDIT_3X', withFriendAndDirectMix: true });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 3B (+3 friend & +3 direct): edits 2x then partial+full settle alongside +3 friend & +3 direct', async () => {
+  it('Scenario 3B (+3 friend & +3 direct): edits 3x then partial+full settle alongside +3 friend & +3 direct + 15s stability', async () => {
     await runScenarioCore('sc3b', { scenario: 'EDIT_PARTIAL_FULL', withFriendAndDirectMix: true });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 4B (+3 friend & +3 direct): partial+full settle alongside +3 friend & +3 direct', async () => {
+  it('Scenario 4B (+3 friend & +3 direct): partial+full settle alongside +3 friend & +3 direct + 15s stability', async () => {
     await runScenarioCore('sc4b', { scenario: 'SETTLE_ONLY', withFriendAndDirectMix: true });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 5B (+3 friend & +3 direct): deletes all 70 restoring wallet & keeping +3 friend & +3 direct intact', async () => {
+  it('Scenario 5B (+3 friend & +3 direct): deletes all 70 restoring wallet & keeping +3 friend & +3 direct intact + 15s stability', async () => {
     await runScenarioCore('sc5b', { scenario: 'DELETE_ONLY', withFriendAndDirectMix: true });
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 6B (+3 friend & +3 direct): edits 2x, partial+full settle, then deletes all 70 alongside +3 friend & +3 direct', async () => {
+  it('Scenario 6B (+3 friend & +3 direct): edits 3x, partial+full settle, then deletes all 70 alongside +3 friend & +3 direct + 15s stability', async () => {
     await runScenarioCore('sc6b', { scenario: 'EDIT_SETTLE_DELETE', withFriendAndDirectMix: true });
   }, TEST_TIMEOUT_MS);
 
@@ -1621,59 +1658,58 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedIOwe,
         keptIdsOffline,
         deletedIdsOffline,
-        extraMixIds,
-        3
+        extraMixIds
       );
     } finally {
       ls.restore();
     }
   }
 
-  it('Scenario 5-OfflineDelete: creates 70 offline -> 3x offline reloads -> deletes 35 while still offline -> 3x offline reloads -> syncs remaining -> 3x online reloads', async () => {
+  it('Scenario 5-OfflineDelete: creates 70 offline -> 3x offline reloads -> deletes 35 while still offline -> 3x offline reloads -> syncs remaining -> 15s (6x2.5s) online reloads', async () => {
     await runOfflineOnlyDeleteScenario('nomix', false);
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 5B-OfflineDelete (+3 friend & +3 direct): offline delete before reconnect alongside +3 friend & +3 direct with 3x pre/post reloads', async () => {
+  it('Scenario 5B-OfflineDelete (+3 friend & +3 direct): offline delete before reconnect alongside +3 friend & +3 direct with 3x offline + 15s online reloads', async () => {
     await runOfflineOnlyDeleteScenario('mix', true);
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7A (No Mix): 70 contacts + 70 direct debts offline -> 3x reload -> sync -> edit 2x -> settle -> archive 2x -> restore -> delete contacts -> 3x reload', async () => {
+  it('Scenario 7A (No Mix): 70 contacts + 70 direct debts offline -> 3x offline reload -> sync -> edit 3x -> settle -> archive 2x -> restore -> delete contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7a', 'DELETE_CONTACTS_AFTER_RESTORE', false, 'EDIT_SETTLE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7B (No Mix): 70 contacts + 70 direct debts offline -> 3x reload -> sync -> edit 2x -> settle -> archive 2x -> restore -> delete 70 txs only -> 3x reload', async () => {
+  it('Scenario 7B (No Mix): 70 contacts + 70 direct debts offline -> 3x offline reload -> sync -> edit 3x -> settle -> archive 2x -> restore -> delete 70 txs only -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7b', 'DELETE_TXS_ONLY', false, 'EDIT_SETTLE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7C (No Mix): 70 contacts + 70 direct debts offline -> 3x reload -> sync -> edit 2x -> settle -> archive 2x -> restore -> delete 70 txs then 70 contacts -> 3x reload', async () => {
+  it('Scenario 7C (No Mix): 70 contacts + 70 direct debts offline -> 3x offline reload -> sync -> edit 3x -> settle -> archive 2x -> restore -> delete 70 txs then 70 contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7c', 'DELETE_TXS_THEN_CONTACTS', false, 'EDIT_SETTLE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7D (No Mix): 70 contacts + 70 debts -> 3x reload -> sync -> settle only (no edits) -> archive 2x -> restore -> delete txs then contacts -> 3x reload', async () => {
+  it('Scenario 7D (No Mix): 70 contacts + 70 debts -> 3x offline reload -> sync -> settle only (no edits) -> archive 2x -> restore -> delete txs then contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7d', 'DELETE_TXS_THEN_CONTACTS', false, 'SETTLE_ONLY_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7E (No Mix): 70 contacts + 70 debts -> 3x reload -> sync -> delete 70 txs -> archive empty contacts 2x -> restore -> delete contacts -> 3x reload', async () => {
+  it('Scenario 7E (No Mix): 70 contacts + 70 debts -> 3x offline reload -> sync -> delete 70 txs -> archive empty contacts 2x -> restore -> delete contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7e', 'DELETE_CONTACTS_AFTER_RESTORE', false, 'DELETE_TXS_BEFORE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7A-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> edit 2x -> settle -> archive 2x -> restore -> delete contacts -> 3x reload', async () => {
+  it('Scenario 7A-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> edit 3x -> settle -> archive 2x -> restore -> delete contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7amix', 'DELETE_CONTACTS_AFTER_RESTORE', true, 'EDIT_SETTLE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7B-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> edit 2x -> settle -> archive 2x -> restore -> delete txs only -> 3x reload', async () => {
+  it('Scenario 7B-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> edit 3x -> settle -> archive 2x -> restore -> delete txs only -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7bmix', 'DELETE_TXS_ONLY', true, 'EDIT_SETTLE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7C-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> edit 2x -> settle -> archive 2x -> restore -> delete txs then contacts -> 3x reload', async () => {
+  it('Scenario 7C-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> edit 3x -> settle -> archive 2x -> restore -> delete txs then contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7cmix', 'DELETE_TXS_THEN_CONTACTS', true, 'EDIT_SETTLE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7D-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> settle only -> archive 2x -> restore -> delete txs then contacts -> 3x reload', async () => {
+  it('Scenario 7D-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> settle only -> archive 2x -> restore -> delete txs then contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7dmix', 'DELETE_TXS_THEN_CONTACTS', true, 'SETTLE_ONLY_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
-  it('Scenario 7E-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> 3x reload -> delete 70 txs -> archive 2x -> restore -> delete contacts -> 3x reload', async () => {
+  it('Scenario 7E-Mix (+3 friend & +3 direct): 70 contacts + 70 debts + mix -> delete 70 txs -> archive 2x -> restore -> delete contacts -> 15s phase reloads', async () => {
     await run70ContactsLifecycle('7emix', 'DELETE_CONTACTS_AFTER_RESTORE', true, 'DELETE_TXS_BEFORE_ARCHIVE');
   }, TEST_TIMEOUT_MS);
 
