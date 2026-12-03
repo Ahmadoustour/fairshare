@@ -27,7 +27,7 @@ import {
   deleteOtpFromCloudflare,
   deleteCloudflareKVByPrefix,
   clearCloudflareDatabase as clearBaseCloudflareDatabase,
-} from './cloudflare.js';
+} from './cloudflare.ts';
 
 export {
   type CloudflareConfig,
@@ -7225,7 +7225,7 @@ app.use(async (req, _res, next) => {
 // Email Transporter Config & OTP System
 let cachedTransporter: any = null;
 
-export function getMailTransporter() {
+function getMailTransporter() {
   if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
     return {
       sendMail: async () => ({ messageId: 'mock-test-id' }),

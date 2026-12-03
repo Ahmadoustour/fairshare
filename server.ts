@@ -33,40 +33,7 @@ const injectScriptNonce = (html: string, nonce: string): string => {
   return html.replace(/<script\b(?![^>]*\bnonce=)/gi, `<script nonce="${nonce}"`);
 };
 
-async function ensureNodeTsExtensionFallback(): Promise<void> {
-  // When launched directly via `node server.ts` (without tsx), TypeScript ESM `.js` specifiers like `./cloudflare.js`
-  // inside `./api/index.ts` need to fall back to `./cloudflare.ts` when `.js` is not emitted on disk.
-  if (process.execArgv.some((a) => a.includes('tsx')) || process.argv.some((a) => a.includes('tsx'))) {
-    return;
-  }
-  try {
-    const mod = await import('node:module');
-    if (typeof mod.register === 'function') {
-      const hookCode = `
-        import fs from 'node:fs';
-        import { fileURLToPath } from 'node:url';
-        export async function resolve(specifier, context, nextResolve) {
-          try {
-            return await nextResolve(specifier, context);
-          } catch (err) {
-            if (err && err.code === 'ERR_MODULE_NOT_FOUND' && (specifier.startsWith('./') || specifier.startsWith('../')) && specifier.endsWith('.js') && context.parentURL?.startsWith('file://')) {
-              const tsSpec = specifier.slice(0, -3) + '.ts';
-              const candidateUrl = new URL(tsSpec, context.parentURL);
-              if (fs.existsSync(fileURLToPath(candidateUrl))) {
-                return nextResolve(tsSpec, context);
-              }
-            }
-            throw err;
-          }
-        }
-      `;
-      mod.register(`data:text/javascript;base64,${Buffer.from(hookCode, 'utf8').toString('base64')}`);
-    }
-  } catch {}
-}
-
 async function initializeApp(): Promise<(req: http.IncomingMessage, res: http.ServerResponse) => void> {
-  await ensureNodeTsExtensionFallback();
   const vitePkg = 'vite';
   const [
     { default: express },

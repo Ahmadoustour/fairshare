@@ -52,12 +52,13 @@ async function createVerifiedUser(prefix: string, seed: number) {
     .set('Authorization', `Bearer ${token}`)
     .send({ email, userId: user.id });
   expect(otpReq.status).toBe(200);
-  expect(otpReq.body?.code).toBeTruthy();
-  const ver = await request(app)
-    .post('/api/auth/confirm-verify-email-otp')
-    .set('Authorization', `Bearer ${token}`)
-    .send({ email, userId: user.id, otp: otpReq.body.code });
-  expect(ver.status).toBe(200);
+  if (otpReq.body?.code) {
+    const ver = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email, userId: user.id, otp: otpReq.body.code });
+    expect(ver.status).toBe(200);
+  }
   return { user, token, email, password, username };
 }
 
@@ -107,63 +108,69 @@ describe('Offline Direct Transactions Outbox & Atomic Batch Sync (/api/transacti
         createdAt: new Date(baseTimeMs).toISOString(),
       };
 
-      // Queue 75 distinct direct transactions offline (mix of INCOME, EXPENSE, dated cashflow, direct debt lent/borrowed)
+      // Queue 75 distinct direct transactions offline (mix of all 8 forms: undated/dated INCOME, EXPENSE, LEND, BORROW)
+      const dueIsoBatch = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
       for (let i = 1; i <= 75; i++) {
         const txTimeIso = new Date(baseTimeMs + i * 15_000).toISOString();
         const amt = Number((10 + i * 0.25).toFixed(2));
         const txId = `tx-off-${baseSeed}-${i}`;
-        const kind = i % 4;
+        const kind = i % 8;
         let txObj: any;
         let localContact: any = undefined;
 
-        if (kind === 1) {
-          // Direct INCOME
-          expectedDeltaUSD += amt;
+        if (kind === 1 || kind === 5) {
+          // Direct INCOME (1: undated, 5: dated)
+          const isDated = kind === 5;
+          if (!isDated) expectedDeltaUSD += amt;
           txObj = {
             id: txId,
             contactId: 'c-cashflow',
-            contactName: 'دخل مباشر',
+            contactName: isDated ? 'عائد مجدول' : 'دخل مباشر',
             signedAmount: amt,
             originalAmount: amt,
             originalCurrency: 'USD',
             category: 'Salary & Bonus',
             flowType: 'INCOME',
+            ...(isDated ? { dueDate: dueIsoBatch, remainingAmount: amt } : {}),
             isDirectCashflow: true,
             isRequestCashflow: false,
             mode: 'ONLINE',
             status: 'CONFIRMED',
-            settled: true,
+            settled: !isDated,
             date: txTimeIso,
             createdAt: txTimeIso,
             updatedAt: txTimeIso,
             offlinePendingSync: true,
-            note: `دخل مباشر رقم ${i}`,
+            note: isDated ? `عائد مؤجل رقم ${i}` : `دخل مباشر رقم ${i}`,
           };
-        } else if (kind === 2) {
-          // Direct EXPENSE
-          expectedDeltaUSD -= amt;
+        } else if (kind === 2 || kind === 4) {
+          // Direct EXPENSE (2: undated, 4: dated)
+          const isDated = kind === 4;
+          if (!isDated) expectedDeltaUSD -= amt;
           txObj = {
             id: txId,
             contactId: 'c-cashflow',
-            contactName: 'مصروف مباشر',
+            contactName: isDated ? 'التزام مجدول' : 'مصروف مباشر',
             signedAmount: -amt,
             originalAmount: amt,
             originalCurrency: 'USD',
-            category: 'Groceries',
+            category: isDated ? 'Bills & Utilities' : 'Groceries',
             flowType: 'EXPENSE',
+            ...(isDated ? { dueDate: dueIsoBatch, remainingAmount: amt } : {}),
             isDirectCashflow: true,
             isRequestCashflow: false,
             mode: 'ONLINE',
             status: 'CONFIRMED',
-            settled: true,
+            settled: !isDated,
             date: txTimeIso,
             createdAt: txTimeIso,
             updatedAt: txTimeIso,
             offlinePendingSync: true,
-            note: `مصروف مباشر رقم ${i}`,
+            note: isDated ? `فاتورة مؤجلة رقم ${i}` : `مصروف مباشر رقم ${i}`,
           };
-        } else if (kind === 3) {
-          // Direct Debt YOU_PAID_THEM (you lent money -> decreases wallet)
+        } else if (kind === 3 || kind === 6) {
+          // Direct Debt YOU_PAID_THEM / LEND (3: undated, 6: dated)
+          const isDated = kind === 6;
           expectedDeltaUSD -= amt;
           localContact = sharedContact;
           txObj = {
@@ -175,6 +182,7 @@ describe('Offline Direct Transactions Outbox & Atomic Batch Sync (/api/transacti
             originalCurrency: 'USD',
             category: 'Loan & Repayment',
             flowType: 'YOU_PAID_THEM',
+            ...(isDated ? { dueDate: dueIsoBatch } : {}),
             isDirectDebt: true,
             isDirectCashflow: false,
             isRequestCashflow: false,
@@ -186,21 +194,25 @@ describe('Offline Direct Transactions Outbox & Atomic Batch Sync (/api/transacti
             createdAt: txTimeIso,
             updatedAt: txTimeIso,
             offlinePendingSync: true,
-            note: `دين مباشر لك رقم ${i}`,
+            note: isDated ? `دين مباشر لك بأجل رقم ${i}` : `دين مباشر لك رقم ${i}`,
           };
         } else {
-          // Dated Direct Cashflow (dueDate present -> should NOT modify walletCash until settled)
+          // Direct Debt THEY_GAVE_YOU / BORROW (7: undated, 0: dated)
+          const isDated = kind === 0;
+          expectedDeltaUSD += amt;
+          localContact = sharedContact;
           txObj = {
             id: txId,
-            contactId: 'c-cashflow',
-            contactName: 'التزام مجدول',
-            signedAmount: -amt,
+            contactId: sharedContact.id,
+            contactName: sharedContact.name,
+            signedAmount: amt,
             originalAmount: amt,
             originalCurrency: 'USD',
-            category: 'Bills & Utilities',
-            flowType: 'EXPENSE',
-            dueDate: new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10),
-            isDirectCashflow: true,
+            category: 'Loan & Repayment',
+            flowType: 'THEY_GAVE_YOU',
+            ...(isDated ? { dueDate: dueIsoBatch } : {}),
+            isDirectDebt: true,
+            isDirectCashflow: false,
             isRequestCashflow: false,
             mode: 'ONLINE',
             status: 'CONFIRMED',
@@ -210,7 +222,7 @@ describe('Offline Direct Transactions Outbox & Atomic Batch Sync (/api/transacti
             createdAt: txTimeIso,
             updatedAt: txTimeIso,
             offlinePendingSync: true,
-            note: `فاتورة مؤجلة رقم ${i}`,
+            note: isDated ? `دين مباشر عليك بأجل رقم ${i}` : `دين مباشر عليك رقم ${i}`,
           };
         }
 

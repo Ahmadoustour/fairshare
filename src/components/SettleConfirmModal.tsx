@@ -46,75 +46,6 @@ export const SettleConfirmModal: React.FC<SettleConfirmModalProps> = (props) => 
   return <SettleConfirmModalContent {...props} />;
 };
 
-export interface SettlePaymentValidationResult {
-  rawConvertedInDebt: number;
-  enteredInDebtCurrency: number;
-  isExact: boolean;
-  isOver: boolean;
-  isPartial: boolean;
-  isBelowMin: boolean;
-  remainingInDebt: number;
-  isRemainingBelowMin: boolean;
-  excessInDebt: number;
-  excessInPay: number;
-}
-
-export function computeSettlePaymentValidation(params: {
-  hasOpposingDebts: boolean;
-  offsetAmount: number;
-  validPayAmt: number;
-  paymentCurrency: CurrencyCode;
-  debtCurrency: CurrencyCode;
-  rawAmount: number;
-}): SettlePaymentValidationResult {
-  const { hasOpposingDebts, offsetAmount, validPayAmt, paymentCurrency, debtCurrency, rawAmount } = params;
-  const rawConvertedInDebt = hasOpposingDebts
-    ? offsetAmount
-    : (paymentCurrency === debtCurrency
-        ? validPayAmt
-        : convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency));
-
-  const isZeroDecDebt = isZeroDecimalCurrency(debtCurrency);
-  const isZeroDecPay = isZeroDecimalCurrency(paymentCurrency);
-
-  const enteredInDebtCurrency = isZeroDecDebt
-    ? Math.round(rawConvertedInDebt)
-    : Math.round(rawConvertedInDebt * 100) / 100;
-
-  const EPSILON = isZeroDecDebt ? 1 : 0.005;
-  const isExact = !hasOpposingDebts && validPayAmt > 0 && Math.abs(rawConvertedInDebt - rawAmount) <= EPSILON;
-  const isOver = !hasOpposingDebts && (rawConvertedInDebt - rawAmount > EPSILON);
-  const isPartial = !hasOpposingDebts && validPayAmt > 0 && !isExact && !isOver && rawConvertedInDebt > 0;
-
-  // Strict minimum amount guard: Both payment currency and debt currency equivalent must be >= 0.05
-  const isBelowMin = !hasOpposingDebts && validPayAmt > 0 && (validPayAmt < 0.05 || rawConvertedInDebt < 0.05);
-
-  const remainingInDebt = isPartial
-    ? Math.max(0, isZeroDecDebt ? Math.round(rawAmount - rawConvertedInDebt) : Math.round((rawAmount - rawConvertedInDebt) * 100) / 100)
-    : 0;
-  const isRemainingBelowMin = isPartial && remainingInDebt > 0 && remainingInDebt < 0.05;
-  const excessInDebt = isOver
-    ? (isZeroDecDebt ? Math.round(rawConvertedInDebt - rawAmount) : Math.round((rawConvertedInDebt - rawAmount) * 100) / 100)
-    : 0;
-  const rawExcessInPay = isOver ? convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) : 0;
-  const excessInPay = isOver
-    ? (isZeroDecPay ? Math.round(rawExcessInPay) : Math.round(rawExcessInPay * 100) / 100)
-    : 0;
-
-  return {
-    rawConvertedInDebt,
-    enteredInDebtCurrency,
-    isExact,
-    isOver,
-    isPartial,
-    isBelowMin,
-    remainingInDebt,
-    isRemainingBelowMin,
-    excessInDebt,
-    excessInPay,
-  };
-}
-
 const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
   isOpen,
   contact,
@@ -250,25 +181,38 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
   const validPayAmt = hasOpposingDebts ? offsetAmount : (parsedPay.isValid && parsedPay.amount > 0 ? parsedPay.amount : 0);
 
   // Real-time currency conversion from payment currency into debt currency equivalent
-  const {
-    rawConvertedInDebt,
-    enteredInDebtCurrency,
-    isExact,
-    isOver,
-    isPartial,
-    isBelowMin,
-    remainingInDebt,
-    isRemainingBelowMin,
-    excessInDebt,
-    excessInPay,
-  } = computeSettlePaymentValidation({
-    hasOpposingDebts,
-    offsetAmount,
-    validPayAmt,
-    paymentCurrency,
-    debtCurrency,
-    rawAmount,
-  });
+  const rawConvertedInDebt = hasOpposingDebts
+    ? offsetAmount
+    : (paymentCurrency === debtCurrency
+        ? validPayAmt
+        : convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency));
+
+  const isZeroDecDebt = isZeroDecimalCurrency(debtCurrency);
+  const isZeroDecPay = isZeroDecimalCurrency(paymentCurrency);
+
+  const enteredInDebtCurrency = isZeroDecDebt
+    ? Math.round(rawConvertedInDebt)
+    : Math.round(rawConvertedInDebt * 100) / 100;
+
+  const EPSILON = isZeroDecDebt ? 1 : 0.005;
+  const isExact = !hasOpposingDebts && validPayAmt > 0 && Math.abs(rawConvertedInDebt - rawAmount) <= EPSILON;
+  const isOver = !hasOpposingDebts && (rawConvertedInDebt - rawAmount > EPSILON);
+  const isPartial = !hasOpposingDebts && validPayAmt > 0 && !isExact && !isOver && rawConvertedInDebt > 0;
+
+  // Strict minimum amount guard: Both payment currency and debt currency equivalent must be >= 0.05
+  const isBelowMin = !hasOpposingDebts && validPayAmt > 0 && (validPayAmt < 0.05 || rawConvertedInDebt < 0.05);
+
+  const remainingInDebt = isPartial
+    ? Math.max(0, isZeroDecDebt ? Math.round(rawAmount - rawConvertedInDebt) : Math.round((rawAmount - rawConvertedInDebt) * 100) / 100)
+    : 0;
+  const isRemainingBelowMin = isPartial && remainingInDebt > 0 && remainingInDebt < 0.05;
+  const excessInDebt = isOver
+    ? (isZeroDecDebt ? Math.round(rawConvertedInDebt - rawAmount) : Math.round((rawConvertedInDebt - rawAmount) * 100) / 100)
+    : 0;
+  const rawExcessInPay = isOver ? convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) : 0;
+  const excessInPay = isOver
+    ? (isZeroDecPay ? Math.round(rawExcessInPay) : Math.round(rawExcessInPay * 100) / 100)
+    : 0;
 
   const effWalletCurr = walletCurrency || 'USD';
   const requiredCashInWallet = convertBetweenCurrencies(validPayAmt, paymentCurrency, effWalletCurr);

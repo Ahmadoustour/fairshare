@@ -1,6 +1,6 @@
 import { Contact, CurrencyCode, Transaction } from '../types';
 import { convertBetweenCurrencies, roundCurrencyAmount } from './currencyRates';
-import { isLocalContact, recalculateAndSummarizeContacts } from './debtMatching';
+import { isLocalContact } from './debtMatching';
 
 /**
  * Computes net wallet cash delta from pending unsynced local transactions during mount restore,
@@ -56,23 +56,6 @@ export function resolveMountRestoreWalletCash(
 ): number {
   const netDelta = computePreSyncOfflineWalletDelta(unsyncedTxs, baseWalletCurr);
   return Math.max(0, roundCurrencyAmount(serverWalletCash + netDelta, baseWalletCurr));
-}
-
-export function computeOptimisticLedgerSnapshot(
-  initialCash: number,
-  localContacts: Contact[],
-  txs: Transaction[],
-  ownerUsername?: string,
-  baseWalletCurr: CurrencyCode = 'USD'
-): { walletCash: number; owedToMe: number; iOwe: number; contacts: Contact[] } {
-  const walletCash = resolveMountRestoreWalletCash(initialCash, txs, baseWalletCurr);
-  const summary = recalculateAndSummarizeContacts(localContacts, txs, ownerUsername);
-  return {
-    walletCash,
-    owedToMe: summary.owedToMe,
-    iOwe: summary.iOwe,
-    contacts: summary.contacts,
-  };
 }
 
 /**

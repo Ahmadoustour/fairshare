@@ -33,7 +33,7 @@ import { AuthUser, apiService, saveRegisteredUser, freeEmailFromLocalRegistries 
 import { areEmailsEqual } from '../utils/canonicalEmail';
 import { Language, formatAccountName, translateServerMessage } from '../utils/translations';
 import { notificationService } from '../services/notificationService';
-import { buildAccountPreDeleteBackupPayload } from '../utils/safeExport';
+import { buildSafePreDeleteBackupPayload } from '../utils/safeExport';
 import { PatternLock } from './PatternLock';
 import { PinKeypad } from './PinKeypad';
 import { LogoutConfirmModal } from './LogoutConfirmModal';
@@ -220,18 +220,31 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   const handleExportSafeBackupBeforeDelete = () => {
     try {
-      const exportPayload = buildAccountPreDeleteBackupPayload({
-        account: accountToDelete,
-        activeAccountId: activeAccount?.id,
-        activeWalletCash: walletCash,
-        activeContacts: contacts,
-        activeTransactions: transactions,
+      const targetAccId = accountToDelete?.id;
+      const isActiveTarget = Boolean(targetAccId && activeAccount?.id && targetAccId === activeAccount.id);
+      const exportWalletSettings = storageService.getSettings(targetAccId || activeAccount?.id, 'ONLINE');
+      const exportWalletCash = isActiveTarget
+        ? walletCash
+        : (storageService.getWalletCash(targetAccId, 'ONLINE') ??
+            exportWalletSettings?.currentWalletCash ??
+            exportWalletSettings?.currentWalletCashUSD ??
+            0);
+      const exportWalletCurrency =
+        exportWalletSettings?.walletCurrency || exportWalletSettings?.currency || 'USD';
+      const exportContacts = isActiveTarget
+        ? contacts
+        : storageService.getContacts(targetAccId, 'ONLINE');
+      const exportTransactions = isActiveTarget
+        ? transactions
+        : storageService.getTransactions(targetAccId, 'ONLINE');
+      const exportPayload = buildSafePreDeleteBackupPayload(
+        accountToDelete,
+        exportWalletCash,
+        exportContacts,
+        exportTransactions,
         isArabic,
-        getSettings: (accId, mode) => storageService.getSettings(accId, mode),
-        getWalletCash: (accId, mode) => storageService.getWalletCash(accId, mode),
-        getContacts: (accId, mode) => storageService.getContacts(accId, mode),
-        getTransactions: (accId, mode) => storageService.getTransactions(accId, mode),
-      });
+        exportWalletCurrency
+      );
       const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
