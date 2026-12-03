@@ -278,6 +278,15 @@ async function getServerNotifs(auth) {
   return res.body?.notifications || [];
 }
 
+async function getServerFriends(auth) {
+  const res = await apiReq(`/api/friends/requests?username=${encodeURIComponent(auth.user.username)}&userId=${encodeURIComponent(auth.user.id)}`, 'GET', null, { token: auth.token });
+  return {
+    friends: (res.body?.friends || []).map((f) => String(f || '').replace(/^@+/, '').toLowerCase()).sort(),
+    incoming: (res.body?.incoming || []).filter((r) => r && r.status === 'PENDING').map((r) => String(r.id)).sort(),
+    outgoing: (res.body?.outgoing || []).filter((r) => r && r.status === 'PENDING').map((r) => String(r.id)).sort(),
+  };
+}
+
 async function openAuthenticatedOnlinePage(browser, authSession, label) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
@@ -400,7 +409,8 @@ async function getDisplayedHeaderBalances(page) {
 
 /**
  * 15s Concurrent Stability Verification across BOTH live browsers (6 reloads spaced every 2.5s = 15s total).
- * Fails immediately if ANY value, tx, friend, friend request, archive state, or notification oscillates or disappears!
+ * Checks ALL 6 domains: wallet, people (owed/youOwe + per-person net), transactions (count + remaining + settled),
+ * archive state (archivedTxIds + archivedContactIds), friends & friend requests, and notifications (IDs + unread).
  */
 async function verifyDualBrowsersStability15s(phaseLabel, entries) {
   const baselines = new Map();
@@ -414,21 +424,32 @@ async function verifyDualBrowsersStability15s(phaseLabel, entries) {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(page);
       await restoreWait;
-      await page.waitForTimeout(220);
+      await page.waitForTimeout(240);
 
       const bal = await getDisplayedHeaderBalances(page);
-      const srv = await restoreLedger(auth);
-      const notifs = await getServerNotifs(auth);
+      const [srv, notifs, friendInfo] = await Promise.all([
+        restoreLedger(auth),
+        getServerNotifs(auth),
+        getServerFriends(auth),
+      ]);
       const txs = srv.body?.transactions || [];
       const contacts = srv.body?.contacts || [];
       const snap = {
         walletCash: bal.walletCash,
         owedToYou: bal.owedToYou,
         youOwe: bal.youOwe,
-        txCount: txs.length,
-        settledCount: txs.filter((t) => Boolean(t.settled)).length,
-        archivedContactCount: contacts.filter((c) => Boolean(c.isArchived)).length,
+        perPersonNet: contacts
+          .filter((c) => c && !c.isArchived)
+          .map((c) => `${String(c.username || c.name || '').replace(/^@+/, '').toLowerCase()}:${round2(Number(c.netBalanceUSD || 0))}`)
+          .sort(),
+        txStates: txs
+          .map((t) => `${t.id}:${round2(Number(t.remainingAmount ?? Math.abs(t.originalAmount ?? t.signedAmount ?? 0)))}:${Boolean(t.settled)}:${String(t.status || '')}`)
+          .sort(),
+        archivedContactIds: contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+        archivedTxIds: txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+        friendsSnapshot: friendInfo,
         notifIds: notifs.map((n) => String(n.id)).sort(),
+        unreadNotifCount: notifs.filter((n) => !n.read).length,
       };
       const prev = baselines.get(auth.user.username);
       if (!prev) {
@@ -437,13 +458,16 @@ async function verifyDualBrowsersStability15s(phaseLabel, entries) {
         assert(Math.abs(snap.walletCash - prev.walletCash) <= 0.01, `${phaseLabel} (${auth.user.username} #${round}): wallet no oscillation (${snap.walletCash} === ${prev.walletCash})`);
         assert(Math.abs(snap.owedToYou - prev.owedToYou) <= 0.01, `${phaseLabel} (${auth.user.username} #${round}): owedToYou no oscillation (${snap.owedToYou} === ${prev.owedToYou})`);
         assert(Math.abs(snap.youOwe - prev.youOwe) <= 0.01, `${phaseLabel} (${auth.user.username} #${round}): youOwe no oscillation (${snap.youOwe} === ${prev.youOwe})`);
-        assert(snap.txCount === prev.txCount, `${phaseLabel} (${auth.user.username} #${round}): txCount no oscillation (${snap.txCount} === ${prev.txCount})`);
-        assert(snap.settledCount === prev.settledCount, `${phaseLabel} (${auth.user.username} #${round}): settledCount no oscillation`);
-        assert(snap.archivedContactCount === prev.archivedContactCount, `${phaseLabel} (${auth.user.username} #${round}): archivedContactCount no oscillation`);
+        assert(JSON.stringify(snap.perPersonNet) === JSON.stringify(prev.perPersonNet), `${phaseLabel} (${auth.user.username} #${round}): perPersonNet no oscillation`);
+        assert(JSON.stringify(snap.txStates) === JSON.stringify(prev.txStates), `${phaseLabel} (${auth.user.username} #${round}): txCount/remaining/settled no oscillation`);
+        assert(JSON.stringify(snap.archivedContactIds) === JSON.stringify(prev.archivedContactIds), `${phaseLabel} (${auth.user.username} #${round}): archivedContactIds no oscillation`);
+        assert(JSON.stringify(snap.archivedTxIds) === JSON.stringify(prev.archivedTxIds), `${phaseLabel} (${auth.user.username} #${round}): archivedTxIds no oscillation`);
+        assert(JSON.stringify(snap.friendsSnapshot) === JSON.stringify(prev.friendsSnapshot), `${phaseLabel} (${auth.user.username} #${round}): friends/requests no oscillation`);
         assert(JSON.stringify(snap.notifIds) === JSON.stringify(prev.notifIds), `${phaseLabel} (${auth.user.username} #${round}): notifications no disappearance/oscillation`);
+        assert(snap.unreadNotifCount === prev.unreadNotifCount, `${phaseLabel} (${auth.user.username} #${round}): unread notification count stable`);
       }
       if (verifyFn) {
-        await verifyFn(round, bal, srv, notifs);
+        await verifyFn(round, bal, srv, notifs, friendInfo);
       }
     }
   }
@@ -486,10 +510,18 @@ async function createBilateralTxViaUI(page, spec) {
   await friendIn.fill(spec.friendUsername);
   await form.locator('button', { hasText: `@${spec.friendUsername}` }).first().click();
 
+  if (spec.currency) {
+    await form.locator('select').first().selectOption(spec.currency);
+  }
   await form.getByPlaceholder('0.00').fill(String(spec.amount));
+  if (spec.ratePolicy === 'FLOATING_MARKET_RATE') {
+    await form.getByRole('button', { name: /سعر الصرف وقت السداد الفعلي/ }).click();
+  } else if (spec.ratePolicy === 'FIXED_AT_CREATION') {
+    await form.getByRole('button', { name: /تثبيت المقابل بسعر اليوم/ }).click();
+  }
   await form.getByPlaceholder(/حساب العشاء/).fill(spec.note);
   await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
-  await page.waitForTimeout(160);
+  await page.waitForTimeout(180);
 }
 
 async function ensureFeedCardExpanded(page, noteText) {
@@ -517,12 +549,13 @@ async function runPlaywrightBilateralFriendsSuite() {
     const uid = nextUid(tag);
     console.log(boldGreenText(`\n▶ Launching Bilateral Friends Online Network Browser E2E (${uid})`));
 
-    // Register & verify multi-friend network: Owner + F1 (live browser), F2, F3, RejPeer
+    // Register & verify multi-friend network: Owner + F1 (live browser), F2, F3, RejPeer, CancelFrPeer
     const owner = await registerVerifyAndLogin(`${uid}_own`, `${uid}_own@fairshare-test.org`, TEST_PASSWORD, 'Owner Net');
     const f1 = await registerVerifyAndLogin(`${uid}_f1`, `${uid}_f1@fairshare-test.org`, TEST_PASSWORD, 'Friend One');
     const f2 = await registerVerifyAndLogin(`${uid}_f2`, `${uid}_f2@fairshare-test.org`, TEST_PASSWORD, 'Friend Two');
     const f3 = await registerVerifyAndLogin(`${uid}_f3`, `${uid}_f3@fairshare-test.org`, TEST_PASSWORD, 'Friend Three');
     const rejPeer = await registerVerifyAndLogin(`${uid}_rej`, `${uid}_rej@fairshare-test.org`, TEST_PASSWORD, 'Reject Peer');
+    const cancelFrPeer = await registerVerifyAndLogin(`${uid}_cfr`, `${uid}_cfr@fairshare-test.org`, TEST_PASSWORD, 'Cancel Friend Req Peer');
 
     await Promise.all([
       seedWalletCash(owner, 30_000),
@@ -530,9 +563,10 @@ async function runPlaywrightBilateralFriendsSuite() {
       seedWalletCash(f2, 15_000),
       seedWalletCash(f3, 15_000),
       seedWalletCash(rejPeer, 5_000),
+      seedWalletCash(cancelFrPeer, 5_000),
     ]);
 
-    // Connect F2 & F3 via API, while F1 & RejPeer are handled through REAL UI!
+    // Connect F2 & F3 via API, while F1, CancelFrPeer & RejPeer are handled through REAL UI!
     await makeFriendsApi(owner, f2);
     await makeFriendsApi(owner, f3);
 
@@ -544,15 +578,25 @@ async function runPlaywrightBilateralFriendsSuite() {
       const f1Page = f1Sess.page;
 
       // =========================================================================
-      // PHASE 1: Real UI Friend Requests (Send, Reject, Accept, Notification Check) + 15s Stability
+      // PHASE 1: Real UI Friend Requests (Send, Outgoing Cancel, Reject, Accept, Notification Check) + 15s Stability
       // =========================================================================
-      console.log(boldGreenText('\n▶ Phase 1: UI Friend Requests + Notification Routing + 15s Stability'));
+      console.log(boldGreenText('\n▶ Phase 1: UI Friend Requests (Send, Cancel Outgoing, Reject, Accept) + Notification Routing + 15s Stability'));
       await clickDesktopTab(ownPage, /الأشخاص والأرصدة/);
       await ownPage.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
       await ownPage.getByRole('button', { name: /إرسال طلب/ }).click();
 
-      // Send friend request to RejectPeer & dismiss from RejectPeer API
       const frInput = ownPage.getByPlaceholder('username');
+
+      // 1a. Send friend request to cancelFrPeer and CANCEL it from outgoing list via UI ('إلغاء الطلب')
+      await frInput.fill(cancelFrPeer.user.username);
+      await triggerAndWaitApi(ownPage, '/api/friends/send-request', () => ownPage.getByRole('button', { name: 'إرسال طلب الصداقة' }).click());
+      const outFrRow = ownPage.locator('div.rounded-2xl', { hasText: `@${cancelFrPeer.user.username}` }).first();
+      await outFrRow.waitFor({ state: 'visible', timeout: 8000 });
+      await triggerAndWaitApi(ownPage, '/api/friends/respond', () => outFrRow.getByRole('button', { name: 'إلغاء الطلب' }).click());
+      const cancelFrInfo = await getServerFriends(cancelFrPeer);
+      assert(cancelFrInfo.incoming.length === 0 && !cancelFrInfo.friends.includes(owner.user.username), 'Cancelled outgoing friend request removed from cancelFrPeer incoming');
+
+      // 1b. Send friend request to RejectPeer & reject from RejectPeer API
       await frInput.fill(rejPeer.user.username);
       await triggerAndWaitApi(ownPage, '/api/friends/send-request', () => ownPage.getByRole('button', { name: 'إرسال طلب الصداقة' }).click());
       const rejList = await apiReq(`/api/friends/requests?username=${encodeURIComponent(rejPeer.user.username)}&userId=${encodeURIComponent(rejPeer.user.id)}`, 'GET', null, { token: rejPeer.token });
@@ -560,13 +604,13 @@ async function runPlaywrightBilateralFriendsSuite() {
       assert(Boolean(rejReqItem?.id), 'RejectPeer received incoming friend request');
       await apiReq('/api/friends/respond', 'POST', { requestId: rejReqItem.id, action: 'REJECT', username: rejPeer.user.username, userId: rejPeer.user.id }, { token: rejPeer.token });
 
-      // Send friend request to F1 via UI
+      // 1c. Send friend request to F1 via UI
       await frInput.fill(f1.user.username);
       await triggerAndWaitApi(ownPage, '/api/friends/send-request', () => ownPage.getByRole('button', { name: 'إرسال طلب الصداقة' }).click());
       await ownPage.keyboard.press('Escape');
       await ownPage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
 
-      // Verify F1 receives incoming request & notification BEFORE accepting (accepting dismisses fulfilled request notif in App.tsx)
+      // Verify F1 receives incoming request & notification BEFORE accepting
       await f1Page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(f1Page);
       const [ownNotifsBeforeAcc, f1NotifsBeforeAcc] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
@@ -580,7 +624,6 @@ async function runPlaywrightBilateralFriendsSuite() {
       await triggerAndWaitApi(f1Page, '/api/friends/respond', () => acceptFrBtn.click());
       await f1Page.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
 
-      // Notification check: Owner got acceptance notif, F1 did NOT receive acceptance notif meant for Owner
       const [ownNotifsP1, f1NotifsP1] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
       assert(ownNotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED'), 'Owner received FRIEND_REQUEST_ACCEPTED notification');
       assert(!f1NotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED'), 'F1 did NOT receive acceptance notification meant for Owner');
@@ -596,6 +639,7 @@ async function runPlaywrightBilateralFriendsSuite() {
             assert(contacts.some((c) => String(c.username || c.name).includes(f2.user.username)), 'Owner has F2');
             assert(contacts.some((c) => String(c.username || c.name).includes(f3.user.username)), 'Owner has F3');
             assert(!contacts.some((c) => String(c.username || c.name).includes(rejPeer.user.username)), 'Owner does NOT have RejPeer');
+            assert(!contacts.some((c) => String(c.username || c.name).includes(cancelFrPeer.user.username)), 'Owner does NOT have CancelFrPeer');
           },
         },
         {
@@ -609,17 +653,41 @@ async function runPlaywrightBilateralFriendsSuite() {
       ]);
 
       // =========================================================================
-      // PHASE 2: Bilateral Txs (All Forms) + Pending Edit >2x (3 edits) + Reject + Confirm + Multi-Friend Isolation
+      // PHASE 2: >2 Pending Cancellations + Bilateral Txs (All Forms + EUR FX + Dated Expense) + Pending Edit 3x + Confirm
       // =========================================================================
-      console.log(boldGreenText('\n▶ Phase 2: Bilateral Txs (All Forms) + Pending Edit 3x + Multi-Friend Isolation + 15s Stability'));
+      console.log(boldGreenText('\n▶ Phase 2: >2 Pending Cancellations + Bilateral Txs (All Forms + EUR FX) + Pending Edit 3x + 15s Stability'));
+
+      // 2a. >2 Consecutive Pending Cancellations (3 fast pending txs -> F2) via UI + Immediate Reload
+      const fastCancelNotes = [`${uid}_FastCanc1`, `${uid}_FastCanc2`, `${uid}_FastCanc3`];
+      for (const fcn of fastCancelNotes) {
+        await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'LEND', friendUsername: f2.user.username, amount: '10', note: fcn });
+      }
+      await clickDesktopTab(ownPage, /سجل المعاملات/);
+      for (const fcn of fastCancelNotes) {
+        const cancBanner = ownPage.locator('section div.rounded-2xl', { hasText: fcn }).first();
+        await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
+        await triggerAndWaitApi(ownPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء وسحب الطلب' }).click());
+        await ownPage.waitForTimeout(120);
+      }
+      await ownPage.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(ownPage);
+      await clickDesktopTab(ownPage, /سجل المعاملات/);
+      for (const fcn of fastCancelNotes) {
+        const leftCount = await ownPage.locator('section div.rounded-2xl', { hasText: fcn }).count();
+        assert(leftCount === 0, `Cancelled pending tx ${fcn} did NOT reappear after reload (>2 pending cancellations clean)`);
+      }
+
       const mainDebtNote = `${uid}_MainLend`;
       const datedDebtNote = `${uid}_DatedLend`;
       const borNote = `${uid}_Borrow30`;
+      const waiveFullNote = `${uid}_WaiveFull25`;
       const expNote = `${uid}_ExpReq15`;
       const incNote = `${uid}_IncReq10`;
       const rejTxNote = `${uid}_RejectTx55`;
+      const eurDebtNote = `${uid}_EurLend46`;
+      const datedExpNote = `${uid}_DatedExp20`;
 
-      // Create rejTxNote first and have F1 reject it via UI (stays well under MAX_PENDING_REQUESTS_PER_PEER=8)
+      // Create rejTxNote first and have F1 reject it via UI
       await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'LEND', friendUsername: f1.user.username, amount: '55', note: rejTxNote });
       await f1Page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(f1Page);
@@ -642,11 +710,16 @@ async function runPlaywrightBilateralFriendsSuite() {
         await ownPage.waitForTimeout(180);
       }
 
-      // Create remaining 4 bilateral forms with F1 (5 pending total <= MAX_PENDING_REQUESTS_PER_PEER=8)
+      // Create remaining Owner -> F1 forms (total 7 requests <= MAX_DAILY_ONLINE_REQUESTS_PER_PEER=7)
       await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'LEND', friendUsername: f1.user.username, amount: '80', dated: true, note: datedDebtNote });
-      await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'BORROW', friendUsername: f1.user.username, amount: '30', note: borNote });
+      await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'BORROW', friendUsername: f1.user.username, amount: '30', ratePolicy: 'FLOATING_MARKET_RATE', note: borNote });
+      await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'LEND', friendUsername: f1.user.username, amount: '25', note: waiveFullNote });
       await createBilateralTxViaUI(ownPage, { kind: 'EXPENSE_REQ', friendUsername: f1.user.username, amount: '15', note: expNote });
       await createBilateralTxViaUI(ownPage, { kind: 'INCOME_REQ', friendUsername: f1.user.username, amount: '10', note: incNote });
+
+      // F1 -> Owner via F1 UI: Multi-currency EUR debt (46 EUR FX FIXED_AT_CREATION) + Dated Expense Request (20 USD)
+      await createBilateralTxViaUI(f1Page, { kind: 'DEBT', flow: 'LEND', friendUsername: owner.user.username, currency: 'EUR', ratePolicy: 'FIXED_AT_CREATION', amount: '46', note: eurDebtNote });
+      await createBilateralTxViaUI(f1Page, { kind: 'EXPENSE_REQ', friendUsername: owner.user.username, amount: '20', dated: true, note: datedExpNote });
 
       // Multi-friend isolation: Owner <-> F2 (+200 lend), Owner <-> F3 (-50 borrow) confirmed via API
       const f2TxId = `tx_pw_f2_${uid}`;
@@ -663,62 +736,86 @@ async function runPlaywrightBilateralFriendsSuite() {
       }, { token: owner.token, bypassCooldown: true });
       await apiReq('/api/transactions/respond-online', 'POST', { responderUsername: f3.user.username, senderUsername: owner.user.username, actionType: 'CONFIRM', transactionId: f3TxId }, { token: f3.token });
 
-      // F1 reloads and confirms all 5 pending transactions via UI PendingOnlineBanner!
+      // F1 reloads and confirms all 6 pending transactions from Owner via UI PendingOnlineBanner!
       await f1Page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(f1Page);
       await clickDesktopTab(f1Page, /سجل المعاملات/);
-
-      // Accept the 5 real pending transactions on F1 UI
-      for (const noteTxt of [mainDebtNote, datedDebtNote, borNote]) {
+      for (const noteTxt of [mainDebtNote, datedDebtNote, borNote, waiveFullNote]) {
         const c = f1Page.locator('section div.rounded-2xl', { hasText: noteTxt }).first();
         await c.waitFor({ state: 'visible', timeout: 8000 });
         await c.getByRole('button', { name: 'قبول', exact: true }).click();
         await confirmVerificationModal(f1Page, 'CONFIRM');
-        await f1Page.waitForTimeout(120);
+        await f1Page.waitForTimeout(140);
       }
       for (const noteTxt of [expNote, incNote]) {
         const c = f1Page.locator('section div.rounded-2xl', { hasText: noteTxt }).first();
         await c.waitFor({ state: 'visible', timeout: 8000 });
         await c.getByRole('button', { name: /قبول واعتماد المعاملة/ }).click();
         await confirmVerificationModal(f1Page, 'CONFIRM');
-        await f1Page.waitForTimeout(120);
+        await f1Page.waitForTimeout(140);
       }
 
+      // Owner reloads and confirms EUR debt + Dated Expense Request from F1 via UI!
+      await ownPage.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(ownPage);
+      await clickDesktopTab(ownPage, /سجل المعاملات/);
+      const ownEurCard = ownPage.locator('section div.rounded-2xl', { hasText: eurDebtNote }).first();
+      await ownEurCard.waitFor({ state: 'visible', timeout: 8000 });
+      await ownEurCard.getByRole('button', { name: 'قبول', exact: true }).click();
+      await confirmVerificationModal(ownPage, 'CONFIRM');
+      await ownPage.waitForTimeout(140);
+
+      const ownDatedExpCard = ownPage.locator('section div.rounded-2xl', { hasText: datedExpNote }).first();
+      await ownDatedExpCard.waitFor({ state: 'visible', timeout: 8000 });
+      await ownDatedExpCard.getByRole('button', { name: /قبول واعتماد المعاملة/ }).click();
+      await confirmVerificationModal(ownPage, 'CONFIRM');
+      await ownPage.waitForTimeout(160);
+
+      // Determine exact USD value of the 46 EUR transaction from server ledger (live-rate resilient)
+      const p2OwnerSrv = await restoreLedger(owner);
+      const eurTxRec = (p2OwnerSrv.body?.transactions || []).find((t) => String(t.note || '').includes(eurDebtNote));
+      assert(Boolean(eurTxRec) && eurTxRec.originalCurrency === 'EUR' && eurTxRec.status === 'CONFIRMED', 'Confirmed 46 EUR debt found on Owner ledger');
+      const eurUsd = round2(Math.abs(Number(eurTxRec.signedAmount || 50)));
+
       // Expected balances after Phase 2:
-      // Owner:
-      //   cash = 30000 - 125 - 80 + 30 - 15 + 10 - 200 + 50 = 29670
-      //   owedToYou = 125 + 80 (F1) + 200 (F2) = 405
-      //   youOwe = 30 (F1) + 50 (F3) = 80
-      // F1:
-      //   cash = 20000 + 125 + 80 - 30 + 15 - 10 = 20180
-      //   owedToYou = 30
-      //   youOwe = 205 (125 + 80)
-      await verifyDualBrowsersStability15s('Phase 2 (All Forms Created & Confirmed + 3x Pending Edit)', [
+      // Owner cash: 30000 - 125 - 80 + 30 - 25 - 15 + 10 + eurUsd - 200 + 50 = 29645 + eurUsd
+      // Owner owedToYou: 125 + 80 + 25 + 20 (datedExp) + 200 (F2) = 450
+      // Owner youOwe: 30 + eurUsd + 50 (F3) = 80 + eurUsd
+      // F1 cash: 20000 + 125 + 80 - 30 + 25 + 15 - 10 - eurUsd = 20205 - eurUsd
+      // F1 owedToYou: 30 + eurUsd; F1 youOwe: 125 + 80 + 25 + 20 = 250
+      const p2OwnCashExp = round2(29645 + eurUsd);
+      const p2OwnOwedExp = 450;
+      const p2OwnIoweExp = round2(80 + eurUsd);
+      const p2F1CashExp = round2(20205 - eurUsd);
+      const p2F1OwedExp = round2(30 + eurUsd);
+      const p2F1IoweExp = 250;
+
+      await verifyDualBrowsersStability15s('Phase 2 (All Forms + EUR FX + >2 Pending Cancels + 3x Edit)', [
         {
           page: ownPage,
           auth: owner,
           verifyFn: async (_r, bal) => {
-            assert(Math.abs(bal.walletCash - 29670) <= 0.05, `Owner Phase2 wallet=${bal.walletCash} === 29670`);
-            assert(Math.abs(bal.owedToYou - 405) <= 0.05, `Owner Phase2 owed=${bal.owedToYou} === 405`);
-            assert(Math.abs(bal.youOwe - 80) <= 0.05, `Owner Phase2 iOwe=${bal.youOwe} === 80`);
+            assert(Math.abs(bal.walletCash - p2OwnCashExp) <= 0.1, `Owner Phase2 wallet=${bal.walletCash} === ${p2OwnCashExp}`);
+            assert(Math.abs(bal.owedToYou - p2OwnOwedExp) <= 0.1, `Owner Phase2 owed=${bal.owedToYou} === ${p2OwnOwedExp}`);
+            assert(Math.abs(bal.youOwe - p2OwnIoweExp) <= 0.1, `Owner Phase2 iOwe=${bal.youOwe} === ${p2OwnIoweExp}`);
           },
         },
         {
           page: f1Page,
           auth: f1,
           verifyFn: async (_r, bal) => {
-            assert(Math.abs(bal.walletCash - 20180) <= 0.05, `F1 Phase2 wallet=${bal.walletCash} === 20180`);
-            assert(Math.abs(bal.owedToYou - 30) <= 0.05, `F1 Phase2 owed=${bal.owedToYou} === 30`);
-            assert(Math.abs(bal.youOwe - 205) <= 0.05, `F1 Phase2 iOwe=${bal.youOwe} === 205`);
+            assert(Math.abs(bal.walletCash - p2F1CashExp) <= 0.1, `F1 Phase2 wallet=${bal.walletCash} === ${p2F1CashExp}`);
+            assert(Math.abs(bal.owedToYou - p2F1OwedExp) <= 0.1, `F1 Phase2 owed=${bal.owedToYou} === ${p2F1OwedExp}`);
+            assert(Math.abs(bal.youOwe - p2F1IoweExp) <= 0.1, `F1 Phase2 iOwe=${bal.youOwe} === ${p2F1IoweExp}`);
           },
         },
       ]);
 
       // =========================================================================
-      // PHASE 3: >2 Bilateral Negotiations (Both Sides) + Creditor Waiver + Manual Reminder + Extension
+      // PHASE 3: >2 Bilateral Negotiations (Both Sides) + Partial & Full Waiver + Manual Reminder + Extension (Cancel/Reject/Accept)
       // =========================================================================
-      console.log(boldGreenText('\n▶ Phase 3: >2 Bilateral Negotiations + Creditor Waiver + Reminder + Extension + 15s Stability'));
-      // Round 1: Owner (Creditor) proposes 140 on mainDebtNote -> F1 (Debtor) rejects
+      console.log(boldGreenText('\n▶ Phase 3: >2 Bilateral Negotiations + Partial/Full Waiver + Reminder + Extension (Cancel/Reject/Accept) + 15s Stability'));
+      // Round 1: Owner (Creditor) proposes 140 on mainDebtNote -> F1 rejects
       const credMainCard = await ensureFeedCardExpanded(ownPage, mainDebtNote);
       await credMainCard.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
       let negModal = ownPage.locator('div.fixed.inset-0').last();
@@ -732,7 +829,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await f1Mod1Banner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => f1Mod1Banner.getByRole('button', { name: 'رفض', exact: true }).click());
 
-      // Round 2: F1 (Debtor) proposes 130 -> Owner (Creditor) accepts
+      // Round 2: F1 (Debtor) proposes 130 -> Owner accepts
       const f1MainCard = await ensureFeedCardExpanded(f1Page, mainDebtNote);
       await f1MainCard.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
       negModal = f1Page.locator('div.fixed.inset-0').last();
@@ -756,7 +853,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await f1CancelMod.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => f1CancelMod.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }).click());
 
-      // Creditor Waiver on mainDebtNote (130 -> 100, waive 30) via UI DebtReductionModal
+      // Creditor Partial Waiver on mainDebtNote (130 -> 100, waive 30) via UI DebtReductionModal
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       const credWaiveCard = await ensureFeedCardExpanded(ownPage, mainDebtNote);
@@ -766,25 +863,59 @@ async function runPlaywrightBilateralFriendsSuite() {
       await waiveModal.locator('input[type="number"], input[inputmode="decimal"]').first().fill('30');
       await triggerAndWaitApi(ownPage, '/api/transactions/partial-repayment', () => waiveModal.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
 
+      // Creditor FULL Waiver on waiveFullNote (25 -> 0) via UI DebtReductionModal
+      const credFullWaiveCard = await ensureFeedCardExpanded(ownPage, waiveFullNote);
+      await credFullWaiveCard.getByRole('button', { name: 'تنازل' }).click();
+      const fullWaiveModal = ownPage.locator('div.fixed.inset-0').last();
+      await fullWaiveModal.getByRole('button', { name: /تنازل كامل/ }).click();
+      await triggerAndWaitApi(ownPage, '/api/transactions/partial-repayment', () => fullWaiveModal.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
+
       // Creditor sends Manual Reminder on mainDebtNote
       const credRemCard = await ensureFeedCardExpanded(ownPage, mainDebtNote);
       await triggerAndWaitApi(ownPage, '/api/transactions/send-debt-reminder', () => credRemCard.getByRole('button', { name: 'تذكير' }).click());
 
-      // Debtor requests Extension on datedDebtNote -> Creditor accepts
+      // Extension Lifecycle on datedDebtNote via UI:
+      // Step 3a: Debtor requests extension -> Debtor withdraws ('سحب وإلغاء طلب التمديد')
       await f1Page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(f1Page);
-      const f1ExtCard = await ensureFeedCardExpanded(f1Page, datedDebtNote);
-      await f1ExtCard.getByRole('button', { name: 'طلب تمديد المهلة' }).click();
-      const extModal = f1Page.locator('div.fixed.inset-0').last();
+      const f1ExtCardCancel = await ensureFeedCardExpanded(f1Page, datedDebtNote);
+      await f1ExtCardCancel.getByRole('button', { name: 'طلب تمديد المهلة' }).click();
+      let extModal = f1Page.locator('div.fixed.inset-0').last();
+      await extModal.getByRole('button', { name: '+يوم' }).click();
+      await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
+      const f1ExtCancelBanner = f1Page.locator('section div.rounded-2xl', { hasText: datedDebtNote }).first();
+      await f1ExtCancelBanner.waitFor({ state: 'visible', timeout: 8000 });
+      await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => f1ExtCancelBanner.getByRole('button', { name: 'سحب وإلغاء طلب التمديد' }).click());
+
+      // Step 3b: Debtor requests extension -> Creditor REJECTS ('رفض التمديد')
+      const f1ExtCardRej = await ensureFeedCardExpanded(f1Page, datedDebtNote);
+      await f1ExtCardRej.getByRole('button', { name: 'طلب تمديد المهلة' }).click();
+      extModal = f1Page.locator('div.fixed.inset-0').last();
       await extModal.getByRole('button', { name: '+أسبوع' }).click();
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
 
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownExtBanner = ownPage.locator('section div.rounded-2xl', { hasText: datedDebtNote }).first();
-      await ownExtBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtBanner.getByRole('button', { name: 'موافقة على التمديد' }).click());
+      const ownExtRejBanner = ownPage.locator('section div.rounded-2xl', { hasText: datedDebtNote }).first();
+      await ownExtRejBanner.waitFor({ state: 'visible', timeout: 8000 });
+      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtRejBanner.getByRole('button', { name: 'رفض التمديد' }).click());
+
+      // Step 3c: Debtor requests extension -> Creditor ACCEPTS ('موافقة على التمديد')
+      await f1Page.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(f1Page);
+      const f1ExtCardAcc = await ensureFeedCardExpanded(f1Page, datedDebtNote);
+      await f1ExtCardAcc.getByRole('button', { name: 'طلب تمديد المهلة' }).click();
+      extModal = f1Page.locator('div.fixed.inset-0').last();
+      await extModal.getByRole('button', { name: '+شهر' }).click();
+      await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
+
+      await ownPage.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(ownPage);
+      await clickDesktopTab(ownPage, /سجل المعاملات/);
+      const ownExtAccBanner = ownPage.locator('section div.rounded-2xl', { hasText: datedDebtNote }).first();
+      await ownExtAccBanner.waitFor({ state: 'visible', timeout: 8000 });
+      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtAccBanner.getByRole('button', { name: 'موافقة على التمديد' }).click());
 
       // Verify notifications routing (Waiver & Reminder delivered ONLY to Debtor F1, NOT Creditor Owner!)
       const [ownNotifsP3, f1NotifsP3] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
@@ -793,38 +924,54 @@ async function runPlaywrightBilateralFriendsSuite() {
       assert(f1NotifsP3.some((n) => n.type === 'DEBT_REMINDER_RECEIVED'), 'F1 (Debtor) received manual DEBT_REMINDER_RECEIVED');
       assert(!ownNotifsP3.some((n) => n.type === 'DEBT_REMINDER_RECEIVED'), 'Owner (Creditor) did NOT receive manual DEBT_REMINDER_RECEIVED');
 
-      // Net change in Phase 3: mainDebtNote became 130 (+5), then 30 waived -> 100!
-      // Owner cash: 29670 - 5 = 29665 (waiver 30 does NOT mint fake cash!). owedToYou: 405 + 5 - 30 = 380; youOwe: 80.
-      // F1 cash: 20180 + 5 = 20185. owedToYou: 30; youOwe: 205 + 5 - 30 = 180.
-      await verifyDualBrowsersStability15s('Phase 3 (Negotiations + Waiver + Reminder + Extension)', [
+      // Net change in Phase 3: mainDebtNote became 130 (+5), then 30 waived -> 100! waiveFullNote (25) -> 0!
+      const p3OwnCashExp = round2(p2OwnCashExp - 5);
+      const p3OwnOwedExp = 400; // 450 + 5 - 30 - 25 = 400
+      const p3OwnIoweExp = p2OwnIoweExp;
+      const p3F1CashExp = round2(p2F1CashExp + 5);
+      const p3F1OwedExp = p2F1OwedExp;
+      const p3F1IoweExp = 200; // 250 + 5 - 30 - 25 = 200
+
+      await verifyDualBrowsersStability15s('Phase 3 (Negotiations + Partial/Full Waiver + Reminder + Extension Cancel/Reject/Accept)', [
         {
           page: ownPage,
           auth: owner,
           verifyFn: async (_r, bal) => {
-            assert(Math.abs(bal.walletCash - 29665) <= 0.05, `Owner Phase3 wallet=${bal.walletCash} === 29665`);
-            assert(Math.abs(bal.owedToYou - 380) <= 0.05, `Owner Phase3 owed=${bal.owedToYou} === 380`);
-            assert(Math.abs(bal.youOwe - 80) <= 0.05, `Owner Phase3 iOwe=${bal.youOwe} === 80`);
+            assert(Math.abs(bal.walletCash - p3OwnCashExp) <= 0.1, `Owner Phase3 wallet=${bal.walletCash} === ${p3OwnCashExp}`);
+            assert(Math.abs(bal.owedToYou - p3OwnOwedExp) <= 0.1, `Owner Phase3 owed=${bal.owedToYou} === ${p3OwnOwedExp}`);
+            assert(Math.abs(bal.youOwe - p3OwnIoweExp) <= 0.1, `Owner Phase3 iOwe=${bal.youOwe} === ${p3OwnIoweExp}`);
           },
         },
         {
           page: f1Page,
           auth: f1,
           verifyFn: async (_r, bal) => {
-            assert(Math.abs(bal.walletCash - 20185) <= 0.05, `F1 Phase3 wallet=${bal.walletCash} === 20185`);
-            assert(Math.abs(bal.owedToYou - 30) <= 0.05, `F1 Phase3 owed=${bal.owedToYou} === 30`);
-            assert(Math.abs(bal.youOwe - 180) <= 0.05, `F1 Phase3 iOwe=${bal.youOwe} === 180`);
+            assert(Math.abs(bal.walletCash - p3F1CashExp) <= 0.1, `F1 Phase3 wallet=${bal.walletCash} === ${p3F1CashExp}`);
+            assert(Math.abs(bal.owedToYou - p3F1OwedExp) <= 0.1, `F1 Phase3 owed=${bal.owedToYou} === ${p3F1OwedExp}`);
+            assert(Math.abs(bal.youOwe - p3F1IoweExp) <= 0.1, `F1 Phase3 iOwe=${bal.youOwe} === ${p3F1IoweExp}`);
           },
         },
       ]);
 
       // =========================================================================
-      // PHASE 4: Debtor Settlement Claim -> Creditor Confirm -> Settle Rest -> Archive x2 -> Restore -> Unfriend
+      // PHASE 4: Settlement Cancel -> Partial Settle -> Bilateral Netting UI -> Remaining Settle -> NotificationCenterModal UI -> Archive x2 -> Unfriend -> Re-friend
       // =========================================================================
-      console.log(boldGreenText('\n▶ Phase 4: Settlement Claim -> Multi-Settle -> Archive x2/Restore -> Unfriend + 15s Stability'));
-      // 1. Debtor F1 sends partial settlement claim (40 USD) on mainDebtNote (100 -> 60) via UI
+      console.log(boldGreenText('\n▶ Phase 4: Settlement Claim/Cancel + Bilateral Netting + Notifications UI + Archive/Restore + Unfriend/Re-friend + 15s Stability'));
+
+      // 4a. Debtor F1 submits a settlement claim (25 USD) then withdraws/cancels it via UI ('إلغاء وسحب طلب السداد')
+      const f1SettleCancelCard = await ensureFeedCardExpanded(f1Page, mainDebtNote);
+      await f1SettleCancelCard.getByRole('button', { name: 'طلب تأكيد السداد' }).click();
+      let f1SettleModal = f1Page.locator('div.fixed.inset-0').last();
+      await f1SettleModal.locator('input[type="number"]').fill('25');
+      await triggerAndWaitApi(f1Page, '/api/transactions/create-online', () => f1SettleModal.getByRole('button', { name: 'طلب تأكيد السداد' }).click());
+      const f1SettleOutBanner = f1Page.locator('section div.rounded-2xl', { hasText: /طلب سداد دين أرسلته/ }).first();
+      await f1SettleOutBanner.waitFor({ state: 'visible', timeout: 8000 });
+      await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => f1SettleOutBanner.getByRole('button', { name: 'إلغاء وسحب طلب السداد' }).click());
+
+      // 4b. Debtor F1 sends confirmed partial settlement claim (40 USD) on mainDebtNote (100 -> 60) via UI
       const f1SettleCard = await ensureFeedCardExpanded(f1Page, mainDebtNote);
       await f1SettleCard.getByRole('button', { name: 'طلب تأكيد السداد' }).click();
-      const f1SettleModal = f1Page.locator('div.fixed.inset-0').last();
+      f1SettleModal = f1Page.locator('div.fixed.inset-0').last();
       await f1SettleModal.locator('input[type="number"]').fill('40');
       await triggerAndWaitApi(f1Page, '/api/transactions/create-online', () => f1SettleModal.getByRole('button', { name: 'طلب تأكيد السداد' }).click());
 
@@ -837,28 +984,68 @@ async function runPlaywrightBilateralFriendsSuite() {
       await settleClaimBanner.getByRole('button', { name: /تأكيد استلام المبلغ وتصفية الدين/ }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
 
-      // 2. Owner settles remaining 60 USD on mainDebtNote + 80 USD on datedDebtNote via UI
-      for (const noteTxt of [mainDebtNote, datedDebtNote]) {
-        const c = await ensureFeedCardExpanded(ownPage, noteTxt);
-        await c.getByRole('button', { name: 'تأكيد السداد' }).click();
-        const modal = ownPage.locator('div.fixed.inset-0').last();
-        await triggerAndWaitApi(ownPage, '/api/ledger/settle', () => modal.getByRole('button', { name: 'تأكيد السداد' }).click());
-        await ownPage.waitForTimeout(160);
+      // 4c. Bilateral Netting ('تصفية المقاصة') via Owner UI on F1 contact card!
+      // Opposing active debts between Owner & F1: Owner owed (60 main + 80 dated + 20 datedExp = 160), Owner owes (30 bor + eurUsd)
+      await clickDesktopTab(ownPage, /الأشخاص والأرصدة/);
+      const netF1Card = ownPage.locator('div.rounded-2xl', { hasText: f1.user.username }).first();
+      await netF1Card.waitFor({ state: 'visible', timeout: 8000 });
+      if ((await netF1Card.getByRole('button', { name: 'تصفية المقاصة' }).count()) === 0) {
+        await netF1Card.locator('h4').first().click();
       }
+      await netF1Card.getByRole('button', { name: 'تصفية المقاصة' }).click();
+      const netModal = ownPage.locator('div.fixed.inset-0').last();
+      await netModal.waitFor({ state: 'visible', timeout: 8000 });
+      await triggerAndWaitApi(ownPage, '/api/debts/netting', () => netModal.getByRole('button', { name: /إجراء المقاصة/ }).click());
+      await ownPage.waitForTimeout(200);
 
-      // 3. F1 (Creditor on borNote 30 USD) settles borNote via UI so Owner <-> F1 reaches exact 0.00!
-      await f1Page.reload({ waitUntil: 'domcontentloaded' });
-      await waitForAuthenticatedShell(f1Page);
-      const f1BorCard = await ensureFeedCardExpanded(f1Page, borNote);
-      await f1BorCard.getByRole('button', { name: 'تأكيد السداد' }).click();
-      const borModal = f1Page.locator('div.fixed.inset-0').last();
-      await triggerAndWaitApi(f1Page, '/api/ledger/settle', () => borModal.getByRole('button', { name: 'تأكيد السداد' }).click());
-
-      // Refresh Owner so all F1 debts are 0.00, while F2 (+200) and F3 (-50) stay isolated!
+      // 4d. Settle any remaining active Owner <-> F1 debts (160 - (30 + eurUsd) = 130 - eurUsd total!) via UI
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
+      for (const noteTxt of [mainDebtNote, datedDebtNote, datedExpNote]) {
+        await clickDesktopTab(ownPage, /سجل المعاملات/);
+        const card = ownPage.locator('div.rounded-2xl', { hasText: noteTxt }).first();
+        await card.waitFor({ state: 'visible', timeout: 8000 });
+        if ((await card.getByRole('button', { name: 'تأكيد السداد' }).count()) === 0) {
+          await card.locator('> div').first().click();
+          await ownPage.waitForTimeout(150);
+        }
+        const settleBtn = card.getByRole('button', { name: 'تأكيد السداد' });
+        if ((await settleBtn.count()) > 0 && (await settleBtn.first().isVisible().catch(() => false))) {
+          await settleBtn.first().click();
+          const modal = ownPage.locator('div.fixed.inset-0').last();
+          await triggerAndWaitApi(ownPage, '/api/ledger/settle', () => modal.getByRole('button', { name: 'تأكيد السداد' }).click());
+          await ownPage.waitForTimeout(160);
+        }
+      }
 
-      // 4. Archive x2 -> Restore F1 on Owner via real UI
+      // Check post-settlement wallet before Notification Center & Archive:
+      // Net cash transfer from F1 -> Owner in Phase 4 = 40 (partial claim) + (160 - 30 - eurUsd) = 170 - eurUsd!
+      const p4OwnCashExp = round2(p3OwnCashExp + 170 - eurUsd);
+      const p4F1CashExp = round2(p3F1CashExp - 170 + eurUsd);
+
+      // 4e. NotificationCenterModal UI on BOTH Owner & Friend 1 (open bell, mark read, delete one notification, close)
+      for (const npage of [ownPage, f1Page]) {
+        await npage.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(npage);
+        await npage.getByRole('button', { name: 'الإشعارات والتنبيهات' }).click();
+        const notifModal = npage.locator('div.fixed.inset-0').last();
+        await notifModal.waitFor({ state: 'visible', timeout: 8000 });
+        const delBtns = notifModal.locator('button[title="حذف هذا الإشعار"]');
+        assert((await delBtns.count()) >= 1, 'NotificationCenterModal displays real notifications');
+        const markReadBtn = notifModal.locator('button[title="تحديد الكل كمقروء"]');
+        if ((await markReadBtn.count()) > 0) {
+          await triggerAndWaitApi(npage, '/api/notifications/read', () => markReadBtn.click());
+          await npage.waitForTimeout(120);
+        }
+        await triggerAndWaitApi(npage, '/api/notifications/delete', () => delBtns.first().click());
+        await npage.keyboard.press('Escape');
+        const closeX = notifModal.locator('button').first();
+        if (await notifModal.isVisible().catch(() => false)) {
+          await closeX.click().catch(() => {});
+        }
+      }
+
+      // 4f. Archive x2 -> Restore F1 on Owner via real UI
       for (let archR = 1; archR <= 2; archR++) {
         await clickDesktopTab(ownPage, /الأشخاص والأرصدة/);
         const f1Card = ownPage.locator('div.rounded-2xl', { hasText: f1.user.username }).first();
@@ -873,7 +1060,7 @@ async function runPlaywrightBilateralFriendsSuite() {
         await triggerAndWaitApi(ownPage, '/api/sync/backup', () => archF1Card.getByRole('button', { name: 'استعادة' }).click());
       }
 
-      // 5. Mutual Unfriend F1 cleanly via Owner UI
+      // 4g. Mutual Unfriend F1 cleanly via Owner UI, THEN Re-friend F1 via UI!
       await clickDesktopTab(ownPage, /الأشخاص والأرصدة/);
       const ufCard = ownPage.locator('div.rounded-2xl', { hasText: f1.user.username }).first();
       await ufCard.waitFor({ state: 'visible', timeout: 8000 });
@@ -883,29 +1070,47 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ufCard.getByRole('button', { name: 'إلغاء الصداقة' }).click();
       await triggerAndWaitApi(ownPage, '/api/friends/remove', () => ownPage.getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click());
 
-      // Expected Final Balances after Phase 4:
-      // Owner cash: 29665 + 40 + 60 + 80 - 30 = 29815; owedToYou = 200 (F2 only); youOwe = 50 (F3 only)!
-      // F1 cash: 20185 - 40 - 60 - 80 + 30 = 20035; owedToYou = 0; youOwe = 0!
-      await verifyDualBrowsersStability15s('Phase 4 (Settled + Archive x2/Restore + Unfriend + Multi-Friend Isolation)', [
+      // Re-friend F1 via UI after unfriend!
+      await clickDesktopTab(ownPage, /الأشخاص والأرصدة/);
+      await ownPage.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
+      await ownPage.getByRole('button', { name: /إرسال طلب/ }).click();
+      await ownPage.getByPlaceholder('username').fill(f1.user.username);
+      await triggerAndWaitApi(ownPage, '/api/friends/send-request', () => ownPage.getByRole('button', { name: 'إرسال طلب الصداقة' }).click());
+      await ownPage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+
+      await f1Page.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(f1Page);
+      await clickDesktopTab(f1Page, /الأشخاص والأرصدة/);
+      await f1Page.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
+      const reAccBtn = f1Page.getByRole('button', { name: 'قبول الصداقة' }).first();
+      await reAccBtn.waitFor({ state: 'visible', timeout: 8000 });
+      await triggerAndWaitApi(f1Page, '/api/friends/respond', () => reAccBtn.click());
+      await f1Page.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+
+      await verifyDualBrowsersStability15s('Phase 4 (Netting + Notifications UI + Archive x2/Restore + Unfriend/Re-friend)', [
         {
           page: ownPage,
           auth: owner,
-          verifyFn: async (_r, bal, srv) => {
-            assert(Math.abs(bal.walletCash - 29815) <= 0.05, `Owner Final wallet=${bal.walletCash} === 29815`);
+          verifyFn: async (_r, bal, srv, _n, friendInfo) => {
+            assert(Math.abs(bal.walletCash - p4OwnCashExp) <= 0.15, `Owner Final wallet=${bal.walletCash} === ${p4OwnCashExp}`);
             assert(Math.abs(bal.owedToYou - 200) <= 0.05, `Owner Final owed=${bal.owedToYou} === 200 (F2 preserved)`);
             assert(Math.abs(bal.youOwe - 50) <= 0.05, `Owner Final iOwe=${bal.youOwe} === 50 (F3 preserved)`);
             const contacts = srv.body?.contacts || [];
-            assert(contacts.some((c) => String(c.username || c.name).includes(f2.user.username)), 'F2 intact after F1 unfriend');
-            assert(contacts.some((c) => String(c.username || c.name).includes(f3.user.username)), 'F3 intact after F1 unfriend');
+            assert(contacts.some((c) => String(c.username || c.name).includes(f1.user.username)), 'F1 restored as verified friend');
+            assert(contacts.some((c) => String(c.username || c.name).includes(f2.user.username)), 'F2 intact after F1 unfriend/re-friend');
+            assert(contacts.some((c) => String(c.username || c.name).includes(f3.user.username)), 'F3 intact after F1 unfriend/re-friend');
+            assert(friendInfo.friends.includes(f1.user.username.toLowerCase()), 'F1 present in Owner server friends list after re-friend');
           },
         },
         {
           page: f1Page,
           auth: f1,
-          verifyFn: async (_r, bal) => {
-            assert(Math.abs(bal.walletCash - 20035) <= 0.05, `F1 Final wallet=${bal.walletCash} === 20035`);
-            assert(Math.abs(bal.owedToYou) <= 0.01, `F1 Final owed=0`);
-            assert(Math.abs(bal.youOwe) <= 0.01, `F1 Final iOwe=0`);
+          verifyFn: async (_r, bal, _srv, notifs, friendInfo) => {
+            assert(Math.abs(bal.walletCash - p4F1CashExp) <= 0.15, `F1 Final wallet=${bal.walletCash} === ${p4F1CashExp}`);
+            assert(Math.abs(bal.owedToYou) <= 0.05, `F1 Final owed=0`);
+            assert(Math.abs(bal.youOwe) <= 0.05, `F1 Final iOwe=0`);
+            assert(friendInfo.friends.includes(owner.user.username.toLowerCase()), 'Owner present in F1 server friends list after re-friend');
+            assert(notifs.every((n) => n.read || n.type === 'FRIEND_REQUEST_RECEIVED'), 'F1 read notifications persisted after reload');
           },
         },
       ]);

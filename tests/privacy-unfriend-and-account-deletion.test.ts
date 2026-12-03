@@ -3638,10 +3638,10 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(html).toContain('اتفاقية سعر الصرف:');
       expect(html).toContain('سعر مثبت وقت الإنشاء');
       expect(html).toContain('سجل التعديلات وتمديد المهلة والدفع (1)');
-      expect(html).not.toContain('بواسطة:');
+      expect(html).toContain('@me_user');
       expect(html).toContain('@layla');
       expect(html).toContain('مقفل للقراءة فقط');
-      expect(html).toContain('قمت بإلغاء المعاملة');
+      expect(html).toContain('ملغاة من قِبلك');
       expect(html).toContain('ملاحظة قديمة');
       expect(html).toContain('FULL_ARCHIVE_MEMO');
       expect(html).toContain('التصنيفات:');

@@ -2670,8 +2670,18 @@ export const apiService = {
           ...data,
           success: false,
           conflict: true,
+          statusCode: res.status,
           error: data?.error || 'Conflict',
           message: data?.error || data?.message,
+        };
+      }
+      if (!res.ok) {
+        return {
+          ...data,
+          success: false,
+          statusCode: res.status,
+          rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
+          error: data?.error || data?.message,
         };
       }
       return data;
@@ -3427,7 +3437,7 @@ export const apiService = {
     transactionId: string;
     requestedBy: string;
     newDueDate: string;
-    actionType: 'DIRECT_EXTEND' | 'REQUEST' | 'ACCEPT' | 'REJECT';
+    actionType: 'DIRECT_EXTEND' | 'REQUEST' | 'ACCEPT' | 'REJECT' | 'CANCEL';
     reason?: string;
     counterpartyUsername?: string;
     stepUpToken?: string;
@@ -4062,12 +4072,12 @@ export const apiService = {
    */
   async respondFriendRequest(params: {
     requestId: string;
-    action: 'ACCEPT' | 'REJECT';
+    action: 'ACCEPT' | 'REJECT' | 'CANCEL';
     username: string;
     userId?: string;
   }): Promise<{
     success: boolean;
-    action?: 'ACCEPT' | 'REJECT';
+    action?: 'ACCEPT' | 'REJECT' | 'CANCEL' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
     message?: string;
     friendContact?: any;
     error?: string;

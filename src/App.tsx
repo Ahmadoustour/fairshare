@@ -456,15 +456,7 @@ export default function App() {
               tx.pendingAmountModification?.status === 'PENDING' &&
               existing.pendingAmountModification.requestedAt === tx.pendingAmountModification.requestedAt
             );
-            const bothPending =
-              (existing.status === 'PENDING_APPROVAL' || existing.status === 'PENDING') &&
-              (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING');
-
-            const txTime = new Date(tx.createdAt || tx.date || 0).getTime();
-            const exTime = new Date(existing.createdAt || existing.date || 0).getTime();
-            const isNearTime = Math.abs(txTime - exTime) < 5000;
-
-            if (hasSamePendingMod || (bothPending && isNearTime)) {
+            if (hasSamePendingMod) {
               return true;
             }
           }
@@ -2138,6 +2130,11 @@ export default function App() {
         const existingMap = new Map(loadedTransactions.map((t) => [t.id, t]));
         for (const pt of pendingUnloadMount.transactions) {
           if (!pt || !pt.id) continue;
+          const isDelPt =
+            deletedTxIdsRef.current.has(pt.id) ||
+            storageService.isTransactionDeleted(pt.id, currentAcc.id, 'ONLINE') ||
+            (pt.originalTxId && (deletedTxIdsRef.current.has(pt.originalTxId) || storageService.isTransactionDeleted(pt.originalTxId, currentAcc.id, 'ONLINE')));
+          if (isDelPt) continue;
           const prev = existingMap.get(pt.id);
           if (!prev) {
             existingMap.set(pt.id, pt);
@@ -5018,14 +5015,8 @@ export default function App() {
       return;
     }
 
-    const isClosedRejectedOrCancelled = Boolean(
-      tx.status === 'REJECTED' ||
-      (tx.status as any) === 'CANCELLED' ||
-      tx.canceledBy
-    );
     const isRequestCashflow = Boolean(tx.isRequestCashflow);
     const isConfirmedRequest = Boolean(
-      !isClosedRejectedOrCancelled &&
       isRequestCashflow &&
       (tx.status === 'CONFIRMED' || tx.isImmutable)
     );
@@ -5045,7 +5036,7 @@ export default function App() {
     const isDirectDebtOnly = Boolean(tx.isDirectDebt);
 
     // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled (confirmed)
-    if (!isDirect && !isDirectDebtOnly && !tx.settled && !isClosedRejectedOrCancelled && tx.status !== 'PENDING_APPROVAL') {
+    if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها أو إلغاء الطلب.'
@@ -5056,7 +5047,7 @@ export default function App() {
 
     // Guard 2: Online bilateral debts cannot be deleted unilaterally once confirmed
     const isBilateralDebt = !isDirect && !tx.isDirectDebt && Boolean(tx.targetUsername);
-    if (isBilateralDebt && tx.status === 'CONFIRMED' && !isClosedRejectedOrCancelled) {
+    if (isBilateralDebt && tx.status === 'CONFIRMED') {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق.'
@@ -5128,8 +5119,8 @@ export default function App() {
       }
     }
 
-    // Direct Debt Deletion OR Pending/Cancelled/Rejected Transaction Deletion
-    if (isClosedRejectedOrCancelled || (!isDirect && (tx.isDirectDebt || tx.status === 'PENDING_APPROVAL'))) {
+    // Direct Debt Deletion OR Pending/Rejected Bilateral Transaction Deletion
+    if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL')) {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       let updatedSettings = settings;
       // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
@@ -5164,7 +5155,7 @@ export default function App() {
         settingsRef.current = updatedSettings;
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         setSettings(updatedSettings);
-      } else if (tx.isDirectDebt && !tx.settled && !isClosedRejectedOrCancelled && tx.status !== 'PENDING_APPROVAL') {
+      } else if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
         const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
           ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
@@ -5235,7 +5226,7 @@ export default function App() {
         }
         if (isPendingBilateralRequest) {
           const counterUser = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@+/, '');
-          const rollbackCancelledPending = async (isConflict: boolean) => {
+          const rollbackCancelledPending = async (isConflict: boolean, errMsg?: string) => {
             pendingCancelTxIdsRef.current.delete(id);
             deletedTxIdsRef.current.delete(id);
             storageService.untrackDeletedTransactionKey(id, activeAccount.id);
@@ -5309,6 +5300,13 @@ export default function App() {
                   ? '⚠️ تعذر الإلغاء: قام الطرف الآخر بتأكيد المعاملة قبل قليل، وتم تحديث السجل'
                   : '⚠️ Cannot cancel: Counterparty confirmed the transaction moments ago, and the log has been updated'
               );
+            } else {
+              showToast(
+                translateServerMessage(errMsg, settingsRef.current.language) ||
+                  (isArabic
+                    ? '⚠️ تعذر إلغاء المعاملة المعلقة حالياً، تمت استعادة حالتها من السيرفر'
+                    : '⚠️ Could not cancel pending transaction; restored server state')
+              );
             }
           };
 
@@ -5323,7 +5321,7 @@ export default function App() {
               reason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner',
             });
             if (!resp || resp.conflict || !resp.success) {
-              await rollbackCancelledPending(Boolean(resp?.conflict));
+              await rollbackCancelledPending(Boolean(resp?.conflict), resp?.error || resp?.message);
               return;
             }
             // Server confirmed 200 OK cancellation: NOW persist deletion key (never tx.originalTxId for settlement!) and sync
@@ -5338,8 +5336,8 @@ export default function App() {
             if (counterUser) {
               broadcastRealtimeSync();
             }
-          }).catch(async () => {
-            await rollbackCancelledPending(false);
+          }).catch(async (err: any) => {
+            await rollbackCancelledPending(false, err?.message);
           });
         } else {
           const rollbackDirectDebtDelete = (errMsg?: string) => {
@@ -5400,25 +5398,18 @@ export default function App() {
               apiService.updateSessionUser({ walletCash: resolvedCash });
               saveRegisteredUser({ ...authUser, walletCash: resolvedCash });
             }
-            const syncDelIds = !isSettlementTx && tx.originalTxId ? [id, tx.originalTxId] : [id];
-            syncCurrentLedger(updatedContacts, remainingTxs, resolvedCash, resolvedSettings, syncDelIds);
+            syncCurrentLedger(updatedContacts, remainingTxs, resolvedCash, resolvedSettings, [id]);
           }).catch(() => {
             rollbackDirectDebtDelete();
           });
         }
       } else {
-        const syncDelIds = !isSettlementTx && tx.originalTxId ? [id, tx.originalTxId] : [id];
-        syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, syncDelIds);
+        syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
       }
-      const isCancelledToast = Boolean(
-        tx.canceledBy ||
-        (tx.status as any) === 'CANCELLED' ||
-        (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
-      );
       showToast(
         isArabic
-          ? (isClosedRejectedOrCancelled
-              ? (isCancelledToast ? '✓ تم حذف المعاملة الملغاة من السجل بنجاح' : '✓ تم حذف المعاملة المرفوضة من السجل بنجاح')
+          ? (tx.status === 'REJECTED'
+              ? '✓ تم حذف المعاملة المرفوضة من السجل بنجاح'
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ تم إلغاء وسحب طلب المعاملة المعلق بنجاح'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
@@ -5426,8 +5417,8 @@ export default function App() {
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
               ? '✓ تم حذف معاملة الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
               : '✓ تم حذف المعاملة وتحديث السجل بنجاح')
-          : (isClosedRejectedOrCancelled
-              ? (isCancelledToast ? '✓ Cancelled transaction deleted from log successfully' : '✓ Rejected transaction deleted from log successfully')
+          : (tx.status === 'REJECTED'
+              ? '✓ Rejected transaction deleted from log successfully'
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ Pending transaction request cancelled and withdrawn successfully'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
@@ -9829,7 +9820,7 @@ export default function App() {
             status: 'REJECTED' as const,
             canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
             rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
-            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'قمت بإلغاء المعاملة' : 'You cancelled the transaction') : (isArabic ? 'قمت برفض المعاملة' : 'You rejected the transaction')),
+            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)' : 'Rejected by you (payment receipt not confirmed)')),
             updatedAt: verifyNowIso,
           };
         }
@@ -10122,7 +10113,6 @@ export default function App() {
               return {
                 ...t,
                 status: 'REJECTED' as const,
-                canceledBy: t.canceledBy || counterTarget || t.senderUsername,
                 isImmutable: false,
                 rejectionReason: isArabic ? 'ملغاة من قِبل الطرف الآخر قبل الموافقة' : 'Cancelled by counterparty before confirmation',
               };
@@ -10736,6 +10726,76 @@ export default function App() {
     }
 
     showToast(isArabic ? 'تم رفض طلب التمديد' : 'Extension request rejected');
+  };
+
+  const handleCancelDebtExtension = (txId: string) => {
+    if (!requireOnlineNetworkForAction()) return;
+    const prevTxsExtCancel = transactionsRef.current || transactions;
+    const targetTx = prevTxsExtCancel.find((t) => t.id === txId);
+    if (!targetTx || isTransactionImmutableHistoryRecord(targetTx)) return;
+    const updatedTxs = prevTxsExtCancel.map((t) => {
+      if (t.id === txId) {
+        const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
+        history.push({
+          extendedBy: authUser?.username || activeAccount.name,
+          previousDueDate: t.dueDate,
+          newDueDate: t.pendingExtension?.newDueDate || '',
+          extendedAt: new Date().toISOString(),
+          reason: '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه',
+          status: 'CANCELLED',
+        });
+        const updated: Transaction = {
+          ...t,
+          extensionHistory: history,
+          updatedAt: new Date().toISOString(),
+        };
+        delete updated.pendingExtension;
+        return updated;
+      }
+      return t;
+    });
+
+    setTransactions(updatedTxs);
+    transactionsRef.current = updatedTxs;
+    storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
+
+    if (activeAccount.mode === 'ONLINE' && authUser && isNetworkOnline && !isDirectOnlyTransaction(targetTx)) {
+      const myU = authUser.username.toLowerCase().replace(/^@+/, '');
+      const sU = (targetTx?.senderUsername || '').toLowerCase().replace(/^@+/, '');
+      const tU = (targetTx?.targetUsername || '').toLowerCase().replace(/^@+/, '');
+      const counterparty = (sU && sU !== myU ? targetTx?.senderUsername : tU && tU !== myU ? targetTx?.targetUsername : targetTx?.contactName)?.replace(/^@+/, '');
+      const rollbackExtCancel = (errMsg?: string) => {
+        transactionsRef.current = prevTxsExtCancel;
+        setTransactions(prevTxsExtCancel);
+        storageService.saveTransactions(prevTxsExtCancel, activeAccount.id, activeAccount.mode);
+        syncCurrentLedger(contactsRef.current, prevTxsExtCancel);
+        showToast(
+          translateServerMessage(errMsg, settingsRef.current.language) ||
+            (isArabic ? '⚠️ تعذر سحب طلب التمديد في السيرفر، تم التراجع' : '⚠️ Could not cancel extension request; local state reverted')
+        );
+      };
+      runTrackedMutation(
+        executeOptimisticMutationWithRollback({
+          mutate: () =>
+            apiService.extendDebtOnline({
+              transactionId: txId,
+              requestedBy: authUser.username,
+              newDueDate: '',
+              actionType: 'CANCEL',
+              counterpartyUsername: counterparty,
+            }),
+          onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
+          onRollback: (err) => rollbackExtCancel(err),
+          onCommit: () => {
+            syncCurrentLedger(contactsRef.current, updatedTxs);
+          },
+        })
+      ).catch(() => {});
+    } else {
+      syncCurrentLedger(contacts, updatedTxs);
+    }
+
+    showToast(isArabic ? '✓ تم سحب وإلغاء طلب التمديد بنجاح' : '✓ Extension request withdrawn and cancelled');
   };
 
   const [inFlightReminderTxId, setInFlightReminderTxId] = useState<string | null>(null);
@@ -12441,6 +12501,7 @@ export default function App() {
               onCancelPendingTransaction={(tx) => handleDeleteTransaction(tx.id)}
               onAcceptExtension={handleAcceptDebtExtension}
               onRejectExtension={handleRejectDebtExtension}
+              onCancelExtension={handleCancelDebtExtension}
             />
           </Suspense>
         )}

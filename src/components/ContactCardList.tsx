@@ -17,7 +17,6 @@ import {
   UserMinus,
   Scale,
   TrendingUp,
-  Calendar,
 } from 'lucide-react';
 import { Contact, Transaction, NetBalance, CurrencyCode } from '../types';
 import {
@@ -53,7 +52,6 @@ import {
   isUndatedConfirmedCashflow,
   isTransactionSettled,
   isTransactionUnsettled,
-  isTransactionCancelledOrRejected,
 } from '../utils/debtMatching';
 import { matchesContact } from '../utils/searchUtils';
 import { storageService } from '../services/storageService';
@@ -962,14 +960,6 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                       </span>
                                     )}
                                     {tx.dueDate && !tx.settled && tx.signedAmount !== 0 && (() => {
-                                      if (isTransactionCancelledOrRejected(tx)) {
-                                        return (
-                                          <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-slate-100 text-slate-600 border-slate-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700">
-                                            <Calendar className="w-2.5 h-2.5" />
-                                            <span>{formatLocalDate(tx.dueDate, isArabic)}</span>
-                                          </span>
-                                        );
-                                      }
                                       const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                                       return (
                                         <span className={`inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border ${dueInfo.badgeColor}`}>
@@ -981,7 +971,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                   </div>
                                 </div>
                                 {(() => {
-                                  const isPartiallyRepaid = !tx.settled && !isTransactionCancelledOrRejected(tx) && tx.remainingAmount !== undefined && tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount));
+                                  const isPartiallyRepaid = !tx.settled && tx.remainingAmount !== undefined && tx.remainingAmount < (tx.originalAmount ?? Math.abs(tx.signedAmount));
                                   return (
                                     <div className="flex flex-col items-center flex-shrink-0 text-center">
                                       <div className="flex items-center gap-1.5">
@@ -997,7 +987,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                         </a>
                                         <span
                                           className={`font-mono font-bold text-xs tabular-nums ${
-                                            isTransactionCancelledOrRejected(tx)
+                                            tx.status === 'REJECTED'
                                               ? 'text-slate-400 dark:text-zinc-500 line-through decoration-[1px] decoration-current/35'
                                               : isDebtOrDatedSettled || isPartiallyRepaid
                                               ? `line-through decoration-[1px] decoration-current/35 ${isGreenItem ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`

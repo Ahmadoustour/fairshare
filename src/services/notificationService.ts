@@ -866,8 +866,7 @@ class NotificationService {
 
     // Helper to identify debts that have not yet been accepted/confirmed by the counterparty
     const isUnconfirmedDebt = (tx: Transaction): boolean => {
-      const st = String(tx.status || '').toUpperCase();
-      if (st === 'PENDING_APPROVAL' || st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING' || Boolean(tx.canceledBy)) {
+      if (tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || (tx as any).status === 'PENDING') {
         return true;
       }
       if ((tx.targetUsername || tx.senderUsername) && tx.status !== 'CONFIRMED') {

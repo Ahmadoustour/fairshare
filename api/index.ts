@@ -4188,6 +4188,96 @@ async function canActForAllIdentifiers(
   return true;
 }
 
+async function checkTxCancelRateLimit(
+  req: express.Request,
+  res: express.Response,
+  options?: { deferKvPersist?: boolean }
+): Promise<boolean> {
+  const configuredSecret = String(process.env.LIVE_TEST_BOT_SECRET || '').trim();
+  const providedSecret = String(req.headers['x-live-test-secret'] || '').trim();
+  let hasValidLiveSecret = false;
+  if (configuredSecret.length >= 16 && providedSecret && configuredSecret.length === providedSecret.length) {
+    try {
+      hasValidLiveSecret = crypto.timingSafeEqual(Buffer.from(configuredSecret, 'utf8'), Buffer.from(providedSecret, 'utf8'));
+    } catch {}
+  }
+  const isSimulatedRateLimit = req.headers['x-simulate-rate-limit-test'] === 'true';
+  if (
+    !isSimulatedRateLimit &&
+    (hasValidLiveSecret || (!isProdRuntime() && process.env.NODE_ENV === 'test' && req.headers['x-bypass-cooldown'] === 'true'))
+  ) {
+    return true;
+  }
+
+  const threat = extractThreatContext(req);
+  const authHeader = String(req.headers['authorization'] || '').replace(/^bearer\s+/i, '').trim();
+  const rawCookie = String(req.headers['cookie'] || '');
+  const cookieMatch = rawCookie.match(/(?:^|;\s*)fairshare_auth_token=([^;]+)/);
+  const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1].trim()) : '';
+  const effectiveToken = authHeader || cookieToken;
+  const verifiedTxSession = effectiveToken ? verifySessionToken(effectiveToken) : null;
+  const clientId = verifiedTxSession?.sub
+    ? `txc:sub:${String(verifiedTxSession.sub).trim().toLowerCase()}`
+    : `txc:client:${threat.ip}`;
+
+  const now = Date.now();
+  const windowStart = now - GLOBAL_RATE_LIMIT_WINDOW_MS;
+  const kvKey = `fairshare_rl:${encodeURIComponent(clientId)}`;
+  let entry = txCancelRateLimitStore.get(clientId);
+  if (!entry && isSecurityKvEnabled()) {
+    const kvEntry = await getCloudflareKV<RateLimitEntry>(kvKey).catch(() => null);
+    if (kvEntry && Array.isArray(kvEntry.timestamps)) {
+      entry = { timestamps: kvEntry.timestamps.filter((ts) => typeof ts === 'number' && ts > windowStart) };
+      txCancelRateLimitStore.set(clientId, entry);
+    }
+  }
+  if (!entry) {
+    entry = { timestamps: [] };
+    txCancelRateLimitStore.set(clientId, entry);
+  }
+  entry.timestamps = entry.timestamps.filter((ts) => ts > windowStart);
+
+  if (txCancelRateLimitStore.size > 2000) {
+    for (const [key, val] of txCancelRateLimitStore.entries()) {
+      if (!val.timestamps || val.timestamps.length === 0 || val.timestamps[val.timestamps.length - 1] <= windowStart) {
+        txCancelRateLimitStore.delete(key);
+      }
+    }
+  }
+
+  if (entry.timestamps.length >= TX_CANCEL_RATE_LIMIT_MAX_REQUESTS) {
+    const oldest = entry.timestamps[0] || now;
+    const retryAfter = Math.max(1, Math.ceil((oldest + GLOBAL_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    const isAr = (req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en') ? false : true;
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({
+      success: false,
+      rateLimitExceeded: true,
+      error: isAr
+        ? 'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل'
+        : 'Too many requests, please try again shortly.',
+      retryAfter,
+    });
+    return false;
+  }
+
+  entry.timestamps.push(now);
+  const slot = { entry, timestamp: now, kvKey, refunded: false };
+  (req as any)._txWriteRateLimitSlot = slot;
+  if (isSecurityKvEnabled()) {
+    if (options?.deferKvPersist && typeof res.once === 'function') {
+      res.once('finish', () => {
+        if (!slot.refunded && isSecurityKvEnabled()) {
+          void putCloudflareKV(kvKey, { timestamps: entry!.timestamps }).catch(() => {});
+        }
+      });
+    } else {
+      void putCloudflareKV(kvKey, { timestamps: entry.timestamps }).catch(() => {});
+    }
+  }
+  return true;
+}
+
 function findAuthoritativeSingleUser(
   users: ServerUser[],
   opts: { userId?: string; email?: string; username?: string }
@@ -8910,6 +9000,9 @@ export const SIMULATED_STRICT_RATE_LIMIT = 5; // For explicit testing
 export const txWriteRateLimitStore = new Map<string, RateLimitEntry>();
 export const TX_WRITE_RATE_LIMIT_MAX_REQUESTS = 13; // 13 transaction write operations per minute
 
+export const txCancelRateLimitStore = new Map<string, RateLimitEntry>();
+export const TX_CANCEL_RATE_LIMIT_MAX_REQUESTS = 60; // 60 cancellation/rejection/delete operations per minute
+
 const TX_WRITE_MUTATION_PATHS = new Set([
   '/api/transactions/create-online',
   '/transactions/create-online',
@@ -8946,6 +9039,33 @@ const TX_WRITE_MUTATION_PATHS = new Set([
   '/api/transactions/tri-currency-settle',
   '/transactions/tri-currency-settle',
 ]);
+
+const TX_CANCEL_ACTION_PATHS = new Set([
+  '/api/transactions/respond-online',
+  '/transactions/respond-online',
+  '/api/transactions/resolve-pending',
+  '/transactions/resolve-pending',
+  '/api/transactions/modify-debt',
+  '/transactions/modify-debt',
+  '/api/transactions/extend-debt',
+  '/transactions/extend-debt',
+]);
+
+function isTxCancelOrDeleteRequest(normPath: string, req: express.Request): boolean {
+  if (
+    normPath === '/api/transactions/delete-direct' ||
+    normPath === '/transactions/delete-direct' ||
+    normPath === '/api/transactions/delete' ||
+    normPath === '/transactions/delete'
+  ) {
+    return true;
+  }
+  if (TX_CANCEL_ACTION_PATHS.has(normPath)) {
+    const act = String(req.body?.actionType || '').trim().toUpperCase();
+    return act === 'CANCEL' || act === 'REJECT';
+  }
+  return false;
+}
 
 function rollbackTxWriteRateLimitSlot(req: express.Request): void {
   const slot = (req as any)?._txWriteRateLimitSlot as
@@ -9086,7 +9206,11 @@ app.use(async (req, res, next) => {
     }
 
     if (req.method !== 'GET' && TX_WRITE_MUTATION_PATHS.has(normPath)) {
-      if (!(await checkTxWriteRateLimit(req, res, { deferKvPersist: true }))) {
+      if (isTxCancelOrDeleteRequest(normPath, req)) {
+        if (!(await checkTxCancelRateLimit(req, res, { deferKvPersist: true }))) {
+          return;
+        }
+      } else if (!(await checkTxWriteRateLimit(req, res, { deferKvPersist: true }))) {
         return;
       }
     }
@@ -20394,10 +20518,61 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
     const requests = await getUserFriendRequests(pairLockKeys);
     const reqItem = requests.find((r) => r.id === requestId) || initialReqItem;
 
-    // Verify recipient authorization
+    // Verify recipient or sender authorization (sender can CANCEL before acceptance)
     const isTarget =
       sanitizeUsername(reqItem.targetUsername) === cleanUser ||
       (cleanId && reqItem.targetUserId && reqItem.targetUserId.toLowerCase() === cleanId);
+    const isSender =
+      sanitizeUsername(reqItem.senderUsername) === cleanUser ||
+      (cleanId && reqItem.senderId && reqItem.senderId.toLowerCase() === cleanId);
+
+    if (action === 'CANCEL') {
+      if (!isSender) {
+        return res.status(403).json({
+          success: false,
+          error: isAr ? 'يحق لمرسل طلب الصداقة فقط إلغاؤه' : 'Only the friend request sender can cancel it',
+        });
+      }
+      if (reqItem.status === 'ACCEPTED') {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: isAr ? 'تم قبول طلب الصداقة مسبقاً ولا يمكن إلغاؤه' : 'Friend request already accepted',
+        });
+      }
+      if (reqItem.status === 'REJECTED') {
+        return res.json({
+          success: true,
+          action: 'CANCELLED',
+          message: isAr ? 'تم إلغاء طلب الصداقة' : 'Friend request cancelled',
+        });
+      }
+      reqItem.status = 'REJECTED';
+      (reqItem as any).canceledBy = cleanUser;
+      reqItem.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+      await saveFriendRequestRecords([reqItem]);
+
+      try {
+        const targetKeys = resolveAllNotificationKeys(reqItem.targetUsername, reqItem.targetUserId);
+        if (targetKeys.length > 0) {
+          const notifStore = await getUserNotificationsBucket(targetKeys);
+          let notifChanged = false;
+          for (const [uKey, items] of Object.entries(notifStore.itemsByUser)) {
+            if (!Array.isArray(items)) continue;
+            const prevLen = items.length;
+            notifStore.itemsByUser[uKey] = items.filter((n) => n && n.id !== `freq_${reqItem.id}`);
+            if (notifStore.itemsByUser[uKey].length !== prevLen) notifChanged = true;
+          }
+          if (notifChanged) await saveNotificationsStore(notifStore, targetKeys);
+        }
+      } catch {}
+
+      return res.json({
+        success: true,
+        action: 'CANCELLED',
+        message: isAr ? '✓ تم إلغاء طلب الصداقة بنجاح' : '✓ Friend request cancelled successfully',
+      });
+    }
 
     if (!isTarget) {
       return res.status(403).json({
@@ -23859,6 +24034,72 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         }
       }
 
+      // Immediately remove the cancelled pending transaction from sender's server ledger and record its ID
+      // in sender's deletedTransactionIds so immediate page reloads never resurrect it before client backup runs,
+      // while counterparty retains the REJECTED record with canceledBy.
+      if (isCancelledBySender && !isConfirmed) {
+        const effectiveSenderCleanupUser =
+          senderUser ||
+          (foundTargetTx?.senderUserId ? users.find((u) => u.id === foundTargetTx.senderUserId) : undefined);
+        const senderCleanupKeys = new Set<string>([
+          cleanSender,
+          effectiveSenderCleanupUser?.id?.toLowerCase(),
+          effectiveSenderCleanupUser?.username?.toLowerCase(),
+          foundTargetTx?.senderUserId ? String(foundTargetTx.senderUserId).toLowerCase() : '',
+        ].filter(Boolean) as string[]);
+
+        const targetIsSettle = Boolean(
+          isSettlementConfirmation ||
+          cleanTxId.startsWith('tx-settle-') ||
+          String(foundTargetTx?.id || '').startsWith('tx-settle-')
+        );
+        const cancelledIdsToTrack = new Set<string>([cleanTxId]);
+        if (foundTargetTx?.id) cancelledIdsToTrack.add(String(foundTargetTx.id));
+        if (!targetIsSettle && foundTargetTx?.originalTxId) {
+          cancelledIdsToTrack.add(String(foundTargetTx.originalTxId));
+        }
+
+        for (const [lKey, lEntry] of Object.entries(ledgers)) {
+          if (!lEntry || !Array.isArray(lEntry.transactions)) continue;
+          const isSenderLedgerEntry =
+            doesLedgerKeyBelongToKeys(lKey, lEntry, senderCleanupKeys) &&
+            (!effectiveSenderCleanupUser || isUserRecordSubAccountServer(effectiveSenderCleanupUser) || !isSubAccountLedgerEntryServer(lKey, lEntry, effectiveSenderCleanupUser));
+          if (!isSenderLedgerEntry) continue;
+
+          const prevLen = lEntry.transactions.length;
+          lEntry.transactions = lEntry.transactions.filter((t: any) => {
+            if (!t) return false;
+            if (targetIsSettle) {
+              return !(
+                t.id === cleanTxId ||
+                (foundTargetTx?.id && t.id === foundTargetTx.id) ||
+                (cleanTxId && t.id && (t.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${t.id}`))
+              );
+            }
+            const isMatch = foundTargetTx ? isSameServerTransactionEntity(t, foundTargetTx) : matchesInitialTx(t);
+            return !isMatch;
+          });
+
+          if (targetIsSettle) {
+            const parentDebtId =
+              foundTargetTx?.debtTransactionId ||
+              (!String(foundTargetTx?.originalTxId || '').startsWith('tx-settle-') ? foundTargetTx?.originalTxId : '');
+            for (const dTx of lEntry.transactions) {
+              if (dTx && parentDebtId && (dTx.id === parentDebtId || dTx.originalTxId === parentDebtId) && dTx.pendingSettlement) {
+                delete dTx.pendingSettlement;
+                dTx.updatedAt = new Date().toISOString();
+              }
+            }
+          }
+
+          const existingDel = Array.isArray(lEntry.deletedTransactionIds) ? lEntry.deletedTransactionIds : [];
+          lEntry.deletedTransactionIds = Array.from(new Set([...existingDel, ...cancelledIdsToTrack]));
+          if (lEntry.transactions.length !== prevLen || lEntry.deletedTransactionIds.length !== existingDel.length) {
+            lEntry.updatedAt = new Date().toISOString();
+          }
+        }
+      }
+
       await saveChangedLedgerKeys(ledgers, ledgerBeforeSnap);
       for (const u of users) {
         if (u && u.id && u.walletCash !== userWalletBefore.get(u.id)) {
@@ -24173,7 +24414,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       });
     }
 
-    if ((actionType === 'ACCEPT' || actionType === 'REJECT') && (!sharedPendingExt || sharedPendingExt.status !== 'PENDING')) {
+    if ((actionType === 'ACCEPT' || actionType === 'REJECT' || actionType === 'CANCEL') && (!sharedPendingExt || sharedPendingExt.status !== 'PENDING')) {
       return res.status(400).json({
         success: false,
         error: 'لا يوجد طلب تمديد معلق لهذه المعاملة لاتخاذ قرار بشأنه',
@@ -24187,6 +24428,16 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           success: false,
           selfApprovalBlocked: true,
           error: 'لا يمكن لمقدّم طلب التمديد قبول أو رفض طلبه بنفسه؛ يجب رد الطرف الآخر',
+        });
+      }
+    }
+
+    if (actionType === 'CANCEL' && sharedPendingExt) {
+      const extRequester = sanitizeUsername(sharedPendingExt.requestedBy);
+      if (extRequester && extRequester !== cleanActor) {
+        return res.status(403).json({
+          success: false,
+          error: 'يحق لمقدّم طلب التمديد فقط سحبه أو إلغاؤه',
         });
       }
     }
@@ -24319,19 +24570,24 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
-          } else if (actionType === 'REJECT') {
+          } else if (actionType === 'REJECT' || actionType === 'CANCEL') {
             const rawPendRejReason = tx.pendingExtension?.reason || sharedPendingExt?.reason;
             pushUniqueExt({
               extendedBy: cleanActor,
               previousDueDate: tx.dueDate,
               newDueDate: tx.pendingExtension?.newDueDate || sharedPendingExt?.newDueDate || '',
               extendedAt: nowIso,
-              reason: `[مرفوض] ${safeExtReason || (rawPendRejReason ? sanitizeSafeText(String(rawPendRejReason)) : 'تم رفض طلب تمديد المهلة')}`,
-              status: 'REJECTED',
+              reason:
+                actionType === 'CANCEL'
+                  ? '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه'
+                  : `[مرفوض] ${safeExtReason || (rawPendRejReason ? sanitizeSafeText(String(rawPendRejReason)) : 'تم رفض طلب تمديد المهلة')}`,
+              status: actionType === 'CANCEL' ? 'CANCELLED' : 'REJECTED',
             });
-            tx.lastExtensionStatus = 'REJECTED';
-            tx.lastExtensionRejectedBy = cleanActor;
-            tx.lastExtensionRejectedAt = nowIso;
+            if (actionType === 'REJECT') {
+              tx.lastExtensionStatus = 'REJECTED';
+              tx.lastExtensionRejectedBy = cleanActor;
+              tx.lastExtensionRejectedAt = nowIso;
+            }
             delete tx.pendingExtension;
             tx.updatedAt = nowIso;
             ledgerModified = true;
@@ -24363,7 +24619,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       .find((u) => u && u !== cleanActor) || '';
     const resolvedCounter = (cleanCounter && cleanCounter !== cleanActor) ? cleanCounter : fallbackCounter;
     const effectiveExtNewDue = capturedEffectiveNewDueDate || matchedTargetTx?.dueDate;
-    if (!isDirectTxExt && resolvedCounter && resolvedCounter !== cleanActor) {
+    if (actionType !== 'CANCEL' && !isDirectTxExt && resolvedCounter && resolvedCounter !== cleanActor) {
       const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
       const extCurr = matchedTargetTx?.originalCurrency || 'USD';
       const extType =
@@ -24430,6 +24686,8 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           ? 'تم إرسال طلب تمديد مهلة الدين للدائن وبانتظار موافقته'
           : actionType === 'ACCEPT'
           ? 'تم قبول واعتماد تمديد المهلة بنجاح'
+          : actionType === 'CANCEL'
+          ? 'تم سحب وإلغاء طلب تمديد المهلة بنجاح وبقي الموعد الأصلي دون تغيير'
           : 'تم رفض طلب تمديد المهلة',
     });
     });
@@ -26677,7 +26935,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     let locatedTx: any = null;
     let locatedOwnerKey = '';
 
-    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
+    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
       const found = entry.transactions.find(
@@ -26702,13 +26960,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           error: 'لا يمكن حذف هذه المعاملة لأنها موثقة في السجل التاريخي المغلق لحماية الحقوق المالية والمصداقية.',
         });
       }
-      const isRejectedOrCancelledTx = Boolean(
-        locatedTx.status === 'REJECTED' ||
-        locatedTx.status === 'CANCELLED' ||
-        locatedTx.canceledBy
-      );
       const isConfirmedRequestCashflow = Boolean(
-        !isRejectedOrCancelledTx &&
         locatedTx.isRequestCashflow &&
         (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
       );
@@ -26729,7 +26981,9 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         const isSettledOrClosed = Boolean(
           locatedTx.settled ||
           locatedTx.isSettled ||
-          isRejectedOrCancelledTx
+          locatedTx.status === 'REJECTED' ||
+          locatedTx.status === 'CANCELLED' ||
+          locatedTx.canceledBy
         );
         if (!isSettledOrClosed) {
           return res.status(403).json({
@@ -26740,22 +26994,11 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         }
       }
 
-      const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
-      const txTarget = String(locatedTx.targetUsername || '').trim().toLowerCase().replace(/^@+/, '');
-      const callerIsPartyToClosedTx = Boolean(
-        isRejectedOrCancelledTx &&
-        (
-          (cleanUsername && (txSender === cleanUsername || txTarget === cleanUsername)) ||
-          (authUnameDelLow && (txSender === authUnameDelLow || txTarget === authUnameDelLow)) ||
-          (effectiveUserId && (String(locatedTx.senderUserId || '') === effectiveUserId || String(locatedTx.targetUserId || '') === effectiveUserId))
-        )
-      );
-
       // Sub-account ledger isolation: never allow sub-account to delete primary tx, or primary to delete sub-account tx
       if (isSubAccDelTarget && locatedOwnerKey) {
         const subLockObj = await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId);
         const subAccUname = subLockObj?.username ? String(subLockObj.username) : undefined;
-        if (!callerIsPartyToClosedTx && !doesLedgerEntryMatchSubAccountOnlyServer(locatedOwnerKey, ledgers[locatedOwnerKey], cleanAccId, subAccUname)) {
+        if (!doesLedgerEntryMatchSubAccountOnlyServer(locatedOwnerKey, ledgers[locatedOwnerKey], cleanAccId, subAccUname)) {
           return res.status(403).json({
             success: false,
             subAccountForbidden: true,
@@ -26770,10 +27013,11 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         });
       }
 
-      // Ownership verification for direct cashflow & bilateral closed transactions
+      // Ownership verification for direct cashflow
       const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
       if (locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet)) {
-        if (!callerIsPartyToClosedTx && (!cleanUsername || txSender !== cleanUsername)) {
+        const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
+        if (!cleanUsername || txSender !== cleanUsername) {
           return res.status(403).json({
             success: false,
             error: 'لا تملك صلاحية حذف معاملة تخص حساباً آخر',
@@ -26832,12 +27076,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         typeof locatedTx.serverWalletDelta === 'number' &&
         Number.isFinite(locatedTx.serverWalletDelta)
       );
-      const isClosedTxNoWallet = Boolean(
-        locatedTx.status === 'REJECTED' ||
-        locatedTx.status === 'CANCELLED' ||
-        locatedTx.canceledBy
-      );
-      if (!isClosedTxNoWallet && (isDirectCash || locatedTx.isDirectDebt)) {
+      if (isDirectCash || locatedTx.isDirectDebt) {
         if (locatedTx.isDirectDebt && locatedTx.settled === true) {
           resolvedWalletCash = baseCash;
         } else if (hasServerAppliedWallet) {

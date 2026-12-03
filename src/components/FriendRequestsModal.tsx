@@ -44,6 +44,7 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<'INCOMING' | 'SEND'>('INCOMING');
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
@@ -136,6 +137,19 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
           return prevSig === nextSig ? prev : next;
         });
+
+        setOutgoingRequests((prev) => {
+          const rawOut = (reqData.outgoing || []).filter((r: any) => {
+            if (respondedIdsRef.current.has(r.id)) return false;
+            const tClean = String(r.targetUsername || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim();
+            if (friendsSet.has(tClean)) return false;
+            return r.status === 'PENDING' || !r.status;
+          });
+          const nextOut = dedupRequests(rawOut);
+          const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
+          const nextSig = nextOut.map((r: any) => `${r.id}:${r.status}`).join('|');
+          return prevSig === nextSig ? prev : nextOut;
+        });
       }
       if (statusData.success) {
         setQuotaStatus({
@@ -189,8 +203,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     }
   };
 
-  // Handle Response (Accept / Reject)
-  const handleRespond = async (requestId: string, action: 'ACCEPT' | 'REJECT') => {
+  // Handle Response (Accept / Reject / Cancel)
+  const handleRespond = async (requestId: string, action: 'ACCEPT' | 'REJECT' | 'CANCEL') => {
     setActionLoadingId(requestId);
     fetchSeqRef.current += 1;
     try {
@@ -203,6 +217,18 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
       if (res.success) {
         respondedIdsRef.current.set(requestId, Date.now());
+        if (action === 'CANCEL') {
+          setOutgoingRequests((prev) => prev.filter((r) => r.id !== requestId));
+          onShowToast?.(
+            res.message
+              ? translateServerMessage(res.message, lang)
+              : isArabic
+              ? '✓ تم إلغاء طلب الصداقة بنجاح'
+              : '✓ Friend request cancelled successfully'
+          );
+          fetchRequestsAndStatus(true, true);
+          return;
+        }
         const targetReq = incomingRequests.find((r) => r.id === requestId);
         const counterUser = targetReq
           ? String(targetReq.senderUsername || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim()
@@ -566,6 +592,40 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                   <span>{isSending ? (isArabic ? 'جاري الإرسال...' : 'Sending...') : (isArabic ? 'إرسال طلب الصداقة' : 'Send Friend Request')}</span>
                 </button>
               </form>
+
+              {outgoingRequests.length > 0 && (
+                <div className="pt-3 border-t border-slate-200 dark:border-zinc-800 space-y-2">
+                  <h4 className="text-xs font-bold text-slate-700 dark:text-zinc-300">
+                    {isArabic ? 'الطلبات المرسلة المعلقة' : 'Sent Pending Requests'}
+                  </h4>
+                  {outgoingRequests.map((req) => (
+                    <div
+                      key={req.id}
+                      className="p-3 rounded-2xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-200 dark:border-zinc-800/80 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono block truncate">
+                          @{String(req.targetUsername || '').replace(/^@+/, '')}
+                        </span>
+                        {req.expiresAt && (
+                          <span className="text-[10px] text-amber-600 dark:text-amber-400 block">
+                            {getRemainingTimeText(req.expiresAt)}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={actionLoadingId === req.id}
+                        onClick={() => handleRespond(req.id, 'CANCEL')}
+                        className="py-1.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 flex-shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

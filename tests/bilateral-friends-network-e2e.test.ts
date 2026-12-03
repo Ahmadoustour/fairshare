@@ -5,7 +5,7 @@ import { notificationService } from '../src/services/notificationService.ts';
 import { calculateContactDebtMetrics, canArchiveContact, cleanUsername } from '../src/utils/debtMatching.ts';
 import { Contact, Transaction } from '../src/types/index.ts';
 
-const TEST_TIMEOUT_MS = 360_000;
+const TEST_TIMEOUT_MS = 600_000;
 const OSCILLATION_ROUNDS = Number(process.env.OSCILLATION_ROUNDS || 6);
 const OSCILLATION_INTERVAL_MS = Number(process.env.OSCILLATION_INTERVAL_MS || 2500);
 let sharedServer: any = null;
@@ -199,9 +199,11 @@ async function verifyNetworkStability15s(
       walletCash: number;
       txCount: number;
       settledCount: number;
-      archivedTxCount: number;
+      txRemainingState: string[];
+      archivedTxIds: string[];
+      archivedContactIds: string[];
       contactCount: number;
-      archivedContactCount: number;
+      perPersonNet: Array<[string, number]>;
       friendsCount: number;
       incomingReqCount: number;
       outgoingReqCount: number;
@@ -215,7 +217,7 @@ async function verifyNetworkStability15s(
   let lastSnapshots = new Map<string, Awaited<ReturnType<typeof fetchUserSnapshot>>>();
 
   for (let round = 1; round <= reloadCount; round++) {
-    if (round > 1 && intervalMs > 0) {
+    if (intervalMs > 0) {
       await new Promise((r) => setTimeout(r, intervalMs));
     }
 
@@ -289,13 +291,22 @@ async function verifyNetworkStability15s(
       expect(Math.abs(storageService.getWalletCash(chk.user.user.id, 'ONLINE') - walletCash)).toBeLessThanOrEqual(0.01);
 
       const notifIdsSorted = notifs.map((n) => String(n.id || '')).sort();
+      const txRemainingState = txs
+        .map((t) => `${t.id}:${typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA'}:${Boolean(t.settled)}`)
+        .sort();
+      const archivedTxIds = txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort();
+      const archivedContactIds = contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort();
+      const perPersonNet: Array<[string, number]> = Array.from(balances.byPeer.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
       const currentSummary = {
         walletCash,
         txCount: txs.length,
         settledCount: txs.filter((t) => Boolean(t.settled)).length,
-        archivedTxCount: txs.filter((t) => Boolean(t.isArchived)).length,
+        txRemainingState,
+        archivedTxIds,
+        archivedContactIds,
         contactCount: contacts.length,
-        archivedContactCount: contacts.filter((c) => Boolean(c.isArchived)).length,
+        perPersonNet,
         friendsCount: friends.length,
         incomingReqCount: incoming.length,
         outgoingReqCount: outgoing.length,
@@ -312,9 +323,11 @@ async function verifyNetworkStability15s(
         expect(currentSummary.walletCash).toBe(prev.walletCash);
         expect(currentSummary.txCount).toBe(prev.txCount);
         expect(currentSummary.settledCount).toBe(prev.settledCount);
-        expect(currentSummary.archivedTxCount).toBe(prev.archivedTxCount);
+        expect(currentSummary.txRemainingState).toEqual(prev.txRemainingState);
+        expect(currentSummary.archivedTxIds).toEqual(prev.archivedTxIds);
+        expect(currentSummary.archivedContactIds).toEqual(prev.archivedContactIds);
         expect(currentSummary.contactCount).toBe(prev.contactCount);
-        expect(currentSummary.archivedContactCount).toBe(prev.archivedContactCount);
+        expect(currentSummary.perPersonNet).toEqual(prev.perPersonNet);
         expect(currentSummary.friendsCount).toBe(prev.friendsCount);
         expect(currentSummary.incomingReqCount).toBe(prev.incomingReqCount);
         expect(currentSummary.outgoingReqCount).toBe(prev.outgoingReqCount);
@@ -418,7 +431,9 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         const extraPeerReject = await createVerifiedFriendUser('net_rej', baseSeed + 92, 5_000);
 
         // 1. Test Friend Request:
-        //    - Pending outgoing request (sender cannot self-cancel/self-accept via /friends/respond -> 403) stays cleanly pending
+        //    - Sender cannot ACCEPT/REJECT own outgoing request (403)
+        //    - Stranger cannot CANCEL another user's outgoing request (403)
+        //    - Sender CAN CANCEL outgoing request before acceptance (action: 'CANCEL') clearing incoming/outgoing & notification
         //    - Rejected request (recipient REJECTS -> dismissed, NOT in friends list)
         const pendReq = await apiReq()
           .post('/api/friends/send-request')
@@ -430,6 +445,18 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           .set('Authorization', `Bearer ${owner.token}`)
           .send({ requestId: pendReq.body.request.id, action: 'REJECT', username: owner.username, userId: owner.user.id });
         expect(senderSelfRespond.status).toBe(403);
+        const strangerCancelRes = await apiReq()
+          .post('/api/friends/respond')
+          .set('Authorization', `Bearer ${extraPeerReject.token}`)
+          .send({ requestId: pendReq.body.request.id, action: 'CANCEL', username: extraPeerReject.username, userId: extraPeerReject.user.id });
+        expect(strangerCancelRes.status).toBe(403);
+        const senderCancelOk = await apiReq()
+          .post('/api/friends/respond')
+          .set('Authorization', `Bearer ${owner.token}`)
+          .send({ requestId: pendReq.body.request.id, action: 'CANCEL', username: owner.username, userId: owner.user.id });
+        expect(senderCancelOk.status).toBe(200);
+        const cancelTargetSnap = await fetchUserSnapshot(extraPeerCancel);
+        expect((cancelTargetSnap.requests.incoming || []).some((r: any) => r.id === pendReq.body.request.id)).toBe(false);
 
         const rejReq = await apiReq()
           .post('/api/friends/send-request')
@@ -655,7 +682,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           });
         }
 
-        // Also test Reject & Cancel of extra pending bilateral transactions on Friend 1
+        // Also test edit-pending -> REJECT, edit-pending -> CANCEL, AND >2 pending cancellations (4 fast pending cancels) + Multi-Currency FX options!
         const rejTxId = `tx_net_rej_${baseSeed}`;
         await apiReq()
           .post('/api/transactions/create-online')
@@ -679,6 +706,15 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
               date: new Date().toISOString(),
             },
           });
+        expect(
+          (await apiReq().post('/api/transactions/edit-pending').set('Authorization', `Bearer ${owner.token}`).send({
+            transactionId: rejTxId,
+            actorUsername: owner.username,
+            newAmount: 60,
+            newCurrency: 'USD',
+            newNote: 'معلق معدل قبل الرفض',
+          })).status
+        ).toBe(200);
         const rejTxRes = await apiReq()
           .post('/api/transactions/respond-online')
           .set('Authorization', `Bearer ${friends[0].token}`)
@@ -697,41 +733,110 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect((ownAfterRej.body.notifications || []).some((n: any) => n.transactionId === rejTxId && n.type === 'TRANSACTION_REJECTED')).toBe(true);
         expect((f0AfterRej.body.notifications || []).some((n: any) => n.transactionId === rejTxId && n.type === 'TRANSACTION_REJECTED')).toBe(false);
 
-        const cancTxId = `tx_net_canc_${baseSeed}`;
-        await apiReq()
-          .post('/api/transactions/create-online')
-          .set('Authorization', `Bearer ${owner.token}`)
-          .set('x-bypass-cooldown', 'true')
-          .send({
-            senderUserId: owner.user.id,
-            senderUsername: owner.username,
-            senderName: owner.user.name,
-            targetUsername: friends[1].username,
-            transaction: {
-              id: cancTxId,
-              contactName: `@${friends[1].username}`,
-              signedAmount: -65,
-              originalAmount: 65,
-              originalCurrency: 'USD',
-              category: 'Loan & Repayment',
-              flowType: 'YOU_PAID_THEM',
-              mode: 'ONLINE',
-              status: 'PENDING_APPROVAL',
-              date: new Date().toISOString(),
-            },
-          });
-        const cancTxRes = await apiReq()
-          .post('/api/transactions/respond-online')
-          .set('Authorization', `Bearer ${owner.token}`)
-          .send({
-            responderUsername: owner.username,
-            senderUsername: owner.username,
-            actionType: 'CANCEL',
-            transactionId: cancTxId,
-          });
-        expect(cancTxRes.status).toBe(200);
+        // Create 4 pending txs (>2!) across friends (including one edited before cancel), then CANCEL ALL 4 consecutively -> verify sender immediately drops all 4 & never resurrects!
+        const batchCancelledIds: string[] = [];
+        for (let ci = 1; ci <= 4; ci++) {
+          const cid = `tx_net_canc_${ci}_${baseSeed}`;
+          batchCancelledIds.push(cid);
+          const targetF = friends[ci % friends.length];
+          const crC = await apiReq()
+            .post('/api/transactions/create-online')
+            .set('Authorization', `Bearer ${owner.token}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              senderUserId: owner.user.id,
+              senderUsername: owner.username,
+              senderName: owner.user.name,
+              targetUsername: targetF.username,
+              transaction: {
+                id: cid,
+                contactName: `@${targetF.username}`,
+                signedAmount: -(60 + ci),
+                originalAmount: 60 + ci,
+                originalCurrency: 'USD',
+                category: 'Loan & Repayment',
+                flowType: 'YOU_PAID_THEM',
+                mode: 'ONLINE',
+                status: 'PENDING_APPROVAL',
+                date: new Date().toISOString(),
+              },
+            });
+          expect(crC.status).toBe(200);
+          if (ci === 1) {
+            expect(
+              (await apiReq().post('/api/transactions/edit-pending').set('Authorization', `Bearer ${owner.token}`).send({
+                transactionId: cid,
+                actorUsername: owner.username,
+                newAmount: 77,
+                newCurrency: 'USD',
+                newNote: 'تعديل معلق قبل الإلغاء',
+              })).status
+            ).toBe(200);
+          }
+        }
+        for (const cid of batchCancelledIds) {
+          const cRes = await apiReq()
+            .post('/api/transactions/respond-online')
+            .set('Authorization', `Bearer ${owner.token}`)
+            .send({
+              responderUsername: owner.username,
+              senderUsername: owner.username,
+              actionType: 'CANCEL',
+              transactionId: cid,
+            });
+          expect(cRes.status).toBe(200);
+        }
 
-        // 3. Verify 15s stability (6 reloads every 2.5s) across ALL 6 accounts at once!
+        // Dedicated multi-currency FX check (EUR with FIXED_AT_CREATION & SAR with AT_SETTLEMENT_RATE) between friends[2] and friends[3]
+        await connectAsFriends(friends[2], friends[3]);
+        const fxEurId = `tx_net_fx_eur_${baseSeed}`;
+        const fxSarId = `tx_net_fx_sar_${baseSeed}`;
+        for (const fxSpec of [
+          { id: fxEurId, curr: 'EUR', amt: 50, rateType: 'FIXED_AT_CREATION' },
+          { id: fxSarId, curr: 'SAR', amt: 150, rateType: 'AT_SETTLEMENT_RATE' },
+        ]) {
+          clearRateLimitFor(friends[2].user.id);
+          const fxCr = await apiReq()
+            .post('/api/transactions/create-online')
+            .set('Authorization', `Bearer ${friends[2].token}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              senderUserId: friends[2].user.id,
+              senderUsername: friends[2].username,
+              senderName: friends[2].user.name,
+              targetUsername: friends[3].username,
+              transaction: {
+                id: fxSpec.id,
+                contactName: `@${friends[3].username}`,
+                signedAmount: -fxSpec.amt,
+                originalAmount: fxSpec.amt,
+                remainingAmount: fxSpec.amt,
+                originalCurrency: fxSpec.curr,
+                settlementRateType: fxSpec.rateType,
+                category: 'Loan & Repayment',
+                flowType: 'YOU_PAID_THEM',
+                dueDate: futureDue,
+                mode: 'ONLINE',
+                status: 'PENDING_APPROVAL',
+                date: new Date().toISOString(),
+              },
+            });
+          expect(fxCr.status).toBe(200);
+          const fxCf = await apiReq()
+            .post('/api/transactions/respond-online')
+            .set('Authorization', `Bearer ${friends[3].token}`)
+            .send({ responderUsername: friends[3].username, senderUsername: friends[2].username, actionType: 'CONFIRM', transactionId: fxSpec.id });
+          expect(fxCf.status).toBe(200);
+        }
+        const f2FxSnap = await fetchUserSnapshot(friends[2]);
+        const f2Eur = (f2FxSnap.restore.transactions || []).find((t: any) => t.id === fxEurId);
+        const f2Sar = (f2FxSnap.restore.transactions || []).find((t: any) => t.id === fxSarId);
+        expect(f2Eur?.originalCurrency).toBe('EUR');
+        expect(f2Eur?.settlementRateType).toBe('FIXED_AT_CREATION');
+        expect(f2Sar?.originalCurrency).toBe('SAR');
+        expect(f2Sar?.settlementRateType).toBe('AT_SETTLEMENT_RATE');
+
+        // 3. Verify 15s stability (6 reloads every 2.5s) across ALL 6 accounts + zero resurrection of the 4 cancelled txs!
         const netSnapsA = await verifyNetworkStability15s([
           {
             user: owner,
@@ -739,17 +844,17 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedPeerBalances: expectedPeerNetForOwner,
             expectedFriendUsernames: friends.map((f) => f.username),
             requiredTxIds: allCreatedIds,
+            absentTxIds: batchCancelledIds,
           },
           ...friends.map((f) => ({
             user: f,
-            expectedCash: expectedFriendState.get(f.username)!.cash,
+            expectedCash: f.username === friends[2].username || f.username === friends[3].username ? undefined : expectedFriendState.get(f.username)!.cash,
             expectedFriendUsernames: [owner.username],
             requiredTxIds: confirmedIdsByFriend.get(f.username),
           })),
         ]);
-        const ownCancelled = (netSnapsA.get(owner.username)!.restore.transactions || []).find((t: any) => t.id === cancTxId || t.originalTxId === cancTxId);
-        const f1Cancelled = (netSnapsA.get(friends[1].username)!.restore.transactions || []).find((t: any) => t.id === cancTxId || t.originalTxId === cancTxId);
-        expect(ownCancelled?.status).toBe('REJECTED');
+        // On counterparty (friends[1]), tx_net_canc_1 was kept as historical REJECTED record
+        const f1Cancelled = (netSnapsA.get(friends[1].username)!.restore.transactions || []).find((t: any) => t.id === batchCancelledIds[0] || t.originalTxId === batchCancelledIds[0]);
         expect(f1Cancelled?.status).toBe('REJECTED');
         const ownRej = (netSnapsA.get(owner.username)!.restore.transactions || []).find((t: any) => t.id === rejTxId || t.originalTxId === rejTxId);
         expect(ownRej?.status).toBe('REJECTED');
@@ -978,9 +1083,88 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect(Number(credAfterWaive.restore.walletCash)).toBe(9875); // 10000 - 125
         expect(Number(debAfterWaive.restore.walletCash)).toBe(10125); // 10000 + 125
 
-        // 4. Extension (Debtor requests -> Reject -> Request -> Accept; plus Creditor direct extend)
+        // Also verify Creditor FULL Waiver (100% forgiveness -> remaining=0, settled=true, zero fake cash) on a separate debt
+        const fullWaiveId = `tx_scb_fwaive_${baseSeed}`;
+        await apiReq()
+          .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${cred.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: cred.user.id,
+            senderUsername: cred.username,
+            senderName: cred.user.name,
+            targetUsername: deb.username,
+            transaction: {
+              id: fullWaiveId,
+              contactName: `@${deb.username}`,
+              signedAmount: -35,
+              originalAmount: 35,
+              remainingAmount: 35,
+              originalCurrency: 'USD',
+              category: 'Loan & Repayment',
+              flowType: 'YOU_PAID_THEM',
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+              date: new Date().toISOString(),
+            },
+          });
+        expect(
+          (await apiReq().post('/api/transactions/respond-online').set('Authorization', `Bearer ${deb.token}`).send({ responderUsername: deb.username, senderUsername: cred.username, actionType: 'CONFIRM', transactionId: fullWaiveId })).status
+        ).toBe(200);
+        // Debtor forbidden from full waiver too
+        expect(
+          (await apiReq().post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${deb.token}`).send({
+            debtTransactionId: fullWaiveId,
+            payerUsername: deb.username,
+            recipientUsername: cred.username,
+            paymentAmount: 35,
+            currency: 'USD',
+            isCreditorWaiver: true,
+            actorUsername: deb.username,
+            counterpartyUsername: cred.username,
+          })).status
+        ).toBe(403);
+        const fullWaiveOk = await apiReq()
+          .post('/api/transactions/partial-repayment')
+          .set('Authorization', `Bearer ${cred.token}`)
+          .send({
+            debtTransactionId: fullWaiveId,
+            payerUsername: cred.username,
+            recipientUsername: deb.username,
+            paymentAmount: 35,
+            currency: 'USD',
+            isCreditorWaiver: true,
+            actorUsername: cred.username,
+            counterpartyUsername: deb.username,
+          });
+        expect(fullWaiveOk.status).toBe(200);
+        expect(fullWaiveOk.body.remainingAmount).toBe(0);
+        expect(fullWaiveOk.body.isSettled).toBe(true);
+        // Zero fake cash minted: cred stays 9875 - 35 = 9840; deb stays 10125 + 35 = 10160
+        const [credAfterFullWaive, debAfterFullWaive] = await Promise.all([fetchUserSnapshot(cred), fetchUserSnapshot(deb)]);
+        expect(Number(credAfterFullWaive.restore.walletCash)).toBe(9840);
+        expect(Number(debAfterFullWaive.restore.walletCash)).toBe(10160);
+
+        // 4. Extension (Debtor requests -> Debtor CANCELS -> Debtor requests -> Reject -> Request -> Accept; plus Creditor direct extend)
         const due2 = new Date(Date.now() + 21 * 86_400_000).toISOString();
         const due3 = new Date(Date.now() + 28 * 86_400_000).toISOString();
+        const extReqCancel = await apiReq()
+          .post('/api/transactions/extend-debt')
+          .set('Authorization', `Bearer ${deb.token}`)
+          .send({ transactionId: txId, requestedBy: deb.username, counterpartyUsername: cred.username, actionType: 'REQUEST', newDueDate: due2 });
+        expect(extReqCancel.status).toBe(200);
+        // Creditor cannot CANCEL debtor's extension request (403)
+        const extNonReqCancel = await apiReq()
+          .post('/api/transactions/extend-debt')
+          .set('Authorization', `Bearer ${cred.token}`)
+          .send({ transactionId: txId, requestedBy: cred.username, counterpartyUsername: deb.username, actionType: 'CANCEL' });
+        expect(extNonReqCancel.status).toBe(403);
+        const extDebCancel = await apiReq()
+          .post('/api/transactions/extend-debt')
+          .set('Authorization', `Bearer ${deb.token}`)
+          .send({ transactionId: txId, requestedBy: deb.username, counterpartyUsername: cred.username, actionType: 'CANCEL' });
+        expect(extDebCancel.status).toBe(200);
+
         const extReq1 = await apiReq()
           .post('/api/transactions/extend-debt')
           .set('Authorization', `Bearer ${deb.token}`)
@@ -1083,7 +1267,16 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect(credDeadlines.some((n) => n.transactionId === `dl_short_${baseSeed}`)).toBe(false);
         expect(debDeadlines.some((n) => n.transactionId === `dl_short_${baseSeed}`)).toBe(false);
 
-        // Settling cleans up deadline alerts automatically on both sides
+        // Extending an expired debt cleans up its stale EXPIRED alert automatically
+        notificationService.checkDebtDeadlines(
+          credStageTxs.map((t) => (t.id === `dl_exp_${baseSeed}` ? { ...t, dueDate: new Date(now + 10 * 86_400_000).toISOString() } : t)),
+          cred.user.id,
+          cred.username,
+          true
+        );
+        expect(notificationService.getNotifications(cred.user.id).some((n) => n.transactionId === `dl_exp_${baseSeed}` && n.type === 'DEBT_EXPIRED')).toBe(false);
+
+        // Settling cleans up remaining deadline alerts automatically on both sides
         notificationService.checkDebtDeadlines(
           credStageTxs.map((t) => ({ ...t, settled: true, remainingAmount: 0 })),
           cred.user.id,
@@ -1117,19 +1310,19 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         await verifyNetworkStability15s([
           {
             user: cred,
-            expectedCash: 9875,
+            expectedCash: 9840,
             expectedOwedToMe: 85,
             expectedIOwe: 0,
             expectedPeerBalances: { [deb.username]: -85 },
-            requiredTxIds: [txId],
+            requiredTxIds: [txId, fullWaiveId],
           },
           {
             user: deb,
-            expectedCash: 10125,
+            expectedCash: 10160,
             expectedOwedToMe: 0,
             expectedIOwe: 85,
             expectedPeerBalances: { [cred.username]: 85 },
-            requiredTxIds: [txId],
+            requiredTxIds: [txId, fullWaiveId],
           },
         ]);
       } finally {
@@ -1305,14 +1498,30 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           .send({ responderUsername: alice.username, senderUsername: bob.username, actionType: 'CONFIRM', transactionId: settleAccId });
         expect(srAcc.status).toBe(200);
 
-        // 4. Multi-Debt Settlement (/api/transactions/settle-multi-debt) by Creditor Alice across remaining 50 USD!
+        //    d) Creditor partial repayment (/api/transactions/partial-repayment) 15 USD (50 -> 35), then Multi-Debt Settle remaining 35 USD!
+        const credPartRes = await apiReq()
+          .post('/api/transactions/partial-repayment')
+          .set('Authorization', `Bearer ${alice.token}`)
+          .send({
+            debtTransactionId: dAtoB2,
+            payerUsername: bob.username,
+            recipientUsername: alice.username,
+            paymentAmount: 15,
+            currency: 'USD',
+            actorUsername: alice.username,
+            counterpartyUsername: bob.username,
+          });
+        expect(credPartRes.status).toBe(200);
+        expect(credPartRes.body.remainingAmount).toBe(35);
+
+        // 4. Multi-Debt Settlement (/api/transactions/settle-multi-debt) by Creditor Alice across remaining 35 USD!
         const multiSettleRes = await apiReq()
           .post('/api/transactions/settle-multi-debt')
           .set('Authorization', `Bearer ${alice.token}`)
           .send({
             payerUsername: bob.username,
             recipientUsername: alice.username,
-            paymentAmount: 50,
+            paymentAmount: 35,
             currency: 'USD',
             debtTransactionIds: [dAtoB2],
           });
@@ -1357,6 +1566,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedIOwe: 0,
             expectedPeerBalances: { [alice.username]: 0 },
             requiredTxIds: [dAtoB1, dBtoA1, dAtoB2, dEurId],
+            absentTxIds: [settleCancId],
           },
         ]);
         const aliceCancelledSettle = (postSettleSnaps.get(alice.username)!.restore.transactions || []).find((t: any) => t.id === settleCancId || t.originalTxId === settleCancId);

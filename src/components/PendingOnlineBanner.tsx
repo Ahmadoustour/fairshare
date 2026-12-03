@@ -38,6 +38,7 @@ interface PendingOnlineBannerProps {
   onCancelPendingTransaction?: (tx: Transaction) => void;
   onAcceptExtension?: (txId: string) => void;
   onRejectExtension?: (txId: string) => void;
+  onCancelExtension?: (txId: string) => void;
 }
 
 function formatRelativeTime(ts: number, isArabic: boolean): string {
@@ -80,6 +81,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
   onCancelPendingTransaction,
   onAcceptExtension,
   onRejectExtension,
+  onCancelExtension,
 }) => {
   const isArabic = lang === 'ar';
 
@@ -990,6 +992,17 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     </div>
                   )}
                 </div>
+
+                {onCancelExtension && (
+                  <button
+                    type="button"
+                    onClick={() => onCancelExtension(tx.id)}
+                    className="mt-2.5 w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    <span>{isArabic ? 'سحب وإلغاء طلب التمديد' : 'Withdraw & Cancel Extension Request'}</span>
+                  </button>
+                )}
               </div>
             );
           }
