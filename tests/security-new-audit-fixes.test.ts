@@ -76,13 +76,12 @@ async function createVerifiedUser(prefix: string, seed: number) {
     .set('Authorization', `Bearer ${token}`)
     .send({ email, userId: user.id });
   expect(otpReq.status).toBe(200);
-  if (otpReq.body?.code) {
-    const ver = await request(app)
-      .post('/api/auth/confirm-verify-email-otp')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ email, userId: user.id, otp: otpReq.body.code });
-    expect(ver.status).toBe(200);
-  }
+  expect(otpReq.body?.code).toBeTruthy();
+  const ver = await request(app)
+    .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id, otp: otpReq.body.code });
+  expect(ver.status).toBe(200);
   return { user, token, email, password, username };
 }
 
@@ -415,14 +414,16 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
     const debtor = await createVerifiedUser('new2_debt', baseSeed + 21);
     await makeFriends(creditor, debtor);
 
-    await request(app)
+    const seedNewCred = await request(app)
       .post('/api/test/seed-wallet-cash')
       .set('Authorization', `Bearer ${creditor.token}`)
       .send({ userId: creditor.user.id, walletCash: 100000, currency: 'LBP' });
-    await request(app)
+    expect(seedNewCred.status).toBe(200);
+    const seedNewDeb = await request(app)
       .post('/api/test/seed-wallet-cash')
       .set('Authorization', `Bearer ${debtor.token}`)
       .send({ userId: debtor.user.id, walletCash: 500, currency: 'USD' });
+    expect(seedNewDeb.status).toBe(200);
 
     // 100 LBP (~0.0011 USD) is < 0.01 USD, so paying in USD rounds applied reduction to 0.00
     const lbpDebtRes = await request(app)
@@ -475,8 +476,10 @@ describe('Security Remediation Verification for 7 Newly Identified Vulnerabiliti
       .set('Authorization', `Bearer ${creditor.token}`)
       .send({ userId: creditor.user.id });
     const intactLbpDebt = (restoreCreditor.body.transactions || []).find((t: any) => t.id === lbpTx.id);
-    expect(intactLbpDebt?.settled).not.toBe(true);
-    expect(Number(intactLbpDebt?.remainingAmount ?? intactLbpDebt?.originalAmount)).toBe(100);
+    expect(intactLbpDebt).toBeTruthy();
+    expect(intactLbpDebt.settled).not.toBe(true);
+    expect(Number(intactLbpDebt.originalAmount)).toBe(100);
+    expect(intactLbpDebt.remainingAmount).toBeUndefined();
 
     // Candidate lock test when debtTransactionIds is omitted: if candidate tx is already active in resolving set, return 409 Conflict
     activeResolvingTransactions.add(lbpTx.id);

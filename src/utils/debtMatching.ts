@@ -3219,6 +3219,31 @@ export function computeLedgerPredictiveSubCounts(
   };
 }
 
-
-
-
+/**
+ * Recalculates per-contact debt metrics across all contacts using calculateContactDebtMetrics
+ * and aggregates total owedToMe and iOwe in USD.
+ */
+export function recalculateAndSummarizeContacts(
+  contacts: Contact[],
+  transactions: Transaction[],
+  ownerUsername?: string,
+  ownerId?: string
+): { contacts: Contact[]; owedToMe: number; iOwe: number } {
+  const myUser = cleanUsername(ownerUsername);
+  const recalculated = (contacts || []).map((c) => ({
+    ...c,
+    ...calculateContactDebtMetrics(c, transactions, myUser, ownerId),
+  }));
+  let owedToMe = 0;
+  let iOwe = 0;
+  for (const c of recalculated) {
+    const nb = Number(c.netBalanceUSD || 0);
+    if (nb < -0.001) owedToMe += Math.abs(nb);
+    else if (nb > 0.001) iOwe += nb;
+  }
+  return {
+    contacts: recalculated,
+    owedToMe: roundCurrencyAmount(owedToMe, 'USD'),
+    iOwe: roundCurrencyAmount(iOwe, 'USD'),
+  };
+}

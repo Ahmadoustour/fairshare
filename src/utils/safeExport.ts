@@ -95,3 +95,43 @@ export function buildSafePreDeleteBackupPayload(
     transactions: sanitizedTxs,
   };
 }
+
+export function buildAccountPreDeleteBackupPayload(params: {
+  account: Partial<UserAccount> | null | undefined;
+  activeAccountId?: string | null;
+  activeWalletCash: number;
+  activeContacts: Contact[];
+  activeTransactions: Transaction[];
+  isArabic: boolean;
+  getSettings: (accId?: string, mode?: 'ONLINE') => { currentWalletCash?: number; currentWalletCashUSD?: number; walletCurrency?: string; currency?: string } | null | undefined;
+  getWalletCash: (accId?: string, mode?: 'ONLINE') => number | null | undefined;
+  getContacts: (accId?: string, mode?: 'ONLINE') => Contact[];
+  getTransactions: (accId?: string, mode?: 'ONLINE') => Transaction[];
+}): SafePreDeleteBackupPayload {
+  const targetAccId = params.account?.id;
+  const isActiveTarget = Boolean(targetAccId && params.activeAccountId && targetAccId === params.activeAccountId);
+  const exportWalletSettings = params.getSettings(targetAccId || params.activeAccountId || undefined, 'ONLINE');
+  const exportWalletCash = isActiveTarget
+    ? params.activeWalletCash
+    : (params.getWalletCash(targetAccId || undefined, 'ONLINE') ??
+        exportWalletSettings?.currentWalletCash ??
+        exportWalletSettings?.currentWalletCashUSD ??
+        0);
+  const exportWalletCurrency =
+    exportWalletSettings?.walletCurrency || exportWalletSettings?.currency || 'USD';
+  const exportContacts = isActiveTarget
+    ? params.activeContacts
+    : params.getContacts(targetAccId || undefined, 'ONLINE');
+  const exportTransactions = isActiveTarget
+    ? params.activeTransactions
+    : params.getTransactions(targetAccId || undefined, 'ONLINE');
+  return buildSafePreDeleteBackupPayload(
+    params.account,
+    exportWalletCash,
+    exportContacts,
+    exportTransactions,
+    params.isArabic,
+    exportWalletCurrency
+  );
+}
+

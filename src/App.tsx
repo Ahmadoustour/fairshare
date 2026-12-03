@@ -96,6 +96,7 @@ import {
   isTransactionAssociatedWithContact,
   getNormalizedSignedAmount,
   calculateContactDebtMetrics,
+  recalculateAndSummarizeContacts,
   cleanUsername,
   getNegotiationCountInLast24Hours,
   getPendingEditCountInLast24Hours,
@@ -1214,13 +1215,7 @@ export default function App() {
     }
 
     const onlineOnly = mergedContacts.filter(isContactOnline);
-    return onlineOnly.map((c) => {
-      const metrics = calculateContactDebtMetrics(c, currentTxs, myUsername, myId);
-      return {
-        ...c,
-        ...metrics,
-      };
-    });
+    return recalculateAndSummarizeContacts(onlineOnly, currentTxs, myUsername, myId).contacts;
   };
 
 

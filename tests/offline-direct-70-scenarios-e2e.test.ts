@@ -1,8 +1,16 @@
 import request from 'supertest';
 import { app, txWriteRateLimitStore } from '../api/index.ts';
 import { storageService, clearVaultCacheForTest } from '../src/services/storageService.ts';
-import { calculateContactDebtMetrics, canArchiveContact, cleanUsername } from '../src/utils/debtMatching.ts';
+import {
+  canArchiveContact,
+  cleanUsername,
+  recalculateAndSummarizeContacts,
+} from '../src/utils/debtMatching.ts';
+import { computeOptimisticLedgerSnapshot } from '../src/utils/optimisticSync.ts';
+import { roundCurrencyAmount } from '../src/utils/currencyRates.ts';
 import { Contact, Transaction } from '../src/types/index.ts';
+
+const round2 = (n: number) => roundCurrencyAmount(n, 'USD');
 
 const TEST_TIMEOUT_MS = 240_000;
 let sharedServer: any = null;
@@ -78,13 +86,12 @@ async function createVerifiedUser(prefix: string, seed: number, initialCash = 20
     .set('Authorization', `Bearer ${token}`)
     .send({ email, userId: user.id });
   expect(otpReq.status).toBe(200);
-  if (otpReq.body?.code) {
-    const ver = await apiReq()
-      .post('/api/auth/confirm-verify-email-otp')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ email, userId: user.id, otp: otpReq.body.code });
-    expect(ver.status).toBe(200);
-  }
+  expect(otpReq.body?.code).toBeTruthy();
+  const ver = await apiReq()
+    .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id, otp: otpReq.body.code });
+  expect(ver.status).toBe(200);
 
   const seedRes = await apiReq()
     .post('/api/test/seed-wallet-cash')
@@ -108,7 +115,9 @@ async function connectFriends(a: TestUser, b: TestUser) {
       targetUsername: b.username,
     });
   expect(fr.status).toBe(200);
-  if (!fr.body?.autoAccepted && fr.body?.request?.id) {
+  expect(fr.body.fakeSuccess).toBeFalsy();
+  if (!fr.body?.autoAccepted) {
+    expect(fr.body?.request?.id).toBeTruthy();
     const acc = await apiReq()
       .post('/api/friends/respond')
       .set('Authorization', `Bearer ${b.token}`)
@@ -163,7 +172,7 @@ function verifyOfflineReloads(
       expect(idSet.has(absId)).toBe(false);
     }
 
-    const people = summarizePeopleBalances(contacts, txs, owner.username);
+    const people = recalculateAndSummarizeContacts(contacts, txs, owner.username);
     expect(Math.abs(people.owedToMe - expectedOwed)).toBeLessThanOrEqual(0.05);
     expect(Math.abs(people.iOwe - expectedIOwe)).toBeLessThanOrEqual(0.05);
   }
@@ -211,7 +220,7 @@ async function restoreAndVerifyNoOscillation(
     for (const extId of extraRequiredIds) {
       expect(idSet.has(extId)).toBe(true);
     }
-    const people = summarizePeopleBalances(r.contacts || [], txs, owner.username);
+    const people = recalculateAndSummarizeContacts(r.contacts || [], txs, owner.username);
     expect(Math.abs(people.owedToMe - expectedOwed)).toBeLessThanOrEqual(0.05);
     expect(Math.abs(people.iOwe - expectedIOwe)).toBeLessThanOrEqual(0.05);
 
@@ -232,34 +241,6 @@ async function restoreAndVerifyNoOscillation(
     expect((restores[i].contacts || []).length).toBe((baseline.contacts || []).length);
   }
   return restores[restores.length - 1];
-}
-
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
-function recalculateContactBalances(contacts: Contact[], txs: Transaction[], ownerUsername: string): Contact[] {
-  const myUser = cleanUsername(ownerUsername);
-  return (contacts || []).map((c) => ({
-    ...c,
-    ...calculateContactDebtMetrics(c, txs, myUser),
-  }));
-}
-
-function summarizePeopleBalances(contacts: Contact[], txs: Transaction[], ownerUsername: string) {
-  const recalculated = recalculateContactBalances(contacts, txs, ownerUsername);
-  let owedToMe = 0; // sum of |netBalanceUSD| where netBalanceUSD < 0
-  let iOwe = 0; // sum of netBalanceUSD where netBalanceUSD > 0
-  for (const c of recalculated) {
-    const nb = Number(c.netBalanceUSD || 0);
-    if (nb < -0.001) owedToMe += Math.abs(nb);
-    else if (nb > 0.001) iOwe += nb;
-  }
-  return {
-    recalculated,
-    owedToMe: round2(owedToMe),
-    iOwe: round2(iOwe),
-  };
 }
 
 interface BuiltOfflineBatch {
@@ -470,28 +451,6 @@ function build70OfflineDirectBatch(
   };
 }
 
-function computeLocalOptimisticSnapshot(
-  initialCash: number,
-  localContacts: Contact[],
-  txs: Transaction[],
-  ownerUsername: string
-) {
-  let wallet = initialCash;
-  for (const tx of txs) {
-    if (tx.isDirectCashflow && !tx.dueDate) {
-      wallet += Number(tx.signedAmount || 0);
-    } else if (tx.isDirectDebt && !tx.settled) {
-      wallet += Number(tx.signedAmount || 0);
-    }
-  }
-  const people = summarizePeopleBalances(localContacts, txs, ownerUsername);
-  return {
-    walletCash: round2(wallet),
-    owedToMe: people.owedToMe,
-    iOwe: people.iOwe,
-  };
-}
-
 async function syncOfflineBatchOnline(owner: TestUser, built: BuiltOfflineBatch) {
   const outbox = storageService.getOfflineDirectOutbox(owner.user.id);
   expect(outbox).toHaveLength(built.items.length);
@@ -572,7 +531,7 @@ async function add3FriendAnd3OnlineDirectTxs(
         date: new Date(baseMs).toISOString(),
       },
     });
-  expect(f1Create.status).toBeLessThan(400);
+  expect(f1Create.status).toBe(200);
   const f1Conf = await apiReq()
     .post('/api/transactions/respond-online')
     .set('Authorization', `Bearer ${friend.token}`)
@@ -602,7 +561,7 @@ async function add3FriendAnd3OnlineDirectTxs(
         date: new Date(baseMs + 20_000).toISOString(),
       },
     });
-  expect(f2Create.status).toBeLessThan(400);
+  expect(f2Create.status).toBe(200);
   const f2Conf = await apiReq()
     .post('/api/transactions/respond-online')
     .set('Authorization', `Bearer ${friend.token}`)
@@ -632,7 +591,7 @@ async function add3FriendAnd3OnlineDirectTxs(
         date: new Date(baseMs + 40_000).toISOString(),
       },
     });
-  expect(f3Create.status).toBeLessThan(400);
+  expect(f3Create.status).toBe(200);
   const f3Conf = await apiReq()
     .post('/api/transactions/respond-online')
     .set('Authorization', `Bearer ${owner.token}`)
@@ -864,7 +823,8 @@ async function settleAllDirectDebtsPartiallyThenFully(
   // Phase 1: Partial Settlement (~40%)
   for (const tx of settleableTxs) {
     clearRateLimitFor(owner.user.id);
-    const totalAmt = Number(tx.remainingAmount ?? tx.originalAmount ?? Math.abs(tx.signedAmount));
+    const totalAmt = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : Number(tx.originalAmount);
+    expect(Number.isFinite(totalAmt) && totalAmt > 0).toBe(true);
     const partAmt = round2(totalAmt * 0.4);
     const res = await apiReq()
       .post('/api/transactions/settle-direct')
@@ -893,7 +853,7 @@ async function settleAllDirectDebtsPartiallyThenFully(
   // Verify mid-settlement /api/sync/restore walletCash & people balances
   const midRest = await restoreLedger(owner);
   expect(Math.abs(Number(midRest.walletCash) - runningCash)).toBeLessThanOrEqual(0.02);
-  const midPeople = summarizePeopleBalances(midRest.contacts || [], midRest.transactions || [], owner.username);
+  const midPeople = recalculateAndSummarizeContacts(midRest.contacts || [], midRest.transactions || [], owner.username);
   expect(Math.abs(midPeople.owedToMe - runningOwed)).toBeLessThanOrEqual(0.05);
   expect(Math.abs(midPeople.iOwe - runningIOwe)).toBeLessThanOrEqual(0.05);
 
@@ -901,7 +861,9 @@ async function settleAllDirectDebtsPartiallyThenFully(
   for (const tx of settleableTxs) {
     clearRateLimitFor(owner.user.id);
     const curTx = (midRest.transactions || []).find((t: any) => t.id === tx.id);
-    const remAmt = Number(curTx?.remainingAmount ?? 0);
+    expect(curTx).toBeTruthy();
+    expect(typeof curTx.remainingAmount).toBe('number');
+    const remAmt = Number(curTx.remainingAmount);
     expect(remAmt).toBeGreaterThan(0);
 
     const res = await apiReq()
@@ -930,7 +892,7 @@ async function settleAllDirectDebtsPartiallyThenFully(
 
   const endRest = await restoreLedger(owner);
   expect(Math.abs(Number(endRest.walletCash) - runningCash)).toBeLessThanOrEqual(0.02);
-  const endPeople = summarizePeopleBalances(endRest.contacts || [], endRest.transactions || [], owner.username);
+  const endPeople = recalculateAndSummarizeContacts(endRest.contacts || [], endRest.transactions || [], owner.username);
   expect(Math.abs(endPeople.owedToMe - Math.max(0, runningOwed))).toBeLessThanOrEqual(0.05);
   expect(Math.abs(endPeople.iOwe - Math.max(0, runningIOwe))).toBeLessThanOrEqual(0.05);
 
@@ -993,7 +955,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       const built = build70OfflineDirectBatch(owner, `${tag}_${baseSeed}`, { debtsOnly });
       const offlineTxs = built.items.map((it) => it.transaction);
       const offlineIds = new Set(offlineTxs.map((t) => t.id));
-      const preSyncSnapshot = computeLocalOptimisticSnapshot(
+      const preSyncSnapshot = computeOptimisticLedgerSnapshot(
         owner.initialCash,
         built.localContacts,
         offlineTxs,
@@ -1035,7 +997,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedIOwe,
         offlineIds
       );
-      let people = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
+      let people = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
 
       // 3. Optional "+3 bilateral friend transactions + 3 online direct transactions" conflict check
       let mixInfo: Awaited<ReturnType<typeof add3FriendAnd3OnlineDirectTxs>> | null = null;
@@ -1056,7 +1018,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           new Set(),
           extraMixIds
         );
-        people = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
+        people = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
       }
       const target70FromServer = () =>
         ((restored.transactions || []) as Transaction[]).filter((t) => offlineIds.has(t.id));
@@ -1077,7 +1039,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           new Set(),
           extraMixIds
         );
-        people = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
+        people = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
         for (const t of target70FromServer()) {
           expect(Array.isArray(t.amountModificationHistory)).toBe(true);
           expect(t.amountModificationHistory!.length).toBeGreaterThanOrEqual(2);
@@ -1125,7 +1087,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           extraMixIds
         );
         expect(target70FromServer()).toHaveLength(0);
-        people = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
+        people = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
       }
 
       // 5. If friend exists, verify friend's ledger was NEVER polluted by the 70 local direct txs
@@ -1212,7 +1174,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       const localContactIds = new Set(built.localContacts.map((c) => c.id));
       const localTxIds = new Set(offlineTxs.map((t) => t.id));
 
-      const preSync = computeLocalOptimisticSnapshot(
+      const preSync = computeOptimisticLedgerSnapshot(
         owner.initialCash,
         built.localContacts,
         offlineTxs,
@@ -1517,7 +1479,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
 
       // Final Wallet & People Balances Conservation Check
       expect(Math.abs(Number(restored.walletCash) - expectedCash)).toBeLessThanOrEqual(0.05);
-      const finalPeople = summarizePeopleBalances(restored.contacts || [], restored.transactions || [], owner.username);
+      const finalPeople = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
       expect(Math.abs(finalPeople.owedToMe - expectedEndOwed)).toBeLessThanOrEqual(0.05);
       expect(Math.abs(finalPeople.iOwe - expectedEndIOwe)).toBeLessThanOrEqual(0.05);
 
@@ -1543,7 +1505,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       const built = build70OfflineDirectBatch(owner, `od_${tag}_${baseSeed}`, { debtsOnly: false });
       const offlineTxs = built.items.map((it) => it.transaction);
       const offlineIds = new Set(offlineTxs.map((t) => t.id));
-      const preSync = computeLocalOptimisticSnapshot(owner.initialCash, built.localContacts, offlineTxs, owner.username);
+      const preSync = computeOptimisticLedgerSnapshot(owner.initialCash, built.localContacts, offlineTxs, owner.username);
 
       storageService.saveTransactions(offlineTxs, owner.user.id, 'ONLINE');
       storageService.saveContacts(built.localContacts, owner.user.id, 'ONLINE');
@@ -1560,7 +1522,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       for (const dt of toDeleteOffline) {
         storageService.trackDeletedTransactionKey(dt.id, owner.user.id);
       }
-      const postOfflineDelSnapshot = computeLocalOptimisticSnapshot(
+      const postOfflineDelSnapshot = computeOptimisticLedgerSnapshot(
         owner.initialCash,
         built.localContacts,
         remainingOffline,
@@ -1696,7 +1658,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       expect(built.localContacts).toHaveLength(70);
       const offlineTxs = built.items.map((x) => x.transaction);
       const offlineIds = new Set(offlineTxs.map((t) => t.id));
-      const preSync = computeLocalOptimisticSnapshot(
+      const preSync = computeOptimisticLedgerSnapshot(
         owner.initialCash,
         built.localContacts,
         offlineTxs,
@@ -1739,7 +1701,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         storageService.addDeletedContact(dc.id, dc.name, owner.user.id, 'ONLINE');
       }
 
-      const postOfflineDel = computeLocalOptimisticSnapshot(
+      const postOfflineDel = computeOptimisticLedgerSnapshot(
         owner.initialCash,
         keptContacts,
         keptTxs,

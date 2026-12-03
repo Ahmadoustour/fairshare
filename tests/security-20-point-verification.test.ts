@@ -943,21 +943,21 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
   // HIGH 10: Production Detection, package.json start, Secret Bot Auth & Test Endpoint Lock
   // =========================================================================
   it('[Item 10] blocks test routes, delete-all-accounts, test cleanup & static live-bot spoofing in production runtime', async () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf-8'));
-    expect(pkg.scripts.start).toBe('NODE_ENV=production node server.ts');
-    const serverTs = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf-8');
-    expect(serverTs).toContain("process.env.NODE_ENV !== 'production'");
-
     const u = await createUser('h10', seed + 13);
     const origVercel = process.env.VERCEL_ENV;
+    const origNodeEnv = process.env.NODE_ENV;
     const origSecret = process.env.LIVE_TEST_BOT_SECRET;
     try {
       process.env.VERCEL_ENV = 'production';
+      process.env.NODE_ENV = 'production';
       process.env.LIVE_TEST_BOT_SECRET = 'Super_Secret_Live_Bot_Key_123456';
 
       // Static headers/user-agent WITHOUT valid LIVE_TEST_BOT_SECRET are rejected on test routes & bot bypass
       expect([403, 404]).toContain(
         (await request(app).post('/api/test/reset').set('User-Agent', 'FairShare-Live-Bot').send({})).status
+      );
+      expect([403, 404]).toContain(
+        (await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.token}`).send({ userId: u.user.id, walletCash: 999 })).status
       );
       expect((await request(app).post('/api/auth/delete-all-accounts').send({ secret: 'anything' })).status).toBe(403);
       expect((await request(app).post('/api/auth/delete-account').send({ userId: u.user.id })).status).toBe(401);
@@ -982,6 +982,8 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     } finally {
       if (origVercel === undefined) delete process.env.VERCEL_ENV;
       else process.env.VERCEL_ENV = origVercel;
+      if (origNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = origNodeEnv;
       if (origSecret === undefined) delete process.env.LIVE_TEST_BOT_SECRET;
       else process.env.LIVE_TEST_BOT_SECRET = origSecret;
     }
@@ -1222,21 +1224,23 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     expect(cleaned.monkeyKeyInfo).not.toContain('onerror=');
     expect(({} as any).polluted).toBeUndefined();
 
-    // [Item 15] Lowercase & trailing slash path normalization hits TX_WRITE_MUTATION_PATHS rate limit
+    // [Item 15] Lowercase & trailing slash path normalization hits TX_WRITE_MUTATION_PATHS rate limit at exact threshold (13 allowed -> 14th gets 429)
     txWriteRateLimitStore.clear();
-    let hit429 = false;
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 13; i++) {
       const r = await request(app)
         .post('/API/TRANSACTIONS/CREATE-ONLINE///')
         .set('x-real-ip', '198.51.100.42')
         .set('x-device-id', `norm_dev_${seed}`)
         .send({});
-      if (r.status === 429 && r.body.rateLimitExceeded) {
-        hit429 = true;
-        break;
-      }
+      expect(r.status).toBe(404);
     }
-    expect(hit429).toBe(true);
+    const normLimited = await request(app)
+      .post('/API/TRANSACTIONS/CREATE-ONLINE///')
+      .set('x-real-ip', '198.51.100.42')
+      .set('x-device-id', `norm_dev_${seed}_14`)
+      .send({});
+    expect(normLimited.status).toBe(429);
+    expect(normLimited.body.rateLimitExceeded).toBe(true);
 
     // [Item 16] HTML escaping in buildLoginSecurityAlertEmailContent & buildOtpEmailContent
     const emailContent = buildLoginSecurityAlertEmailContent('<script>alert(1)</script>', '"><img onerror=alert(1)>', true);
@@ -1316,10 +1320,11 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     expect(nonOwnerResolve.body.email).toBeUndefined();
     expect(nonOwnerResolve.body.passwordHash).toBeUndefined();
 
-    await request(app)
+    const seed18 = await request(app)
       .post('/api/test/seed-wallet-cash')
       .set('Authorization', `Bearer ${u18.token}`)
       .send({ userId: u18.user.id, walletCash: 200, currency: 'USD' });
+    expect(seed18.status).toBe(200);
 
     const txRes = await request(app)
       .post('/api/transactions/create-online')
@@ -1390,7 +1395,7 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
   // =========================================================================
   // LOW 19–20: Empty Identifier False in canActForUser & Closed security.rules
   // =========================================================================
-  it('[Items 19-20] returns false on empty canActForUser identifiers at runtime and locks down /simulation & /test in security.rules', async () => {
+  it('[Items 19-20] returns false on empty canActForUser identifiers at runtime and rejects unauthenticated simulation/test routes in prod', async () => {
     const u19 = await createUser('l19', seed + 21);
     const authUserObj = { ...u19.user, passwordHash: '' } as any;
 
@@ -1403,8 +1408,16 @@ describe('FairShare 20-Point Security Verification Suite (Critical, High, Medium
     expect(await canActForUser(authUserObj, u19.user.id)).toBe(true);
     expect(await canActForUser(authUserObj, u19.username)).toBe(true);
 
-    const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'security.rules'), 'utf-8');
-    expect(rulesSrc).toMatch(/match\s+\/simulation\/\{document=\*\*\}\s*\{\s*allow\s+read,\s*write:\s*if\s+false;\s*\}/);
-    expect(rulesSrc).toMatch(/match\s+\/test\/\{document=\*\*\}\s*\{\s*allow\s+read,\s*write:\s*if\s+false;\s*\}/);
+    const prevVercel = process.env.VERCEL_ENV;
+    try {
+      process.env.VERCEL_ENV = 'production';
+      expect((await request(app).post('/api/test/reset').send({})).status).toBe(403);
+      expect((await request(app).post('/api/test/backdate-user').send({ userId: u19.user.id })).status).toBe(403);
+      const simRes = await request(app).get('/api/simulation/status');
+      expect([401, 403, 404]).toContain(simRes.status);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercel;
+    }
   });
 });

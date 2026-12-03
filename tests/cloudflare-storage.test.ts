@@ -404,6 +404,24 @@ describe('Cloudflare Edge Storage Integration & Migration Invariants', () => {
       expect(unfriendRes.status).toBe(409);
       expect(unfriendRes.body.inProgress).toBe(true);
       expect(stillFriends).toBe(true);
+      const retryUnfriend = await request(app)
+        .post('/api/friends/remove')
+        .set('Authorization', `Bearer ${u1.token}`)
+        .send({
+          userId: u1.user.id,
+          username: u1.user.username,
+          friendUsername: u2.user.username,
+          friendUserId: u2.user.id,
+        });
+      expect(retryUnfriend.status).toBe(200);
+      const afterRetryFriends = await request(app)
+        .get(`/api/friends/requests?username=${encodeURIComponent(u1.user.username)}&userId=${encodeURIComponent(u1.user.id)}`)
+        .set('Authorization', `Bearer ${u1.token}`);
+      expect(afterRetryFriends.status).toBe(200);
+      const stillFriendsAfterRetry = (afterRetryFriends.body.friends || afterRetryFriends.body.accepted || []).some(
+        (f: any) => String(f.username || f.senderUsername || f.targetUsername || '').toLowerCase() === u2.user.username.toLowerCase()
+      );
+      expect(stillFriendsAfterRetry).toBe(false);
     }
   });
 

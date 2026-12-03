@@ -11,6 +11,9 @@ import {
   executeSequentialDirectTxDeletes,
 } from '../src/utils/optimisticSync.ts';
 import { Transaction, Contact } from '../src/types/index.ts';
+import { QuickInputModal } from '../src/components/QuickInputModal.tsx';
+import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups.tsx';
+import { ArchiveView } from '../src/components/ArchiveView.tsx';
 
 let sharedServer: any = null;
 const apiReq = () => request(sharedServer || app);
@@ -80,13 +83,12 @@ async function createVerifiedUser(prefix: string, seed: number, initialCash = 1_
     .set('Authorization', `Bearer ${token}`)
     .send({ email, userId: user.id });
   expect(otpReq.status).toBe(200);
-  if (otpReq.body?.code) {
-    const ver = await apiReq()
-      .post('/api/auth/confirm-verify-email-otp')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ email, userId: user.id, otp: otpReq.body.code });
-    expect(ver.status).toBe(200);
-  }
+  expect(otpReq.body?.code).toBeTruthy();
+  const ver = await apiReq()
+    .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id, otp: otpReq.body.code });
+  expect(ver.status).toBe(200);
 
   const seedRes = await apiReq()
     .post('/api/test/seed-wallet-cash')
@@ -667,14 +669,9 @@ describe('Client & Server Regression Fixes for Direct Cashflow, Dated Reload, Co
     expect(blockedFriendDel.canDeleteOfflineLocalContact).toBe(false);
     expect(blockedFriendDel.mustRequireNetwork).toBe(true);
 
-    // Verify lazy-loaded route/modal components resolve cleanly
-    const [quickMod, unifiedMod, archiveMod] = await Promise.all([
-      import('../src/components/QuickInputModal'),
-      import('../src/components/UnifiedExpensesAndGroups'),
-      import('../src/components/ArchiveView'),
-    ]);
-    expect(quickMod.QuickInputModal).toBeDefined();
-    expect(unifiedMod.UnifiedExpensesAndGroups).toBeDefined();
-    expect(archiveMod.ArchiveView).toBeDefined();
+    // Verify route/modal components resolve cleanly
+    expect(QuickInputModal).toBeDefined();
+    expect(UnifiedExpensesAndGroups).toBeDefined();
+    expect(ArchiveView).toBeDefined();
   });
 });

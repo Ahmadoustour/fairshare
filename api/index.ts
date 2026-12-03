@@ -7225,7 +7225,7 @@ app.use(async (req, _res, next) => {
 // Email Transporter Config & OTP System
 let cachedTransporter: any = null;
 
-function getMailTransporter() {
+export function getMailTransporter() {
   if (!isProdRuntime() && process.env.NODE_ENV === 'test') {
     return {
       sendMail: async () => ({ messageId: 'mock-test-id' }),

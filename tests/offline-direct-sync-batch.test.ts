@@ -52,13 +52,12 @@ async function createVerifiedUser(prefix: string, seed: number) {
     .set('Authorization', `Bearer ${token}`)
     .send({ email, userId: user.id });
   expect(otpReq.status).toBe(200);
-  if (otpReq.body?.code) {
-    const ver = await request(app)
-      .post('/api/auth/confirm-verify-email-otp')
-      .set('Authorization', `Bearer ${token}`)
-      .send({ email, userId: user.id, otp: otpReq.body.code });
-    expect(ver.status).toBe(200);
-  }
+  expect(otpReq.body?.code).toBeTruthy();
+  const ver = await request(app)
+    .post('/api/auth/confirm-verify-email-otp')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ email, userId: user.id, otp: otpReq.body.code });
+  expect(ver.status).toBe(200);
   return { user, token, email, password, username };
 }
 

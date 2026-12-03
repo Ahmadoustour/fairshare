@@ -1,109 +1,5 @@
-import rawRequest from 'supertest';
+import request from 'supertest';
 import { app, txWriteRateLimitStore, globalRateLimitStore, botChallenges } from '../api/index.ts';
-
-const autoAuthTokens = new Map<string, string>();
-function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = []) {
-  if (!token || typeof token !== 'string') return;
-  for (const c of [user?.id, user?.username, user?.email, ...extraKeys]) {
-    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
-    if (k) autoAuthTokens.set(k, token);
-  }
-}
-function resolveAutoAuthToken(url: string, body: any): string | undefined {
-  const candidates: any[] = [];
-  if (url.includes('/friends/respond')) {
-    candidates.push(body?.userId, body?.username);
-  } else if (url.includes('/friends/send-request')) {
-    candidates.push(body?.senderUserId, body?.senderUsername);
-  } else if (url.includes('/transactions/respond-online')) {
-    candidates.push(body?.responderUserId, body?.responderUsername);
-  } else if (url.includes('/transactions/modify-debt')) {
-    candidates.push(body?.actorUserId, body?.actorUsername);
-  } else if (url.includes('/transactions/extend-debt')) {
-    candidates.push(body?.requestedBy, body?.actorUsername, body?.username);
-  } else if (url.includes('/transactions/partial-repayment')) {
-    candidates.push(body?.actorUsername, body?.payerUsername);
-  } else if (url.includes('/transactions/edit-pending')) {
-    candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
-  } else if (url.includes('/transactions/create-online') || url.includes('/send-debt-reminder')) {
-    candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername);
-  } else {
-    candidates.push(
-      body?.userId,
-      body?.senderUserId,
-      body?.username,
-      body?.senderUsername,
-      body?.email,
-      body?.currentEmail,
-      body?.identifier
-    );
-  }
-  const qIdx = url.indexOf('?');
-  if (qIdx !== -1) {
-    const sp = new URLSearchParams(url.slice(qIdx + 1));
-    candidates.push(sp.get('userId'), sp.get('username'), sp.get('email'));
-  }
-  for (const c of candidates) {
-    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
-    if (k && autoAuthTokens.has(k)) return autoAuthTokens.get(k);
-  }
-  return undefined;
-}
-function request(target: any) {
-  const client = rawRequest(target);
-  const wrapMethod = (m: 'get' | 'post' | 'put' | 'patch' | 'delete') => (url: string) => {
-    const t = client[m](url);
-    let hasExplicitAuth = false;
-    let sentBody: any = null;
-    const origSet = t.set.bind(t);
-    const origSend = t.send.bind(t);
-    const origThen = t.then.bind(t);
-    t.set = ((field: any, val?: any) => {
-      if (typeof field === 'string' && field.toLowerCase() === 'authorization') hasExplicitAuth = true;
-      else if (field && typeof field === 'object' && Object.keys(field).some((k) => k.toLowerCase() === 'authorization')) hasExplicitAuth = true;
-      return origSet(field, val);
-    }) as any;
-    t.send = ((data?: any) => {
-      sentBody = data;
-      return origSend(data);
-    }) as any;
-    t.then = ((onFulfilled?: any, onRejected?: any) => {
-      if (!hasExplicitAuth) {
-        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|register-resend-otp|reset-password-with-otp)|test\/)/.test(url);
-        if (!isPublic) {
-          const tok = resolveAutoAuthToken(url, sentBody);
-          if (tok) origSet('Authorization', `Bearer ${tok}`);
-        }
-      }
-      return origThen(async (res: any) => {
-        if (res?.body?.token) {
-          saveAutoAuthToken(res.body.user, res.body.token, [sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier]);
-        }
-        if (
-          url.includes('/register-init') &&
-          res?.status === 201 &&
-          res?.body?.user?.id &&
-          res?.body?.token &&
-          process.env.NODE_ENV === 'test'
-        ) {
-          await rawRequest(target)
-            .post('/api/test/seed-wallet-cash')
-            .set('Authorization', `Bearer ${res.body.token}`)
-            .send({ userId: res.body.user.id, walletCash: 500000 });
-        }
-        return onFulfilled ? onFulfilled(res) : res;
-      }, onRejected);
-    }) as any;
-    return t;
-  };
-  return {
-    get: wrapMethod('get'),
-    post: wrapMethod('post'),
-    put: wrapMethod('put'),
-    patch: wrapMethod('patch'),
-    delete: wrapMethod('delete'),
-  };
-}
 import {
   getSettlementRequestCountInLast24Hours,
   getTimeUntilNextSettlementRequestSlot,
@@ -624,6 +520,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
     let senderObj: any;
     let peerAObj: any;
     let peerBObj: any;
+    let senderToken = '';
+    let peerAToken = '';
+    let peerBToken = '';
 
     beforeAll(async () => {
       const [rS, rA, rB] = await Promise.all([
@@ -646,29 +545,50 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           password: 'Password123!',
         }),
       ]);
+      expect(rS.status).toBe(201);
+      expect(rA.status).toBe(201);
+      expect(rB.status).toBe(201);
       senderObj = rS.body.user;
       peerAObj = rA.body.user;
       peerBObj = rB.body.user;
-      for (const [uid, em] of [
-        [senderObj.id, `${uSender}@fairshare-test.org`],
-        [peerAObj.id, `${uPeerA}@fairshare-test.org`],
-        [peerBObj.id, `${uPeerB}@fairshare-test.org`],
+      senderToken = rS.body.token as string;
+      peerAToken = rA.body.token as string;
+      peerBToken = rB.body.token as string;
+      for (const [uid, em, tok] of [
+        [senderObj.id, `${uSender}@fairshare-test.org`, senderToken],
+        [peerAObj.id, `${uPeerA}@fairshare-test.org`, peerAToken],
+        [peerBObj.id, `${uPeerB}@fairshare-test.org`, peerBToken],
       ]) {
-        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
+        const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({
+          userId: uid,
+          walletCash: 50000,
+          currency: 'USD',
+          walletCurrency: 'USD',
+          mode: 'ONLINE',
+        });
+        expect(seedRes.status).toBe(200);
       }
 
       // Connect Sender <-> PeerA and Sender <-> PeerB
-      for (const [peerName] of [[uPeerA], [uPeerB]]) {
-        const srFr = await request(app).post('/api/friends/send-request').send({
+      for (const [peerName, peerTok] of [
+        [uPeerA, peerAToken],
+        [uPeerB, peerBToken],
+      ]) {
+        const srFr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${senderToken}`).send({
           senderUsername: uSender,
           targetUsername: peerName,
         });
         expect(srFr.status).toBe(200);
-        const reqList = await request(app).get(`/api/friends/requests?username=${peerName}`);
+        const reqList = await request(app).get(`/api/friends/requests?username=${peerName}`).set('Authorization', `Bearer ${peerTok}`);
+        expect(reqList.status).toBe(200);
         const reqId = srFr.body?.request?.id || reqList.body.incoming[0]?.id;
         expect(reqId).toBeTruthy();
-        const accFr = await request(app).post('/api/friends/respond').send({
+        const accFr = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${peerTok}`).send({
           requestId: reqId,
           username: peerName,
           action: 'ACCEPT',
@@ -688,6 +608,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       ] as const) {
         const cr = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${peerAToken}`)
           .set('x-bypass-cooldown', 'true')
           .send({
             senderUserId: peerAObj.id,
@@ -710,7 +631,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           });
         expect(cr.status).toBe(200);
 
-        const cf = await request(app).post('/api/transactions/respond-online').send({
+        const cf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${senderToken}`).send({
           responderUsername: uSender,
           senderUsername: uPeerA,
           actionType: 'CONFIRM',
@@ -726,6 +647,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         const sId = `tx-settle-d1-${i}-${ts}`;
         const sr = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${senderToken}`)
           .set('x-forwarded-for', '198.51.100.1')
           .send({
             senderUserId: senderObj.id,
@@ -751,7 +673,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           });
         expect(sr.status).toBe(200);
 
-        const rej = await request(app).post('/api/transactions/respond-online').send({
+        const rej = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${peerAToken}`).send({
           responderUsername: uPeerA,
           senderUsername: uSender,
           actionType: 'REJECT',
@@ -765,6 +687,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 4th settlement request on Debt 1 MUST be blocked with 429 settlementLimitReached
       const sr4 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.1')
         .send({
           senderUserId: senderObj.id,
@@ -794,6 +717,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Settlement request on Debt 2 with the SAME peer MUST still succeed!
       const srDebt2 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.1')
         .send({
           senderUserId: senderObj.id,
@@ -820,7 +744,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(srDebt2.status).toBe(200);
 
       // Clean up Debt 2 pending settlement by rejecting it so subsequent tests don't see an active settlement
-      await request(app).post('/api/transactions/respond-online').send({
+      const rejDebt2 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${peerAToken}`).send({
         responderUsername: uPeerA,
         senderUsername: uSender,
         actionType: 'REJECT',
@@ -828,6 +752,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         amount: 50,
         currency: 'USD',
       });
+      expect(rejDebt2.status).toBe(200);
     });
 
     test('enforces max 7 NEW requests per 24h per person (isolated per peer, excludes settlements)', async () => {
@@ -836,6 +761,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       for (let i = 1; i <= 7; i++) {
         const res = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${senderToken}`)
           .set('x-forwarded-for', '198.51.100.2')
           .send({
             senderUserId: senderObj.id,
@@ -858,7 +784,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           });
         expect(res.status).toBe(200);
         // Resolve the request so max-5-pending-per-peer isn't hit before 7/24h quota (confirmed txs remain counted in 7/24h quota)
-        const acc = await request(app).post('/api/transactions/respond-online').send({
+        const acc = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${peerAToken}`).send({
           responderUsername: uPeerA,
           senderUsername: uSender,
           actionType: 'ACCEPT',
@@ -872,6 +798,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 8th NEW request to PeerA MUST be blocked with 429 quotaExceeded (maxDailyNewRequests: 7)
       const res8 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.2')
         .send({
           senderUserId: senderObj.id,
@@ -899,6 +826,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Sending a settlement request on Debt 2 to PeerA STILL works even when 7/7 new requests are exhausted!
       const settleAfterQuota = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.2')
         .send({
           senderUserId: senderObj.id,
@@ -925,7 +853,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(settleAfterQuota.status).toBe(200);
 
       // Resolve the pending settlement so subsequent peer new-request test doesn't hit settlement collision guard
-      await request(app).post('/api/transactions/respond-online').send({
+      const rejQuotaSettle = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${peerAToken}`).send({
         responderUsername: uPeerA,
         senderUsername: uSender,
         actionType: 'REJECT',
@@ -933,10 +861,12 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         amount: 50,
         currency: 'USD',
       });
+      expect(rejQuotaSettle.status).toBe(200);
 
       // Sending a NEW request to Peer B STILL works independently (7 slots available for Peer B)
       const resPeerB = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.3')
         .send({
           senderUserId: senderObj.id,
@@ -962,6 +892,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Peer A sending a NEW request back to Sender STILL works (Sender's outgoing count doesn't block Peer A)
       const resReverse = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${peerAToken}`)
         .set('x-forwarded-for', '198.51.100.3')
         .send({
           senderUserId: peerAObj.id,
@@ -990,7 +921,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       const debt1Id = `tx_debt1_${ts}`;
 
       // Propose a modification and REJECT it -> Debt1 must remain blocked (429)
-      const propRej = await request(app).post('/api/transactions/modify-debt').send({
+      const propRej = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${senderToken}`).send({
         transactionId: debt1Id,
         actorUsername: uSender,
         counterpartyUsername: uPeerA,
@@ -1001,7 +932,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(propRej.status).toBe(200);
       expect(propRej.body.requiresApproval).toBe(true);
 
-      const rejMod = await request(app).post('/api/transactions/modify-debt').send({
+      const rejMod = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${peerAToken}`).send({
         transactionId: debt1Id,
         actorUsername: uPeerA,
         counterpartyUsername: uSender,
@@ -1011,6 +942,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const blockedAfterReject = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.4')
         .send({
           senderUserId: senderObj.id,
@@ -1040,6 +972,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Propose a modification (increase from 100 -> 120 by PeerA or decrease 100 -> 80 by Sender) and ACCEPT it
       const propAcc = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.41')
         .send({
         transactionId: debt1Id,
@@ -1054,6 +987,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const accMod = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${peerAToken}`)
         .set('x-forwarded-for', '198.51.100.41')
         .send({
         transactionId: debt1Id,
@@ -1072,6 +1006,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         const sId = `tx-settle-d1-postacc-${i}-${ts}`;
         const sr = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${senderToken}`)
           .set('x-forwarded-for', '198.51.100.4')
           .send({
             senderUserId: senderObj.id,
@@ -1099,6 +1034,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
         const rej = await request(app)
           .post('/api/transactions/respond-online')
+          .set('Authorization', `Bearer ${peerAToken}`)
           .set('x-forwarded-for', '198.51.100.4')
           .send({
           responderUsername: uPeerA,
@@ -1114,6 +1050,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // And the 4th settlement request after the accepted modification is blocked with 429 again
       const srPostAcc4 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.4')
         .send({
           senderUserId: senderObj.id,
@@ -1147,6 +1084,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       const multiDebtId = `tx_debt_multi_${ts}`;
       const cr = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${peerAToken}`)
         .set('x-forwarded-for', '198.51.100.15')
         .send({
           senderUserId: peerAObj.id,
@@ -1171,6 +1109,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const cf = await request(app)
         .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.15')
         .send({
         responderUsername: uSender,
@@ -1190,6 +1129,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           const sId = `tx-settle-m-c${cycle}-${i}-${ts}`;
           const sr = await request(app)
             .post('/api/transactions/create-online')
+            .set('Authorization', `Bearer ${senderToken}`)
             .set('x-forwarded-for', `198.51.100.${10 + cycle}`)
             .send({
               senderUserId: senderObj.id,
@@ -1217,6 +1157,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
           const rej = await request(app)
             .post('/api/transactions/respond-online')
+            .set('Authorization', `Bearer ${peerAToken}`)
             .set('x-forwarded-for', `198.51.100.${10 + cycle}`)
             .send({
             responderUsername: uPeerA,
@@ -1232,6 +1173,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         // 4th attempt in the same cycle is blocked (429)
         const blocked = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${senderToken}`)
           .set('x-forwarded-for', `198.51.100.${10 + cycle}`)
           .send({
             senderUserId: senderObj.id,
@@ -1262,6 +1204,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         currentAmt -= 20;
         const prop = await request(app)
           .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${senderToken}`)
           .set('x-forwarded-for', `198.51.100.${10 + cycle}`)
           .send({
           transactionId: multiDebtId,
@@ -1276,6 +1219,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
         const acc = await request(app)
           .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${peerAToken}`)
           .set('x-forwarded-for', `198.51.100.${10 + cycle}`)
           .send({
           transactionId: multiDebtId,
@@ -1290,6 +1234,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Immediately after Accepted Modification #3, settlement limit is reset to 0 so a new settlement succeeds
       const srAfterMod3 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.15')
         .send({
           senderUserId: senderObj.id,
@@ -1316,7 +1261,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(srAfterMod3.status).toBe(200);
 
       // Clean up pending settlement
-      await request(app).post('/api/transactions/respond-online').send({
+      const cleanRej = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${peerAToken}`).send({
         responderUsername: uPeerA,
         senderUsername: uSender,
         actionType: 'REJECT',
@@ -1324,6 +1269,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         amount: 10,
         currency: 'USD',
       });
+      expect(cleanRej.status).toBe(200);
     });
 
     test('isDailyPeerRejectionShieldActive deduplicates mirrors, ignores self-cancellations/direct txs, and resets after intervening CONFIRMED request', () => {
@@ -1477,19 +1423,27 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         email: `${uShield}@fairshare-test.org`,
         password: 'Password123!',
       });
+      expect(rSh.status).toBe(201);
       const shieldPeerObj = rSh.body.user;
-      const otpSh = await request(app).post('/api/auth/send-verification-otp').send({ email: `${uShield}@fairshare-test.org`, userId: shieldPeerObj.id });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: shieldPeerObj.id, email: `${uShield}@fairshare-test.org`, otp: otpSh.body?.code });
+      const shieldToken = rSh.body.token as string;
+      const otpSh = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${shieldToken}`).send({ email: `${uShield}@fairshare-test.org`, userId: shieldPeerObj.id });
+      expect(otpSh.status).toBe(200);
+      expect(otpSh.body?.code).toBeTruthy();
+      const verSh = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${shieldToken}`).send({ userId: shieldPeerObj.id, email: `${uShield}@fairshare-test.org`, otp: otpSh.body.code });
+      expect(verSh.status).toBe(200);
+      const seedSh = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${shieldToken}`).send({ userId: shieldPeerObj.id, walletCash: 50000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(seedSh.status).toBe(200);
 
-      const shFrSend = await request(app).post('/api/friends/send-request').send({
+      const shFrSend = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${senderToken}`).send({
         senderUsername: uSender,
         targetUsername: uShield,
       });
       expect(shFrSend.status).toBe(200);
-      const shReqList = await request(app).get(`/api/friends/requests?username=${uShield}`);
+      const shReqList = await request(app).get(`/api/friends/requests?username=${uShield}`).set('Authorization', `Bearer ${shieldToken}`);
+      expect(shReqList.status).toBe(200);
       const shReqId = shFrSend.body?.request?.id || shReqList.body.incoming[0]?.id;
       expect(shReqId).toBeTruthy();
-      const shFrAcc = await request(app).post('/api/friends/respond').send({
+      const shFrAcc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${shieldToken}`).send({
         requestId: shReqId,
         username: uShield,
         action: 'ACCEPT',
@@ -1501,6 +1455,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         const txId = `tx_sh_${i}_${shieldSuffix}`;
         const cr = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${senderToken}`)
           .set('x-forwarded-for', '198.51.100.20')
           .send({
             senderUserId: senderObj.id,
@@ -1525,6 +1480,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
         const rj = await request(app)
           .post('/api/transactions/respond-online')
+          .set('Authorization', `Bearer ${shieldToken}`)
           .set('x-forwarded-for', '198.51.100.20')
           .send({
           responderUsername: uShield,
@@ -1540,6 +1496,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 4th attempt MUST be blocked by 3-rejection shield
       const blockedByShield = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set('x-forwarded-for', '198.51.100.20')
         .send({
           senderUserId: senderObj.id,
@@ -1576,6 +1533,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       }));
       const syncOk = await request(app)
         .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set(devHeaders)
         .send({ accounts: batch4, userId: senderObj.id });
       expect(syncOk.status).toBe(200);
@@ -1588,14 +1546,16 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       }));
       const syncBlocked = await request(app)
         .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${senderToken}`)
         .set(devHeaders)
         .send({ accounts: batchOverflow, userId: senderObj.id });
       expect(syncBlocked.status).toBe(429);
 
       // Reminder cooldown enforcement
       const remDebtId = `tx_rem_${shieldSuffix}`;
-      await request(app)
+      const crRem = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${shieldToken}`)
         .set('x-bypass-cooldown', 'true')
         .send({
           senderUserId: shieldPeerObj.id,
@@ -1616,7 +1576,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
             status: 'PENDING_APPROVAL',
           },
         });
-      await request(app).post('/api/transactions/respond-online').send({
+      expect(crRem.status).toBe(200);
+      const cfRem = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${senderToken}`).send({
         responderUsername: uSender,
         senderUsername: uShield,
         actionType: 'CONFIRM',
@@ -1624,8 +1585,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         amount: 40,
         currency: 'USD',
       });
+      expect(cfRem.status).toBe(200);
 
-      const rem1 = await request(app).post('/api/transactions/send-debt-reminder').send({
+      const rem1 = await request(app).post('/api/transactions/send-debt-reminder').set('Authorization', `Bearer ${shieldToken}`).send({
         transactionId: remDebtId,
         senderUsername: uShield,
         targetUsername: uSender,
@@ -1634,7 +1596,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       });
       expect(rem1.status).toBe(200);
 
-      const rem2 = await request(app).post('/api/transactions/send-debt-reminder').send({
+      const rem2 = await request(app).post('/api/transactions/send-debt-reminder').set('Authorization', `Bearer ${shieldToken}`).send({
         transactionId: remDebtId,
         senderUsername: uShield,
         targetUsername: uSender,
@@ -1643,7 +1605,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       });
       expect(rem2.status).toBe(429);
 
-      const rem2En = await request(app).post('/api/transactions/send-debt-reminder').send({
+      const rem2En = await request(app).post('/api/transactions/send-debt-reminder').set('Authorization', `Bearer ${shieldToken}`).send({
         transactionId: remDebtId,
         senderUsername: uShield,
         targetUsername: uSender,
@@ -1671,28 +1633,47 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         email: `${uB}@fairshare-test.org`,
         password: 'Password123!',
       });
+      expect(rA.status).toBe(201);
+      expect(rB.status).toBe(201);
       const objA = rA.body.user;
       const objB = rB.body.user;
-      const otpA = await request(app).post('/api/auth/send-verification-otp').send({ email: `${uA}@fairshare-test.org`, userId: objA.id });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: objA.id, email: `${uA}@fairshare-test.org`, otp: otpA.body?.code });
-      const otpB = await request(app).post('/api/auth/send-verification-otp').send({ email: `${uB}@fairshare-test.org`, userId: objB.id });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: objB.id, email: `${uB}@fairshare-test.org`, otp: otpB.body?.code });
+      const tokA = rA.body.token as string;
+      const tokB = rB.body.token as string;
+      const otpA = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tokA}`).send({ email: `${uA}@fairshare-test.org`, userId: objA.id });
+      expect(otpA.status).toBe(200);
+      expect(otpA.body?.code).toBeTruthy();
+      const verA = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tokA}`).send({ userId: objA.id, email: `${uA}@fairshare-test.org`, otp: otpA.body.code });
+      expect(verA.status).toBe(200);
+      const otpB = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tokB}`).send({ email: `${uB}@fairshare-test.org`, userId: objB.id });
+      expect(otpB.status).toBe(200);
+      expect(otpB.body?.code).toBeTruthy();
+      const verB = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tokB}`).send({ userId: objB.id, email: `${uB}@fairshare-test.org`, otp: otpB.body.code });
+      expect(verB.status).toBe(200);
+      for (const [uid, tok] of [[objA.id, tokA], [objB.id, tokB]]) {
+        const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 50000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        expect(seedRes.status).toBe(200);
+      }
 
-      await request(app).post('/api/friends/send-request').send({
+      const sendFrAB = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({
         senderUsername: uA,
         targetUsername: uB,
       });
-      const fReqs = await request(app).get(`/api/friends/requests?username=${uB}`);
-      await request(app).post('/api/friends/respond').send({
-        requestId: fReqs.body.incoming[0]?.id,
+      expect(sendFrAB.status).toBe(200);
+      const fReqs = await request(app).get(`/api/friends/requests?username=${uB}`).set('Authorization', `Bearer ${tokB}`);
+      expect(fReqs.status).toBe(200);
+      const frAbId = sendFrAB.body?.request?.id || fReqs.body.incoming[0]?.id;
+      expect(frAbId).toBeTruthy();
+      const accFrAB = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokB}`).send({
+        requestId: frAbId,
         username: uB,
         action: 'ACCEPT',
       });
+      expect(accFrAB.status).toBe(200);
 
       // 1. Substring ID non-collision: tx_sub_1 (CONFIRMED) vs tx_sub_10 (REJECTED)
       const shortId = `tx_sub_${regSuffix}_1`;
       const longId = `tx_sub_${regSuffix}_10`;
-      await request(app).post('/api/transactions/create-online').set('x-forwarded-for', '198.51.100.31').send({
+      const crShort = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-forwarded-for', '198.51.100.31').send({
         senderUserId: objA.id,
         senderUsername: uA,
         senderName: objA.name,
@@ -1711,7 +1692,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           status: 'PENDING_APPROVAL',
         },
       });
-      await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', '198.51.100.31').send({
+      expect(crShort.status).toBe(200);
+      const cfShort = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).set('x-forwarded-for', '198.51.100.31').send({
         responderUsername: uB,
         senderUsername: uA,
         actionType: 'CONFIRM',
@@ -1719,8 +1701,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         amount: 25,
         currency: 'USD',
       });
+      expect(cfShort.status).toBe(200);
 
-      await request(app).post('/api/transactions/create-online').set('x-forwarded-for', '198.51.100.31').send({
+      const crLong = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-forwarded-for', '198.51.100.31').send({
         senderUserId: objA.id,
         senderUsername: uA,
         senderName: objA.name,
@@ -1739,7 +1722,8 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           status: 'PENDING_APPROVAL',
         },
       });
-      await request(app).post('/api/transactions/respond-online').set('x-forwarded-for', '198.51.100.31').send({
+      expect(crLong.status).toBe(200);
+      const rjLong = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).set('x-forwarded-for', '198.51.100.31').send({
         responderUsername: uB,
         senderUsername: uA,
         actionType: 'REJECT',
@@ -1747,8 +1731,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         amount: 25,
         currency: 'USD',
       });
+      expect(rjLong.status).toBe(200);
 
-      const strictRem = await request(app).post('/api/transactions/send-debt-reminder').send({
+      const strictRem = await request(app).post('/api/transactions/send-debt-reminder').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: shortId,
         senderUsername: uA,
         targetUsername: uB,
@@ -1759,7 +1744,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       // 2. edit-direct enforces 3/24h pending edit limit for pending isRequestCashflow
       const cashReqId = `tx_cash_pend_${regSuffix}`;
-      await request(app).post('/api/transactions/create-online').set('x-forwarded-for', '198.51.100.32').send({
+      const crCashReq = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-forwarded-for', '198.51.100.32').send({
         senderUserId: objA.id,
         senderUsername: uA,
         senderName: objA.name,
@@ -1780,10 +1765,12 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(crCashReq.status).toBe(200);
 
       for (let i = 1; i <= 3; i++) {
         const ed = await request(app)
           .post('/api/transactions/edit-direct')
+          .set('Authorization', `Bearer ${tokA}`)
           .set('x-forwarded-for', '198.51.100.32')
           .send({
             userId: objA.id,
@@ -1796,6 +1783,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const ed4 = await request(app)
         .post('/api/transactions/edit-direct')
+        .set('Authorization', `Bearer ${tokA}`)
         .set('x-forwarded-for', '198.51.100.32')
         .send({
           userId: objA.id,
@@ -1810,7 +1798,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       // 3. edit-pending respects lang: 'en' on 4th edit
       const pendDebtId = `tx_pend_en_${regSuffix}`;
-      await request(app).post('/api/transactions/create-online').set('x-bypass-cooldown', 'true').send({
+      const crPendEn = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: objA.id,
         senderUsername: uA,
         senderName: objA.name,
@@ -1829,9 +1817,11 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(crPendEn.status).toBe(200);
       for (let i = 1; i <= 3; i++) {
         const ep = await request(app)
           .post('/api/transactions/edit-pending')
+          .set('Authorization', `Bearer ${tokA}`)
           .send({
             transactionId: pendDebtId,
             senderUsername: uA,
@@ -1841,6 +1831,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       }
       const ep4En = await request(app)
         .post('/api/transactions/edit-pending')
+        .set('Authorization', `Bearer ${tokA}`)
         .send({
           transactionId: pendDebtId,
           senderUsername: uA,
@@ -2067,19 +2058,31 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         ),
       ]);
       const objA = regResults[0].body.user;
+      const tokA = regResults[0].body.token as string;
+      const peerTokens = regResults.slice(1).map((r) => r.body.token as string);
       for (const [idx, resReg] of regResults.entries()) {
+        expect(resReg.status).toBe(201);
         const u = resReg.body.user;
+        const tok = resReg.body.token as string;
         const em = idx === 0 ? `${uRlA}@fairshare-test.org` : `${rlPeers[idx - 1]}@fairshare-test.org`;
-        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: u.id });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: u.id, email: em, otp: otpRes.body?.code });
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: u.id });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: u.id, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
-      for (const pName of rlPeers) {
-        const rlFrSend = await request(app).post('/api/friends/send-request').send({
+      const seedRlA = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokA}`).send({ userId: objA.id, walletCash: 50000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(seedRlA.status).toBe(200);
+      for (let idx = 0; idx < rlPeers.length; idx++) {
+        const pName = rlPeers[idx];
+        const pTok = peerTokens[idx];
+        const rlFrSend = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({
           senderUsername: uRlA,
           targetUsername: pName,
         });
         expect(rlFrSend.status).toBe(200);
-        const rlFrAcc = await request(app).post('/api/friends/respond').send({
+        expect(rlFrSend.body?.request?.id).toBeTruthy();
+        const rlFrAcc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${pTok}`).send({
           requestId: rlFrSend.body.request.id,
           username: pName,
           action: 'ACCEPT',
@@ -2096,6 +2099,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         const targetPeer = rlPeers[Math.floor((i - 1) / 5)];
         const res = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tokA}`)
           .set(rlHeaders)
           .send({
             senderUserId: objA.id,
@@ -2122,6 +2126,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 14th mutation request within 60s MUST be rejected with 429 & no '13' disclosed
       const res14Ar = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokA}`)
         .set(rlHeaders)
         .send({
           senderUserId: objA.id,
@@ -2149,6 +2154,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const res14En = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokA}`)
         .set({ ...rlHeaders, 'x-lang': 'en' })
         .send({
           senderUserId: objA.id,
@@ -2177,6 +2183,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Read endpoints with the exact same headers remain unaffected (not 429)
       const readRes = await request(app)
         .get(`/api/notifications?username=${uRlA}`)
+        .set('Authorization', `Bearer ${tokA}`)
         .set(rlHeaders);
       expect(readRes.status).toBe(200);
     });
@@ -2199,19 +2206,31 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           password: 'Password123!',
         }),
       ]);
+      expect(rA.status).toBe(201);
+      expect(rB.status).toBe(201);
       const objA = rA.body.user;
       const objB = rB.body.user;
-      for (const [uid, em] of [[objA.id, `${uPA}@fairshare-test.org`], [objB.id, `${uPB}@fairshare-test.org`]]) {
-        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      const tokA = rA.body.token as string;
+      const tokB = rB.body.token as string;
+      for (const [uid, em, tok] of [[objA.id, `${uPA}@fairshare-test.org`, tokA], [objB.id, `${uPB}@fairshare-test.org`, tokB]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
+        const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 50000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        expect(seedRes.status).toBe(200);
       }
-      const pFr1 = await request(app).post('/api/friends/send-request').send({ senderUserId: objA.id, senderUsername: uPA, senderName: objA.name, targetUsername: uPB });
+      const pFr1 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({ senderUserId: objA.id, senderUsername: uPA, senderName: objA.name, targetUsername: uPB });
       expect(pFr1.status).toBe(200);
-      await request(app).post('/api/friends/respond').send({ requestId: pFr1.body.request.id, username: uPB, action: 'ACCEPT' });
+      expect(pFr1.body?.request?.id).toBeTruthy();
+      const pAcc1 = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokB}`).send({ requestId: pFr1.body.request.id, username: uPB, action: 'ACCEPT' });
+      expect(pAcc1.status).toBe(200);
 
       for (let i = 1; i <= 5; i++) {
         const res = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tokA}`)
           .set('x-forwarded-for', '198.51.100.30')
           .send({
             senderUserId: objA.id,
@@ -2238,6 +2257,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 6th pending request to same peer MUST fail cleanly without disclosing '5'
       const res6 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokA}`)
         .set('x-forwarded-for', '198.51.100.30')
         .send({
           senderUserId: objA.id,
@@ -2264,7 +2284,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(res6.body.error).not.toContain('5');
 
       // Confirm 1st pending request -> pending count becomes 4 -> next request succeeds
-      const cf = await request(app).post('/api/transactions/respond-online').send({
+      const cf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).send({
         responderUsername: uPB,
         senderUsername: uPA,
         actionType: 'CONFIRM',
@@ -2276,6 +2296,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const resAfterConfirm = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokA}`)
         .set('x-forwarded-for', '198.51.100.30')
         .send({
           senderUserId: objA.id,
@@ -2308,9 +2329,16 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         email: `${uGS}@fairshare-test.org`,
         password: 'Password123!',
       });
+      expect(rGS.status).toBe(201);
       const objGS = rGS.body.user;
-      const otpGS = await request(app).post('/api/auth/send-verification-otp').send({ email: `${uGS}@fairshare-test.org`, userId: objGS.id });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: objGS.id, email: `${uGS}@fairshare-test.org`, otp: otpGS.body?.code });
+      const tokGS = rGS.body.token as string;
+      const otpGS = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tokGS}`).send({ email: `${uGS}@fairshare-test.org`, userId: objGS.id });
+      expect(otpGS.status).toBe(200);
+      expect(otpGS.body?.code).toBeTruthy();
+      const verGS = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tokGS}`).send({ userId: objGS.id, email: `${uGS}@fairshare-test.org`, otp: otpGS.body.code });
+      expect(verGS.status).toBe(200);
+      const seedGS = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokGS}`).send({ userId: objGS.id, walletCash: 50000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(seedGS.status).toBe(200);
 
       // Register 9 peers (peers 0..7 get 5 requests each = 40 total; peer 8 is blocked on 41st)
       const peerNames = Array.from({ length: 9 }, (_, i) => `gp${i}_${globSuffix}`);
@@ -2326,20 +2354,26 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       );
       await Promise.all(
         peerNames.map(async (pName, idx) => {
+          expect(regPeers[idx].status).toBe(201);
           const pUid = regPeers[idx].body.user.id;
-          const otpP = await request(app).post('/api/auth/send-verification-otp').send({ email: `${pName}@fairshare-test.org`, userId: pUid });
-          await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: pUid, email: `${pName}@fairshare-test.org`, otp: otpP.body?.code });
-          const fr = await request(app).post('/api/friends/send-request').send({
+          const pTok = regPeers[idx].body.token as string;
+          const otpP = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${pTok}`).send({ email: `${pName}@fairshare-test.org`, userId: pUid });
+          expect(otpP.status).toBe(200);
+          expect(otpP.body?.code).toBeTruthy();
+          const verP = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${pTok}`).send({ userId: pUid, email: `${pName}@fairshare-test.org`, otp: otpP.body.code });
+          expect(verP.status).toBe(200);
+          const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${pTok}`).send({
             senderUsername: pName,
             targetUsername: uGS,
           });
-          if (fr.body?.request?.id) {
-            await request(app).post('/api/friends/respond').send({
-              requestId: fr.body.request.id,
-              username: uGS,
-              action: 'ACCEPT',
-            });
-          }
+          expect(fr.status).toBe(200);
+          expect(fr.body?.request?.id).toBeTruthy();
+          const accFr = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokGS}`).send({
+            requestId: fr.body.request.id,
+            username: uGS,
+            action: 'ACCEPT',
+          });
+          expect(accFr.status).toBe(200);
         })
       );
 
@@ -2348,6 +2382,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           txWriteRateLimitStore.clear();
           const res = await request(app)
             .post('/api/transactions/create-online')
+            .set('Authorization', `Bearer ${tokGS}`)
             .set('x-forwarded-for', `198.51.101.${pIdx + 1}`)
             .send({
               senderUserId: objGS.id,
@@ -2375,6 +2410,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // 41st request to a brand-new 9th peer MUST be rejected with 429 globalQuotaExceeded (and no '40' in error)
       const res41 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokGS}`)
         .set('x-forwarded-for', '198.51.101.99')
         .send({
           senderUserId: objGS.id,
@@ -2411,7 +2447,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         email: `${uDir}@fairshare-test.org`,
         password: 'Password123!',
       });
+      expect(rDir.status).toBe(201);
       const objDir = rDir.body.user;
+      const tokDir = rDir.body.token as string;
       const uDirPeer = `udirp_${dirSuffix}`;
       const rDirPeer = await request(app).post('/api/auth/register-init').send({
         name: 'Dir Peer User',
@@ -2419,17 +2457,24 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         email: `${uDirPeer}@fairshare-test.org`,
         password: 'Password123!',
       });
-      expect([200, 201]).toContain(rDirPeer.status);
-      for (const [uid, em] of [[objDir.id, `${uDir}@fairshare-test.org`], [rDirPeer.body.user.id, `${uDirPeer}@fairshare-test.org`]]) {
-        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      expect(rDirPeer.status).toBe(201);
+      const tokDirPeer = rDirPeer.body.token as string;
+      for (const [uid, em, tok] of [[objDir.id, `${uDir}@fairshare-test.org`, tokDir], [rDirPeer.body.user.id, `${uDirPeer}@fairshare-test.org`, tokDirPeer]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
-      const dirFrSend = await request(app).post('/api/friends/send-request').send({
+      const seedDir = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokDir}`).send({ userId: objDir.id, walletCash: 50000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(seedDir.status).toBe(200);
+      const dirFrSend = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokDir}`).send({
         senderUsername: uDir,
         targetUsername: uDirPeer,
       });
       expect(dirFrSend.status).toBe(200);
-      const dirFrAcc = await request(app).post('/api/friends/respond').send({
+      expect(dirFrSend.body?.request?.id).toBeTruthy();
+      const dirFrAcc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokDirPeer}`).send({
         requestId: dirFrSend.body.request.id,
         username: uDirPeer,
         action: 'ACCEPT',
@@ -2451,6 +2496,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const seed1 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokDir}`)
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2462,6 +2508,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Immediate duplicate direct transaction with different id within 10s MUST be blocked
       const dupRes = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokDir}`)
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2498,6 +2545,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       }
       const batch75Res = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokDir}`)
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2509,6 +2557,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Direct transaction #76 via /api/sync/backup MUST be rejected (429) without revealing '75'
       const batch76Res = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokDir}`)
         .send({
           userId: objDir.id,
           accountId: objDir.id,
@@ -2537,6 +2586,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // and 76th direct transaction via /api/sync/backup-merge MUST also be rejected (429) without revealing '75'
       const onlineDir76 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokDir}`)
         .send({
           senderUserId: objDir.id,
           senderUsername: uDir,
@@ -2561,6 +2611,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const mergeDir76 = await request(app)
         .post('/api/sync/backup-merge')
+        .set('Authorization', `Bearer ${tokDir}`)
         .set('x-lang', 'en')
         .send({
           userId: objDir.id,
@@ -2606,16 +2657,26 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
           password: 'Password123!',
         }),
       ]);
+      expect(rCap.status).toBe(201);
+      expect(rCapPeer.status).toBe(201);
       const objCap = rCap.body.user;
       const objCapPeer = rCapPeer.body.user;
-      for (const [uid, em] of [[objCap.id, `${uCap}@fairshare-test.org`], [objCapPeer.id, `${uCapPeer}@fairshare-test.org`]]) {
-        const otpRes = await request(app).post('/api/auth/send-verification-otp').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: em, otp: otpRes.body?.code });
+      const tokCap = rCap.body.token as string;
+      const tokCapPeer = rCapPeer.body.token as string;
+      for (const [uid, em, tok] of [[objCap.id, `${uCap}@fairshare-test.org`, tokCap], [objCapPeer.id, `${uCapPeer}@fairshare-test.org`, tokCapPeer]]) {
+        const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
-      const capFr = await request(app).post('/api/friends/send-request').send({ senderUserId: objCap.id, senderUsername: uCap, senderName: objCap.name, targetUsername: uCapPeer });
-      if (capFr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({ requestId: capFr.body.request.id, username: uCapPeer, action: 'ACCEPT' });
-      }
+      const seedCap = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokCap}`).send({ userId: objCap.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(seedCap.status).toBe(200);
+      const capFr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokCap}`).send({ senderUserId: objCap.id, senderUsername: uCap, senderName: objCap.name, targetUsername: uCapPeer });
+      expect(capFr.status).toBe(200);
+      expect(capFr.body?.request?.id).toBeTruthy();
+      const capAcc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokCapPeer}`).send({ requestId: capFr.body.request.id, username: uCapPeer, action: 'ACCEPT' });
+      expect(capAcc.status).toBe(200);
 
       // Seed 2,000 unsettled direct debts in a single backup payload (aged > 24h so 75/24h quota is not triggered)
       const oldDate = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
@@ -2635,6 +2696,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const seed2000 = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokCap}`)
         .set('x-bypass-cooldown', 'true')
         .send({
           userId: objCap.id,
@@ -2647,6 +2709,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Adding transaction #2001 via /api/transactions/create-online MUST fail with 429 activeLimitReached
       const overCapOnline = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokCap}`)
         .send({
           senderUserId: objCap.id,
           senderUsername: uCap,
@@ -2675,6 +2738,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Adding direct transaction #2001 via /api/sync/backup MUST also fail with 429 activeLimitReached
       const overCapBackup = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokCap}`)
         .send({
           userId: objCap.id,
           accountId: objCap.id,
@@ -2810,6 +2874,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       });
       expect([200, 201]).toContain(regDel.status);
       const userObj = regDel.body.user;
+      const tokDel = regDel.body.token as string;
+      const seedDel = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokDel}`).send({ userId: userObj.id, walletCash: 5000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(seedDel.status).toBe(200);
       const nowIso = new Date().toISOString();
 
       const txFirst = {
@@ -2827,6 +2894,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const seedFirst = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokDel}`)
         .send({
           userId: userObj.id,
           accountId: userObj.id,
@@ -2843,6 +2911,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       };
       const recreateRes = await request(app)
         .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokDel}`)
         .send({
           userId: userObj.id,
           accountId: userObj.id,
@@ -2865,6 +2934,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       });
       expect([200, 201]).toContain(regMerge.status);
       const userObj = regMerge.body.user;
+      const tokMerge = regMerge.body.token as string;
+      const seedMerge = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokMerge}`).send({ userId: userObj.id, walletCash: 5000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      expect(seedMerge.status).toBe(200);
       const nowIso = new Date().toISOString();
 
       const txMergeBase = {
@@ -2882,6 +2954,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const firstMerge = await request(app)
         .post('/api/sync/backup-merge')
+        .set('Authorization', `Bearer ${tokMerge}`)
         .send({
           userId: userObj.id,
           accountId: userObj.id,
@@ -2893,6 +2966,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       // Duplicate direct tx via backup-merge within 10s -> MUST be rejected (429 duplicateBlocked) and NOT persisted
       const dupMergeRes = await request(app)
         .post('/api/sync/backup-merge')
+        .set('Authorization', `Bearer ${tokMerge}`)
         .send({
           userId: userObj.id,
           accountId: userObj.id,
@@ -2910,6 +2984,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
 
       const restoreAfterReject = await request(app)
         .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokMerge}`)
         .send({ userId: userObj.id, mode: 'ONLINE' });
       expect(restoreAfterReject.status).toBe(200);
       expect(restoreAfterReject.body.transactions.some((t: any) => t.id === `tx_mrg_dup_${mSuffix}`)).toBe(false);
