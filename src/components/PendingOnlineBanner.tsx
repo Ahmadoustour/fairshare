@@ -581,9 +581,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                             ? (hasTerm ? 'طلب منك عائد بأجل' : 'طلب منك عائد دون أجل')
                             : (hasTerm ? 'Dated Income Request from You' : 'Undated Income Request from You');
                         }
-                        return isArabic
-                          ? (hasTerm ? 'طلب منك دين بأجل' : 'طلب منك دين دون أجل')
-                          : (hasTerm ? 'Dated Debt Request from You' : 'Undated Debt Request from You');
+                        return isGreenBadge
+                          ? (isArabic
+                              ? (hasTerm ? 'طلب اقتراض منك بأجل' : 'طلب اقتراض منك دون أجل')
+                              : (hasTerm ? 'Dated Borrowing Request from You' : 'Undated Borrowing Request from You'))
+                          : (isArabic
+                              ? (hasTerm ? 'طلب إقراضك بأجل' : 'طلب إقراضك دون أجل')
+                              : (hasTerm ? 'Dated Lending Request to You' : 'Undated Lending Request to You'));
                       })()}
                     </span>
                   </div>

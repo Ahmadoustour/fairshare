@@ -477,6 +477,16 @@ describe('UI Components Render & Guard Verification Suite', () => {
       note: '[من @ahmad2] سلفة إيجار',
     };
 
+    const debtOwedByYouWithTerm: Transaction = {
+      ...debtNoTerm,
+      id: 'tx_b_debt_lending_term',
+      signedAmount: 75,
+      originalAmount: 75,
+      flowType: 'THEY_GAVE_YOU',
+      dueDate: futureDue,
+      note: '[من @ahmad2] قرض شخصي',
+    };
+
     const settleClaim: Transaction = {
       ...debtNoTerm,
       id: 'tx_b_settle',
@@ -527,7 +537,7 @@ describe('UI Components Render & Guard Verification Suite', () => {
 
     const htmlAll = renderToStaticMarkup(
       React.createElement(PendingOnlineBanner, {
-        transactions: [debtNoTerm, debtWithTerm, settleClaim, expenseWithTerm, incomeNoTerm, extensionReq],
+        transactions: [debtNoTerm, debtWithTerm, debtOwedByYouWithTerm, settleClaim, expenseWithTerm, incomeNoTerm, extensionReq],
         contacts: [],
         authUser: baseAuthUser,
         currencyCode: 'USD',
@@ -551,8 +561,9 @@ describe('UI Components Render & Guard Verification Suite', () => {
     expect(htmlAll).toContain('text-amber-500');
 
     // Transaction-specific dynamic titles & no legacy generic titles
-    expect(htmlAll).toContain('طلب منك دين دون أجل');
-    expect(htmlAll).toContain('طلب منك دين بأجل');
+    expect(htmlAll).toContain('طلب اقتراض منك دون أجل');
+    expect(htmlAll).toContain('طلب اقتراض منك بأجل');
+    expect(htmlAll).toContain('طلب إقراضك بأجل');
     expect(htmlAll).toContain('طلب منك سداد الدين');
     expect(htmlAll).toContain('طلب منك مصروف بأجل');
     expect(htmlAll).toContain('طلب منك عائد دون أجل');
