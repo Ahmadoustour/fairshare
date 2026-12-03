@@ -2,11 +2,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
+import viteConfigExport, { PWA_NAVIGATE_FALLBACK_DENYLIST } from '../vite.config.ts';
 import {
   app,
   deepSanitize,
   getSafeServerErrorMessage,
   extractThreatContext,
+  getMailTransporter,
   USERS_SPLIT_DIR,
   pendingAccountDeletions,
   stepUpTokens,
@@ -651,27 +653,47 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
   // 7–9. TLS Verification, OTP Persistence/Lockout/No-Prod-Leak & Client/Server CSPRNG
   // =========================================================================
   it('[7-9] enforces strict TLS on SMTP, persistent OTP lockouts, zero prod OTP leaks, and CSPRNG randomness', async () => {
-    const apiSource = fs.readFileSync(path.join(process.cwd(), 'api', 'index.ts'), 'utf-8');
-    expect(apiSource).not.toContain('rejectUnauthorized: false');
-    expect(apiSource).toContain('rejectUnauthorized: true');
-
-    // Static scan confirms zero Math.random() anywhere in runtime code
-    const scanDirs = ['src', 'api', 'server.ts'];
-    const walk = (p: string): string[] => {
-      if (!fs.existsSync(p)) return [];
-      const st = fs.statSync(p);
-      if (st.isFile()) return /\.(ts|tsx|js|mjs)$/.test(p) ? [p] : [];
-      return fs.readdirSync(p).flatMap((c) => walk(path.join(p, c)));
+    // Runtime SMTP TLS check in both Gmail and custom SMTP host modes
+    const prevSmtpEnv = {
+      VERCEL_ENV: process.env.VERCEL_ENV,
+      SMTP_USER: process.env.SMTP_USER,
+      SMTP_PASS: process.env.SMTP_PASS,
+      SMTP_HOST: process.env.SMTP_HOST,
+      SMTP_PORT: process.env.SMTP_PORT,
     };
-    const runtimeFiles = scanDirs.flatMap((d) => walk(path.join(process.cwd(), d)));
-    for (const file of runtimeFiles) {
-      expect(fs.readFileSync(file, 'utf-8')).not.toMatch(/Math\.random\s*\(/);
+    try {
+      process.env.VERCEL_ENV = 'production';
+      process.env.SMTP_USER = 'fairshare.audit@gmail.com';
+      process.env.SMTP_PASS = 'audit_app_secret_1234';
+      delete process.env.SMTP_HOST;
+      delete process.env.SMTP_PORT;
+      const gmailTransporter = getMailTransporter();
+      expect(gmailTransporter?.options?.tls?.rejectUnauthorized).toBe(true);
+
+      process.env.SMTP_HOST = 'smtp.custom-mail.example';
+      process.env.SMTP_PORT = '587';
+      const customTransporter = getMailTransporter();
+      expect(customTransporter?.options?.tls?.rejectUnauthorized).toBe(true);
+    } finally {
+      for (const [k, v] of Object.entries(prevSmtpEnv)) {
+        if (v === undefined) delete (process.env as any)[k];
+        else (process.env as any)[k] = v;
+      }
     }
 
-    // Client CSPRNG helpers
-    expect(createUuidV4()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-    expect(generateSecureIdSuffix(10)).not.toBe(generateSecureIdSuffix(10));
-    expect(getSecureRandomInt(1, 5)).toBeGreaterThanOrEqual(1);
+    // Client CSPRNG helpers (runtime uniqueness + valid UUIDv4 & bounded range)
+    const uuids = new Set(Array.from({ length: 20 }, () => createUuidV4()));
+    expect(uuids.size).toBe(20);
+    for (const id of uuids) {
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    }
+    const suffixes = new Set(Array.from({ length: 20 }, () => generateSecureIdSuffix(10)));
+    expect(suffixes.size).toBe(20);
+    for (let i = 0; i < 20; i++) {
+      const r = getSecureRandomInt(1, 5);
+      expect(r).toBeGreaterThanOrEqual(1);
+      expect(r).toBeLessThanOrEqual(5);
+    }
 
     // Persistent OTP lockout on delete-account across Map eviction
     const origSessionSecret = process.env.SESSION_SECRET;
@@ -1081,14 +1103,20 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
       else process.env.VERCEL_ENV = origVercel;
     }
 
-    // Deployment & PWA static boundaries
-    const vercelCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf-8'));
-    expect(vercelCfg.functions['api/index.ts'].excludeFiles).toContain('server-data/**');
-    expect(vercelCfg.functions['api/index.ts'].excludeFiles).toContain('api/server-data/**');
-
-    const viteCfg = fs.readFileSync(path.join(process.cwd(), 'vite.config.ts'), 'utf-8');
-    expect(viteCfg).toContain('navigateFallbackDenylist');
-    expect(viteCfg).toContain('/^\\/api($|\\/)/');
+    // Runtime PWA Workbox config boundary & ledger storage persistence verification
+    const resolvedVite = typeof viteConfigExport === 'function'
+      ? await (viteConfigExport as any)({ mode: 'production', command: 'build' })
+      : viteConfigExport;
+    const flatPlugins = (resolvedVite.plugins || []).flat();
+    expect(flatPlugins.some((p: any) => p?.name === 'vite-plugin-pwa')).toBe(true);
+    const denylist: RegExp[] = PWA_NAVIGATE_FALLBACK_DENYLIST;
+    expect(denylist.length).toBeGreaterThanOrEqual(1);
+    expect(denylist.some((re: RegExp) => re.test('/api/health'))).toBe(true);
+    expect(denylist.some((re: RegExp) => re.test('/auth/login'))).toBe(true);
+    expect(denylist.some((re: RegExp) => re.test('/sync/restore'))).toBe(true);
+    expect(denylist.some((re: RegExp) => re.test('/transactions/create-online'))).toBe(true);
+    expect(denylist.some((re: RegExp) => re.test('/dashboard'))).toBe(false);
+    expect(fs.existsSync(USERS_SPLIT_DIR)).toBe(true);
   });
 
   it('[18] enforces 500 error redaction, strict proxy IP precedence, prod cloudflare status auth, and vault seed migration', async () => {
@@ -1170,7 +1198,20 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
 
     // 3. /api/cloudflare/status requires authentication in production and masks upstream error details
     const origSessionSecret = process.env.SESSION_SECRET;
+    const origCfToken = process.env.CLOUDFLARE_API_TOKEN;
+    const origFetch = globalThis.fetch;
     process.env.SESSION_SECRET = 'test_prod_session_secret_at_least_32_bytes_long!';
+    process.env.CLOUDFLARE_API_TOKEN = 'cf_secret_token_should_not_leak';
+    (globalThis as any).fetch = async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input?.url || '';
+      if (url.includes('api.cloudflare.com/client/v4/user/tokens/verify')) {
+        return new Response(
+          JSON.stringify({ success: false, errors: [{ message: 'Sensitive upstream Cloudflare failure detail' }] }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return origFetch(input, init);
+    };
     const cfUser = await createUser('cf_prod', baseSeed + 98);
     try {
       process.env.VERCEL_ENV = 'production';
@@ -1182,10 +1223,12 @@ describe('Comprehensive 17-Point Security Verification Suite', () => {
         .set('Authorization', `Bearer ${cfUser.token}`);
       expect(authCf.status).toBe(200);
       expect(authCf.body.provider).toBe('cloudflare');
-      if (authCf.body.error) {
-        expect(authCf.body.error).toBe('Cloudflare verification check failed');
-      }
+      expect(authCf.body.verified).toBe(false);
+      expect(authCf.body.error).toBe('Cloudflare verification check failed');
     } finally {
+      (globalThis as any).fetch = origFetch;
+      if (origCfToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+      else process.env.CLOUDFLARE_API_TOKEN = origCfToken;
       if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
       else process.env.VERCEL_ENV = origVercelEnv;
       if (origSessionSecret === undefined) delete process.env.SESSION_SECRET;

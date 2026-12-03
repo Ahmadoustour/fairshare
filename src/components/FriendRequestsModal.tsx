@@ -44,7 +44,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<'INCOMING' | 'SEND'>('INCOMING');
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
-  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
@@ -136,19 +135,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
           const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
           const nextSig = next.map((r: any) => `${r.id}:${r.status}`).join('|');
           return prevSig === nextSig ? prev : next;
-        });
-
-        setOutgoingRequests((prev) => {
-          const rawOut = (reqData.outgoing || []).filter((r: any) => {
-            if (!r || !r.id || respondedIdsRef.current.has(r.id)) return false;
-            const t = String(r.targetUsername || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim();
-            if (friendsSet.has(t)) return false;
-            return true;
-          });
-          const nextOut = dedupRequests(rawOut);
-          const prevSig = prev.map((r: any) => `${r.id}:${r.status}`).join('|');
-          const nextSig = nextOut.map((r: any) => `${r.id}:${r.status}`).join('|');
-          return prevSig === nextSig ? prev : nextOut;
         });
       }
       if (statusData.success) {
@@ -261,44 +247,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
             : isArabic
             ? 'حدث خطأ في معالجة الطلب'
             : 'Error processing request'
-        );
-      }
-    } catch (err: any) {
-      onShowToast?.(err.message || 'Error');
-    } finally {
-      setActionLoadingId(null);
-    }
-  };
-
-  // Handle Cancel Outgoing Pending Friend Request
-  const handleCancelOutgoing = async (requestId: string) => {
-    setActionLoadingId(requestId);
-    fetchSeqRef.current += 1;
-    try {
-      const res = await apiService.cancelFriendRequest({
-        requestId,
-        username: currentUsername,
-        userId: currentUserId,
-        lang,
-      });
-      if (res.success) {
-        respondedIdsRef.current.set(requestId, Date.now());
-        setOutgoingRequests((prev) => prev.filter((r) => r.id !== requestId));
-        onShowToast?.(
-          res.message
-            ? translateServerMessage(res.message, lang)
-            : isArabic
-            ? 'تم إلغاء طلب الصداقة بنجاح'
-            : 'Friend request cancelled'
-        );
-        fetchRequestsAndStatus(true, true);
-      } else {
-        onShowToast?.(
-          res.error
-            ? translateServerMessage(res.error, lang)
-            : isArabic
-            ? 'تعذر إلغاء طلب الصداقة'
-            : 'Failed to cancel friend request'
         );
       }
     } catch (err: any) {
@@ -618,41 +566,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
                   <span>{isSending ? (isArabic ? 'جاري الإرسال...' : 'Sending...') : (isArabic ? 'إرسال طلب الصداقة' : 'Send Friend Request')}</span>
                 </button>
               </form>
-
-              {outgoingRequests.length > 0 && (
-                <div className="pt-3 border-t border-slate-200 dark:border-zinc-800 space-y-2">
-                  <h4 className="text-[11px] font-bold text-slate-500 dark:text-zinc-400">
-                    {isArabic ? `الطلبات الصادرة قيد الانتظار (${outgoingRequests.length})` : `Pending Outgoing Requests (${outgoingRequests.length})`}
-                  </h4>
-                  {outgoingRequests.map((req) => {
-                    const cleanTarget = String(req.targetUsername || '').replace(/^@+/, '');
-                    return (
-                      <div
-                        key={req.id}
-                        className="p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono block truncate">
-                            @{cleanTarget}
-                          </span>
-                          <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                            {getRemainingTimeText(req.expiresAt)}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={actionLoadingId === req.id}
-                          onClick={() => handleCancelOutgoing(req.id)}
-                          className="py-1.5 px-2.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 flex-shrink-0"
-                        >
-                          <X className="w-3 h-3" />
-                          <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           )}
         </div>

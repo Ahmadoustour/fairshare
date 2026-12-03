@@ -312,7 +312,7 @@ function request(target: any) {
     t.then = ((onFulfilled?: any, onRejected?: any) => {
       const genericSeedAccIds = new Set(['', 'acc_current', 'acc_main', 'acc_default', 'default', 'current', 'main']);
       const prep = async () => {
-        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/)/.test(url);
+        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/(?!seed-wallet-cash))/.test(url);
 
         if (sentBody && typeof sentBody === 'object') {
           if (typeof sentBody.userId === 'string') sentBody.userId = mapAliasId(sentBody.userId);
@@ -374,31 +374,6 @@ function request(target: any) {
         if (!hasExplicitAuth && !isPublic) {
           attachedTok = resolveAutoAuthToken(url, sentBody, devId, sentQuery);
           if (attachedTok) origSet('Authorization', `Bearer ${attachedTok}`);
-        }
-        const effectiveTokForSeed = attachedTok || explicitAuthHeader.replace(/^Bearer\s+/i, '').trim() || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
-        if (
-          url.includes('/sync/wallet-cash') &&
-          sentBody &&
-          typeof sentBody.walletCash === 'number' &&
-          Number.isFinite(sentBody.walletCash) &&
-          sentBody.walletCash >= 0 &&
-          sentBody.userId &&
-          effectiveTokForSeed &&
-          process.env.NODE_ENV === 'test'
-        ) {
-          const seedAccountId = genericSeedAccIds.has(String(sentBody.accountId || '').trim().toLowerCase()) ? undefined : sentBody.accountId;
-          await rawRequest(target)
-            .post('/api/test/seed-wallet-cash')
-            .set('Authorization', `Bearer ${effectiveTokForSeed}`)
-            .send({
-              userId: sentBody.userId,
-              ...(seedAccountId ? { accountId: seedAccountId } : {}),
-              walletCash: sentBody.walletCash,
-              currency: sentBody.currency,
-              walletCurrency: sentBody.walletCurrency,
-              secondaryCurrency: sentBody.secondaryCurrency,
-              mode: sentBody.mode || 'ONLINE',
-            });
         }
       };
 
@@ -2953,9 +2928,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('accepts valid positive transaction and creates mirrored transaction for counterparty', async () => {
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: testUserA.id,
-        accountId: 'acc_current',
         mode: 'ONLINE',
         walletCash: 2000,
         currency: 'USD',
@@ -3203,9 +3177,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('creates a real online transaction with mode=ONLINE and status=PENDING_APPROVAL', async () => {
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: testUserA.id,
-        accountId: 'acc_current',
         mode: 'ONLINE',
         walletCash: 2000,
         currency: 'USD',
@@ -3256,9 +3229,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     });
 
     it('synchronizes and persists full online ledger data (/api/sync/backup)', async () => {
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: testUserA.id,
-        accountId: 'acc_current',
         mode: 'ONLINE',
         walletCash: 500,
         currency: 'USD',
@@ -5530,9 +5502,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       peerB2.id = regB2.body?.user?.id;
       await verifyTestUserOtp(peerB2.email, peerB2.id);
       await ensureFriends({ id: currSender.id, username: currSender.username }, { id: peerB2.id, username: peerB2.username });
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: currSender.id,
-        accountId: 'acc_current',
         mode: 'ONLINE',
         walletCash: 5000,
         currency: 'USD',
@@ -5675,9 +5646,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
       idemTarget.id = regIdem.body?.user?.id;
       await verifyTestUserOtp(idemTarget.email, idemTarget.id);
       await ensureFriends(testUserA, { id: idemTarget.id, username: idemTarget.username });
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: testUserA.id,
-        accountId: 'acc_current',
         mode: 'ONLINE',
         walletCash: 5000,
         currency: 'USD',
@@ -6010,7 +5980,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
     // 6. Sub-Account Financial Lifecycle (ONLINE mode) - Create, Confirm, Reject & Cool-down
     it('executes full online financial transaction lifecycle with sub-account: create, confirm, and reject', async () => {
       await ensureFriends(subAccountUser, testUserA);
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: subAccountUser.id,
         accountId: subAccountUser.id,
         mode: 'ONLINE',
@@ -6550,7 +6520,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       // Online Financial Transaction for Permutation 1 target account
       await ensureFriends(subFromOld1, testUserA);
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: subFromOld1.id,
         accountId: subFromOld1.id,
         mode: 'ONLINE',
@@ -6747,7 +6717,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       // Online Financial Transaction for Permutation 2 target account
       await ensureFriends({ id: p2RegUserId, username: `reg_from_sub_${pSuffix}` }, testUserA);
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: p2RegUserId,
         mode: 'ONLINE',
         walletCash: 500000,
@@ -6929,7 +6899,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       // Online Financial Transaction for Permutation 3 target account
       await ensureFriends(subUser3B, testUserA);
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: subUser3B.id,
         accountId: subUser3B.id,
         mode: 'ONLINE',
@@ -7118,7 +7088,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
 
       // Online Financial Transaction for Permutation 4 target account
       await ensureFriends({ id: p4RegUserId, username: `perm4_ben_${pSuffix}` }, testUserA);
-      await request(server).post('/api/sync/wallet-cash').send({
+      await request(server).post('/api/test/seed-wallet-cash').send({
         userId: p4RegUserId,
         mode: 'ONLINE',
         walletCash: 500000,
@@ -8575,7 +8545,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         await ensureFriends({ id: subUser1.id, username: subUser1.username! }, { id: subUser2.id, username: subUser2.username! });
         await ensureFriends(regUser2, { id: subUser1.id, username: subUser1.username! });
         for (const uid of [regUser1.id, regUser2.id, subUser1.id, subUser2.id]) {
-          await request(server).post('/api/sync/wallet-cash').send({
+          await request(server).post('/api/test/seed-wallet-cash').send({
             userId: uid,
             accountId: uid,
             mode: 'ONLINE',
@@ -9117,7 +9087,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         await ensureFriends({ id: settleIdA, username: uSettleA }, { id: settleIdB, username: uSettleB });
 
         // Initialize creditor wallet to 250 USD, then lend 250 USD (wallet becomes 0) and confirm bilateral debt
-        await request(server).post('/api/sync/wallet-cash').send({
+        await request(server).post('/api/test/seed-wallet-cash').send({
           userId: settleIdA,
           accountId: settleIdA,
           mode: 'ONLINE',
@@ -9204,9 +9174,8 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         await verifyTestUserOtp(emailRespA, uRespA);
         await verifyTestUserOtp(emailRespB, uRespB);
         await ensureFriends({ id: uRespA, username: uRespA }, { id: uRespB, username: uRespB });
-        await request(server).post('/api/sync/wallet-cash').send({
+        await request(server).post('/api/test/seed-wallet-cash').send({
           userId: uRespA,
-          accountId: 'acc_current',
           mode: 'ONLINE',
           walletCash: 5000,
           currency: 'USD',
@@ -9421,7 +9390,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           ensureFriends({ id: waSubA.id, username: waSubA.username }, { id: waRegB.id, username: waRegB.username }),
         ]);
         for (const uid of [waRegA.id, waRegB.id, waSubA.id, waSubB.id]) {
-          await request(server).post('/api/sync/wallet-cash').send({
+          await request(server).post('/api/test/seed-wallet-cash').send({
             userId: uid,
             accountId: uid,
             mode: 'ONLINE',
@@ -10410,7 +10379,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           expect(frB.body.autoAccepted).toBe(true);
         }
         for (const uid of [regAId, regBId, subAAcc.id, subBAcc.id]) {
-          await request(server).post('/api/sync/wallet-cash').send({
+          await request(server).post('/api/test/seed-wallet-cash').send({
             userId: uid, accountId: uid, mode: 'ONLINE', walletCash: 5000, currency: 'USD',
           });
           await request(server).post('/api/sync/backup').send({
@@ -10664,25 +10633,69 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           expect(badRes.status).toBe(400);
           expect(['معرف المستخدم والرصيد مطلوبان', 'رصيد غير سالب صالح مطلوب']).toContain(badRes.body.error);
 
-          // 2. Fast sync for Creditor -> 200
-          const credRes = await request(server).post('/api/sync/wallet-cash').send({
+          // 2. Seed known USD balances and verify direct client walletCash tampering is blocked with 403
+          await request(server).post('/api/test/seed-wallet-cash').send({
             userId: w.credUserId,
+            accountId: w.credUserId,
+            walletCash: 100,
+            currency: 'USD',
+            walletCurrency: 'USD',
+            mode: 'ONLINE',
+          });
+          const tamperCredRes = await request(server).post('/api/sync/wallet-cash').send({
+            userId: w.credUserId,
+            accountId: w.credUserId,
             walletCash: 1600.75,
             currency: 'USD',
           });
-          expect(credRes.status).toBe(200);
-          expect(credRes.body.success).toBe(true);
-          expect(credRes.body.walletCash).toBe(1600.75);
+          expect(tamperCredRes.status).toBe(403);
+          expect(tamperCredRes.body.success).toBe(false);
+          expect(tamperCredRes.body.walletCashServerAuthoritative).toBe(true);
+          expect(tamperCredRes.body.walletCash).toBe(100);
 
-          // 3. Fast sync for Debtor -> 200
-          const debRes = await request(server).post('/api/sync/wallet-cash').send({
+          await request(server).post('/api/test/seed-wallet-cash').send({
             userId: w.debUserId,
+            accountId: w.debUserId,
+            walletCash: 75,
+            currency: 'USD',
+            walletCurrency: 'USD',
+            mode: 'ONLINE',
+          });
+          const tamperDebRes = await request(server).post('/api/sync/wallet-cash').send({
+            userId: w.debUserId,
+            accountId: w.debUserId,
             walletCash: 750.25,
             currency: 'USD',
           });
-          expect(debRes.status).toBe(200);
-          expect(debRes.body.success).toBe(true);
-          expect(debRes.body.walletCash).toBe(750.25);
+          expect(tamperDebRes.status).toBe(403);
+          expect(tamperDebRes.body.success).toBe(false);
+          expect(tamperDebRes.body.walletCashServerAuthoritative).toBe(true);
+          expect(tamperDebRes.body.walletCash).toBe(75);
+
+          // 3. Server-authoritative currency preference & conversion sync succeeds when not forging cash
+          const switchEurRes = await request(server).post('/api/sync/wallet-cash').send({
+            userId: w.credUserId,
+            accountId: w.credUserId,
+            currency: 'EUR',
+            walletCurrency: 'EUR',
+            mode: 'ONLINE',
+          });
+          expect(switchEurRes.status).toBe(200);
+          expect(switchEurRes.body.success).toBe(true);
+          expect(switchEurRes.body.walletCurrency).toBe('EUR');
+          expect(switchEurRes.body.walletCash).toBeGreaterThan(0);
+          expect(switchEurRes.body.walletCash).not.toBe(100);
+
+          const switchUsdRes = await request(server).post('/api/sync/wallet-cash').send({
+            userId: w.credUserId,
+            accountId: w.credUserId,
+            currency: 'USD',
+            walletCurrency: 'USD',
+            mode: 'ONLINE',
+          });
+          expect(switchUsdRes.status).toBe(200);
+          expect(switchUsdRes.body.walletCurrency).toBe('USD');
+          expect(switchUsdRes.body.walletCash).toBeCloseTo(100, 1);
         }
       });
     });
@@ -10771,7 +10784,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
           await ensureFriends({ id: id1, username: u1 }, { id: id2, username: u2 });
         }
         for (const uid of [regAId, regBId, subAAcc.id, subBAcc.id]) {
-          await request(server).post('/api/sync/wallet-cash').send({
+          await request(server).post('/api/test/seed-wallet-cash').send({
             userId: uid,
             accountId: uid,
             mode: 'ONLINE',
@@ -13423,7 +13436,7 @@ describe('FairShare Logic & Security Test Suite (Double-Check Pipeline)', () => 
         });
         expect(syncA.status).toBe(200);
 
-        const syncWalletA = await request(server).post('/api/sync/wallet-cash').send({
+        const syncWalletA = await request(server).post('/api/test/seed-wallet-cash').send({
           userId: idA,
           mode: 'ONLINE',
           walletCash: walletCashA,

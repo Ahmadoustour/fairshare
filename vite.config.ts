@@ -4,6 +4,15 @@ import { fileURLToPath } from 'url';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+export const PWA_NAVIGATE_FALLBACK_DENYLIST: RegExp[] = [
+  /^\/api($|\/)/,
+  /^\/auth($|\/)/,
+  /^\/transactions($|\/)/,
+  /^\/sync($|\/)/,
+  /^\/friends($|\/)/,
+  /^\/notifications($|\/)/,
+];
+
 export default defineConfig(() => {
   return {
     envPrefix: ['VITE_'],
@@ -47,14 +56,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [
-            /^\/api($|\/)/,
-            /^\/auth($|\/)/,
-            /^\/transactions($|\/)/,
-            /^\/sync($|\/)/,
-            /^\/friends($|\/)/,
-            /^\/notifications($|\/)/,
-          ],
+          navigateFallbackDenylist: PWA_NAVIGATE_FALLBACK_DENYLIST,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

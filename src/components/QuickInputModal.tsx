@@ -47,6 +47,7 @@ import {
   MAX_ACTIVE_UNSETTLED_TRANSACTIONS,
   isDuplicateDirectTransaction,
   getUnifiedLimitReachedMessage,
+  getPendingPeerLimitReachedMessage,
   generateRandomLocalContactId,
   generateRandomFriendContactId,
 } from '../utils/debtMatching';
@@ -483,10 +484,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     return convertToBase(signedTargetVal, txCurrency);
   }, [rawAmountValue, amountSign, txCurrency]);
 
-  const isNewRequestLimitReached = useMemo(() => {
+  const newRequestLimitKind = useMemo<'NONE' | 'UNIFIED' | 'PENDING_PEER'>(() => {
     const nowMs = Date.now();
     if (getActiveUnsettledTransactionCount(transactions) >= MAX_ACTIVE_UNSETTLED_TRANSACTIONS) {
-      return true;
+      return 'UNIFIED';
     }
 
     const isPeerRequest =
@@ -494,19 +495,19 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       ((entryMode === 'DEBT' && onlineDebtType === 'REQUEST') ||
         (entryMode === 'DIRECT' && onlineCashflowType === 'REQUEST'));
     if (!isPeerRequest) {
-      return getDailyDirectTransactionCount(transactions, nowMs) >= MAX_DAILY_DIRECT_TRANSACTIONS;
+      return getDailyDirectTransactionCount(transactions, nowMs) >= MAX_DAILY_DIRECT_TRANSACTIONS ? 'UNIFIED' : 'NONE';
     }
 
     if (CooldownStorage.isAntiSpamCooldownActive('online')) {
-      return true;
+      return 'UNIFIED';
     }
 
     if (getDailyGlobalOnlineRequestCount(transactions, currentUsername, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
-      return true;
+      return 'UNIFIED';
     }
 
     const rawTrimmed = contactInput.trim();
-    if (!rawTrimmed) return false;
+    if (!rawTrimmed) return 'NONE';
     const cleanInputName = rawTrimmed.toLowerCase().replace(/^@+/, '');
     const matchedFriend =
       selectedContact && isFriendContact(selectedContact)
@@ -518,14 +519,17 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           );
     const resolvedContactId = matchedFriend?.id;
 
-    const recentNewCount = getDailyNewRequestCountForPeer(transactions, {
-      myUsername: currentUsername,
-      contactId: resolvedContactId,
-      contactName: rawTrimmed,
-      targetUsername: cleanInputName,
-      nowMs,
-    });
-    if (recentNewCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) return true;
+    if (
+      isDailyPeerRejectionShieldActive(transactions, {
+        myUsername: currentUsername,
+        contactId: resolvedContactId,
+        contactName: rawTrimmed,
+        targetUsername: cleanInputName,
+        nowMs,
+      })
+    ) {
+      return 'UNIFIED';
+    }
 
     const pendingCount = getPendingRequestCountForPeer(transactions, {
       myUsername: currentUsername,
@@ -533,15 +537,16 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       contactName: rawTrimmed,
       targetUsername: cleanInputName,
     });
-    if (pendingCount >= MAX_PENDING_REQUESTS_PER_PEER) return true;
+    if (pendingCount >= MAX_PENDING_REQUESTS_PER_PEER) return 'PENDING_PEER';
 
-    return isDailyPeerRejectionShieldActive(transactions, {
+    const recentNewCount = getDailyNewRequestCountForPeer(transactions, {
       myUsername: currentUsername,
       contactId: resolvedContactId,
       contactName: rawTrimmed,
       targetUsername: cleanInputName,
       nowMs,
     });
+    return recentNewCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER ? 'UNIFIED' : 'NONE';
   }, [
     isOpen,
     activeSyncMode,
@@ -555,6 +560,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     currentUsername,
     antiSpamVersion,
   ]);
+  const isNewRequestLimitReached = newRequestLimitKind !== 'NONE';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -840,25 +846,21 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       }
     }
 
-    // 24-Hour New Request Rules (40 global/24h, 7 per-peer/24h, 5 pending/peer, 3 consecutive rejections shield)
+    // Online New Request Rules (3 consecutive rejections shield, 8 permanent pending/peer, 40 global/24h, 7 per-peer/24h)
     if (isPeerRequest && activeSyncMode === 'ONLINE') {
       const nowMs = Date.now();
-      if (getDailyGlobalOnlineRequestCount(transactions, currentUsername, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
-        setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
-        setIsSubmitting(false);
-        return;
-      }
-
       const contactIdentifier = name.trim().toLowerCase();
-      const recentNewRequestsCount = getDailyNewRequestCountForPeer(transactions, {
+
+      // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
+      const rejectionShieldActive = isDailyPeerRejectionShieldActive(transactions, {
         myUsername: currentUsername,
         contactId,
-        contactName: name,
+        contactName: contactIdentifier,
         targetUsername: finalTargetUser,
         nowMs,
       });
 
-      if (recentNewRequestsCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) {
+      if (rejectionShieldActive) {
         setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
         setIsSubmitting(false);
         return;
@@ -872,21 +874,26 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       });
 
       if (pendingPeerCount >= MAX_PENDING_REQUESTS_PER_PEER) {
+        setDuplicateWarning(getPendingPeerLimitReachedMessage(isArabic));
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (getDailyGlobalOnlineRequestCount(transactions, currentUsername, nowMs) >= MAX_DAILY_ONLINE_REQUESTS_GLOBAL) {
         setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
         setIsSubmitting(false);
         return;
       }
 
-      // Max 3 Rejections Shield: if 3 consecutive NEW requests to this person were rejected within 24h, temporarily block sender
-      const rejectionShieldActive = isDailyPeerRejectionShieldActive(transactions, {
+      const recentNewRequestsCount = getDailyNewRequestCountForPeer(transactions, {
         myUsername: currentUsername,
         contactId,
-        contactName: contactIdentifier,
+        contactName: name,
         targetUsername: finalTargetUser,
         nowMs,
       });
 
-      if (rejectionShieldActive) {
+      if (recentNewRequestsCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) {
         setDuplicateWarning(getUnifiedLimitReachedMessage(isArabic));
         setIsSubmitting(false);
         return;
@@ -1961,7 +1968,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           {isNewRequestLimitReached && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
-              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+              <span>
+                {newRequestLimitKind === 'PENDING_PEER'
+                  ? getPendingPeerLimitReachedMessage(isArabic)
+                  : getUnifiedLimitReachedMessage(isArabic)}
+              </span>
             </div>
           )}
 

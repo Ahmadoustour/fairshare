@@ -28,6 +28,7 @@ import {
   saveLockState,
   loadLockState,
   clearLockState,
+  computeLockStateTag,
 } from '../src/components/SecurityLockScreen.tsx';
 import {
   performWebAuthnAssertion,
@@ -81,13 +82,12 @@ async function createUser(prefix: string, seed: number, options?: { skipVerify?:
       .set('Authorization', `Bearer ${token}`)
       .send({ email, userId: user.id });
     expect(otpReq.status).toBe(200);
-    if (otpReq.body?.code) {
-      const ver = await request(app)
-        .post('/api/auth/confirm-verify-email-otp')
-        .set('Authorization', `Bearer ${token}`)
-        .send({ email, userId: user.id, otp: otpReq.body.code });
-      expect(ver.status).toBe(200);
-    }
+    expect(otpReq.body?.code).toBeTruthy();
+    const ver = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ email, userId: user.id, otp: otpReq.body.code });
+    expect(ver.status).toBe(200);
   }
   return { user, token, email, password, username };
 }
@@ -453,13 +453,15 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       });
     expect(peerSubSync.status).toBe(200);
     const peerSubId = (peerSubSync.body.accounts || []).find((a: any) => a.username === `sub_peer_${baseSeed}`)?.id || peerSubIdReq;
-    await request(app)
+    const peerSubBkp = await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${peer.token}`)
       .send({ userId: peer.user.id, accountId: peerSubId, mode: 'ONLINE', currency: 'GBP', walletCurrency: 'GBP', contacts: [], transactions: [] });
+    expect(peerSubBkp.status).toBe(200);
 
     const botHdr1 = { 'x-test-bot-secret': process.env.TEST_BOT_SECRET || 'fairshare-live-test-bot-2026' };
-    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${peer.token}`).set(botHdr1).send({ userId: peer.user.id, walletCash: 600, walletCurrency: 'USD', mode: 'ONLINE' });
+    const peerSeedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${peer.token}`).set(botHdr1).send({ userId: peer.user.id, walletCash: 600, walletCurrency: 'USD', mode: 'ONLINE' });
+    expect(peerSeedRes.status).toBe(200);
 
     const mkConfirmedDebt = async (id: string, lender: typeof owner, borrower: typeof peer, amt: number) => {
       const cRes = await request(app)
@@ -716,8 +718,10 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     await makeFriends(creditor, debtor);
 
     const botHdr = { 'x-test-bot-secret': process.env.TEST_BOT_SECRET || 'fairshare-live-test-bot-2026' };
-    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${creditor.token}`).set(botHdr).send({ userId: creditor.user.id, walletCash: 300, walletCurrency: 'USD', mode: 'ONLINE' });
-    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debtor.token}`).set(botHdr).send({ userId: debtor.user.id, walletCash: 300, walletCurrency: 'USD', mode: 'ONLINE' });
+    const credSeedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${creditor.token}`).set(botHdr).send({ userId: creditor.user.id, walletCash: 300, walletCurrency: 'USD', mode: 'ONLINE' });
+    expect(credSeedRes.status).toBe(200);
+    const debSeedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debtor.token}`).set(botHdr).send({ userId: debtor.user.id, walletCash: 300, walletCurrency: 'USD', mode: 'ONLINE' });
+    expect(debSeedRes.status).toBe(200);
 
     const debtId = `tx_debt_rep_${baseSeed}`;
     const debtTx = await request(app)
@@ -966,11 +970,22 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       expect(await unprotectVaultAesGcmAsync('test_aes_key', aesSealed)).toBe(secretPayload);
       expect(await unprotectVaultAesGcmAsync('wrong_aes_key', aesSealed)).toBeNull();
 
-      // Verify SecurityLockScreen uses dynamic CSPRNG salt rather than hardcoded fs_lock_guard_v1
-      const lockSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/SecurityLockScreen.tsx'), 'utf8');
-      expect(lockSrc).not.toContain('fs_lock_guard_v1');
-      expect(lockSrc).toContain('getLockGuardSalt');
-      expect(lockSrc).toContain('crypto.getRandomValues');
+      // Verify SecurityLockScreen generates a dynamic CSPRNG salt at runtime and rejects forged static tags
+      clearLockState('usr_salt_test');
+      saveLockState('usr_salt_test', { failCount: 1, lockedUntil: 0 });
+      const generatedSalt = storeMap.get('fairshare_lock_guard_salt_v2') || '';
+      expect(generatedSalt.length).toBeGreaterThanOrEqual(24);
+      expect(generatedSalt).not.toBe('fs_lock_guard_v1');
+      expect(loadLockState('usr_salt_test').failCount).toBe(1);
+      expect(loadLockState('usr_salt_test').tampered).toBeUndefined();
+      // Forging a zeroed failCount with a tampered tag triggers tamper escalation at runtime
+      const lockRaw = JSON.parse(storeMap.get('fairshare_lock_attempts_usr_salt_test') || '{}');
+      expect(lockRaw.tag).toBe(computeLockStateTag('fairshare_lock_attempts_usr_salt_test', 1, 0));
+      storeMap.set('fairshare_lock_attempts_usr_salt_test', JSON.stringify({ failCount: 0, lockedUntil: 0, tag: '0000000000000000' }));
+      const tamperedLock = loadLockState('usr_salt_test');
+      expect(tamperedLock.tampered).toBe(true);
+      expect(tamperedLock.lockedUntil).toBeGreaterThan(Date.now());
+      clearLockState('usr_salt_test');
 
       // Verify storageService.saveTransactions upgrades stored blob to fs_aes_v1: and hydrates across reload
       storageService.saveTransactions(
@@ -1026,8 +1041,10 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     const actualSubId = (syncAcc.body.accounts || []).find((a: any) => a.username === subUsername)?.id || subId;
 
     const botHdr = { 'x-test-bot-secret': process.env.TEST_BOT_SECRET || 'fairshare-live-test-bot-2026' };
-    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${owner.token}`).set(botHdr).send({ userId: owner.user.id, walletCash: 200, walletCurrency: 'USD', mode: 'ONLINE' });
-    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${peer.token}`).set(botHdr).send({ userId: peer.user.id, walletCash: 200, walletCurrency: 'USD', mode: 'ONLINE' });
+    const ownSeed = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${owner.token}`).set(botHdr).send({ userId: owner.user.id, walletCash: 200, walletCurrency: 'USD', mode: 'ONLINE' });
+    expect(ownSeed.status).toBe(200);
+    const peerSeed = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${peer.token}`).set(botHdr).send({ userId: peer.user.id, walletCash: 200, walletCurrency: 'USD', mode: 'ONLINE' });
+    expect(peerSeed.status).toBe(200);
 
     const sharedTxId = `tx_cross_purge_${baseSeed}`;
     const sharedContactId = `c-online-local-shared-${baseSeed}`;
@@ -1090,7 +1107,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
     // Sub-account purge of a primary tx ID must NOT purge primary's tx or contact
     const primTxId = `tx_prim_keep_${baseSeed}`;
     const primContactId = `c-online-local-prim-${baseSeed}`;
-    await request(app)
+    const primKeepBkp = await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${owner.token}`)
       .send({
@@ -1114,7 +1131,8 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
           date: new Date().toISOString(),
         }],
       });
-    await request(app)
+    expect(primKeepBkp.status).toBe(200);
+    const subPurgeBkp = await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${owner.token}`)
       .send({
@@ -1128,6 +1146,7 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
         deletedTransactionIds: [primTxId],
         deletedContactIds: [primContactId],
       });
+    expect(subPurgeBkp.status).toBe(200);
     const primRestore = await request(app)
       .get('/api/sync/restore')
       .set('Authorization', `Bearer ${owner.token}`)
@@ -1701,13 +1720,12 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       .set('Authorization', `Bearer ${rstToken}`)
       .send({ email: rstGmail, userId: rstUser.id });
     expect(rstVerReq.status).toBe(200);
-    if (rstVerReq.body?.code) {
-      const rstVerRes = await request(app)
-        .post('/api/auth/confirm-verify-email-otp')
-        .set('Authorization', `Bearer ${rstToken}`)
-        .send({ email: rstGmail, userId: rstUser.id, otp: rstVerReq.body.code });
-      expect(rstVerRes.status).toBe(200);
-    }
+    expect(rstVerReq.body?.code).toBeTruthy();
+    const rstVerRes = await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${rstToken}`)
+      .send({ email: rstGmail, userId: rstUser.id, otp: rstVerReq.body.code });
+    expect(rstVerRes.status).toBe(200);
 
     const rst1 = await request(app)
       .post('/api/auth/send-reset-otp')
@@ -1978,14 +1996,13 @@ describe('Deep Security Audit Fixes Verification Suite', () => {
       expect(rawSettingsSync).not.toContain('currentWalletCash');
 
       // Upgrade via Web Crypto AES-GCM and verify full reload hydration roundtrip
-      if (origSubtle) {
-        await flushPendingVaultEncryption();
-        expect((store.get(PENDING_UNLOAD_BACKUP_KEY) || '').startsWith('fs_aes_v1:')).toBe(true);
-        expect((store.get(settingsKey) || '').startsWith('fs_aes_v1:')).toBe(true);
+      expect(origSubtle).toBeDefined();
+      await flushPendingVaultEncryption();
+      expect((store.get(PENDING_UNLOAD_BACKUP_KEY) || '').startsWith('fs_aes_v1:')).toBe(true);
+      expect((store.get(settingsKey) || '').startsWith('fs_aes_v1:')).toBe(true);
 
-        clearVaultCacheForTest();
-        await hydrateVaultAesGcmCache();
-      }
+      clearVaultCacheForTest();
+      await hydrateVaultAesGcmCache();
 
       const restoredUnload = getPendingUnloadBackup(accId, accId);
       expect(restoredUnload?.walletCash).toBe(845);

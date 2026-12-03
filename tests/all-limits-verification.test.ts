@@ -3,141 +3,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { jest } from '@jest/globals';
 import nodemailer from 'nodemailer';
-import rawRequest from 'supertest';
+import request from 'supertest';
 import { app, buildLoginSecurityAlertEmailContent } from '../api/index.ts';
 import {
   pruneExpiredPendingRequests,
   PENDING_TX_REQUEST_EXPIRATION_MS,
   calculateContactDebtMetrics,
+  getPendingPeerLimitReachedMessage,
 } from '../src/utils/debtMatching.ts';
 import { notificationService } from '../src/services/notificationService.ts';
-
-const autoAuthTokens = new Map<string, string>();
-function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '') {
-  if (!token || typeof token !== 'string') return;
-  const dev = String(deviceId || '').trim().toLowerCase();
-  for (const c of [user?.id, user?.username, user?.email, ...extraKeys]) {
-    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
-    if (!k) continue;
-    if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
-    autoAuthTokens.set(k, token);
-  }
-}
-function resolveAutoAuthToken(url: string, body: any, deviceId = ''): string | undefined {
-  const candidates: any[] = [];
-  if (url.includes('/friends/respond')) {
-    candidates.push(body?.userId, body?.username);
-  } else if (url.includes('/friends/send-request')) {
-    candidates.push(body?.senderUserId, body?.senderUsername);
-  } else if (url.includes('/transactions/respond-online')) {
-    candidates.push(body?.responderUserId, body?.responderUsername);
-  } else if (url.includes('/transactions/modify-debt')) {
-    candidates.push(body?.actorUserId, body?.actorUsername);
-  } else if (url.includes('/transactions/extend-debt')) {
-    candidates.push(body?.requestedBy, body?.actorUsername, body?.username);
-  } else if (url.includes('/transactions/partial-repayment')) {
-    candidates.push(body?.actorUsername, body?.payerUsername);
-  } else if (url.includes('/transactions/edit-pending')) {
-    candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
-  } else if (url.includes('/transactions/create-online') || url.includes('/send-debt-reminder')) {
-    candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername);
-  } else {
-    candidates.push(
-      body?.userId,
-      body?.senderUserId,
-      body?.username,
-      body?.senderUsername,
-      body?.email,
-      body?.currentEmail,
-      body?.identifier
-    );
-  }
-  const qIdx = url.indexOf('?');
-  if (qIdx !== -1) {
-    const sp = new URLSearchParams(url.slice(qIdx + 1));
-    candidates.push(sp.get('userId'), sp.get('username'), sp.get('email'));
-  }
-  const dev = String(deviceId || '').trim().toLowerCase();
-  for (const c of candidates) {
-    const k = String(c || '').trim().toLowerCase().replace(/^@+/, '');
-    if (!k) continue;
-    if (dev && autoAuthTokens.has(`${k}::${dev}`)) return autoAuthTokens.get(`${k}::${dev}`);
-    if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
-  }
-  return undefined;
-}
-function request(target: any) {
-  const client = rawRequest(target);
-  const wrapMethod = (m: 'get' | 'post' | 'put' | 'patch' | 'delete') => (url: string) => {
-    const t = client[m](url);
-    let hasExplicitAuth = false;
-    let sentBody: any = null;
-    let devId = '';
-    const origSet = t.set.bind(t);
-    const origSend = t.send.bind(t);
-    const origThen = t.then.bind(t);
-    t.set = ((field: any, val?: any) => {
-      if (typeof field === 'string') {
-        const low = field.toLowerCase();
-        if (low === 'authorization') hasExplicitAuth = true;
-        if (low === 'x-device-id') devId = String(val || '');
-      } else if (field && typeof field === 'object') {
-        for (const [fk, fv] of Object.entries(field)) {
-          const low = fk.toLowerCase();
-          if (low === 'authorization') hasExplicitAuth = true;
-          if (low === 'x-device-id') devId = String(fv || '');
-        }
-      }
-      return origSet(field, val);
-    }) as any;
-    t.send = ((data?: any) => {
-      sentBody = data;
-      return origSend(data);
-    }) as any;
-    t.then = ((onFulfilled?: any, onRejected?: any) => {
-      if (!hasExplicitAuth) {
-        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|register-resend-otp|reset-password-with-otp)|test\/)/.test(url);
-        if (!isPublic) {
-          const tok = resolveAutoAuthToken(url, sentBody, devId);
-          if (tok) origSet('Authorization', `Bearer ${tok}`);
-        }
-      }
-      return origThen(async (res: any) => {
-        if (res?.body?.token) {
-          saveAutoAuthToken(res.body.user, res.body.token, [sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier], devId);
-        }
-        if (
-          url.includes('/register-init') &&
-          res?.status === 201 &&
-          res?.body?.user?.id &&
-          res?.body?.token &&
-          process.env.NODE_ENV === 'test'
-        ) {
-          await rawRequest(target)
-            .post('/api/test/seed-wallet-cash')
-            .set('Authorization', `Bearer ${res.body.token}`)
-            .send({ userId: res.body.user.id, walletCash: 500000 });
-        }
-        return onFulfilled ? onFulfilled(res) : res;
-      }, onRejected);
-    }) as any;
-    return t;
-  };
-  return {
-    get: wrapMethod('get'),
-    post: wrapMethod('post'),
-    put: wrapMethod('put'),
-    patch: wrapMethod('patch'),
-    delete: wrapMethod('delete'),
-  };
-}
 
 async function fetchTestOtp(email: string, directCode?: string): Promise<string> {
   if (directCode && /^\d{6}$/.test(String(directCode))) {
     return String(directCode);
   }
   const res = await request(app).get(`/api/test/last-otp?email=${encodeURIComponent(email)}`);
-  return res.body?.otp || res.body?.code || '';
+  expect(res.status).toBe(200);
+  const otp = String(res.body?.otp || res.body?.code || '').trim();
+  expect(otp).toMatch(/^\d{6}$/);
+  return otp;
 }
 
 describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Coverage)', () => {
@@ -172,15 +56,17 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .post('/api/auth/register-init')
         .set('x-fairshare-test', 'true')
         .send({ name: 'OTP Full Escalation', username, email, password: 'OtpFull#2026!' });
-      expect([200, 201]).toContain(reg.status);
+      expect(reg.status).toBe(201);
       const uid = reg.body.user.id;
+      const tok = reg.body.token;
+      expect(tok).toBeTruthy();
 
       // Send #1 -> allowed; immediate retry -> 60s cooldown
-      const s1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s1.body.success).toBe(true);
 
       baseNow += 1000;
-      const retry1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const retry1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(retry1.body.success).toBe(false);
       expect(retry1.body.rateLimitExceeded).toBe(true);
       expect(retry1.body.remainingSeconds).toBeGreaterThanOrEqual(55);
@@ -188,22 +74,22 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Advance +60s -> Send #2 allowed; immediate retry -> 60s cooldown
       baseNow += 60 * 1000;
-      const s2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s2.body.success).toBe(true);
 
       baseNow += 1000;
-      const retry2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const retry2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(retry2.body.success).toBe(false);
       expect(retry2.body.remainingSeconds).toBeGreaterThanOrEqual(55);
       expect(retry2.body.remainingSeconds).toBeLessThanOrEqual(60);
 
       // Advance +60s -> Send #3 allowed; immediate retry -> ESCALATED 180s (3m) cooldown!
       baseNow += 60 * 1000;
-      const s3 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s3 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s3.body.success).toBe(true);
 
       baseNow += 1000;
-      const retry3 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const retry3 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(retry3.body.success).toBe(false);
       expect(retry3.body.rateLimitExceeded).toBe(true);
       expect(retry3.body.remainingSeconds).toBeGreaterThan(170);
@@ -211,17 +97,17 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Waiting only 65s is NOT enough when escalated to 180s
       baseNow += 65 * 1000;
-      const retry3StillBlocked = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const retry3StillBlocked = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(retry3StillBlocked.body.success).toBe(false);
       expect(retry3StillBlocked.body.remainingSeconds).toBeGreaterThan(100);
 
       // Complete 181s -> Send #4 allowed; immediate retry -> ESCALATED 300s (5m) cooldown!
       baseNow += 116 * 1000;
-      const s4 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s4 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s4.body.success).toBe(true);
 
       baseNow += 1000;
-      const retry4 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const retry4 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(retry4.body.success).toBe(false);
       expect(retry4.body.rateLimitExceeded).toBe(true);
       expect(retry4.body.remainingSeconds).toBeGreaterThan(290);
@@ -229,45 +115,45 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Waiting 185s is NOT enough when escalated to 300s
       baseNow += 185 * 1000;
-      const retry4StillBlocked = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const retry4StillBlocked = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(retry4StillBlocked.body.success).toBe(false);
       expect(retry4StillBlocked.body.remainingSeconds).toBeGreaterThan(100);
 
       // Complete 301s -> Send #5 allowed (now 5 OTPs sent in hour 1)
       baseNow += 116 * 1000;
-      const s5 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s5 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s5.body.success).toBe(true);
 
       // Advance +301s -> Send #6 STILL within 1 hour -> BLOCKED by Hourly Cap (5/hour)
       baseNow += 301 * 1000;
-      const s6BlockedHour = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s6BlockedHour = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s6BlockedHour.body.success).toBe(false);
       expect(s6BlockedHour.body.rateLimitExceeded).toBe(true);
       expect(String(s6BlockedHour.body.error)).toMatch(/تم استنفاذ الحد المسموح|دقيقة|limit reached|minute/i);
 
       // Advance +61 minutes -> Hour 1 slots roll off -> Sends #6, #7, #8 (301s apart) succeed!
       baseNow += 61 * 60 * 1000;
-      const s6 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s6 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s6.body.success).toBe(true);
 
       baseNow += 301 * 1000;
-      const s7 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s7 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s7.body.success).toBe(true);
 
       baseNow += 301 * 1000;
-      const s8 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s8 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s8.body.success).toBe(true);
 
       // Advance +2 hours & +301s (hourly cap is clear, still inside 24h) -> Send #9 BLOCKED by Daily Cap (8/24h)!
       baseNow += 2 * 60 * 60 * 1000;
-      const s9BlockedDaily = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s9BlockedDaily = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s9BlockedDaily.body.success).toBe(false);
       expect(s9BlockedDaily.body.rateLimitExceeded).toBe(true);
       expect(String(s9BlockedDaily.body.error)).toMatch(/تم استنفاذ الحد المسموح|ساعة|limit reached|hour/i);
 
       // Advance +24 hours from start -> Daily window expires -> Send #10 SUCCEEDS!
       baseNow += 24 * 60 * 60 * 1000;
-      const s10After24h = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const s10After24h = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(s10After24h.body.success).toBe(true);
     });
 
@@ -282,17 +168,19 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .post('/api/auth/register-init')
         .set('x-fairshare-test', 'true')
         .send({ name: 'Cross OTP User', username, email, password: 'CrossOtp#2026!' });
-      expect([200, 201]).toContain(reg.status);
+      expect(reg.status).toBe(201);
       const uid = reg.body.user.id;
+      const tok = reg.body.token;
+      expect(tok).toBeTruthy();
 
       // Send OTP #1 via send-verify-email-otp
-      const vSend = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: uid, email, username });
+      const vSend = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, username });
       expect(vSend.body.success).toBe(true);
       const vOtp = await fetchTestOtp(email, vSend.body?.code);
 
       // Immediately trying send-reset-otp or send-email-change-otp using dotted Gmail variant MUST hit the shared 60s cooldown!
       baseNow += 1000;
-      const emailChgBeforeConfirm = await request(app).post('/api/auth/send-email-change-otp').send({
+      const emailChgBeforeConfirm = await request(app).post('/api/auth/send-email-change-otp').set('Authorization', `Bearer ${tok}`).send({
         userId: uid,
         currentEmail: dottedEmail,
         newEmail,
@@ -304,7 +192,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(emailChgBeforeConfirm.body.rateLimitExceeded).toBe(true);
 
       // Now confirm email verification so send-reset-otp is unlocked for verified accounts
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email, otp: vOtp });
+      const vConf = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, otp: vOtp });
+      expect(vConf.status).toBe(200);
 
       // Advance +61s -> send-reset-otp using dotted Gmail variant succeeds (OTP #2)
       baseNow += 61 * 1000;
@@ -313,7 +202,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Immediately trying send-email-change-otp after send-reset-otp MUST hit the shared 60s cooldown!
       baseNow += 1000;
-      const emailChgImmediate = await request(app).post('/api/auth/send-email-change-otp').send({
+      const emailChgImmediate = await request(app).post('/api/auth/send-email-change-otp').set('Authorization', `Bearer ${tok}`).send({
         userId: uid,
         currentEmail: email,
         newEmail,
@@ -325,7 +214,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Advance +61s -> send-email-change-otp succeeds (OTP #3), then +181s -> #4, +301s -> #5
       baseNow += 61 * 1000;
-      const emailChgOk = await request(app).post('/api/auth/send-email-change-otp').send({
+      const emailChgOk = await request(app).post('/api/auth/send-email-change-otp').set('Authorization', `Bearer ${tok}`).send({
         userId: uid,
         currentEmail: email,
         newEmail,
@@ -344,7 +233,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Switching back to send-email-change-otp within the same hour MUST be blocked by shared 5/hour cap!
       baseNow += 301 * 1000;
-      const r6Blocked = await request(app).post('/api/auth/send-email-change-otp').send({
+      const r6Blocked = await request(app).post('/api/auth/send-email-change-otp').set('Authorization', `Bearer ${tok}`).send({
         userId: uid,
         currentEmail: email,
         newEmail,
@@ -414,24 +303,33 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .set('user-agent', originUa)
         .set('x-device-id', 'trusted_cross_1')
         .send({ name: 'Cross PW User', username, email, password: 'CrossPw#0001!' });
+      expect(reg.status).toBe(201);
       const uid = reg.body.user.id;
+      let tok = reg.body.token;
+      expect(tok).toBeTruthy();
 
       // Verify email so OTP reset works
-      const vSend = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: uid, email, username });
+      const vSend = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ userId: uid, email, username });
+      expect(vSend.status).toBe(200);
       const vOtp = await fetchTestOtp(email, vSend.body?.code);
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email, otp: vOtp });
+      const vConf = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email, otp: vOtp });
+      expect(vConf.status).toBe(200);
 
       // #1 Direct change-password -> 200
       const c1 = await request(app)
         .post('/api/auth/change-password')
+        .set('Authorization', `Bearer ${tok}`)
         .set('x-forwarded-for', ip)
         .set('user-agent', originUa)
         .set('x-device-id', 'trusted_cross_1')
         .send({ userId: uid, oldPassword: 'CrossPw#0001!', newPassword: 'CrossPw#0002!', confirmPassword: 'CrossPw#0002!' });
       expect(c1.status).toBe(200);
+      tok = c1.body.token;
+      expect(tok).toBeTruthy();
 
       // #2 OTP reset-password-with-otp -> 200
       const rSend1 = await request(app).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email, userId: uid });
+      expect(rSend1.status).toBe(200);
       const rOtp1 = await fetchTestOtp(email, rSend1.body?.code);
       const c2 = await request(app)
         .post('/api/auth/reset-password-with-otp')
@@ -440,18 +338,24 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .set('x-device-id', 'trusted_cross_1')
         .send({ email, userId: uid, otp: rOtp1, newPassword: 'CrossPw#0003!', confirmPassword: 'CrossPw#0003!' });
       expect(c2.status).toBe(200);
+      tok = c2.body.token;
+      expect(tok).toBeTruthy();
 
       // #3 Direct change-password -> 200
       const c3 = await request(app)
         .post('/api/auth/change-password')
+        .set('Authorization', `Bearer ${tok}`)
         .set('x-forwarded-for', ip)
         .set('user-agent', originUa)
         .set('x-device-id', 'trusted_cross_1')
         .send({ userId: uid, oldPassword: 'CrossPw#0003!', newPassword: 'CrossPw#0004!', confirmPassword: 'CrossPw#0004!' });
       expect(c3.status).toBe(200);
+      tok = c3.body.token;
+      expect(tok).toBeTruthy();
 
       // #4 Attempt via OTP reset within 24h -> BLOCKED HTTP 429!
       const rSend2 = await request(app).post('/api/auth/send-reset-otp').set('x-bypass-cooldown', 'true').send({ email, userId: uid });
+      expect(rSend2.status).toBe(200);
       const rOtp2 = await fetchTestOtp(email, rSend2.body?.code);
       const c4Blocked = await request(app)
         .post('/api/auth/reset-password-with-otp')
@@ -466,6 +370,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 24 * 60 * 60 * 1000 + 5000;
       const c4After24h = await request(app)
         .post('/api/auth/change-password')
+        .set('Authorization', `Bearer ${tok}`)
         .set('x-forwarded-for', ip)
         .set('user-agent', originUa)
         .set('x-device-id', 'trusted_cross_1')
@@ -490,6 +395,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .set('user-agent', originUa)
           .set('x-device-id', 'dev_same_ip')
           .send({ name: 'Diff Browser User', username: userA, email: emailA, password: 'DiffBr#0001!' });
+        expect(regA.status).toBe(201);
         const uidA = regA.body.user.id;
 
         // Sign in on SAME IP & SAME deviceId, but DIFFERENT browser (Safari)
@@ -500,18 +406,24 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .set('x-device-id', 'dev_same_ip')
           .send({ identifier: userA, password: 'DiffBr#0001!' });
         expect(loginSafari.status).toBe(200);
+        let safariTok = loginSafari.body.token;
+        expect(safariTok).toBeTruthy();
 
         // 1st password change from Safari succeeds (200), 2nd within 48h MUST be blocked (429)
         const br1 = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${safariTok}`)
           .set('x-forwarded-for', sharedIp)
           .set('user-agent', safariUa)
           .set('x-device-id', 'dev_same_ip')
           .send({ userId: uidA, oldPassword: 'DiffBr#0001!', newPassword: 'DiffBr#0002!', confirmPassword: 'DiffBr#0002!' });
         expect(br1.status).toBe(200);
+        safariTok = br1.body.token;
+        expect(safariTok).toBeTruthy();
 
         const br2 = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${safariTok}`)
           .set('x-forwarded-for', sharedIp)
           .set('user-agent', safariUa)
           .set('x-device-id', 'dev_same_ip')
@@ -529,6 +441,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .set('user-agent', originUa)
           .set('x-device-id', 'dev_chrome_orig')
           .send({ name: 'Diff IP User', username: userB, email: emailB, password: 'DiffIp#0001!' });
+        expect(regB.status).toBe(201);
         const uidB = regB.body.user.id;
 
         // Sign in on SAME browser (Chrome) from a NEW IP
@@ -539,17 +452,23 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .set('x-device-id', 'dev_chrome_orig')
           .send({ identifier: userB, password: 'DiffIp#0001!' });
         expect(loginNewIp.status).toBe(200);
+        let newIpTok = loginNewIp.body.token;
+        expect(newIpTok).toBeTruthy();
 
         const ip1 = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${newIpTok}`)
           .set('x-forwarded-for', '198.51.100.99')
           .set('user-agent', originUa)
           .set('x-device-id', 'dev_chrome_orig')
           .send({ userId: uidB, oldPassword: 'DiffIp#0001!', newPassword: 'DiffIp#0002!', confirmPassword: 'DiffIp#0002!' });
         expect(ip1.status).toBe(200);
+        newIpTok = ip1.body.token;
+        expect(newIpTok).toBeTruthy();
 
         const ip2 = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${newIpTok}`)
           .set('x-forwarded-for', '198.51.100.99')
           .set('user-agent', originUa)
           .set('x-device-id', 'dev_chrome_orig')
@@ -579,28 +498,36 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .set('user-agent', originUa)
           .set('x-device-id', 'orig_lock_dev')
           .send({ name: '48h Expiry User', username, email, password: 'Lock48h#0001!' });
+        expect(reg.status).toBe(201);
         const uid = reg.body.user.id;
 
         // Sign in from new browser/IP and make the 1 allowed password change
-        await request(app)
+        const loginNewDev = await request(app)
           .post('/api/auth/login')
           .set('x-forwarded-for', newIp)
           .set('user-agent', safariUa)
           .set('x-device-id', 'new_lock_dev')
           .send({ identifier: username, password: 'Lock48h#0001!' });
+        expect(loginNewDev.status).toBe(200);
+        let newDevTok = loginNewDev.body.token;
+        expect(newDevTok).toBeTruthy();
 
         const newDev1 = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${newDevTok}`)
           .set('x-forwarded-for', newIp)
           .set('user-agent', safariUa)
           .set('x-device-id', 'new_lock_dev')
           .send({ userId: uid, oldPassword: 'Lock48h#0001!', newPassword: 'Lock48h#0002!', confirmPassword: 'Lock48h#0002!' });
         expect(newDev1.status).toBe(200);
+        newDevTok = newDev1.body.token;
+        expect(newDevTok).toBeTruthy();
 
         // Still blocked on new device after 47h 50m
         baseNow += (47 * 60 + 50) * 60 * 1000;
         const stillBlockedAt47h50m = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${newDevTok}`)
           .set('x-forwarded-for', newIp)
           .set('user-agent', safariUa)
           .set('x-device-id', 'new_lock_dev')
@@ -616,10 +543,13 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .set('x-device-id', 'orig_lock_dev')
           .send({ identifier: username, password: 'Lock48h#0002!' });
         expect(origRelogin.status).toBe(200);
+        const origTok = origRelogin.body.token;
+        expect(origTok).toBeTruthy();
 
         // Meanwhile, legitimate owner on Origin Device IS allowed to change password to reclaim account!
         const ownerReclaim = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${origTok}`)
           .set('x-forwarded-for', origIp)
           .set('user-agent', originUa)
           .set('x-device-id', 'orig_lock_dev')
@@ -635,9 +565,12 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           .set('x-device-id', 'new_lock_dev')
           .send({ identifier: username, password: 'Lock48h#0003!' });
         expect(newDevRelogin.status).toBe(200);
+        newDevTok = newDevRelogin.body.token;
+        expect(newDevTok).toBeTruthy();
 
         const after48h = await request(app)
           .post('/api/auth/change-password')
+          .set('Authorization', `Bearer ${newDevTok}`)
           .set('x-forwarded-for', newIp)
           .set('user-agent', safariUa)
           .set('x-device-id', 'new_lock_dev')
@@ -666,34 +599,51 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: `${prefix} B`, username: u2Name, email: u2Email, password: 'PairPass#2026!',
       });
+      expect(r1.status).toBe(201);
+      expect(r2.status).toBe(201);
       const user1 = r1.body.user;
       const user2 = r2.body.user;
+      const tok1 = r1.body.token;
+      const tok2 = r2.body.token;
+      expect(tok1).toBeTruthy();
+      expect(tok2).toBeTruthy();
 
-      const s1 = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: user1.id, email: u1Email, username: u1Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: u1Email, otp: await fetchTestOtp(u1Email, s1.body?.code) });
+      const s1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok1}`).set('x-bypass-cooldown', 'true').send({ userId: user1.id, email: u1Email, username: u1Name });
+      expect(s1.status).toBe(200);
+      const c1 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: u1Email, otp: await fetchTestOtp(u1Email, s1.body?.code) });
+      expect(c1.status).toBe(200);
 
-      const s2 = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: user2.id, email: u2Email, username: u2Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: u2Email, otp: await fetchTestOtp(u2Email, s2.body?.code) });
+      const s2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok2}`).set('x-bypass-cooldown', 'true').send({ userId: user2.id, email: u2Email, username: u2Name });
+      expect(s2.status).toBe(200);
+      const c2 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: u2Email, otp: await fetchTestOtp(u2Email, s2.body?.code) });
+      expect(c2.status).toBe(200);
 
-      const fr = await request(app).post('/api/friends/send-request').send({
+      const seed1 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, walletCash: 50000 });
+      expect(seed1.status).toBe(200);
+      const seed2 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, walletCash: 50000 });
+      expect(seed2.status).toBe(200);
+
+      const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).send({
         senderUsername: user1.username, senderName: user1.name, targetUsername: user2.username,
       });
-      if (fr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({
-          requestId: fr.body.request.id, action: 'ACCEPT', username: user2.username,
-        });
-      }
-      return { user1, user2 };
+      expect(fr.status).toBe(200);
+      expect(fr.body?.request?.id).toBeTruthy();
+      const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok2}`).send({
+        requestId: fr.body.request.id, action: 'ACCEPT', username: user2.username,
+      });
+      expect(acc.status).toBe(200);
+      return { user1, user2, tok1, tok2 };
     }
 
     it('3.1: Enforces max 3 bilateral negotiation rounds in 24h on /api/transactions/modify-debt and unlocks after 24h', async () => {
       const ts = baseNow;
-      const { user1, user2 } = await createVerifiedFriendsPair('neg3', ts);
+      const { user1, user2, tok1, tok2 } = await createVerifiedFriendsPair('neg3', ts);
       const txId = `tx_neg_cap_${ts}`;
 
       // Create & confirm a 100 USD online debt
       const cr = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .set('x-bypass-cooldown', 'true')
         .send({
           senderUserId: user1.id,
@@ -717,7 +667,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         });
       expect(cr.status).toBe(200);
 
-      const conf = await request(app).post('/api/transactions/respond-online').send({
+      const conf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
         responderUsername: user2.username,
         senderUsername: user1.username,
         actionType: 'CONFIRM',
@@ -730,6 +680,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // Rounds 1, 2, 3 within 24h MUST succeed
       const round1 = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${tok2}`)
         .send({
           transactionId: txId,
           actorUsername: user2.username,
@@ -744,6 +695,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 1000;
       const round2 = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           transactionId: txId,
           actorUsername: user1.username,
@@ -758,6 +710,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 1000;
       const round3 = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${tok2}`)
         .send({
           transactionId: txId,
           actorUsername: user2.username,
@@ -773,6 +726,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 1000;
       const round4Blocked = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           transactionId: txId,
           actorUsername: user1.username,
@@ -789,6 +743,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 24 * 60 * 60 * 1000 + 5000;
       const round4After24h = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           transactionId: txId,
           actorUsername: user1.username,
@@ -803,7 +758,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
     it('3.2: Daily Peer Quota (7/24h) & Per-Debt Settlement Cycle (3/24h) automatically unlock after 24h without manual reset', async () => {
       const ts = baseNow;
-      const { user1, user2 } = await createVerifiedFriendsPair('roll24', ts);
+      const { user1, user2, tok1, tok2 } = await createVerifiedFriendsPair('roll24', ts);
 
       // Create 7 online requests to reach peer daily cap of 7
       const debtTxId = `tx_roll_1_${ts}`;
@@ -811,6 +766,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         const id = i === 1 ? debtTxId : `tx_roll_${i}_${ts}`;
         const cr = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tok1}`)
           .send({
             senderUserId: user1.id,
             senderUsername: user1.username,
@@ -831,8 +787,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
             },
           });
         expect(cr.status).toBe(200);
-        // Confirm & keep pending count < 5 so only the 7/24h peer limit triggers
-        await request(app).post('/api/transactions/respond-online').send({
+        // Confirm & keep pending count < 8 so only the 7/24h peer limit triggers
+        const conf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
           responderUsername: user2.username,
           senderUsername: user1.username,
           actionType: 'CONFIRM',
@@ -840,12 +796,14 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           amount: 100,
           currency: 'USD',
         });
+        expect(conf.status).toBe(200);
         baseNow += 100;
       }
 
       // 8th new request to same peer within 24h MUST fail (429)
       const eighthBlocked = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id,
           senderUsername: user1.username,
@@ -872,6 +830,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         const settleId = `tx-settle-roll-${s}-${ts}`;
         const sr = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tok2}`)
           .send({
             senderUserId: user2.id,
             senderUsername: user2.username,
@@ -894,7 +853,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           });
         expect(sr.status).toBe(200);
         // Reject settlement so debt remains open and pending count stays clean
-        await request(app).post('/api/transactions/respond-online').send({
+        const rej = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok1}`).send({
           responderUsername: user1.username,
           senderUsername: user2.username,
           actionType: 'REJECT',
@@ -903,11 +862,13 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           amount: 10,
           currency: 'USD',
         });
+        expect(rej.status).toBe(200);
         baseNow += 100;
       }
 
       const sr4Blocked = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok2}`)
         .send({
           senderUserId: user2.id,
           senderUsername: user2.username,
@@ -935,6 +896,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       const eighthAfter24h = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id,
           senderUsername: user1.username,
@@ -958,6 +920,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       const sr4After24h = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok2}`)
         .send({
           senderUserId: user2.id,
           senderUsername: user2.username,
@@ -996,12 +959,15 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .post('/api/auth/register-init')
         .set('x-fairshare-test', 'true')
         .send({ name: 'Sync Guard User', username, email, password: realPassword });
-      expect([200, 201]).toContain(reg.status);
+      expect(reg.status).toBe(201);
       const uid = reg.body.user.id;
+      const tok = reg.body.token;
+      expect(tok).toBeTruthy();
 
       // Attempt to overwrite existing user's password via /api/sync/accounts
       const hijackSync = await request(app)
         .post('/api/sync/accounts')
+        .set('Authorization', `Bearer ${tok}`)
         .send({
           userId: uid,
           accounts: [
@@ -1040,22 +1006,39 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'Backdate B', username: u2Name, email: `${u2Name}@example.com`, password: 'BackPass#2026!',
       });
+      expect(r1.status).toBe(201);
+      expect(r2.status).toBe(201);
       const user1 = r1.body.user;
       const user2 = r2.body.user;
+      const tok1 = r1.body.token;
+      const tok2 = r2.body.token;
+      expect(tok1).toBeTruthy();
+      expect(tok2).toBeTruthy();
 
-      const s1 = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: user1.id, email: `${u1Name}@example.com`, username: u1Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: `${u1Name}@example.com`, otp: await fetchTestOtp(`${u1Name}@example.com`, s1.body?.code) });
-      const s2 = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: user2.id, email: `${u2Name}@example.com`, username: u2Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: `${u2Name}@example.com`, otp: await fetchTestOtp(`${u2Name}@example.com`, s2.body?.code) });
+      const s1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok1}`).set('x-bypass-cooldown', 'true').send({ userId: user1.id, email: `${u1Name}@example.com`, username: u1Name });
+      expect(s1.status).toBe(200);
+      const c1 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: `${u1Name}@example.com`, otp: await fetchTestOtp(`${u1Name}@example.com`, s1.body?.code) });
+      expect(c1.status).toBe(200);
 
-      const fr = await request(app).post('/api/friends/send-request').send({
+      const s2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok2}`).set('x-bypass-cooldown', 'true').send({ userId: user2.id, email: `${u2Name}@example.com`, username: u2Name });
+      expect(s2.status).toBe(200);
+      const c2 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: `${u2Name}@example.com`, otp: await fetchTestOtp(`${u2Name}@example.com`, s2.body?.code) });
+      expect(c2.status).toBe(200);
+
+      const seed1 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, walletCash: 50000 });
+      expect(seed1.status).toBe(200);
+      const seed2 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, walletCash: 50000 });
+      expect(seed2.status).toBe(200);
+
+      const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).send({
         senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
       });
-      if (fr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({
-          requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name,
-        });
-      }
+      expect(fr.status).toBe(200);
+      expect(fr.body?.request?.id).toBeTruthy();
+      const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok2}`).send({
+        requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name,
+      });
+      expect(acc.status).toBe(200);
 
       const backdated48hIso = new Date(baseNow - 48 * 60 * 60 * 1000).toISOString();
 
@@ -1063,6 +1046,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       for (let i = 1; i <= 7; i++) {
         const cr = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tok1}`)
           .send({
             senderUserId: user1.id,
             senderUsername: u1Name,
@@ -1084,7 +1068,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           });
         expect(cr.status).toBe(200);
         if (i < 7) {
-          await request(app).post('/api/transactions/respond-online').send({
+          const cf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
             responderUsername: u2Name,
             senderUsername: u1Name,
             actionType: 'CONFIRM',
@@ -1092,11 +1076,12 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
             amount: 50,
             currency: 'USD',
           });
+          expect(cf.status).toBe(200);
         }
       }
 
       // Confirm #7 too and try #8 (even backdated 48h) -> MUST fail with 429!
-      await request(app).post('/api/transactions/respond-online').send({
+      const cf7 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
         responderUsername: u2Name,
         senderUsername: u1Name,
         actionType: 'CONFIRM',
@@ -1104,9 +1089,11 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         amount: 50,
         currency: 'USD',
       });
+      expect(cf7.status).toBe(200);
 
       const eighthBackdated = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id,
           senderUsername: u1Name,
@@ -1133,6 +1120,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const pendTxId = `tx_bd_pend_${ts}`;
       const pCr = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id,
           senderUsername: u1Name,
@@ -1157,6 +1145,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       for (let e = 1; e <= 3; e++) {
         const ed = await request(app)
           .post('/api/transactions/edit-pending')
+          .set('Authorization', `Bearer ${tok1}`)
           .send({
             transactionId: pendTxId,
             senderUsername: u1Name,
@@ -1169,6 +1158,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       }
       const fourthEditBlocked = await request(app)
         .post('/api/transactions/edit-pending')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           transactionId: pendTxId,
           senderUsername: u1Name,
@@ -1180,7 +1170,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(fourthEditBlocked.body.pendingEditLimitReached).toBe(true);
 
       // 3) Confirm pending tx and try 3 negotiations with backdated requestedAt -> 4th MUST fail (400)!
-      await request(app).post('/api/transactions/respond-online').send({
+      const pConf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
         responderUsername: u2Name,
         senderUsername: u1Name,
         actionType: 'CONFIRM',
@@ -1188,11 +1178,14 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         amount: 83,
         currency: 'USD',
       });
+      expect(pConf.status).toBe(200);
       for (let n = 1; n <= 3; n++) {
         const actor = n % 2 === 1 ? u2Name : u1Name;
+        const actorTok = n % 2 === 1 ? tok2 : tok1;
         const counter = n % 2 === 1 ? u1Name : u2Name;
         const neg = await request(app)
           .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${actorTok}`)
           .send({
             transactionId: pendTxId,
             actorUsername: actor,
@@ -1208,6 +1201,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       }
       const fourthNegBlocked = await request(app)
         .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           transactionId: pendTxId,
           actorUsername: u1Name,
@@ -1238,8 +1232,10 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .post('/api/auth/register-init')
         .set('x-fairshare-test', 'true')
         .send({ name: 'Prod Hardening', username: prodUser, email: prodEmail, password: 'ProdHard#2026!' });
-      expect([200, 201]).toContain(reg.status);
+      expect(reg.status).toBe(201);
       const uid = reg.body.user.id;
+      const tok = reg.body.token;
+      expect(tok).toBeTruthy();
 
       const transportSpy = jest.spyOn(nodemailer, 'createTransport').mockReturnValue({
         sendMail: async () => ({ messageId: 'prod-hardening-mock' }),
@@ -1253,6 +1249,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         // 1) Spoofed headers CANNOT bypass OTP 60s cooldown in production
         const otp1 = await request(app)
           .post('/api/auth/send-verify-email-otp')
+          .set('Authorization', `Bearer ${tok}`)
           .set('x-bypass-cooldown', 'true')
           .set('x-fairshare-test', 'true')
           .send({ userId: uid, email: prodEmail, username: prodUser });
@@ -1261,6 +1258,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         baseNow += 1000;
         const otp2Spoofed = await request(app)
           .post('/api/auth/send-verify-email-otp')
+          .set('Authorization', `Bearer ${tok}`)
           .set('x-bypass-cooldown', 'true')
           .set('x-fairshare-test', 'true')
           .set('x-fairshare-live-bot', 'authorized_fairshare_live_runner')
@@ -1273,12 +1271,14 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         // 2) Spoofed x-bypass-cooldown CANNOT bypass /api/export-backup 15s cooldown in production
         const exp1 = await request(app)
           .post('/api/export-backup')
+          .set('Authorization', `Bearer ${tok}`)
           .set('x-bypass-cooldown', 'true')
           .send({ userId: uid });
         expect(exp1.status).toBe(200);
 
         const exp2Spoofed = await request(app)
           .post('/api/export-backup')
+          .set('Authorization', `Bearer ${tok}`)
           .set('x-bypass-cooldown', 'true')
           .set('x-fairshare-test', 'true')
           .send({ userId: uid });
@@ -1287,6 +1287,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         // Production blocks bypass secrets too until 15s cooldown elapses, then allows export
         const expBlockedProd = await request(app)
           .post('/api/export-backup')
+          .set('Authorization', `Bearer ${tok}`)
           .set('x-bypass-cooldown', 'true')
           .set('x-live-test-secret', 'top-secret-ci-token-2026')
           .send({ userId: uid });
@@ -1295,6 +1296,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         baseNow += 16 * 1000;
         const expAfterCooldown = await request(app)
           .post('/api/export-backup')
+          .set('Authorization', `Bearer ${tok}`)
           .send({ userId: uid });
         expect(expAfterCooldown.status).toBe(200);
 
@@ -1307,6 +1309,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         }));
         const subBlocked = await request(app)
           .post('/api/sync/accounts')
+          .set('Authorization', `Bearer ${tok}`)
           .set('x-fairshare-test', 'true')
           .set('x-device-id', `prod_dev_${sfx}`)
           .send({ userId: uid, accounts: subAccounts });
@@ -1336,10 +1339,14 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         .post('/api/auth/register-init')
         .set('x-fairshare-test', 'true')
         .send({ name: 'Friend Quota 24h', username: senderName, email: senderEmail, password: 'Friend24h#2026!' });
-      expect([200, 201]).toContain(reg.status);
+      expect(reg.status).toBe(201);
       const uid = reg.body.user.id;
-      const sSender = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: uid, email: senderEmail, username: senderName });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: uid, email: senderEmail, otp: await fetchTestOtp(senderEmail, sSender.body?.code) });
+      const tok = reg.body.token;
+      expect(tok).toBeTruthy();
+      const sSender = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ userId: uid, email: senderEmail, username: senderName });
+      expect(sSender.status).toBe(200);
+      const cSender = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: senderEmail, otp: await fetchTestOtp(senderEmail, sSender.body?.code) });
+      expect(cSender.status).toBe(200);
 
       // Register & verify 16 real target accounts so we test 15/24h quota (not phantom enumeration ban)
       for (let i = 1; i <= 16; i++) {
@@ -1348,14 +1355,18 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         const rt = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
           name: `Target ${i}`, username: tUser, email: tEmail, password: 'Target24h#2026!',
         });
+        expect(rt.status).toBe(201);
         const tUid = rt.body.user.id;
-        const st = await request(app).post('/api/auth/send-verify-email-otp').set('x-bypass-cooldown', 'true').send({ userId: tUid, email: tEmail, username: tUser });
-        await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: tUid, email: tEmail, otp: await fetchTestOtp(tEmail, st.body?.code) });
+        const tTok = rt.body.token;
+        const st = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tTok}`).set('x-bypass-cooldown', 'true').send({ userId: tUid, email: tEmail, username: tUser });
+        expect(st.status).toBe(200);
+        const ct = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tTok}`).send({ userId: tUid, email: tEmail, otp: await fetchTestOtp(tEmail, st.body?.code) });
+        expect(ct.status).toBe(200);
       }
 
       // Exhaust 15 friend requests in 24h
       for (let i = 1; i <= 15; i++) {
-        const res = await request(app).post('/api/friends/send-request').send({
+        const res = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
           senderUserId: uid,
           senderUsername: senderName,
           senderName: 'Friend Quota 24h',
@@ -1366,7 +1377,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       }
 
       // 16th within 24h MUST hit 429 dailyQuotaExceeded
-      const blocked16 = await request(app).post('/api/friends/send-request').send({
+      const blocked16 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
         senderUserId: uid,
         senderUsername: senderName,
         senderName: 'Friend Quota 24h',
@@ -1377,7 +1388,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Advance +24 hours + 10 seconds -> quota rolls over -> 16th SUCCEEDS (200)!
       baseNow += 24 * 60 * 60 * 1000 + 10000;
-      const unlocked16 = await request(app).post('/api/friends/send-request').send({
+      const unlocked16 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
         senderUserId: uid,
         senderUsername: senderName,
         senderName: 'Friend Quota 24h',
@@ -1402,39 +1413,54 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'Expire Seven B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
       });
-      expect([200, 201]).toContain(r1.status);
-      expect([200, 201]).toContain(r2.status);
+      expect(r1.status).toBe(201);
+      expect(r2.status).toBe(201);
       const user1 = r1.body.user;
       const user2 = r2.body.user;
+      const tok1 = r1.body.token;
+      const tok2 = r2.body.token;
+      expect(tok1).toBeTruthy();
+      expect(tok2).toBeTruthy();
 
       // Verify both accounts' emails so the 7-day unverified-account purge does not delete them
-      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, username: u1Name });
+      expect(v1.status).toBe(200);
       const o1 = await fetchTestOtp(user1.email, v1.body?.code);
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: o1 });
+      const c1 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, otp: o1 });
+      expect(c1.status).toBe(200);
 
-      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, username: u2Name });
+      expect(v2.status).toBe(200);
       const o2 = await fetchTestOtp(user2.email, v2.body?.code);
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: o2 });
+      const c2 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, otp: o2 });
+      expect(c2.status).toBe(200);
 
-      const fr = await request(app).post('/api/friends/send-request').send({
+      const seed1 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, walletCash: 50000 });
+      expect(seed1.status).toBe(200);
+      const seed2 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, walletCash: 50000 });
+      expect(seed2.status).toBe(200);
+
+      const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id,
         senderUsername: u1Name,
         senderName: user1.name,
         targetUsername: u2Name,
       });
-      if (fr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({
-          requestId: fr.body.request.id,
-          action: 'ACCEPT',
-          username: u2Name,
-        });
-      }
+      expect(fr.status).toBe(200);
+      expect(fr.body?.request?.id).toBeTruthy();
+      const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok2}`).send({
+        requestId: fr.body.request.id,
+        action: 'ACCEPT',
+        username: u2Name,
+      });
+      expect(acc.status).toBe(200);
 
       // A) Create a confirmed base debt for testing pending settlement, modification, and extension
       const baseDebtId = `tx_exp7_base_${ts}`;
       const baseDueDate = new Date(baseNow + 20 * 24 * 60 * 60 * 1000).toISOString();
       const baseRes = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id,
           senderUsername: u1Name,
@@ -1457,7 +1483,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         });
       expect(baseRes.status).toBe(200);
 
-      const baseConf = await request(app).post('/api/transactions/respond-online').send({
+      const baseConf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
         responderUsername: u2Name,
         senderUsername: u1Name,
         actionType: 'CONFIRM',
@@ -1471,6 +1497,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const modDebtId = `tx_exp7_moddebt_${ts}`;
       const modDebtRes = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id,
           senderUsername: u1Name,
@@ -1492,7 +1519,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           },
         });
       expect(modDebtRes.status).toBe(200);
-      await request(app).post('/api/transactions/respond-online').send({
+      const modDebtConf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
         responderUsername: u2Name,
         senderUsername: u1Name,
         actionType: 'CONFIRM',
@@ -1500,12 +1527,13 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         amount: 150,
         currency: 'USD',
       });
+      expect(modDebtConf.status).toBe(200);
 
       baseNow += 5000;
 
       // 1) Pending NEW transaction request
       const pendNewId = `tx_exp7_new_${ts}`;
-      const newPendRes = await request(app).post('/api/transactions/create-online').send({
+      const newPendRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id,
         senderUsername: u1Name,
         senderName: user1.name,
@@ -1528,7 +1556,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // 2) Pending SETTLEMENT request on baseDebtId
       const pendSettleId = `tx-settle-exp7-${ts}`;
-      const settleReqRes = await request(app).post('/api/transactions/create-online').send({
+      const settleReqRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tok2}`).send({
         senderUserId: user2.id,
         senderUsername: u2Name,
         senderName: user2.name,
@@ -1551,7 +1579,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(settleReqRes.status).toBe(200);
 
       // 3) Pending MODIFICATION request on modDebtId
-      const modReqRes = await request(app).post('/api/transactions/modify-debt').send({
+      const modReqRes = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tok1}`).send({
         transactionId: modDebtId,
         actorUsername: u1Name,
         counterpartyUsername: u2Name,
@@ -1564,7 +1592,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // 4) Pending EXTENSION request on modDebtId
       const extDueDate = new Date(baseNow + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const extReqRes = await request(app).post('/api/transactions/extend-debt').send({
+      const extReqRes = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${tok2}`).send({
         transactionId: modDebtId,
         requestedBy: u2Name,
         counterpartyUsername: u1Name,
@@ -1577,8 +1605,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // At 6 days + 23 hours: ALL 4 pending requests & their pending notifications MUST still exist
       baseNow += 7 * 24 * 60 * 60 * 1000 - 60 * 60 * 1000;
 
-      const u1RestoreBefore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
-      const u2RestoreBefore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      const u1RestoreBefore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok1}`);
+      const u2RestoreBefore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok2}`);
       expect(u1RestoreBefore.status).toBe(200);
       expect(u2RestoreBefore.status).toBe(200);
 
@@ -1594,8 +1622,10 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(u1TxsBefore.find((t) => t.id === modDebtId || t.originalTxId === modDebtId)?.pendingExtension?.status).toBe('PENDING');
       expect(u2TxsBefore.find((t) => t.id === modDebtId || t.originalTxId === modDebtId)?.pendingExtension?.status).toBe('PENDING');
 
-      const u1NotifsBefore = await request(app).post('/api/notifications/poll').send({ username: u1Name, userId: user1.id });
-      const u2NotifsBefore = await request(app).post('/api/notifications/poll').send({ username: u2Name, userId: user2.id });
+      const u1NotifsBefore = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${tok1}`).send({ username: u1Name, userId: user1.id });
+      const u2NotifsBefore = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${tok2}`).send({ username: u2Name, userId: user2.id });
+      expect(u1NotifsBefore.status).toBe(200);
+      expect(u2NotifsBefore.status).toBe(200);
       const countU1NotifsBefore = (u1NotifsBefore.body.notifications || []).length;
       const countU2NotifsBefore = (u2NotifsBefore.body.notifications || []).length;
 
@@ -1608,8 +1638,10 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       baseNow += 2 * 60 * 60 * 1000;
 
       // Poll notifications FIRST -> triggers cleanup silently with ZERO new notifications!
-      const u1NotifsAfter = await request(app).post('/api/notifications/poll').send({ username: u1Name, userId: user1.id });
-      const u2NotifsAfter = await request(app).post('/api/notifications/poll').send({ username: u2Name, userId: user2.id });
+      const u1NotifsAfter = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${tok1}`).send({ username: u1Name, userId: user1.id });
+      const u2NotifsAfter = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${tok2}`).send({ username: u2Name, userId: user2.id });
+      expect(u1NotifsAfter.status).toBe(200);
+      expect(u2NotifsAfter.status).toBe(200);
       const u1ListAfter: any[] = u1NotifsAfter.body.notifications || [];
       const u2ListAfter: any[] = u2NotifsAfter.body.notifications || [];
 
@@ -1629,8 +1661,10 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(u2ListAfter.some((n) => n.type === 'TRANSACTION_REJECTED' || n.type === 'DEBT_MODIFICATION_REJECTED' || n.type === 'DEBT_EXTENSION_REJECTED' || n.type === 'DEBT_SETTLEMENT_REJECTED')).toBe(false);
 
       // Restore ledgers for BOTH parties -> all 4 pending requests are completely removed from BOTH sides
-      const u1RestoreAfter = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
-      const u2RestoreAfter = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      const u1RestoreAfter = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok1}`);
+      const u2RestoreAfter = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok2}`);
+      expect(u1RestoreAfter.status).toBe(200);
+      expect(u2RestoreAfter.status).toBe(200);
       const u1TxsAfter: any[] = u1RestoreAfter.body.transactions || [];
       const u2TxsAfter: any[] = u2RestoreAfter.body.transactions || [];
 
@@ -1646,7 +1680,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(u1BaseAfter.pendingSettlement).toBeUndefined();
       expect(u2BaseAfter.pendingSettlement).toBeUndefined();
       expect(u1BaseAfter.settled).not.toBe(true);
-      expect(u1BaseAfter.remainingAmount ?? u1BaseAfter.originalAmount).toBe(200);
+      expect(u1BaseAfter.originalAmount).toBe(200);
+      expect(u1BaseAfter.remainingAmount).toBeUndefined();
 
       const u1ModAfter = u1TxsAfter.find((t) => t.id === modDebtId || t.originalTxId === modDebtId);
       const u2ModAfter = u2TxsAfter.find((t) => t.id === modDebtId || t.originalTxId === modDebtId);
@@ -1662,7 +1697,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(u1ModAfter.extensionHistory || []).toHaveLength(0);
 
       // Stale client backup attempting to push an expired pending request CANNOT resurrect it
-      const stalePush = await request(app).post('/api/sync/backup').send({
+      const stalePush = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tok1}`).send({
         userId: user1.id,
         mode: 'ONLINE',
         contacts: [],
@@ -1685,7 +1720,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       });
       expect(stalePush.status).toBe(200);
 
-      const u1RestoreAfterPush = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      const u1RestoreAfterPush = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok1}`);
+      expect(u1RestoreAfterPush.status).toBe(200);
       expect((u1RestoreAfterPush.body.transactions || []).some((t: any) => t.id === pendNewId)).toBe(false);
     });
 
@@ -1881,24 +1917,36 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'Hist B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
       });
+      expect(r1.status).toBe(201);
+      expect(r2.status).toBe(201);
       const user1 = r1.body.user;
       const user2 = r2.body.user;
-      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
-      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+      const tok1 = r1.body.token;
+      const tok2 = r2.body.token;
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, username: u1Name });
+      expect(v1.status).toBe(200);
+      const cv1 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
+      expect(cv1.status).toBe(200);
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, username: u2Name });
+      expect(v2.status).toBe(200);
+      const cv2 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+      expect(cv2.status).toBe(200);
 
-      const fr = await request(app).post('/api/friends/send-request').send({
+      const seed1 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, walletCash: 50000 });
+      expect(seed1.status).toBe(200);
+
+      const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
       });
-      if (fr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
-      }
+      expect(fr.status).toBe(200);
+      expect(fr.body?.request?.id).toBeTruthy();
+      const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok2}`).send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
+      expect(acc.status).toBe(200);
 
       // Transaction display date is 15 days in the past, while serverQuotaAt is NOW
       const histTxId = `tx_exp7_histdate_${ts}`;
       const historicalDateIso = new Date(baseNow - 15 * 24 * 60 * 60 * 1000).toISOString();
-      const createRes = await request(app).post('/api/transactions/create-online').send({
+      const createRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id,
         senderUsername: u1Name,
         senderName: user1.name,
@@ -1921,8 +1969,10 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
 
       // Advance 2 days -> must STILL be pending on server and client!
       baseNow += 2 * 24 * 60 * 60 * 1000;
-      const u1Res = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
-      const u2Res = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      const u1Res = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok1}`);
+      const u2Res = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok2}`);
+      expect(u1Res.status).toBe(200);
+      expect(u2Res.status).toBe(200);
       expect((u1Res.body.transactions || []).some((t: any) => t.id === histTxId || t.originalTxId === histTxId)).toBe(true);
       expect((u2Res.body.transactions || []).some((t: any) => t.id === histTxId || t.originalTxId === histTxId)).toBe(true);
 
@@ -1941,22 +1991,34 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'Edit7 B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
       });
+      expect(r1.status).toBe(201);
+      expect(r2.status).toBe(201);
       const user1 = r1.body.user;
       const user2 = r2.body.user;
-      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
-      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+      const tok1 = r1.body.token;
+      const tok2 = r2.body.token;
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, username: u1Name });
+      expect(v1.status).toBe(200);
+      const cv1 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
+      expect(cv1.status).toBe(200);
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, username: u2Name });
+      expect(v2.status).toBe(200);
+      const cv2 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+      expect(cv2.status).toBe(200);
 
-      const fr = await request(app).post('/api/friends/send-request').send({
+      const seed1 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, walletCash: 50000 });
+      expect(seed1.status).toBe(200);
+
+      const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
       });
-      if (fr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
-      }
+      expect(fr.status).toBe(200);
+      expect(fr.body?.request?.id).toBeTruthy();
+      const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok2}`).send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
+      expect(acc.status).toBe(200);
 
       const editTxId = `tx_exp7_ed_${ts}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const crEd = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id,
         senderUsername: u1Name,
         senderName: user1.name,
@@ -1975,10 +2037,11 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(crEd.status).toBe(200);
 
       // Day 2: edit pending tx (refreshes txpend_ notification on server)
       baseNow += 2 * 24 * 60 * 60 * 1000;
-      const editRes = await request(app).post('/api/transactions/edit-pending').send({
+      const editRes = await request(app).post('/api/transactions/edit-pending').set('Authorization', `Bearer ${tok1}`).send({
         transactionId: editTxId,
         senderUsername: u1Name,
         newAmount: 80,
@@ -1990,18 +2053,21 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // Day 7 (+ 5 days + 5 minutes after Day 2 edit)
       baseNow += 5 * 24 * 60 * 60 * 1000 + 5 * 60 * 1000;
 
-      const u2Notifs = await request(app).post('/api/notifications/poll').send({ username: u2Name, userId: user2.id });
+      const u2Notifs = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${tok2}`).send({ username: u2Name, userId: user2.id });
+      expect(u2Notifs.status).toBe(200);
       const u2List: any[] = u2Notifs.body.notifications || [];
       expect(u2List.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === editTxId)).toBe(false);
       expect((u2Notifs.body.deletedIds || []).some((id: string) => String(id).startsWith('txpend_'))).toBe(true);
 
-      const u1Restore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
-      const u2Restore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`);
+      const u1Restore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok1}`);
+      const u2Restore = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user2.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok2}`);
+      expect(u1Restore.status).toBe(200);
+      expect(u2Restore.status).toBe(200);
       expect((u1Restore.body.transactions || []).some((t: any) => t.id === editTxId || t.originalTxId === editTxId)).toBe(false);
       expect((u2Restore.body.transactions || []).some((t: any) => t.id === editTxId || t.originalTxId === editTxId)).toBe(false);
     });
 
-    it('5.7: 7-day silent expiry frees peer pending slot (5 max), resists backup-merge resurrection, and preserves contact balances', async () => {
+    it('5.7: 7-day silent expiry frees peer pending slot (8 max), resists backup-merge resurrection, and preserves contact balances', async () => {
       const ts = baseNow;
       const u1Name = `exp7_slot_a_${ts}`;
       const u2Name = `exp7_slot_b_${ts}`;
@@ -2012,23 +2078,35 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'Slot7 B', username: u2Name, email: `${u2Name}@example.com`, password: 'Expire7#2026!',
       });
+      expect(r1.status).toBe(201);
+      expect(r2.status).toBe(201);
       const user1 = r1.body.user;
       const user2 = r2.body.user;
-      const v1 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user1.id, email: user1.email, username: u1Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
-      const v2 = await request(app).post('/api/auth/send-verify-email-otp').send({ userId: user2.id, email: user2.email, username: u2Name });
-      await request(app).post('/api/auth/confirm-verify-email-otp').send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+      const tok1 = r1.body.token;
+      const tok2 = r2.body.token;
+      const v1 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, username: u1Name });
+      expect(v1.status).toBe(200);
+      const cv1 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, email: user1.email, otp: await fetchTestOtp(user1.email, v1.body?.code) });
+      expect(cv1.status).toBe(200);
+      const v2 = await request(app).post('/api/auth/send-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, username: u2Name });
+      expect(v2.status).toBe(200);
+      const cv2 = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok2}`).send({ userId: user2.id, email: user2.email, otp: await fetchTestOtp(user2.email, v2.body?.code) });
+      expect(cv2.status).toBe(200);
 
-      const fr = await request(app).post('/api/friends/send-request').send({
+      const seed1 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok1}`).send({ userId: user1.id, walletCash: 50000 });
+      expect(seed1.status).toBe(200);
+
+      const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
       });
-      if (fr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
-      }
+      expect(fr.status).toBe(200);
+      expect(fr.body?.request?.id).toBeTruthy();
+      const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tok2}`).send({ requestId: fr.body.request.id, action: 'ACCEPT', username: u2Name });
+      expect(acc.status).toBe(200);
 
       // Confirm 1 base debt (200 USD) so we verify contact netBalanceUSD stays exact
       const confId = `tx_exp7_conf_${ts}`;
-      await request(app).post('/api/transactions/create-online').send({
+      const crConf = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tok1}`).send({
         senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
         transaction: {
           id: confId, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
@@ -2036,11 +2114,13 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
           category: 'Loan & Repayment', date: new Date(baseNow).toISOString(), mode: 'ONLINE', status: 'PENDING_APPROVAL',
         },
       });
-      await request(app).post('/api/transactions/respond-online').send({
+      expect(crConf.status).toBe(200);
+      const cfConf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
         responderUsername: u2Name, senderUsername: u1Name, actionType: 'CONFIRM', transactionId: confId, amount: 200, currency: 'USD',
       });
+      expect(cfConf.status).toBe(200);
 
-      // Fill all 5 peer pending slots
+      // Fill all 8 peer pending slots (5 on day 1, +25h, 3 on day 2 so daily 7/24h cap stays clear)
       const slotIds: string[] = [];
       for (let i = 1; i <= 5; i++) {
         baseNow += 100;
@@ -2048,6 +2128,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         slotIds.push(pid);
         const pRes = await request(app)
           .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tok1}`)
           .send({
             senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
             transaction: {
@@ -2059,25 +2140,48 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         expect(pRes.status).toBe(200);
       }
 
-      // 6th pending request hits 5-pending-per-peer limit (429)
-      const blocked6 = await request(app)
+      baseNow += 25 * 60 * 60 * 1000;
+      for (let i = 6; i <= 8; i++) {
+        baseNow += 100;
+        const pid = `tx_exp7_slot_${i}_${ts}`;
+        slotIds.push(pid);
+        const pRes = await request(app)
+          .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tok1}`)
+          .send({
+            senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
+            transaction: {
+              id: pid, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
+              signedAmount: -10 * i, originalAmount: 10 * i, originalCurrency: 'USD',
+              category: 'Loan & Repayment', date: new Date(baseNow).toISOString(), mode: 'ONLINE', status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(pRes.status).toBe(200);
+      }
+
+      // 9th pending request hits 8-pending-per-peer limit (429)
+      const blocked9 = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
           transaction: {
-            id: `tx_exp7_slot6_blocked_${ts}`, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
+            id: `tx_exp7_slot9_blocked_${ts}`, contactName: u2Name, targetUsername: u2Name, senderUsername: u1Name,
             signedAmount: -10, originalAmount: 10, originalCurrency: 'USD',
             category: 'Loan & Repayment', date: new Date(baseNow).toISOString(), mode: 'ONLINE', status: 'PENDING_APPROVAL',
           },
         });
-      expect(blocked6.status).toBe(429);
-      expect(blocked6.body.pendingLimitReached).toBe(true);
+      expect(blocked9.status).toBe(429);
+      expect(blocked9.body.pendingLimitReached).toBe(true);
+      expect(blocked9.body.error).toBe(getPendingPeerLimitReachedMessage(true));
+      expect(blocked9.body.error).not.toContain('٢٤');
+      expect(blocked9.body.error).not.toContain('8');
 
-      // Advance > 7 days -> all 5 expire silently!
+      // Advance > 7 days -> all 8 expire silently!
       baseNow += PENDING_TX_REQUEST_EXPIRATION_MS + 60 * 1000;
 
       // Stale backup-merge attempt CANNOT resurrect any expired pending slot
-      const staleMerge = await request(app).post('/api/sync/backup-merge').send({
+      const staleMerge = await request(app).post('/api/sync/backup-merge').set('Authorization', `Bearer ${tok1}`).send({
         userId: user1.id,
         mode: 'ONLINE',
         contacts: [],
@@ -2103,6 +2207,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       // Freed slot allows a new request to succeed (200)
       const unlocked = await request(app)
         .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
         .send({
           senderUserId: user1.id, senderUsername: u1Name, senderName: user1.name, targetUsername: u2Name,
           transaction: {
@@ -2114,7 +2219,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(unlocked.status).toBe(200);
 
       // Verify expired slots stay gone and contact netBalanceUSD matches confirmed debt (200 USD) exactly
-      const u1Rest = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`);
+      const u1Rest = await request(app).get(`/api/sync/restore?userId=${encodeURIComponent(user1.id)}&mode=ONLINE`).set('Authorization', `Bearer ${tok1}`);
+      expect(u1Rest.status).toBe(200);
       const u1Txs: any[] = u1Rest.body.transactions || [];
       for (const oldPid of slotIds) {
         expect(u1Txs.some((t) => t.id === oldPid || t.originalTxId === oldPid)).toBe(false);

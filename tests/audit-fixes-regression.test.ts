@@ -205,20 +205,26 @@ describe('Audit Fixes Regression Suite', () => {
         { id: peerId, em: `${peerName}@fairshare-test.org`, tok: tokenB },
       ]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${u.tok}`).set('x-bypass-cooldown', 'true').send({ email: u.em, userId: u.id });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokenA}`).send({
         senderUserId: uid, senderUsername: uname, senderName: 'Audit User A', targetUsername: peerName,
       });
-      if (!fr.body?.autoAccepted && fr.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokenB}`).send({
-          requestId: fr.body.request.id, username: peerName, action: 'ACCEPT',
-        });
-      }
+      expect(fr.status).toBe(200);
+      expect(fr.body.fakeSuccess).toBeFalsy();
+      expect(fr.body?.request?.id).toBeTruthy();
+      const acc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokenB}`).send({
+        requestId: fr.body.request.id, username: peerName, action: 'ACCEPT',
+      });
+      expect(acc.status).toBe(200);
       for (const u of [{ id: uid, tok: tokenA }, { id: peerId, tok: tokenB }]) {
-        await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.tok}`).set('x-fairshare-test', 'true').send({
+        const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.tok}`).set('x-fairshare-test', 'true').send({
           userId: u.id, accountId: u.id, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD',
         });
+        expect(seedRes.status).toBe(200);
       }
     });
 
@@ -462,27 +468,33 @@ describe('Audit Fixes Regression Suite', () => {
         { id: debId, em: `${debUser}@example.com`, tok: debToken },
       ]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${u.tok}`).set('x-bypass-cooldown', 'true').send({ email: u.em, userId: u.id });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frCc = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${credToken}`).send({
         senderUserId: credId, senderUsername: credUser, senderName: 'Creditor CC', targetUsername: debUser,
       });
-      if (!frCc.body?.autoAccepted && frCc.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${debToken}`).send({
-          requestId: frCc.body.request.id, username: debUser, action: 'ACCEPT',
-        });
-      }
+      expect(frCc.status).toBe(200);
+      expect(frCc.body.fakeSuccess).toBeFalsy();
+      expect(frCc.body?.request?.id).toBeTruthy();
+      const accCc = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${debToken}`).send({
+        requestId: frCc.body.request.id, username: debUser, action: 'ACCEPT',
+      });
+      expect(accCc.status).toBe(200);
 
       // Seed Creditor USD wallet = 150 (lending 100 -> leaves 50 USD); Debtor starts with 0 USD
-      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${credToken}`).set('x-fairshare-test', 'true').send({
+      const seedCredCc = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${credToken}`).set('x-fairshare-test', 'true').send({
         userId: credId, accountId: credId, mode: 'ONLINE', walletCash: 150, currency: 'USD', walletCurrency: 'USD',
       });
+      expect(seedCredCc.status).toBe(200);
 
       const debtId = `tx_cc_debt_${ts}`;
       const settleId = `tx-settle-cc-${ts}`;
 
       // Create & confirm 100 USD debt
-      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
+      const crDebtCc = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${credToken}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: credId,
         senderUsername: credUser,
         senderName: 'Creditor CC',
@@ -499,14 +511,17 @@ describe('Audit Fixes Regression Suite', () => {
           date: new Date().toISOString(),
         },
       });
-      await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debToken}`).send({
+      expect(crDebtCc.status).toBe(200);
+      const cfDebtCc = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${debToken}`).send({
         responderUsername: debUser, senderUsername: credUser, actionType: 'CONFIRM', transactionId: debtId,
       });
+      expect(cfDebtCc.status).toBe(200);
 
       // Seed Debtor LBP wallet = 1,000,000 LBP before settlement claim
-      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debToken}`).set('x-fairshare-test', 'true').send({
+      const seedDebCc = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${debToken}`).set('x-fairshare-test', 'true').send({
         userId: debId, accountId: debId, mode: 'ONLINE', walletCash: 1000000, currency: 'LBP', walletCurrency: 'LBP',
       });
+      expect(seedDebCc.status).toBe(200);
 
       // Debtor sends settlement claim of 895,000 LBP (= 10 USD)
       const createSettleRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${debToken}`).set('x-bypass-cooldown', 'true').send({
@@ -598,16 +613,21 @@ describe('Audit Fixes Regression Suite', () => {
         { id: targetId, em: `${targetU}@example.com`, tok: targetToken },
       ]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${u.tok}`).set('x-bypass-cooldown', 'true').send({ email: u.em, userId: u.id });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frEd = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${senderToken}`).send({
         senderUserId: senderId, senderUsername: senderU, senderName: 'Edit Sender', targetUsername: targetU,
       });
-      if (!frEd.body?.autoAccepted && frEd.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${targetToken}`).send({
-          requestId: frEd.body.request.id, username: targetU, action: 'ACCEPT',
-        });
-      }
+      expect(frEd.status).toBe(200);
+      expect(frEd.body.fakeSuccess).toBeFalsy();
+      expect(frEd.body?.request?.id).toBeTruthy();
+      const accEd = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${targetToken}`).send({
+        requestId: frEd.body.request.id, username: targetU, action: 'ACCEPT',
+      });
+      expect(accEd.status).toBe(200);
 
       const reqTxId = `tx-dated-req-${ts}`;
       await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${senderToken}`).set('x-bypass-cooldown', 'true').send({
@@ -819,42 +839,52 @@ describe('Audit Fixes Regression Suite', () => {
       const tokB = rB.body.token;
       for (const u of [{ id: idA, em: `${userA}@fairshare-test.org`, tok: tokA }, { id: idB, em: `${userB}@fairshare-test.org`, tok: tokB }]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${u.tok}`).set('x-bypass-cooldown', 'true').send({ email: u.em, userId: u.id });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${u.tok}`).send({ userId: u.id, email: u.em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frNet = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokA}`).send({
         senderUserId: idA, senderUsername: userA, senderName: 'Net A', targetUsername: userB,
       });
-      if (!frNet.body?.autoAccepted && frNet.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokB}`).send({ requestId: frNet.body.request.id, username: userB, action: 'ACCEPT' });
-      }
+      expect(frNet.status).toBe(200);
+      expect(frNet.body.fakeSuccess).toBeFalsy();
+      expect(frNet.body?.request?.id).toBeTruthy();
+      const accNet = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokB}`).send({ requestId: frNet.body.request.id, username: userB, action: 'ACCEPT' });
+      expect(accNet.status).toBe(200);
       for (const u of [{ id: idA, tok: tokA }, { id: idB, tok: tokB }]) {
-        await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.tok}`).set('x-fairshare-test', 'true').send({
+        const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${u.tok}`).set('x-fairshare-test', 'true').send({
           userId: u.id, accountId: u.id, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD',
         });
+        expect(seedRes.status).toBe(200);
       }
 
       // Create & confirm both bilateral debts: A lent B $100, B lent A $40
-      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-bypass-cooldown', 'true').send({
+      const crDebt1 = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokA}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: idA, senderUsername: userA, senderName: 'Net A', targetUsername: userB,
         transaction: {
           id: debt1Id, contactName: `@${userB}`, signedAmount: -100, originalAmount: 100, originalCurrency: 'USD',
           flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: '2026-01-01T00:00:00.000Z',
         },
       });
-      await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).send({
+      expect(crDebt1.status).toBe(200);
+      const cfDebt1 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokB}`).send({
         responderUsername: userB, senderUsername: userA, actionType: 'CONFIRM', transactionId: debt1Id,
       });
+      expect(cfDebt1.status).toBe(200);
 
-      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
+      const crDebt2 = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: idB, senderUsername: userB, senderName: 'Net B', targetUsername: userA,
         transaction: {
           id: debt2Id, contactName: `@${userA}`, signedAmount: -40, originalAmount: 40, originalCurrency: 'USD',
           flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: '2026-01-02T00:00:00.000Z',
         },
       });
-      await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokA}`).send({
+      expect(crDebt2.status).toBe(200);
+      const cfDebt2 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokA}`).send({
         responderUsername: userA, senderUsername: userB, actionType: 'CONFIRM', transactionId: debt2Id,
       });
+      expect(cfDebt2.status).toBe(200);
 
       // Ensure unrelated prefix user does not interfere with netting
       const badNetRes = await request(app).post('/api/debts/netting').set('Authorization', `Bearer ${tokB}`).send({
@@ -920,15 +950,20 @@ describe('Audit Fixes Regression Suite', () => {
       const tokT = rT.body.token;
       for (const [uid, em, tok] of [[rS.body.user.id, `${sUser}@example.com`, tokS], [rT.body.user.id, `${tUser}@example.com`, tokT]]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frZ = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokS}`).send({ senderUserId: rS.body.user.id, senderUsername: sUser, senderName: 'ZeroDec Sender', targetUsername: tUser });
-      if (frZ.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokT}`).send({ requestId: frZ.body.request.id, username: tUser, action: 'ACCEPT' });
-      }
-      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokS}`).set('x-fairshare-test', 'true').send({
+      expect(frZ.status).toBe(200);
+      expect(frZ.body?.request?.id).toBeTruthy();
+      const accZ = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokT}`).send({ requestId: frZ.body.request.id, username: tUser, action: 'ACCEPT' });
+      expect(accZ.status).toBe(200);
+      const seedZ = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokS}`).set('x-fairshare-test', 'true').send({
         userId: rS.body.user.id, accountId: rS.body.user.id, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD',
       });
+      expect(seedZ.status).toBe(200);
 
       const txId = `tx_lbp_frac_${ts}`;
       const cr = await request(app)
@@ -1063,20 +1098,25 @@ describe('Audit Fixes Regression Suite', () => {
       const tokDeb = rDeb.body.token;
       for (const [uid, em, tok] of [[rCred.body.user.id, `${cred}@example.com`, tokCred], [rDeb.body.user.id, `${deb}@example.com`, tokDeb]]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frMod = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokCred}`).send({ senderUserId: rCred.body.user.id, senderUsername: cred, senderName: 'ModCurr Creditor', targetUsername: deb });
-      if (frMod.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokDeb}`).send({ requestId: frMod.body.request.id, username: deb, action: 'ACCEPT' });
-      }
+      expect(frMod.status).toBe(200);
+      expect(frMod.body?.request?.id).toBeTruthy();
+      const accMod = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokDeb}`).send({ requestId: frMod.body.request.id, username: deb, action: 'ACCEPT' });
+      expect(accMod.status).toBe(200);
       for (const [uid, tok] of [[rCred.body.user.id, tokCred], [rDeb.body.user.id, tokDeb]]) {
-        await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).set('x-fairshare-test', 'true').send({
+        const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).set('x-fairshare-test', 'true').send({
           userId: uid, accountId: uid, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD',
         });
+        expect(seedRes.status).toBe(200);
       }
 
       const debtId = `tx_modcur_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokCred}`).set('x-bypass-cooldown', 'true').send({
+      const crModDebt = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokCred}`).set('x-bypass-cooldown', 'true').send({
         senderUsername: cred,
         senderName: 'ModCurr Creditor',
         targetUsername: deb,
@@ -1093,7 +1133,8 @@ describe('Audit Fixes Regression Suite', () => {
           status: 'PENDING_APPROVAL',
         },
       });
-      await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokDeb}`).send({
+      expect(crModDebt.status).toBe(200);
+      const cfModDebt = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokDeb}`).send({
         responderUsername: deb,
         senderUsername: cred,
         actionType: 'CONFIRM',
@@ -1101,6 +1142,7 @@ describe('Audit Fixes Regression Suite', () => {
         amount: 200,
         currency: 'USD',
       });
+      expect(cfModDebt.status).toBe(200);
 
       // Partially repay 92 EUR (= 100 USD at ref rate 0.92)
       const partRes = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${tokCred}`).send({
@@ -1169,7 +1211,7 @@ describe('Audit Fixes Regression Suite', () => {
         { ...reqCfTxs[0], id: `tx_reqcf_3_${now}`, status: 'REJECTED' },
       ], { myUsername: 'me', targetUsername: 'peerX', nowMs: now })).toBe(true);
 
-      // Server enforces 5 pending/peer limit by default
+      // Server enforces 8 permanent pending/peer limit by default
       const sU = `alllim_s_${now}`;
       const tU = `alllim_t_${now}`;
       const rS = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
@@ -1184,17 +1226,22 @@ describe('Audit Fixes Regression Suite', () => {
       const tokT = rT.body.token;
       for (const [uid, em, tok] of [[uidS, `${sU}@example.com`, tokS], [uidT, `${tU}@example.com`, tokT]]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokS}`).send({ senderUserId: uidS, senderUsername: sU, senderName: 'AllLim S', targetUsername: tU });
-      if (frRes.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokT}`).send({ requestId: frRes.body.request.id, username: tU, action: 'ACCEPT' });
-      }
-      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokS}`).set('x-fairshare-test', 'true').send({
+      expect(frRes.status).toBe(200);
+      expect(frRes.body?.request?.id).toBeTruthy();
+      const accRes = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokT}`).send({ requestId: frRes.body.request.id, username: tU, action: 'ACCEPT' });
+      expect(accRes.status).toBe(200);
+      const seedAllLim = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokS}`).set('x-fairshare-test', 'true').send({
         userId: uidS, accountId: uidS, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD',
       });
+      expect(seedAllLim.status).toBe(200);
 
-      for (let i = 1; i <= 7; i++) {
+      for (let i = 1; i <= 10; i++) {
         const res = await request(app)
           .post('/api/transactions/create-online')
           .set('Authorization', `Bearer ${tokS}`)
@@ -1217,17 +1264,23 @@ describe('Audit Fixes Regression Suite', () => {
             },
           });
         if (i === 1) {
-          await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokT}`).send({
+          expect(res.status).toBe(200);
+          const conf1 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokT}`).send({
             responderUsername: tU, senderUsername: sU, actionType: 'CONFIRM', transactionId: `tx_al_${i}_${now}`,
           });
-        }
-        if (i <= 6) {
+          expect(conf1.status).toBe(200);
+        } else if (i <= 7) {
+          expect(res.status).toBe(200);
+          if (i <= 4) {
+            await request(app).post('/api/test/backdate-pending-request').send({ transactionId: `tx_al_${i}_${now}`, hoursAgo: 25 });
+          }
+        } else if (i <= 9) {
+          // 7th and 8th pending succeed after earlier daily window cleared
           expect(res.status).toBe(200);
         } else {
-          // 6th pending (i = 7, with 6 total < 7 daily peer) hits 5 pending/peer under default rules!
+          // 9th pending (i = 10) hits 8 permanent pending/peer under default rules!
           expect(res.status).toBe(429);
           expect(res.body.pendingLimitReached).toBe(true);
-          break;
         }
       }
     });
@@ -1339,20 +1392,25 @@ describe('Audit Fixes Regression Suite', () => {
       const tokR = regR.body.token;
       for (const [uid, em, tok] of [[uidS, `${sU}@example.com`, tokS], [uidR, `${rU}@example.com`, tokR]]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokS}`).send({ senderUserId: uidS, senderUsername: sU, senderName: 'R2 Sender', targetUsername: rU });
-      if (frRes.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokR}`).send({ requestId: frRes.body.request.id, username: rU, action: 'ACCEPT' });
-      }
-      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokS}`).set('x-fairshare-test', 'true').send({
+      expect(frRes.status).toBe(200);
+      expect(frRes.body?.request?.id).toBeTruthy();
+      const accRes = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokR}`).send({ requestId: frRes.body.request.id, username: rU, action: 'ACCEPT' });
+      expect(accRes.status).toBe(200);
+      const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokS}`).set('x-fairshare-test', 'true').send({
         userId: uidS, accountId: uidS, mode: 'ONLINE', walletCash: 1000000, currency: 'LBP', walletCurrency: 'LBP',
       });
+      expect(seedRes.status).toBe(200);
 
       const pendId1 = `tx_r2_p1_${ts}`;
       const pendId2 = `tx_r2_p2_${ts}`;
       for (const [id, amt] of [[pendId1, 100000], [pendId2, 200000]] as const) {
-        await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokS}`).set('x-bypass-cooldown', 'true').send({
+        const crP = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokS}`).set('x-bypass-cooldown', 'true').send({
           senderUserId: uidS,
           senderUsername: sU,
           senderName: 'R2 Sender',
@@ -1370,6 +1428,7 @@ describe('Audit Fixes Regression Suite', () => {
             status: 'PENDING_APPROVAL',
           },
         });
+        expect(crP.status).toBe(200);
       }
 
       // 3 edits allowed, 4th blocked by default
@@ -1385,7 +1444,8 @@ describe('Audit Fixes Regression Suite', () => {
           });
         if (i <= 3) {
           expect(editRes.status).toBe(200);
-          expect(Number.isInteger(editRes.body.transaction?.originalAmount ?? 1)).toBe(true);
+          expect(editRes.body.transaction?.originalAmount).toBe(100000 + i * 500);
+          expect(Number.isInteger(editRes.body.transaction?.originalAmount)).toBe(true);
         } else {
           expect(editRes.status).toBe(400);
           expect(editRes.body.pendingEditLimitReached).toBe(true);
@@ -1443,20 +1503,25 @@ describe('Audit Fixes Regression Suite', () => {
       const tokR = regR.body.token;
       for (const [uid, em, tok] of [[regS.body.user.id, `${sU}@example.com`, tokS], [regR.body.user.id, `${rU}@example.com`, tokR]]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frLs = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokS}`).send({ senderUserId: regS.body.user.id, senderUsername: sU, senderName: 'LS Sender', targetUsername: rU });
-      if (frLs.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokR}`).send({ requestId: frLs.body.request.id, username: rU, action: 'ACCEPT' });
-      }
+      expect(frLs.status).toBe(200);
+      expect(frLs.body?.request?.id).toBeTruthy();
+      const accLs = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokR}`).send({ requestId: frLs.body.request.id, username: rU, action: 'ACCEPT' });
+      expect(accLs.status).toBe(200);
       for (const [uid, tok] of [[regS.body.user.id, tokS], [regR.body.user.id, tokR]]) {
-        await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).set('x-fairshare-test', 'true').send({
+        const seedRes = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).set('x-fairshare-test', 'true').send({
           userId: uid, accountId: uid, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD',
         });
+        expect(seedRes.status).toBe(200);
       }
 
       const txId = `tx_ls_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokS}`).set('x-bypass-cooldown', 'true').send({
+      const crLs = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokS}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: regS.body.user.id,
         senderUsername: sU,
         senderName: 'LS Sender',
@@ -1474,9 +1539,11 @@ describe('Audit Fixes Regression Suite', () => {
           status: 'PENDING_APPROVAL',
         },
       });
-      await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokR}`).send({
+      expect(crLs.status).toBe(200);
+      const cfLs = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokR}`).send({
         responderUsername: rU, senderUsername: sU, actionType: 'CONFIRM', transactionId: txId,
       });
+      expect(cfLs.status).toBe(200);
 
       const tinyStrRes = await request(app).post('/api/ledger/settle').set('Authorization', `Bearer ${tokS}`).send({
         transactionId: txId,
@@ -1519,15 +1586,19 @@ describe('Audit Fixes Regression Suite', () => {
       const tokL = regL.body.token;
       for (const [uid, em, tok] of [[regB.body.user.id, `${borrowU}@example.com`, tokB], [regL.body.user.id, `${lendU}@example.com`, tokL]]) {
         const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).set('x-bypass-cooldown', 'true').send({ email: em, userId: uid });
-        await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body?.code });
+        expect(otpRes.status).toBe(200);
+        expect(otpRes.body?.code).toBeTruthy();
+        const verRes = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+        expect(verRes.status).toBe(200);
       }
       const frW = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokB}`).send({ senderUserId: regB.body.user.id, senderUsername: borrowU, senderName: 'R2 Borrower', targetUsername: lendU });
-      if (frW.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokL}`).send({ requestId: frW.body.request.id, username: lendU, action: 'ACCEPT' });
-      }
+      expect(frW.status).toBe(200);
+      expect(frW.body?.request?.id).toBeTruthy();
+      const accW = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokL}`).send({ requestId: frW.body.request.id, username: lendU, action: 'ACCEPT' });
+      expect(accW.status).toBe(200);
 
       // Seed lender ledger walletCash = 100 USD
-      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokL}`).set('x-fairshare-test', 'true').send({
+      const seedW = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokL}`).set('x-fairshare-test', 'true').send({
         userId: regL.body.user.id,
         accountId: regL.body.user.id,
         mode: 'ONLINE',
@@ -1535,9 +1606,10 @@ describe('Audit Fixes Regression Suite', () => {
         currency: 'USD',
         walletCurrency: 'USD',
       });
+      expect(seedW.status).toBe(200);
 
       const txId = `tx_wfb_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
+      const crW = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: regB.body.user.id,
         senderUsername: borrowU,
         senderName: 'R2 Borrower',
@@ -1555,6 +1627,7 @@ describe('Audit Fixes Regression Suite', () => {
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(crW.status).toBe(200);
 
       const confirmRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokL}`).send({
         responderUsername: lendU,
@@ -1580,14 +1653,19 @@ describe('Audit Fixes Regression Suite', () => {
       const regLow = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
         name: 'R2 Low Lender', username: lendLowU, email: `${lendLowU}@example.com`, password: 'Password123!',
       });
+      expect(regLow.status).toBe(201);
       const tokLow = regLow.body.token;
       const otpLow = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tokLow}`).set('x-bypass-cooldown', 'true').send({ email: `${lendLowU}@example.com`, userId: regLow.body.user.id });
-      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tokLow}`).send({ userId: regLow.body.user.id, email: `${lendLowU}@example.com`, otp: otpLow.body?.code });
+      expect(otpLow.status).toBe(200);
+      expect(otpLow.body?.code).toBeTruthy();
+      const verLow = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tokLow}`).send({ userId: regLow.body.user.id, email: `${lendLowU}@example.com`, otp: otpLow.body.code });
+      expect(verLow.status).toBe(200);
       const frLow = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokB}`).send({ senderUserId: regB.body.user.id, senderUsername: borrowU, senderName: 'R2 Borrower', targetUsername: lendLowU });
-      if (frLow.body?.request?.id) {
-        await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokLow}`).send({ requestId: frLow.body.request.id, username: lendLowU, action: 'ACCEPT' });
-      }
-      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokLow}`).set('x-fairshare-test', 'true').send({
+      expect(frLow.status).toBe(200);
+      expect(frLow.body?.request?.id).toBeTruthy();
+      const accLow = await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokLow}`).send({ requestId: frLow.body.request.id, username: lendLowU, action: 'ACCEPT' });
+      expect(accLow.status).toBe(200);
+      const seedLow = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tokLow}`).set('x-fairshare-test', 'true').send({
         userId: regLow.body.user.id,
         accountId: regLow.body.user.id,
         mode: 'ONLINE',
@@ -1595,8 +1673,9 @@ describe('Audit Fixes Regression Suite', () => {
         currency: 'USD',
         walletCurrency: 'USD',
       });
+      expect(seedLow.status).toBe(200);
       const lowTxId = `tx_wfb_low_${ts}`;
-      await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
+      const crLow = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokB}`).set('x-bypass-cooldown', 'true').send({
         senderUserId: regB.body.user.id,
         senderUsername: borrowU,
         senderName: 'R2 Borrower',
@@ -1614,6 +1693,7 @@ describe('Audit Fixes Regression Suite', () => {
           status: 'PENDING_APPROVAL',
         },
       });
+      expect(crLow.status).toBe(200);
       const rejectInsufficientRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokLow}`).send({
         responderUsername: lendLowU,
         senderUsername: borrowU,

@@ -1002,6 +1002,7 @@ export interface SyncResponse {
   error?: string;
   rateLimitExceeded?: boolean;
   quotaExceeded?: boolean;
+  pendingLimitReached?: boolean;
   contactQuotaExceeded?: boolean;
   activeLimitReached?: boolean;
   duplicateBlocked?: boolean;
@@ -2544,6 +2545,8 @@ export const apiService = {
     isIdempotentReplay?: boolean;
     payloadTooLarge?: boolean;
     error?: string;
+    pendingLimitReached?: boolean;
+    quotaExceeded?: boolean;
     stepUpRequired?: boolean;
     accountDeleted?: boolean;
     sessionRevoked?: boolean;
@@ -3339,22 +3342,41 @@ export const apiService = {
     error?: string;
     rateLimitExceeded?: boolean;
   } | null> {
-    try {
-      const res = await fetch('/api/auth/bot-challenge', { credentials: 'include' });
-      const data = await res.json().catch(() => null);
-      if (data && data.success && data.challengeId) {
-        return data;
-      }
-      if (data && typeof data === 'object' && data.error) {
-        return {
-          error: safeString(data.error),
-          rateLimitExceeded: Boolean(data.rateLimitExceeded),
-        };
-      }
-      return null;
-    } catch {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return null;
     }
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch('/api/auth/bot-challenge', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        });
+        const data = await res.json().catch(() => null);
+        if (data && data.success && data.challengeId) {
+          return data;
+        }
+        if (data && typeof data === 'object' && data.error) {
+          return {
+            error: safeString(data.error),
+            rateLimitExceeded: Boolean(data.rateLimitExceeded),
+          };
+        }
+        if (attempt + 1 < maxAttempts && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        return null;
+      } catch {
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        return null;
+      }
+    }
+    return null;
   },
 
   /**
@@ -3370,9 +3392,11 @@ export const apiService = {
       return { success: false, error: 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً' };
     }
     try {
+      const headers = getAuthHeadersSnapshot({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/auth/verify-bot-challenge', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        cache: 'no-store',
         credentials: 'include',
         body: JSON.stringify({
           challengeId,
@@ -4061,37 +4085,6 @@ export const apiService = {
       return data;
     } catch (err: any) {
       return { success: false, error: err?.message || 'تعذر الرد على طلب الصداقة' };
-    }
-  },
-
-  /**
-   * Cancel an outgoing pending friend request before acceptance
-   */
-  async cancelFriendRequest(params: {
-    requestId: string;
-    username: string;
-    userId?: string;
-    lang?: string;
-  }): Promise<{
-    success: boolean;
-    action?: 'CANCELLED';
-    requestId?: string;
-    message?: string;
-    error?: string;
-  }> {
-    try {
-      const bodyStr = JSON.stringify(params);
-      const res = await fetch('/api/friends/cancel', {
-        method: 'POST',
-        headers: getAuthHeadersSnapshot(),
-        credentials: 'include',
-        body: bodyStr,
-        ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
-      });
-      const data = await res.json();
-      return data;
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'تعذر إلغاء طلب الصداقة' };
     }
   },
 

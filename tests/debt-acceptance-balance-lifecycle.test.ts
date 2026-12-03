@@ -313,7 +313,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
             date: new Date().toISOString(),
           },
         });
-      expect(okRes.status).toBeLessThan(400);
+      expect(okRes.status).toBe(200);
       expect(okRes.body.success).toBe(true);
 
       // Create a 50 USD debt for testing settlements
@@ -1443,33 +1443,41 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
           .set('Authorization', `Bearer ${u.token}`)
           .set('x-bypass-cooldown', 'true')
           .send({ email: u.email, userId: u.id });
+        expect(otpRes.status).toBe(200);
         const otpCode = otpRes.body?.code || otpRes.body?._testOtp;
-        await request(app)
+        expect(otpCode).toBeTruthy();
+        const verRes = await request(app)
           .post('/api/auth/confirm-verify-email-otp')
           .set('Authorization', `Bearer ${u.token}`)
           .send({ email: u.email, userId: u.id, otp: otpCode });
+        expect(verRes.status).toBe(200);
       }
 
       const frMod = await request(app)
         .post('/api/friends/send-request')
         .set('Authorization', `Bearer ${tokenA}`)
         .send({ senderUserId: uidA, senderUsername: uA, senderName: 'Creditor Mod', targetUsername: uB });
-      if (!frMod.body?.autoAccepted && frMod.body?.request?.id) {
-        await request(app)
+      expect(frMod.status).toBe(200);
+      expect(frMod.body.fakeSuccess).toBeFalsy();
+      if (!frMod.body?.autoAccepted) {
+        expect(frMod.body?.request?.id).toBeTruthy();
+        const accMod = await request(app)
           .post('/api/friends/respond')
           .set('Authorization', `Bearer ${tokenB}`)
           .send({ requestId: frMod.body.request.id, username: uB, action: 'ACCEPT' });
+        expect(accMod.status).toBe(200);
       }
 
       for (const u of [
         { id: uidA, token: tokenA },
         { id: uidB, token: tokenB },
       ]) {
-        await request(app)
+        const seedRes = await request(app)
           .post('/api/test/seed-wallet-cash')
           .set('Authorization', `Bearer ${u.token}`)
           .set('x-fairshare-test', 'true')
           .send({ userId: u.id, accountId: u.id, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD' });
+        expect(seedRes.status).toBe(200);
       }
 
       // Create & confirm $110 debt, then apply $10 + $50 ($60) partial repayments via server API

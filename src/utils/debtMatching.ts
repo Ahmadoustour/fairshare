@@ -1801,7 +1801,7 @@ export function isDailyPeerRejectionShieldActive(
 
 export const MAX_DAILY_ONLINE_REQUESTS_PER_PEER = 7;
 export const MAX_DAILY_ONLINE_REQUESTS_GLOBAL = 40;
-export const MAX_PENDING_REQUESTS_PER_PEER = 5;
+export const MAX_PENDING_REQUESTS_PER_PEER = 8;
 export const MAX_DAILY_DIRECT_TRANSACTIONS = 75;
 export const MAX_ACTIVE_UNSETTLED_TRANSACTIONS = 2000;
 export const MAX_DAILY_LOCAL_CONTACT_CREATIONS = 75;
@@ -2100,6 +2100,15 @@ export const UNIFIED_LIMIT_REACHED_EN = 'Maximum limit reached. Please try again
 
 export function getUnifiedLimitReachedMessage(isArabic: boolean = true): string {
   return isArabic ? UNIFIED_LIMIT_REACHED_AR : UNIFIED_LIMIT_REACHED_EN;
+}
+
+export const PENDING_PEER_LIMIT_REACHED_AR =
+  'تم بلوغ الحد الأقصى للطلبات المعلقة مع هذا الصديق، يرجى انتظار الرد على الطلبات الحالية أو إلغاء بعضها قبل إرسال طلب جديد.';
+export const PENDING_PEER_LIMIT_REACHED_EN =
+  'Maximum pending requests reached for this friend. Please wait for a response or cancel an existing pending request before sending a new one.';
+
+export function getPendingPeerLimitReachedMessage(isArabic: boolean = true): string {
+  return isArabic ? PENDING_PEER_LIMIT_REACHED_AR : PENDING_PEER_LIMIT_REACHED_EN;
 }
 
 export const PENDING_TX_REQUEST_EXPIRATION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -3219,6 +3228,31 @@ export function computeLedgerPredictiveSubCounts(
   };
 }
 
-
-
-
+/**
+ * Recalculates per-contact debt metrics across all contacts using calculateContactDebtMetrics
+ * and aggregates total owedToMe and iOwe in USD.
+ */
+export function recalculateAndSummarizeContacts(
+  contacts: Contact[],
+  transactions: Transaction[],
+  ownerUsername?: string,
+  ownerId?: string
+): { contacts: Contact[]; owedToMe: number; iOwe: number } {
+  const myUser = cleanUsername(ownerUsername);
+  const recalculated = (contacts || []).map((c) => ({
+    ...c,
+    ...calculateContactDebtMetrics(c, transactions, myUser, ownerId),
+  }));
+  let owedToMe = 0;
+  let iOwe = 0;
+  for (const c of recalculated) {
+    const nb = Number(c.netBalanceUSD || 0);
+    if (nb < -0.001) owedToMe += Math.abs(nb);
+    else if (nb > 0.001) iOwe += nb;
+  }
+  return {
+    contacts: recalculated,
+    owedToMe: roundCurrencyAmount(owedToMe, 'USD'),
+    iOwe: roundCurrencyAmount(iOwe, 'USD'),
+  };
+}

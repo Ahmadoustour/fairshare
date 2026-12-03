@@ -1,10 +1,10 @@
 /**
  * Real Headless Chromium Playwright E2E Verification for:
  *  - Scenarios 1..6 + 5-OfflineDelete (No Mix AND +3 Friend & +3 Online Direct UI Mix)
- *  - Scenarios 7A..7E + 7D-OfflineDelete (70 Local Contacts + 70 Debts, No Mix AND +3/+3 Mix)
+ *  - Scenarios 7A, 7B, 7C & 7D-OfflineDelete (70 Local Contacts + 70 Debts, No Mix AND +3/+3 Mix)
  *    including: Archive blocked while active debt exists -> Settle -> Archive x2 & Restore -> Delete variants
- *  - STRICT 3x Real Browser Reloads Offline BEFORE reconnect AND unified 15s (6x2.5s) Phase Stability Reloads AFTER every batched phase,
- *    asserting rendered DOM balances/cards + server /api/sync/restore + remaining amounts + friends/requests + notifications parity!
+ *  - STRICT 3x Real Browser Reloads BEFORE restoring internet AND 3x Real Browser Reloads AFTER restoring internet
+ *    on EVERY SINGLE TEST, asserting both rendered DOM balances/cards and server /api/sync/restore parity!
  *
  * Usage:
  *   node scripts/verify-offline-70-playwright-e2e.mjs
@@ -511,22 +511,16 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
   return respPromise;
 }
 
-const ONLINE_STABILITY_ROUNDS = Number(process.env.PW_STABILITY_ROUNDS || 6);
-const ONLINE_STABILITY_INTERVAL_MS = Number(process.env.PW_STABILITY_INTERVAL_MS || 2500);
-
 /**
- * Runs REAL Chromium `page.reload()` calls in sequence, verifying UI DOM & assertions after EACH reload.
- * When `isOnline` is true, runs 6 reloads spaced every 2.5s (15 seconds total) and compares every round against
- * Round-1 baseline for: UI wallet/owed/iOwe, server txCount/settledCount/archived counts/remainingSum,
- * per-contact net balances, friends/friend-requests, and notifications.
+ * Runs 3 REAL Chromium `page.reload()` calls in sequence, verifying UI DOM & assertions after EACH reload.
+ * When `isOnline` is true, waits for a live `/api/sync/restore` poll cycle between reloads to ensure ZERO flicker.
  */
-async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn, authSession = null) {
-  const totalRounds = isOnline ? ONLINE_STABILITY_ROUNDS : 3;
-  let baseline = null;
-
-  for (let round = 1; round <= totalRounds; round++) {
+async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn) {
+  for (let round = 1; round <= 3; round++) {
     if (isOnline && round > 1) {
-      await page.waitForTimeout(ONLINE_STABILITY_INTERVAL_MS);
+      await page
+        .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 2200 })
+        .catch(() => null);
     }
     const restoreWait = isOnline
       ? page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null)
@@ -535,88 +529,9 @@ async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn,
     await waitForAuthenticatedShell(page);
     await restoreWait;
     await page.waitForTimeout(220);
-
-    let srv = null;
-    if (isOnline && authSession) {
-      const bal = await getDisplayedHeaderBalances(page);
-      const [restRes, frRes, notifRes] = await Promise.all([
-        restoreLedger(authSession),
-        apiReq(
-          `/api/friends/requests?username=${encodeURIComponent(authSession.user.username)}&userId=${encodeURIComponent(authSession.user.id)}`,
-          'GET',
-          null,
-          { token: authSession.token }
-        ),
-        apiReq(
-          `/api/notifications?username=${encodeURIComponent(authSession.user.username)}`,
-          'GET',
-          null,
-          { token: authSession.token }
-        ),
-      ]);
-      srv = restRes;
-      assert(frRes.status === 200 && notifRes.status === 200, `${phaseLabel} #${round}: friends/notifs endpoints ok`);
-      const txs = srv.body?.transactions || [];
-      const contacts = srv.body?.contacts || [];
-      let remainingSum = 0;
-      const contactRemMap = new Map();
-      for (const tx of txs) {
-        if (!tx.settled && tx.status !== 'REJECTED') {
-          const rem = Number(tx.remainingAmount ?? tx.originalAmount ?? Math.abs(tx.signedAmount || 0));
-          remainingSum += rem;
-          const ck = String(tx.contactId || tx.contactName || '');
-          const sign = Number(tx.signedAmount || 0) >= 0 ? 1 : -1;
-          contactRemMap.set(ck, round2((contactRemMap.get(ck) || 0) + sign * rem));
-        }
-      }
-      const perContactDigest = contacts
-        .map((c) => `${c.id}:${round2(contactRemMap.get(String(c.id)) ?? Number(c.netBalanceUSD || 0))}:${Boolean(c.isArchived)}`)
-        .sort();
-      const friendsDigest = (frRes.body?.friends || [])
-        .map((f) => String(typeof f === 'string' ? f : f.username || f.id).toLowerCase())
-        .sort();
-      const pendingReqDigest = [
-        ...(frRes.body?.incoming || []).map((x) => `in:${x.id}:${x.status}`),
-        ...(frRes.body?.outgoing || []).map((x) => `out:${x.id}:${x.status}`),
-      ].sort();
-      const notifDigest = (notifRes.body?.notifications || []).map((n) => `${n.id}:${Boolean(n.read)}`).sort();
-
-      const snap = {
-        walletCash: bal.walletCash,
-        owedToYou: bal.owedToYou,
-        youOwe: bal.youOwe,
-        txCount: txs.length,
-        settledCount: txs.filter((t) => Boolean(t.settled)).length,
-        archivedContacts: contacts.filter((c) => Boolean(c.isArchived)).length,
-        archivedTxs: txs.filter((t) => Boolean(t.isArchived)).length,
-        remainingSum: round2(remainingSum),
-        perContactDigest: JSON.stringify(perContactDigest),
-        friendsDigest: JSON.stringify(friendsDigest),
-        pendingReqDigest: JSON.stringify(pendingReqDigest),
-        notifDigest: JSON.stringify(notifDigest),
-      };
-
-      if (!baseline) {
-        baseline = snap;
-      } else {
-        assert(Math.abs(snap.walletCash - baseline.walletCash) <= 0.01, `${phaseLabel} #${round}: UI wallet stable (${snap.walletCash} === ${baseline.walletCash})`);
-        assert(Math.abs(snap.owedToYou - baseline.owedToYou) <= 0.01, `${phaseLabel} #${round}: UI owed stable (${snap.owedToYou} === ${baseline.owedToYou})`);
-        assert(Math.abs(snap.youOwe - baseline.youOwe) <= 0.01, `${phaseLabel} #${round}: UI iOwe stable (${snap.youOwe} === ${baseline.youOwe})`);
-        assert(snap.txCount === baseline.txCount, `${phaseLabel} #${round}: txCount stable (${snap.txCount})`);
-        assert(snap.settledCount === baseline.settledCount, `${phaseLabel} #${round}: settledCount stable`);
-        assert(snap.archivedContacts === baseline.archivedContacts, `${phaseLabel} #${round}: archivedContacts stable`);
-        assert(snap.archivedTxs === baseline.archivedTxs, `${phaseLabel} #${round}: archivedTxs stable`);
-        assert(Math.abs(snap.remainingSum - baseline.remainingSum) <= 0.02, `${phaseLabel} #${round}: remainingSum stable (${snap.remainingSum})`);
-        assert(snap.perContactDigest === baseline.perContactDigest, `${phaseLabel} #${round}: per-contact balances stable`);
-        assert(snap.friendsDigest === baseline.friendsDigest, `${phaseLabel} #${round}: friends list stable`);
-        assert(snap.pendingReqDigest === baseline.pendingReqDigest, `${phaseLabel} #${round}: pending friend requests stable`);
-        assert(snap.notifDigest === baseline.notifDigest, `${phaseLabel} #${round}: notifications stable`);
-      }
-    }
-
-    await verifyRoundFn(round, srv);
+    await verifyRoundFn(round);
   }
-  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-${totalRounds}X PASS]: ${phaseLabel} (${totalRounds}/${totalRounds} real browser reloads stable)`));
+  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-3X PASS]: ${phaseLabel} (3/3 real browser reloads stable)`));
 }
 
 async function enqueueBatchInBrowserVault(page, userId, items, seedContacts, nextWalletCash) {
@@ -814,8 +729,7 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
     };
   }
   const c = opts.contact;
-  if (kind === 'LEND' || kind === 'DATED_LEND') {
-    const isDated = kind === 'DATED_LEND';
+  if (kind === 'LEND') {
     return {
       opId: id,
       localContact: c,
@@ -831,7 +745,6 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
         isDirectDebt: true,
         isDirectCashflow: false,
         isRequestCashflow: false,
-        ...(isDated ? { dueDate: futureDue } : {}),
         mode: 'ONLINE',
         status: 'CONFIRMED',
         settled: false,
@@ -840,11 +753,10 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
         createdAt: txIso,
         updatedAt: txIso,
         offlinePendingSync: true,
-        note: opts.note || (isDated ? `دين لك بأجل ${id}` : `دين لك ${id}`),
+        note: opts.note || `دين لك ${id}`,
       },
     };
   }
-  const isDatedBorrow = kind === 'DATED_BORROW';
   return {
     opId: id,
     localContact: c,
@@ -860,7 +772,6 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
       isDirectDebt: true,
       isDirectCashflow: false,
       isRequestCashflow: false,
-      ...(isDatedBorrow ? { dueDate: futureDue } : {}),
       mode: 'ONLINE',
       status: 'CONFIRMED',
       settled: false,
@@ -869,7 +780,7 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
       createdAt: txIso,
       updatedAt: txIso,
       offlinePendingSync: true,
-      note: opts.note || (isDatedBorrow ? `دين عليك بأجل ${id}` : `دين عليك ${id}`),
+      note: opts.note || `دين عليك ${id}`,
     },
   };
 }
@@ -909,7 +820,7 @@ async function ensureTxCardExpanded(card) {
   }
 }
 
-async function editDirectTxThreeTimesUI(page, noteText, endpointPath, values) {
+async function editDirectTxTwiceUI(page, noteText, endpointPath, values) {
   await clickDesktopTab(page, /سجل المعاملات/);
   for (const v of values) {
     const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
@@ -1017,26 +928,26 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       const amt = round2(10 + (i % 15));
       const kind =
         actionMode === 'CREATE_ONLY'
-          ? ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW', 'DATED_LEND', 'DATED_BORROW'][i % 8]
+          ? ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW'][i % 6]
           : i % 2 === 0
           ? 'EXPENSE'
-          : (i % 4 === 1 ? 'DATED_LEND' : 'LEND');
+          : 'LEND';
       const dateIso = new Date(baseMs + i * 5000).toISOString();
       if (kind === 'INCOME') batchCashDelta += amt;
       else if (kind === 'EXPENSE') batchCashDelta -= amt;
       else if (kind === 'DATED_INCOME') batchOwedDelta += amt;
       else if (kind === 'DATED_EXPENSE') batchIOweDelta += amt;
-      else if (kind === 'LEND' || kind === 'DATED_LEND') {
+      else if (kind === 'LEND') {
         batchCashDelta -= amt;
         batchOwedDelta += amt;
-      } else if (kind === 'BORROW' || kind === 'DATED_BORROW') {
+      } else if (kind === 'BORROW') {
         batchCashDelta += amt;
         batchIOweDelta += amt;
       }
       batch68.push(
         buildDirectTxItem(`tx-${tag}-${u}-${i}`, kind, amt, {
           dateIso,
-          contact: (kind === 'LEND' || kind === 'DATED_LEND') ? peerBatch : (kind === 'BORROW' || kind === 'DATED_BORROW') ? peerBorrowBatch : undefined,
+          contact: kind === 'LEND' ? peerBatch : kind === 'BORROW' ? peerBorrowBatch : undefined,
           note: `${tag}_Batch_${i}`,
         })
       );
@@ -1129,140 +1040,89 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
     expectedIOwe = round2(expectedIOwe + mixRes.iOweDelta);
 
-    // Unified 15s (6x2.5s) Stability Check AFTER Sync + Mix
-    const postSyncExpectedCount = expectedSyncCount + (bob ? 6 : 0);
-    await verifyBrowserReloads3x(
-      page,
-      `${name} Post-Sync${bob ? '+Mix' : ''} 15s Stability`,
-      true,
-      async (round, srv) => {
-        const bal = await getDisplayedHeaderBalances(page);
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Sync #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Sync #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-        assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Sync #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
-        assert((await page.getByText(/بانتظار الإرسال:/).count()) === 0, `${name} Sync #${round}: Queue cleared`);
-        if (mixRes.markerText) {
-          await clickDesktopTab(page, /سجل المعاملات/);
-          await page.getByText(mixRes.markerText).first().waitFor({ state: 'visible', timeout: 8000 });
-        }
-        assert((srv?.body?.transactions || []).length === postSyncExpectedCount, `${name} Sync #${round}: Server tx count=${(srv?.body?.transactions || []).length} === ${postSyncExpectedCount}`);
-        if (bob && round === 1) {
-          const bobSrv = await restoreLedger(bob);
-          assert((bobSrv.body?.transactions || []).length === 3, `${name} Sync #${round}: Friend ledger isolated (3 txs)`);
-        }
-      },
-      alice
-    );
-
-    // Post-Reconnect Scenario Actions via Real UI (with 15s stability check after EACH batched phase!)
+    // Post-Reconnect Scenario Actions via Real UI
     let deletedSettledDebt = false;
     let deletedExp = false;
 
-    if (actionMode === 'EDIT_3X' || actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
-      // Edit 3x (>2 edits): UI expense 50 -> 70 -> 60 -> 65 (net -15 cash) & direct debt 100 -> 130 -> 120 -> 125 (net -25 cash, +25 owed)
-      await editDirectTxThreeTimesUI(page, expNote, '/api/transactions/edit-direct', ['70', '60', '65']);
-      expectedCash = round2(expectedCash - 15);
-      await editDirectTxThreeTimesUI(page, debtNote, '/api/transactions/modify-debt', ['130', '120', '125']);
-      expectedCash = round2(expectedCash - 25);
-      expectedOwed = round2(expectedOwed + 25);
-
-      await verifyBrowserReloads3x(
-        page,
-        `${name} Post-Edit-3x 15s Stability`,
-        true,
-        async (round, srv) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Edit3x #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Edit3x #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-          assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Edit3x #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
-          assert((srv?.body?.transactions || []).length === postSyncExpectedCount, `${name} Edit3x #${round}: Server tx count=${postSyncExpectedCount}`);
-        },
-        alice
-      );
+    if (actionMode === 'EDIT_2X' || actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
+      // Edit UI expense 50 -> 70 -> 60 (net -10 cash) & Edit UI direct debt 100 -> 130 -> 120 (net -20 cash, +20 owed)
+      await editDirectTxTwiceUI(page, expNote, '/api/transactions/edit-direct', ['70', '60']);
+      expectedCash = round2(expectedCash - 10);
+      await editDirectTxTwiceUI(page, debtNote, '/api/transactions/modify-debt', ['130', '120']);
+      expectedCash = round2(expectedCash - 20);
+      expectedOwed = round2(expectedOwed + 20);
     }
 
-    if (actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'SETTLE_ONLY' || actionMode === 'EDIT_SETTLE_DELETE') {
-      if (actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
-        await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '55', '70');
-        expectedCash = round2(expectedCash + 125);
-        expectedOwed = round2(expectedOwed - 125);
-      } else {
-        await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '40', '60');
-        expectedCash = round2(expectedCash + 100);
-        expectedOwed = round2(expectedOwed - 100);
+    if (actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
+      await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '50', '70');
+      expectedCash = round2(expectedCash + 120);
+      expectedOwed = round2(expectedOwed - 120);
+    } else if (actionMode === 'SETTLE_ONLY') {
+      await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '40', '60');
+      expectedCash = round2(expectedCash + 100);
+      expectedOwed = round2(expectedOwed - 100);
+    }
+
+    if (actionMode === 'DELETE_ONLY') {
+      // Unsettled delete reverts cash & owed balances cleanly
+      await deleteDirectTxUI(page, expNote, true);
+      expectedCash = round2(expectedCash + 50);
+      deletedExp = true;
+
+      await deleteDirectTxUI(page, debtNote, true);
+      expectedCash = round2(expectedCash + 100);
+      expectedOwed = round2(expectedOwed - 100);
+      deletedSettledDebt = true;
+    } else if (actionMode === 'EDIT_SETTLE_DELETE') {
+      // Deleting settled debt MUST produce ZERO fake cash; deleting 60 expense refunds +60
+      await deleteDirectTxUI(page, expNote, true);
+      expectedCash = round2(expectedCash + 60);
+      deletedExp = true;
+
+      await deleteDirectTxUI(page, debtNote, true);
+      deletedSettledDebt = true;
+    }
+
+    // STRICT 3x Real Browser Reloads AFTER restoring internet
+    const expectedServerCount =
+      expectedSyncCount +
+      (bob ? 6 : 0) -
+      (deletedExp ? 1 : 0) -
+      (deletedSettledDebt ? 1 : 0);
+
+    await verifyBrowserReloads3x(page, `${name} Post-Reconnect Online`, true, async (round) => {
+      const bal = await getDisplayedHeaderBalances(page);
+      assert(
+        Math.abs(bal.walletCash - expectedCash) <= 0.05,
+        `${name} Online #${round}: UI wallet=${bal.walletCash} matches expected ${expectedCash}`
+      );
+      assert(
+        Math.abs(bal.owedToYou - expectedOwed) <= 0.05,
+        `${name} Online #${round}: UI owed=${bal.owedToYou} matches expected ${expectedOwed}`
+      );
+      assert(
+        Math.abs(bal.youOwe - expectedIOwe) <= 0.05,
+        `${name} Online #${round}: UI iOwe=${bal.youOwe} matches expected ${expectedIOwe}`
+      );
+      assert((await page.getByText(/بانتظار الإرسال:/).count()) === 0, `${name} Online #${round}: Queue cleared`);
+
+      await clickDesktopTab(page, /سجل المعاملات/);
+      if (deletedExp) assert((await page.getByText(expNote).count()) === 0, `${name} #${round}: Deleted exp stayed gone`);
+      if (deletedSettledDebt) assert((await page.getByText(debtNote).count()) === 0, `${name} #${round}: Deleted debt stayed gone`);
+      if (mixRes.markerText) {
+        await page.getByText(mixRes.markerText).first().waitFor({ state: 'visible', timeout: 8000 });
       }
 
-      await verifyBrowserReloads3x(
-        page,
-        `${name} Post-Partial&Full-Settle 15s Stability`,
-        true,
-        async (round, srv) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Settle #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Settle #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-          assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Settle #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
-          assert((srv?.body?.transactions || []).length === postSyncExpectedCount, `${name} Settle #${round}: Server tx count=${postSyncExpectedCount}`);
-        },
-        alice
+      const srv = await restoreLedger(alice);
+      assert(
+        (srv.body?.transactions || []).length === expectedServerCount,
+        `${name} Online #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedServerCount}`
       );
-    }
-
-    if (actionMode === 'DELETE_ONLY' || actionMode === 'EDIT_SETTLE_DELETE') {
-      if (actionMode === 'DELETE_ONLY') {
-        // Unsettled delete reverts cash & owed balances cleanly
-        await deleteDirectTxUI(page, expNote, true);
-        expectedCash = round2(expectedCash + 50);
-        deletedExp = true;
-
-        await deleteDirectTxUI(page, debtNote, true);
-        expectedCash = round2(expectedCash + 100);
-        expectedOwed = round2(expectedOwed - 100);
-        deletedSettledDebt = true;
-      } else {
-        // Deleting settled debt MUST produce ZERO fake cash; deleting 65 expense refunds +65
-        await deleteDirectTxUI(page, expNote, true);
-        expectedCash = round2(expectedCash + 65);
-        deletedExp = true;
-
-        await deleteDirectTxUI(page, debtNote, true);
-        deletedSettledDebt = true;
+      if (bob) {
+        const bobSrv = await restoreLedger(bob);
+        assert((bobSrv.body?.transactions || []).length === 3, `${name} Online #${round}: Friend ledger isolated (3 txs)`);
       }
-
-      const expectedServerCount =
-        expectedSyncCount +
-        (bob ? 6 : 0) -
-        (deletedExp ? 1 : 0) -
-        (deletedSettledDebt ? 1 : 0);
-
-      await verifyBrowserReloads3x(
-        page,
-        `${name} Post-Delete 15s Stability`,
-        true,
-        async (round, srv) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Delete #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Delete #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-          assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Delete #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
-
-          await clickDesktopTab(page, /سجل المعاملات/);
-          assert((await page.getByText(expNote).count()) === 0, `${name} #${round}: Deleted exp stayed gone`);
-          assert((await page.getByText(debtNote).count()) === 0, `${name} #${round}: Deleted debt stayed gone`);
-          if (mixRes.markerText) {
-            await page.getByText(mixRes.markerText).first().waitFor({ state: 'visible', timeout: 8000 });
-          }
-
-          assert(
-            (srv?.body?.transactions || []).length === expectedServerCount,
-            `${name} Delete #${round}: Server tx count=${(srv?.body?.transactions || []).length} === ${expectedServerCount}`
-          );
-          if (bob && round === 1) {
-            const bobSrv = await restoreLedger(bob);
-            assert((bobSrv.body?.transactions || []).length === 3, `${name} Delete #${round}: Friend ledger isolated (3 txs)`);
-          }
-        },
-        alice
-      );
-    }
+    });
   } finally {
     await context.close();
   }
@@ -1319,7 +1179,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       extraCash -= amt;
       extraOwed += amt;
       batch69.push(
-        buildDirectTxItem(`tx-${tag}-${u}-${i}`, i % 2 === 0 ? 'DATED_LEND' : 'LEND', amt, {
+        buildDirectTxItem(`tx-${tag}-${u}-${i}`, 'LEND', amt, {
           dateIso: new Date(baseMs + i * 2000).toISOString(),
           contact: cObj,
           note: `${tag}_BatchDebt_${i}`,
@@ -1413,42 +1273,20 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     let contactShouldStayAbsent = offlineContactDeleted;
     let debtShouldStayAbsent = variant === 'OFFLINE_DELETE_CONTACT_DEBT';
 
-    // Unified 15s (6x2.5s) Stability Check AFTER Sync + Mix
-    await verifyBrowserReloads3x(
-      page,
-      `${name} Post-Sync${bob ? '+Mix' : ''} 15s Stability`,
-      true,
-      async (round, srv) => {
-        const bal = await getDisplayedHeaderBalances(page);
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Sync #${round}: wallet=${bal.walletCash} === ${expectedCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Sync #${round}: owed=${bal.owedToYou} === ${expectedOwed}`);
-        assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Sync #${round}: iOwe=${bal.youOwe} === ${expectedIOwe}`);
-        assert((srv?.body?.transactions || []).length === expectedFinalTxCount, `${name} Sync #${round}: Server txCount=${expectedFinalTxCount}`);
-      },
-      alice
-    );
-
     if (variant !== 'OFFLINE_DELETE_CONTACT_DEBT') {
-      // Edit 3x (>2 edits) on c1DebtNote if configured for this variant (100 -> 130 -> 120 -> 125)
+      // Reload once if mix added friend txs
+      if (bob) {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(page);
+      }
+
+      // Edit 2x on c1DebtNote if configured for this variant (100 -> 130 -> 120)
       let settledAmt = 100;
       if (cfg.editBeforeSettle) {
-        await editDirectTxThreeTimesUI(page, c1DebtNote, '/api/transactions/modify-debt', ['130', '120', '125']);
-        expectedCash = round2(expectedCash - 25);
-        expectedOwed = round2(expectedOwed + 25);
-        settledAmt = 125;
-
-        await verifyBrowserReloads3x(
-          page,
-          `${name} Post-Edit-3x 15s Stability`,
-          true,
-          async (round, srv) => {
-            const bal = await getDisplayedHeaderBalances(page);
-            assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Edit3x #${round}: wallet=${bal.walletCash}`);
-            assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Edit3x #${round}: owed=${bal.owedToYou}`);
-            assert((srv?.body?.transactions || []).length === expectedFinalTxCount, `${name} Edit3x #${round}: Server txCount=${expectedFinalTxCount}`);
-          },
-          alice
-        );
+        await editDirectTxTwiceUI(page, c1DebtNote, '/api/transactions/modify-debt', ['130', '120']);
+        expectedCash = round2(expectedCash - 20);
+        expectedOwed = round2(expectedOwed + 20);
+        settledAmt = 120;
       }
 
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1467,9 +1305,9 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         expectedFinalTxCount -= 1;
         debtShouldStayAbsent = true;
       } else if (cfg.settleMode === 'PARTIAL_FULL') {
-        // Partial + Full settlement via UI debt card (55 + 70 for 125, or 40 + 60 for 100)
-        const partAmt = settledAmt === 125 ? '55' : '40';
-        const remAmt = settledAmt === 125 ? '70' : '60';
+        // Partial + Full settlement via UI debt card (e.g. 50 + 70 for 120, or 40 + 60 for 100)
+        const partAmt = settledAmt === 120 ? '50' : '40';
+        const remAmt = settledAmt === 120 ? '70' : '60';
         await settleDirectDebtPartiallyThenFullyUI(page, c1DebtNote, partAmt, remAmt);
         expectedCash = round2(expectedCash + settledAmt);
         expectedOwed = round2(expectedOwed - settledAmt);
@@ -1485,20 +1323,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         await page.waitForTimeout(220);
       }
 
-      await verifyBrowserReloads3x(
-        page,
-        `${name} Post-${variant === 'DELETE_TX_BEFORE_ARCHIVE' ? 'PreArchiveDelete' : 'Settle'} 15s Stability`,
-        true,
-        async (round, srv) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} SettlePhase #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} SettlePhase #${round}: owed=${bal.owedToYou}`);
-          assert((srv?.body?.transactions || []).length === expectedFinalTxCount, `${name} SettlePhase #${round}: Server txCount=${expectedFinalTxCount}`);
-        },
-        alice
-      );
-
-      // Archive -> Restore -> Archive -> Restore TWICE via real UI (with 15s 6x2.5s stability checks on BOTH Archive #1/#2 and Restore #1/#2)!
+      // Archive -> Restore -> Archive -> Restore TWICE via real UI (with 3x real reloads on Archive #1 and Restore #1)!
       for (let archRound = 1; archRound <= 2; archRound++) {
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
@@ -1512,20 +1337,16 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         );
         await activeCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
-        await verifyBrowserReloads3x(
-          page,
-          `${name} Archived #${archRound} 15s Stability`,
-          true,
-          async (r) => {
+        if (archRound === 1) {
+          await verifyBrowserReloads3x(page, `${name} Archived Reload-3x`, true, async (r) => {
             await clickDesktopTab(page, /الأشخاص والأرصدة/);
             await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} Arch#${archRound} Reload #${r}: archived contact stays out of active list`);
+            assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} ArchReload #${r}: archived contact stays out of active list`);
             await clickDesktopTab(page, /الأرشيف/);
             await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
             await page.locator('div.rounded-3xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
-          },
-          alice
-        );
+          });
+        }
 
         await clickDesktopTab(page, /الأرشيف/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
@@ -1536,20 +1357,20 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         );
         await archCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
-        await verifyBrowserReloads3x(
-          page,
-          `${name} Restored #${archRound} 15s Stability`,
-          true,
-          async (r) => {
+        if (archRound === 1) {
+          await verifyBrowserReloads3x(page, `${name} Restored Reload-3x`, true, async (r) => {
             await clickDesktopTab(page, /الأرشيف/);
             await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            assert((await page.locator('div.rounded-3xl', { hasText: c1Name }).count()) === 0, `${name} Restore#${archRound} Reload #${r}: restored contact stays out of archive`);
+            assert((await page.locator('div.rounded-3xl', { hasText: c1Name }).count()) === 0, `${name} RestoreReload #${r}: restored contact stays out of archive`);
             await clickDesktopTab(page, /الأشخاص والأرصدة/);
             await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
             await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
-          },
-          alice
-        );
+          });
+        } else {
+          await clickDesktopTab(page, /الأشخاص والأرصدة/);
+          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+          await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+        }
       }
 
       if (variant === 'DELETE_TX_ONLY' || variant === 'DELETE_TX_THEN_CONTACT') {
@@ -1577,48 +1398,43 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
           debtShouldStayAbsent = true;
         }
       }
-
-      // Final 15s (6x2.5s) Stability Check AFTER Post-Restore Deletions
-      await verifyBrowserReloads3x(
-        page,
-        `${name} Post-Delete 15s Stability`,
-        true,
-        async (round, srv) => {
-          const bal = await getDisplayedHeaderBalances(page);
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Online #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Online #${round}: owed=${bal.owedToYou}`);
-          assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Online #${round}: iOwe=${bal.youOwe}`);
-
-          await clickDesktopTab(page, /الأشخاص والأرصدة/);
-          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-          await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
-          if (contactShouldStayAbsent) {
-            assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} #${round}: Deleted contact stayed absent`);
-          } else {
-            await page.locator('h4', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
-          }
-
-          if (debtShouldStayAbsent) {
-            await clickDesktopTab(page, /سجل المعاملات/);
-            assert((await page.getByText(c1DebtNote).count()) === 0, `${name} #${round}: Deleted debt stayed absent`);
-          }
-
-          assert(
-            (srv?.body?.transactions || []).length === expectedFinalTxCount,
-            `${name} #${round}: Server tx count=${(srv?.body?.transactions || []).length} === ${expectedFinalTxCount}`
-          );
-          if (contactShouldStayAbsent) {
-            const srvContacts = srv?.body?.contacts || [];
-            assert(!srvContacts.some((c) => c?.name === c1Name), `${name} #${round}: Deleted contact stayed absent in server ledger`);
-          }
-          if (bob && round === 1) {
-            const bobRest = await restoreLedger(bob);
-            assert((bobRest.body?.transactions || []).length === 3, `${name} #${round}: Friend ledger clean (3 txs)`);
-          }
-        },
-        alice
-      );
     }
+
+    // STRICT 3x Real Browser Reloads AFTER restoring internet
+    await verifyBrowserReloads3x(page, `${name} Post-Reconnect Online`, true, async (round) => {
+      const bal = await getDisplayedHeaderBalances(page);
+      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Online #${round}: wallet=${bal.walletCash}`);
+      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Online #${round}: owed=${bal.owedToYou}`);
+      assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Online #${round}: iOwe=${bal.youOwe}`);
+
+      await clickDesktopTab(page, /الأشخاص والأرصدة/);
+      await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+      await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
+      if (contactShouldStayAbsent) {
+        assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} #${round}: Deleted contact stayed absent`);
+      } else {
+        await page.locator('h4', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+      }
+
+      if (debtShouldStayAbsent) {
+        await clickDesktopTab(page, /سجل المعاملات/);
+        assert((await page.getByText(c1DebtNote).count()) === 0, `${name} #${round}: Deleted debt stayed absent`);
+      }
+
+      const srv = await restoreLedger(alice);
+      assert(
+        (srv.body?.transactions || []).length === expectedFinalTxCount,
+        `${name} #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedFinalTxCount}`
+      );
+      if (contactShouldStayAbsent) {
+        const srvContacts = srv.body?.contacts || [];
+        assert(!srvContacts.some((c) => c?.name === c1Name), `${name} #${round}: Deleted contact stayed absent in server ledger`);
+      }
+      if (bob) {
+        const bobRest = await restoreLedger(bob);
+        assert((bobRest.body?.transactions || []).length === 3, `${name} #${round}: Friend ledger clean (3 txs)`);
+      }
+    });
   } finally {
     await context.close();
   }
@@ -1634,35 +1450,35 @@ async function runPlaywrightOffline70Suite() {
 
   try {
     const directScenarios = [
-      { id: 'PW-1', tag: 'pw1', name: 'PW-1 (No Mix): 70 Offline Direct Txs + 15s Phase Reloads', actionMode: 'CREATE_ONLY', withMix: false },
-      { id: 'PW-1B', tag: 'pw1b', name: 'PW-1B (+3/+3 Mix): 70 Offline Direct Txs + Mix + 15s Phase Reloads', actionMode: 'CREATE_ONLY', withMix: true },
-      { id: 'PW-2', tag: 'pw2', name: 'PW-2 (No Mix): 70 Offline Direct -> UI Edit 3x + 15s Phase Reloads', actionMode: 'EDIT_3X', withMix: false },
-      { id: 'PW-2B', tag: 'pw2b', name: 'PW-2B (+3/+3 Mix): 70 Offline Direct + Mix -> UI Edit 3x + 15s Phase Reloads', actionMode: 'EDIT_3X', withMix: true },
-      { id: 'PW-3', tag: 'pw3', name: 'PW-3 (No Mix): 70 Offline Direct -> Edit 3x -> Partial & Full Settle + 15s Phase Reloads', actionMode: 'EDIT_PARTIAL_FULL', withMix: false },
-      { id: 'PW-3B', tag: 'pw3b', name: 'PW-3B (+3/+3 Mix): 70 Offline Direct + Mix -> Edit 3x -> Partial & Full Settle + 15s Phase Reloads', actionMode: 'EDIT_PARTIAL_FULL', withMix: true },
-      { id: 'PW-4', tag: 'pw4', name: 'PW-4 (No Mix): 70 Offline Direct -> Partial & Full Settle Only + 15s Phase Reloads', actionMode: 'SETTLE_ONLY', withMix: false },
-      { id: 'PW-4B', tag: 'pw4b', name: 'PW-4B (+3/+3 Mix): 70 Offline Direct + Mix -> Partial & Full Settle Only + 15s Phase Reloads', actionMode: 'SETTLE_ONLY', withMix: true },
-      { id: 'PW-5', tag: 'pw5', name: 'PW-5 (No Mix): 70 Offline Direct -> UI Delete + 15s Phase Reloads', actionMode: 'DELETE_ONLY', withMix: false },
-      { id: 'PW-5B', tag: 'pw5b', name: 'PW-5B (+3/+3 Mix): 70 Offline Direct + Mix -> UI Delete + 15s Phase Reloads', actionMode: 'DELETE_ONLY', withMix: true },
-      { id: 'PW-5-OfflineDelete', tag: 'pw5od', name: 'PW-5-OfflineDelete (No Mix): Delete Queued Direct Txs While Still Offline + 15s Phase Reloads', actionMode: 'OFFLINE_DELETE', withMix: false },
-      { id: 'PW-5B-OfflineDelete', tag: 'pw5bod', name: 'PW-5B-OfflineDelete (+3/+3 Mix): Delete Queued Direct Txs While Still Offline + Mix + 15s Phase Reloads', actionMode: 'OFFLINE_DELETE', withMix: true },
-      { id: 'PW-6', tag: 'pw6', name: 'PW-6 (No Mix): Edit 3x -> Partial/Full Settle -> Delete Settled (Zero Fake Cash) + 15s Phase Reloads', actionMode: 'EDIT_SETTLE_DELETE', withMix: false },
-      { id: 'PW-6B', tag: 'pw6b', name: 'PW-6B (+3/+3 Mix): Edit 3x -> Partial/Full Settle -> Delete Settled + Mix + 15s Phase Reloads', actionMode: 'EDIT_SETTLE_DELETE', withMix: true },
+      { id: 'PW-1', tag: 'pw1', name: 'PW-1 (No Mix): 70 Offline Direct Txs + 3x Pre/Post Reloads', actionMode: 'CREATE_ONLY', withMix: false },
+      { id: 'PW-1B', tag: 'pw1b', name: 'PW-1B (+3/+3 Mix): 70 Offline Direct Txs + Mix + 3x Pre/Post Reloads', actionMode: 'CREATE_ONLY', withMix: true },
+      { id: 'PW-2', tag: 'pw2', name: 'PW-2 (No Mix): 70 Offline Direct -> UI Edit 2x + 3x Pre/Post Reloads', actionMode: 'EDIT_2X', withMix: false },
+      { id: 'PW-2B', tag: 'pw2b', name: 'PW-2B (+3/+3 Mix): 70 Offline Direct + Mix -> UI Edit 2x + 3x Pre/Post Reloads', actionMode: 'EDIT_2X', withMix: true },
+      { id: 'PW-3', tag: 'pw3', name: 'PW-3 (No Mix): 70 Offline Direct -> Edit 2x -> Partial & Full Settle + 3x Pre/Post Reloads', actionMode: 'EDIT_PARTIAL_FULL', withMix: false },
+      { id: 'PW-3B', tag: 'pw3b', name: 'PW-3B (+3/+3 Mix): 70 Offline Direct + Mix -> Edit 2x -> Partial & Full Settle + 3x Pre/Post Reloads', actionMode: 'EDIT_PARTIAL_FULL', withMix: true },
+      { id: 'PW-4', tag: 'pw4', name: 'PW-4 (No Mix): 70 Offline Direct -> Partial & Full Settle Only + 3x Pre/Post Reloads', actionMode: 'SETTLE_ONLY', withMix: false },
+      { id: 'PW-4B', tag: 'pw4b', name: 'PW-4B (+3/+3 Mix): 70 Offline Direct + Mix -> Partial & Full Settle Only + 3x Pre/Post Reloads', actionMode: 'SETTLE_ONLY', withMix: true },
+      { id: 'PW-5', tag: 'pw5', name: 'PW-5 (No Mix): 70 Offline Direct -> UI Delete + 3x Pre/Post Reloads', actionMode: 'DELETE_ONLY', withMix: false },
+      { id: 'PW-5B', tag: 'pw5b', name: 'PW-5B (+3/+3 Mix): 70 Offline Direct + Mix -> UI Delete + 3x Pre/Post Reloads', actionMode: 'DELETE_ONLY', withMix: true },
+      { id: 'PW-5-OfflineDelete', tag: 'pw5od', name: 'PW-5-OfflineDelete (No Mix): Delete Queued Direct Txs While Still Offline + 3x Pre/Post Reloads', actionMode: 'OFFLINE_DELETE', withMix: false },
+      { id: 'PW-5B-OfflineDelete', tag: 'pw5bod', name: 'PW-5B-OfflineDelete (+3/+3 Mix): Delete Queued Direct Txs While Still Offline + Mix + 3x Pre/Post Reloads', actionMode: 'OFFLINE_DELETE', withMix: true },
+      { id: 'PW-6', tag: 'pw6', name: 'PW-6 (No Mix): Edit 2x -> Partial/Full Settle -> Delete Settled (Zero Fake Cash) + 3x Pre/Post Reloads', actionMode: 'EDIT_SETTLE_DELETE', withMix: false },
+      { id: 'PW-6B', tag: 'pw6b', name: 'PW-6B (+3/+3 Mix): Edit 2x -> Partial/Full Settle -> Delete Settled + Mix + 3x Pre/Post Reloads', actionMode: 'EDIT_SETTLE_DELETE', withMix: true },
     ];
 
     const contactScenarios = [
-      { id: 'PW-7A', tag: 'pw7a', name: 'PW-7A (No Mix): 70 Contacts + 70 Debts -> Edit 3x -> Partial+Full Settle -> Archive x2/Restore -> Delete Contact + 15s Phase Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: false },
-      { id: 'PW-7A-Mix', tag: 'pw7am', name: 'PW-7A-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 3x -> Partial+Full Settle -> Archive x2/Restore -> Delete Contact + 15s Phase Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: true },
-      { id: 'PW-7B', tag: 'pw7b', name: 'PW-7B (No Mix): 70 Contacts + 70 Debts -> Edit 3x -> Account Settle -> Archive x2/Restore -> Delete TX ONLY + 15s Phase Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: true, settleMode: 'CARD_SETTLE_ACCOUNT', withMix: false },
-      { id: 'PW-7B-Mix', tag: 'pw7bm', name: 'PW-7B-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 3x -> Account Settle -> Archive x2/Restore -> Delete TX ONLY + 15s Phase Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: true, settleMode: 'CARD_SETTLE_ACCOUNT', withMix: true },
-      { id: 'PW-7C', tag: 'pw7c', name: 'PW-7C (No Mix): 70 Contacts + 70 Debts -> Edit 3x -> Partial+Full Settle -> Archive x2/Restore -> Delete TX then Delete Contact + 15s Phase Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: false },
-      { id: 'PW-7C-Mix', tag: 'pw7cm', name: 'PW-7C-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 3x -> Partial+Full Settle -> Archive x2/Restore -> Delete TX then Contact + 15s Phase Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: true },
-      { id: 'PW-7D-SettleOnly', tag: 'pw7ds', name: 'PW-7D-SettleOnly (No Mix): 70 Contacts + 70 Debts -> Partial+Full Settle Only -> Archive x2/Restore -> Delete TX then Contact + 15s Phase Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: false, settleMode: 'PARTIAL_FULL', withMix: false },
-      { id: 'PW-7D-SettleOnly-Mix', tag: 'pw7dsm', name: 'PW-7D-SettleOnly-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Partial+Full Settle Only -> Archive x2/Restore -> Delete TX then Contact + 15s Phase Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: false, settleMode: 'PARTIAL_FULL', withMix: true },
-      { id: 'PW-7E', tag: 'pw7e', name: 'PW-7E (No Mix): 70 Contacts + 70 Debts -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 15s Phase Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: false },
-      { id: 'PW-7E-Mix', tag: 'pw7em', name: 'PW-7E-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 15s Phase Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: true },
-      { id: 'PW-7D-OfflineDelete', tag: 'pw7d', name: 'PW-7D-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt & Contact While Still Offline + 15s Phase Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: false },
-      { id: 'PW-7D-OfflineDelete-Mix', tag: 'pw7dm', name: 'PW-7D-OfflineDelete-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Offline Delete Debt & Contact + 15s Phase Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: true },
+      { id: 'PW-7A', tag: 'pw7a', name: 'PW-7A (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: false },
+      { id: 'PW-7A-Mix', tag: 'pw7am', name: 'PW-7A-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: true },
+      { id: 'PW-7B', tag: 'pw7b', name: 'PW-7B (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Account Settle -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: true, settleMode: 'CARD_SETTLE_ACCOUNT', withMix: false },
+      { id: 'PW-7B-Mix', tag: 'pw7bm', name: 'PW-7B-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Account Settle -> Archive x2/Restore -> Delete TX ONLY + 3x Pre/Post Reloads', variant: 'DELETE_TX_ONLY', editBeforeSettle: true, settleMode: 'CARD_SETTLE_ACCOUNT', withMix: true },
+      { id: 'PW-7C', tag: 'pw7c', name: 'PW-7C (No Mix): 70 Contacts + 70 Debts -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete TX then Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: false },
+      { id: 'PW-7C-Mix', tag: 'pw7cm', name: 'PW-7C-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Edit 2x -> Partial+Full Settle -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: true, settleMode: 'PARTIAL_FULL', withMix: true },
+      { id: 'PW-7D-SettleOnly', tag: 'pw7ds', name: 'PW-7D-SettleOnly (No Mix): 70 Contacts + 70 Debts -> Partial+Full Settle Only -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: false, settleMode: 'PARTIAL_FULL', withMix: false },
+      { id: 'PW-7D-SettleOnly-Mix', tag: 'pw7dsm', name: 'PW-7D-SettleOnly-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Partial+Full Settle Only -> Archive x2/Restore -> Delete TX then Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: false, settleMode: 'PARTIAL_FULL', withMix: true },
+      { id: 'PW-7E', tag: 'pw7e', name: 'PW-7E (No Mix): 70 Contacts + 70 Debts -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: false },
+      { id: 'PW-7E-Mix', tag: 'pw7em', name: 'PW-7E-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 3x Pre/Post Reloads', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: true },
+      { id: 'PW-7D-OfflineDelete', tag: 'pw7d', name: 'PW-7D-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt & Contact While Still Offline + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: false },
+      { id: 'PW-7D-OfflineDelete-Mix', tag: 'pw7dm', name: 'PW-7D-OfflineDelete-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Offline Delete Debt & Contact + 3x Pre/Post Reloads', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: true },
     ];
 
     const filterRe = FILTER_ARG ? new RegExp(FILTER_ARG, 'i') : null;

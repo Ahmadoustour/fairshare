@@ -3,7 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import rawRequest from 'supertest';
+import request from 'supertest';
 import { app, deepSanitize, setSecureAuthCookie, txWriteRateLimitStore, globalRateLimitStore, SERVER_CURRENCY_RATES_FROM_USD } from '../api/index.ts';
 import { notificationService, getRemainingTimeText } from '../src/services/notificationService.ts';
 import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
@@ -48,483 +48,6 @@ import { matchesContact, matchesTransaction } from '../src/utils/searchUtils.ts'
 import { translateCategory } from '../src/utils/translations.ts';
 import { isBiometricsAvailable, promptBiometricAuth } from '../src/utils/biometrics.ts';
 
-const autoAuthTokens = new Map<string, string>();
-const ownerTokenBySubKey = new Map<string, string>();
-const ownerSubKeys = new Map<string, Set<string>>();
-const autoPasswords = new Map<string, string>();
-const idAliasMap = new Map<string, string>();
-const stepUpTokenToAuth = new Map<string, string>();
-const syntheticOwners = new Map<string, Promise<{ id: string; token: string }>>();
-let lastAutoAuthToken: string | undefined;
-let synOwnerSeq = 1;
-
-function normAuthKey(v: any): string {
-  return String(v || '').trim().toLowerCase().replace(/^@+/, '');
-}
-
-const userKeyGroups = new Map<string, Set<string>>();
-
-function saveAutoAuthToken(user: any, token?: string, extraKeys: any[] = [], deviceId = '', preserveExisting = false) {
-  if (!token || typeof token !== 'string') return;
-  lastAutoAuthToken = token;
-  const dev = String(deviceId || '').trim().toLowerCase();
-  const isSubAuth = Boolean(user?.parentUserId || user?.isSubAccount);
-  const rawKeys = [user?.id, user?.username, user?.email, ...extraKeys];
-  const cleanGroup = rawKeys.map((c) => normAuthKey(c)).filter(Boolean);
-  if (!preserveExisting && !isSubAuth) {
-    const mergedGroup = new Set<string>(cleanGroup);
-    for (const k of cleanGroup) {
-      const existing = userKeyGroups.get(k);
-      if (existing) {
-        for (const ek of existing) mergedGroup.add(ek);
-      }
-    }
-    for (const k of mergedGroup) {
-      userKeyGroups.set(k, mergedGroup);
-      if (!cleanGroup.includes(k)) cleanGroup.push(k);
-    }
-  }
-  for (const k of cleanGroup) {
-    if (preserveExisting) {
-      if (dev && !autoAuthTokens.has(`${k}::${dev}`)) autoAuthTokens.set(`${k}::${dev}`, token);
-      if (!autoAuthTokens.has(k)) autoAuthTokens.set(k, token);
-    } else {
-      if (dev) autoAuthTokens.set(`${k}::${dev}`, token);
-      autoAuthTokens.set(k, token);
-    }
-    if (!isSubAuth) {
-      const ownedSet = ownerSubKeys.get(k);
-      if (ownedSet) {
-        for (const subK of ownedSet) {
-          if (dev) ownerTokenBySubKey.set(`${subK}::${dev}`, token);
-          ownerTokenBySubKey.set(subK, token);
-        }
-      }
-    }
-  }
-}
-
-function saveOwnerTokenForSubAccount(ownerKeys: any[], subKeysList: any[], token?: string, deviceId = '') {
-  if (!token || typeof token !== 'string') return;
-  const dev = String(deviceId || '').trim().toLowerCase();
-  const cleanSubKeys: string[] = [];
-  for (const sc of subKeysList) {
-    const sk = normAuthKey(sc);
-    if (!sk) continue;
-    cleanSubKeys.push(sk);
-    if (dev) ownerTokenBySubKey.set(`${sk}::${dev}`, token);
-    ownerTokenBySubKey.set(sk, token);
-  }
-  for (const oc of ownerKeys) {
-    const ok = normAuthKey(oc);
-    if (!ok) continue;
-    let set = ownerSubKeys.get(ok);
-    if (!set) {
-      set = new Set<string>();
-      ownerSubKeys.set(ok, set);
-    }
-    for (const sk of cleanSubKeys) set.add(sk);
-  }
-}
-
-function saveAutoPassword(keys: any[], pwd?: any) {
-  if (typeof pwd !== 'string' || !pwd) return;
-  for (const c of keys) {
-    const k = normAuthKey(c);
-    if (k) autoPasswords.set(k, pwd);
-  }
-}
-
-function resolveAutoPassword(keys: any[]): string | undefined {
-  for (const c of keys) {
-    const k = normAuthKey(c);
-    if (k && autoPasswords.has(k)) return autoPasswords.get(k);
-  }
-  return undefined;
-}
-
-function mapAliasId(rawId: any): any {
-  if (typeof rawId !== 'string' || !rawId.trim()) return rawId;
-  const k = rawId.trim().toLowerCase();
-  return idAliasMap.get(k) || rawId;
-}
-
-async function ensureSyntheticOwner(target: any, rawOwnerId: string, devId = ''): Promise<{ id: string; token: string } | null> {
-  const clean = rawOwnerId.trim();
-  const key = clean.toLowerCase();
-  if (!clean) return null;
-  if (idAliasMap.has(key)) {
-    const realId = idAliasMap.get(key)!;
-    const tok = autoAuthTokens.get(realId.toLowerCase()) || autoAuthTokens.get(key);
-    if (tok) return { id: realId, token: tok };
-  }
-  if (!/^(?:owner|b2_owner|another_owner|attacker|usr_owner|par|parent)/i.test(clean)) {
-    return null;
-  }
-  let p = syntheticOwners.get(key);
-  if (!p) {
-    p = (async () => {
-      const seq = synOwnerSeq++;
-      const slug = `${Date.now().toString(36)}_${seq}`;
-      const regBody = {
-        name: `Syn Owner ${seq}`,
-        username: `synown_${slug}`,
-        email: `synown_${slug}@example.com`,
-        password: 'SynOwner#Pass2026!',
-      };
-      const req = rawRequest(target)
-        .post('/api/auth/register-init')
-        .set('x-forwarded-for', `198.51.${140 + Math.floor(seq / 200)}.${(seq % 200) + 1}`);
-      if (devId) req.set('x-device-id', devId);
-      const res = await req.send(regBody);
-      if (res?.status >= 200 && res?.status < 300 && res?.body?.user?.id && res?.body?.token) {
-        const realId = String(res.body.user.id);
-        idAliasMap.set(key, realId);
-        saveAutoAuthToken(res.body.user, res.body.token, [clean], devId);
-        saveAutoPassword([realId, clean, regBody.username, regBody.email], regBody.password);
-        return { id: realId, token: res.body.token };
-      }
-      throw new Error(`Failed synthetic owner reg (${res?.status}): ${JSON.stringify(res?.body)}`);
-    })();
-    syntheticOwners.set(key, p);
-  }
-  try {
-    return await p;
-  } catch {
-    syntheticOwners.delete(key);
-    return null;
-  }
-}
-
-function resolveAutoAuthToken(url: string, body: any, deviceId = '', queryObj: any = null): string | undefined {
-  if (url.includes('/auth/validate-session')) {
-    return typeof body?.token === 'string' && body.token.trim() ? body.token.trim() : undefined;
-  }
-  const candidates: any[] = [];
-  if (url.includes('/friends/respond')) {
-    candidates.push(body?.userId, body?.username);
-  } else if (url.includes('/friends/send-request')) {
-    candidates.push(body?.senderUserId, body?.senderUsername);
-  } else if (url.includes('/transactions/respond-online') || url.includes('/transactions/resolve-pending')) {
-    candidates.push(body?.responderUserId, body?.responderUsername);
-  } else if (url.includes('/transactions/modify-debt')) {
-    candidates.push(body?.actorUserId, body?.actorUsername);
-  } else if (url.includes('/transactions/extend-debt')) {
-    candidates.push(body?.requestedBy, body?.actorUsername, body?.username);
-  } else if (url.includes('/transactions/partial-repayment')) {
-    candidates.push(body?.actorUsername, body?.creditorUsername, body?.recipientUsername, body?.payerUsername);
-  } else if (
-    url.includes('/transactions/settle-multi-debt') ||
-    url.includes('/transactions/tri-currency-settle') ||
-    url.includes('/ledger/settle') ||
-    url.includes('/transactions/settle')
-  ) {
-    candidates.push(body?.actorUsername, body?.creditorUsername, body?.recipientUsername, body?.payerUsername, body?.userId, body?.username);
-  } else if (url.includes('/transactions/edit-pending')) {
-    candidates.push(body?.senderUserId, body?.senderUsername, body?.userId, body?.username);
-  } else if (url.includes('/transactions/create-online') || url.includes('/send-debt-reminder')) {
-    candidates.push(body?.senderUserId, body?.senderUsername, body?.transaction?.senderUsername);
-  } else if (url.includes('/debts/netting')) {
-    candidates.push(body?.actorUsername, body?.userA, body?.userB);
-  } else {
-    candidates.push(
-      body?.userId,
-      body?.senderUserId,
-      body?.username,
-      body?.senderUsername,
-      body?.email,
-      body?.currentEmail,
-      body?.identifier,
-      body?.accountId
-    );
-  }
-  if (queryObj && typeof queryObj === 'object') {
-    candidates.push(queryObj.userId, queryObj.username, queryObj.email, queryObj.currentUsername);
-  }
-  const qIdx = url.indexOf('?');
-  if (qIdx !== -1) {
-    const sp = new URLSearchParams(url.slice(qIdx + 1));
-    candidates.push(sp.get('userId'), sp.get('username'), sp.get('email'), sp.get('currentUsername'));
-  }
-  const preferOwnerTok = !url.includes('/auth/me') && !url.includes('/auth/validate-session');
-  const dev = String(deviceId || '').trim().toLowerCase();
-  for (const c of candidates) {
-    const rawK = normAuthKey(c);
-    if (!rawK) continue;
-    const mappedK = idAliasMap.get(rawK) ? normAuthKey(idAliasMap.get(rawK)) : rawK;
-    for (const k of [mappedK, rawK]) {
-      if (preferOwnerTok) {
-        if (dev && ownerTokenBySubKey.has(`${k}::${dev}`)) return ownerTokenBySubKey.get(`${k}::${dev}`);
-        if (ownerTokenBySubKey.has(k)) return ownerTokenBySubKey.get(k);
-      }
-      if (dev && autoAuthTokens.has(`${k}::${dev}`)) return autoAuthTokens.get(`${k}::${dev}`);
-      if (autoAuthTokens.has(k)) return autoAuthTokens.get(k);
-    }
-  }
-  if (url.includes('/security/consume-step-up') && body?.stepUpToken) {
-    const mappedStepTok = stepUpTokenToAuth.get(String(body.stepUpToken));
-    if (mappedStepTok) return mappedStepTok;
-  }
-  if (
-    url.includes('/api/export-backup') ||
-    url.includes('/api/sync/validate-backup') ||
-    url.includes('/api/transactions/tri-currency-settle') ||
-    url.includes('/api/users/search') ||
-    url.includes('/api/users/list')
-  ) {
-    return lastAutoAuthToken;
-  }
-  return undefined;
-}
-
-function request(target: any) {
-  const client = rawRequest(target);
-  const wrapMethod = (m: 'get' | 'post' | 'put' | 'patch' | 'delete') => (url: string) => {
-    let rewrittenUrl = url;
-    if (typeof rewrittenUrl === 'string' && rewrittenUrl.includes('userId=')) {
-      rewrittenUrl = rewrittenUrl.replace(/([?&]userId=)([^&]+)/g, (_full: string, prefix: string, rawVal: string) => {
-        try {
-          const dec = decodeURIComponent(rawVal);
-          const mapped = mapAliasId(dec);
-          if (mapped && mapped !== dec) {
-            return `${prefix}${encodeURIComponent(mapped)}`;
-          }
-        } catch {}
-        return `${prefix}${rawVal}`;
-      });
-    }
-    const t = client[m](rewrittenUrl);
-    let hasExplicitAuth = false;
-    let explicitAuthHeader = '';
-    let sentBody: any = null;
-    let sentQuery: any = null;
-    let devId = '';
-    let attachedTok: string | undefined;
-    const origSet = t.set.bind(t);
-    const origSend = t.send.bind(t);
-    const origQuery = t.query.bind(t);
-    const origThen = t.then.bind(t);
-    t.set = ((field: any, val?: any) => {
-      if (typeof field === 'string') {
-        const low = field.toLowerCase();
-        if (low === 'authorization') {
-          hasExplicitAuth = true;
-          explicitAuthHeader = String(val || '');
-        }
-        if (low === 'x-device-id') devId = String(val || '');
-      } else if (field && typeof field === 'object') {
-        for (const [fk, fv] of Object.entries(field)) {
-          const low = fk.toLowerCase();
-          if (low === 'authorization') {
-            hasExplicitAuth = true;
-            explicitAuthHeader = String(fv || '');
-          }
-          if (low === 'x-device-id') devId = String(fv || '');
-        }
-      }
-      return origSet(field, val);
-    }) as any;
-    t.send = ((data?: any) => {
-      sentBody = data;
-      return origSend(data);
-    }) as any;
-    t.query = ((q?: any) => {
-      if (q && typeof q === 'object') {
-        sentQuery = { ...(sentQuery || {}), ...q };
-      }
-      return origQuery(q);
-    }) as any;
-    t.then = ((onFulfilled?: any, onRejected?: any) => {
-      const genericSeedAccIds = new Set(['', 'acc_current', 'acc_main', 'acc_default', 'default', 'current', 'main']);
-      const prep = async () => {
-        const isPublic = /\/api\/(?:auth\/(?:register-init|register|login|bot-challenge|verify-bot-challenge|check-availability|handshake|resolve-identifier|send-reset-otp|request-password-reset-otp|reset-password-with-otp|delete-all-accounts)|ping|test\/)/.test(url);
-
-        if (!isPublic && sentBody && typeof sentBody === 'object') {
-          if (typeof sentBody.userId === 'string') sentBody.userId = mapAliasId(sentBody.userId);
-          if (typeof sentBody.accountId === 'string') sentBody.accountId = mapAliasId(sentBody.accountId);
-          if (typeof sentBody.senderUserId === 'string') sentBody.senderUserId = mapAliasId(sentBody.senderUserId);
-          if (typeof sentBody.responderUserId === 'string') sentBody.responderUserId = mapAliasId(sentBody.responderUserId);
-          if (typeof sentBody.actorUserId === 'string') sentBody.actorUserId = mapAliasId(sentBody.actorUserId);
-          if (Array.isArray(sentBody.accounts)) {
-            for (const acc of sentBody.accounts) {
-              if (acc && typeof acc === 'object' && typeof acc.id === 'string') {
-                acc.id = mapAliasId(acc.id);
-              }
-            }
-          }
-          if (
-            (url.includes('/sync/accounts') || url.includes('/sync/get-accounts')) &&
-            !hasExplicitAuth &&
-            typeof sentBody.userId === 'string' &&
-            !resolveAutoAuthToken(url, sentBody, devId, sentQuery)
-          ) {
-            const syn = await ensureSyntheticOwner(target, sentBody.userId, devId);
-            if (syn) sentBody.userId = syn.id;
-          }
-          if (
-            url.includes('/auth/update-profile') &&
-            (sentBody.pinCode !== undefined || sentBody.patternPath !== undefined) &&
-            sentBody.currentPassword === undefined &&
-            sentBody.password === undefined &&
-            sentBody.stepUpToken === undefined
-          ) {
-            const storedPwd = resolveAutoPassword([sentBody.userId, sentBody.username, sentBody.email, sentBody.identifier]);
-            if (storedPwd) sentBody.currentPassword = storedPwd;
-          }
-          origSend(sentBody);
-        }
-        if (!isPublic && typeof (t as any).url === 'string' && (t as any).url.includes('userId=')) {
-          (t as any).url = (t as any).url.replace(/([?&]userId=)([^&]+)/g, (_full: string, prefix: string, rawVal: string) => {
-            try {
-              const dec = decodeURIComponent(rawVal);
-              const mapped = mapAliasId(dec);
-              if (mapped && mapped !== dec) {
-                return `${prefix}${encodeURIComponent(mapped)}`;
-              }
-            } catch {}
-            return `${prefix}${rawVal}`;
-          });
-        }
-        if (!isPublic && sentQuery && typeof sentQuery === 'object' && typeof sentQuery.userId === 'string') {
-          const mappedQ = mapAliasId(sentQuery.userId);
-          if (mappedQ !== sentQuery.userId) {
-            sentQuery.userId = mappedQ;
-            origQuery({ userId: mappedQ });
-          }
-        }
-        if (!hasExplicitAuth && !isPublic) {
-          attachedTok = resolveAutoAuthToken(url, sentBody, devId, sentQuery);
-          if (attachedTok) origSet('Authorization', `Bearer ${attachedTok}`);
-        }
-        const effectiveTokForSeed = attachedTok || explicitAuthHeader.replace(/^Bearer\s+/i, '').trim() || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
-        if (
-          url.includes('/sync/wallet-cash') &&
-          sentBody &&
-          typeof sentBody.walletCash === 'number' &&
-          Number.isFinite(sentBody.walletCash) &&
-          sentBody.walletCash >= 0 &&
-          sentBody.userId &&
-          effectiveTokForSeed &&
-          process.env.NODE_ENV === 'test'
-        ) {
-          const seedAccountId = genericSeedAccIds.has(String(sentBody.accountId || '').trim().toLowerCase()) ? undefined : sentBody.accountId;
-          await rawRequest(target)
-            .post('/api/test/seed-wallet-cash')
-            .set('Authorization', `Bearer ${effectiveTokForSeed}`)
-            .send({
-              userId: sentBody.userId,
-              ...(seedAccountId ? { accountId: seedAccountId } : {}),
-              walletCash: sentBody.walletCash,
-              currency: sentBody.currency,
-              walletCurrency: sentBody.walletCurrency,
-              secondaryCurrency: sentBody.secondaryCurrency,
-              mode: sentBody.mode || 'ONLINE',
-            });
-        }
-      };
-
-      return prep().then(() =>
-        origThen(async (res: any) => {
-          if (res?.body?.token) {
-            saveAutoAuthToken(
-              res.body.user || { id: sentBody?.userId, username: sentBody?.username, email: sentBody?.email || sentBody?.identifier },
-              res.body.token,
-              [sentBody?.id, sentBody?.userId, sentBody?.username, sentBody?.email, sentBody?.identifier],
-              devId
-            );
-            if (sentBody?.id && res?.body?.user?.id && String(sentBody.id) !== String(res.body.user.id)) {
-              idAliasMap.set(String(sentBody.id).trim().toLowerCase(), String(res.body.user.id));
-            }
-            if (sentBody?.password && res?.status >= 200 && res?.status < 300) {
-              saveAutoPassword(
-                [res.body.user?.id, res.body.user?.username, res.body.user?.email, sentBody.id, sentBody.username, sentBody.email],
-                sentBody.password
-              );
-            }
-          } else if (url.includes('/security/verify-step-up') && res?.status === 200 && res?.body?.stepUpToken) {
-            const usedTok = attachedTok || explicitAuthHeader.replace(/^Bearer\s+/i, '').trim() || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
-            if (usedTok) {
-              stepUpTokenToAuth.set(String(res.body.stepUpToken), usedTok);
-            }
-          } else if (url.includes('/sync/accounts') && res?.status === 200 && Array.isArray(sentBody?.accounts)) {
-            const resAccounts = Array.isArray(res?.body?.accounts) ? res.body.accounts : [];
-            const ownerTok = attachedTok || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
-            for (const acc of sentBody.accounts) {
-              if (!acc || typeof acc !== 'object') continue;
-              const matched = resAccounts.find(
-                (ra: any) =>
-                  ra &&
-                  ((acc.username && ra.username && normAuthKey(ra.username) === normAuthKey(acc.username)) ||
-                    (acc.email && ra.email && normAuthKey(ra.email) === normAuthKey(acc.email)) ||
-                    (acc.id && ra.id && normAuthKey(ra.id) === normAuthKey(acc.id)))
-              );
-              if (!matched) continue;
-              if (acc.id && matched?.id && String(acc.id) !== String(matched.id)) {
-                idAliasMap.set(String(acc.id).trim().toLowerCase(), String(matched.id));
-              }
-              if (ownerTok) {
-                const subAllKeys = [matched?.id, matched?.username, matched?.email, acc.id, acc.username, acc.email];
-                if (normAuthKey(matched?.id || acc.id) !== normAuthKey(sentBody.userId)) {
-                  saveOwnerTokenForSubAccount([sentBody.userId], subAllKeys, ownerTok, devId);
-                }
-                saveAutoAuthToken(matched || acc, ownerTok, [acc.id, acc.username, acc.email], devId, true);
-              }
-              if (acc.password || acc.passwordHash) {
-                saveAutoPassword([matched?.id, matched?.username, matched?.email, acc.id, acc.username, acc.email], acc.password || acc.passwordHash);
-              }
-            }
-          }
-          if (
-            url.includes('/register-init') &&
-            (res?.status === 200 || res?.status === 201) &&
-            res?.body?.user?.id &&
-            res?.body?.token &&
-            process.env.NODE_ENV === 'test'
-          ) {
-            await rawRequest(target)
-              .post('/api/test/seed-wallet-cash')
-              .set('Authorization', `Bearer ${res.body.token}`)
-              .send({ userId: res.body.user.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
-          } else if (
-            url.includes('/sync/backup') &&
-            res?.status === 200 &&
-            typeof sentBody?.walletCash === 'number' &&
-            Number.isFinite(sentBody.walletCash) &&
-            sentBody.walletCash >= 0 &&
-            sentBody?.userId &&
-            process.env.NODE_ENV === 'test'
-          ) {
-            const seedTok = attachedTok || explicitAuthHeader.replace(/^Bearer\s+/i, '').trim() || resolveAutoAuthToken(url, sentBody, devId, sentQuery);
-            if (seedTok) {
-              const seedAccountId = genericSeedAccIds.has(String(sentBody.accountId || '').trim().toLowerCase()) ? undefined : sentBody.accountId;
-              await rawRequest(target)
-                .post('/api/test/seed-wallet-cash')
-                .set('Authorization', `Bearer ${seedTok}`)
-                .send({
-                  userId: sentBody.userId,
-                  ...(seedAccountId ? { accountId: seedAccountId } : {}),
-                  walletCash: sentBody.walletCash,
-                  currency: sentBody.currency,
-                  walletCurrency: sentBody.walletCurrency,
-                  secondaryCurrency: sentBody.secondaryCurrency,
-                  mode: sentBody.mode || 'ONLINE',
-                });
-            }
-          }
-          return onFulfilled ? onFulfilled(res) : res;
-        }, onRejected)
-      );
-    }) as any;
-    return t;
-  };
-  return {
-    get: wrapMethod('get'),
-    post: wrapMethod('post'),
-    put: wrapMethod('put'),
-    patch: wrapMethod('patch'),
-    delete: wrapMethod('delete'),
-  };
-}
 
 if (typeof (global as any).localStorage === 'undefined') {
   const store: Record<string, string> = {};
@@ -671,13 +194,17 @@ const nextUniqueIp = () => {
 
 const otpVerificationQueues = new Map<string, Promise<void>>();
 
-const verifyTestUserOtp = async (email: string, userId?: string) => {
+const verifyTestUserOtp = async (email: string, userId?: string, token?: string) => {
   if (!email) return;
+  if (!token) {
+    throw new Error(`verifyTestUserOtp requires explicit auth token for ${email}`);
+  }
   const cleanKey = email.trim().toLowerCase();
   const prev = otpVerificationQueues.get(cleanKey) || Promise.resolve();
   const run = prev.then(async () => {
     const otpRes = await request(app)
       .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${token}`)
       .set('x-forwarded-for', nextUniqueIp())
       .set('x-bypass-cooldown', 'true')
       .send({ email, userId });
@@ -687,6 +214,7 @@ const verifyTestUserOtp = async (email: string, userId?: string) => {
     expect(otp).toBeTruthy();
     const confirmRes = await request(app)
       .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${token}`)
       .set('x-forwarded-for', nextUniqueIp())
       .send({ email, userId, otp });
     expect(confirmRes.status).toBe(200);
@@ -701,10 +229,16 @@ const ensureFriends = async (user1: any, user2: any) => {
   if (!user1?.username || !user2?.username) {
     throw new Error('ensureFriends requires user1.username and user2.username');
   }
-  if (user1.email) await verifyTestUserOtp(user1.email, user1.id);
-  if (user2.email) await verifyTestUserOtp(user2.email, user2.id);
+  const tok1 = user1.token || user1.ownerToken;
+  const tok2 = user2.token || user2.ownerToken;
+  if (!tok1 || !tok2) {
+    throw new Error(`ensureFriends requires explicit auth tokens for ${user1.username} and ${user2.username}`);
+  }
+  if (user1.email) await verifyTestUserOtp(user1.email, user1.id, tok1);
+  if (user2.email) await verifyTestUserOtp(user2.email, user2.id, tok2);
   const fReq = await request(app)
     .post('/api/friends/send-request')
+    .set('Authorization', `Bearer ${tok1}`)
     .set('x-forwarded-for', nextUniqueIp())
     .send({
       senderUserId: user1.id,
@@ -716,6 +250,7 @@ const ensureFriends = async (user1: any, user2: any) => {
   if (fReq.status === 409 && fReq.body?.duplicatePending) {
     const reqListRes = await request(app)
       .get(`/api/friends/requests?username=${encodeURIComponent(user2.username)}${user2.id ? `&userId=${encodeURIComponent(user2.id)}` : ''}`)
+      .set('Authorization', `Bearer ${tok2}`)
       .set('x-forwarded-for', nextUniqueIp());
     expect(reqListRes.status).toBe(200);
     const pendingReq = (reqListRes.body?.incoming || []).find(
@@ -724,6 +259,7 @@ const ensureFriends = async (user1: any, user2: any) => {
     expect(pendingReq?.id).toBeTruthy();
     const accRes = await request(app)
       .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${tok2}`)
       .set('x-forwarded-for', nextUniqueIp())
       .send({
         requestId: pendingReq.id,
@@ -740,6 +276,7 @@ const ensureFriends = async (user1: any, user2: any) => {
   expect(fReq.body?.request?.id).toBeTruthy();
   const accRes = await request(app)
     .post('/api/friends/respond')
+    .set('Authorization', `Bearer ${tok2}`)
     .set('x-forwarded-for', nextUniqueIp())
     .send({
       requestId: fReq.body.request.id,
@@ -752,9 +289,13 @@ const ensureFriends = async (user1: any, user2: any) => {
 
 const createTestSubAccount = async (
   parentId: string,
-  sub: { id: string; name: string; username: string; email: string; password?: string }
+  sub: { id: string; name: string; username: string; email: string; password?: string },
+  parentToken?: string
 ) => {
-  const acc: UserAccount & { password?: string; emailVerified?: boolean } = {
+  if (!parentToken) {
+    throw new Error(`createTestSubAccount requires explicit parentToken for parent ${parentId}`);
+  }
+  const acc: UserAccount & { password?: string; emailVerified?: boolean; token?: string; ownerToken?: string } = {
     id: sub.id,
     name: sub.name,
     username: sub.username,
@@ -768,6 +309,7 @@ const createTestSubAccount = async (
   };
   const syncRes = await request(app)
     .post('/api/sync/accounts')
+    .set('Authorization', `Bearer ${parentToken}`)
     .set('x-device-id', `dev_${sub.id}`)
     .set('x-bypass-cooldown', 'true')
     .set('x-forwarded-for', nextUniqueIp())
@@ -778,20 +320,36 @@ const createTestSubAccount = async (
   expect(syncRes.status).toBe(200);
   expect(syncRes.body.success).toBe(true);
   if (Array.isArray(syncRes.body?.accounts) && syncRes.body.accounts[0]?.id) {
-    idAliasMap.set(String(acc.id).trim().toLowerCase(), String(syncRes.body.accounts[0].id));
     acc.id = syncRes.body.accounts[0].id;
   }
   if (acc.email) {
-    await verifyTestUserOtp(acc.email, acc.id);
+    await verifyTestUserOtp(acc.email, acc.id, parentToken);
   }
-  const subSeedTok = resolveAutoAuthToken('/api/test/seed-wallet-cash', { userId: acc.id }, `dev_${sub.id}`) || resolveAutoAuthToken('/api/test/seed-wallet-cash', { userId: parentId }, `dev_${sub.id}`);
-  if (subSeedTok) {
-    await rawRequest(app)
-      .post('/api/test/seed-wallet-cash')
-      .set('Authorization', `Bearer ${subSeedTok}`)
-      .send({ userId: acc.id, accountId: acc.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
-  }
+  acc.token = parentToken;
+  acc.ownerToken = parentToken;
   return acc;
+};
+
+const seedTestWalletCash = async (
+  userId: string,
+  token: string,
+  walletCash = 500000,
+  opts: { accountId?: string; currency?: string; walletCurrency?: string; secondaryCurrency?: string; mode?: string } = {}
+) => {
+  const res = await request(app)
+    .post('/api/test/seed-wallet-cash')
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      userId,
+      accountId: opts.accountId || userId,
+      walletCash,
+      currency: opts.currency || 'USD',
+      walletCurrency: opts.walletCurrency || opts.currency || 'USD',
+      ...(opts.secondaryCurrency ? { secondaryCurrency: opts.secondaryCurrency } : {}),
+      mode: opts.mode || 'ONLINE',
+    });
+  expect(res.status).toBe(200);
+  expect(res.body?.success).toBe(true);
 };
 
 describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell Suite', () => {
@@ -3987,7 +3545,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       describe('Journey 5: Currency Switching Impact (4 Ways)', () => {
         test('WAY 1, 2, 3, 4: Preserves exact originalAmount and originalCurrency across server restore, storage, Header and UnifiedExpensesAndGroups when switching display currency', async () => {
           for (const accU of [uRegA, uRegB, uSubA, uSubB]) {
-            await request(app).post('/api/sync/wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+            await request(app).post('/api/test/seed-wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
           }
 
           const pairs = [
@@ -4594,8 +4152,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(matchesB).toHaveLength(1);
           expect(matchesA[0].dueDate).toBe(initDue);
           expect(matchesB[0].dueDate).toBe(initDue);
-          expect(matchesA[0].pendingExtension?.status).not.toBe('PENDING');
-          expect(matchesB[0].pendingExtension?.status).not.toBe('PENDING');
+          expect(matchesA[0].pendingExtension).toBeUndefined();
+          expect(matchesB[0].pendingExtension).toBeUndefined();
+          expect(matchesA[0].lastExtensionStatus).toBe('REJECTED');
+          expect(matchesB[0].lastExtensionStatus).toBe('REJECTED');
         });
 
         test('WAY 4 (Cross-Origin New Reg <-> Sub-Account): Cross-origin direct extension succeeds with symmetrical synchronization', async () => {
@@ -6614,7 +6174,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
         expect(syncCred.status).toBe(200);
         const mappedCredId = syncCred.body?.accounts?.[0]?.id || subCredId;
-        await request(app).post('/api/sync/wallet-cash').send({ userId: mappedCredId, accountId: mappedCredId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        await request(app).post('/api/test/seed-wallet-cash').send({ userId: mappedCredId, accountId: mappedCredId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 2.1: Target sub-account unregistered -> availability is false, attempt incremented', async () => {
@@ -6825,7 +6385,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
         expect(syncSub4.status).toBe(200);
         const mappedCred4Id = syncSub4.body?.accounts?.[0]?.id || `acc_c4_${dTs}`;
-        await request(app).post('/api/sync/wallet-cash').send({ userId: mappedCred4Id, accountId: mappedCred4Id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        await request(app).post('/api/test/seed-wallet-cash').send({ userId: mappedCred4Id, accountId: mappedCred4Id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 4.1: Sub Creditor targets unregistered username -> fails and records attempt', async () => {
@@ -7590,7 +7150,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect.arrayContaining([subTx1.id, subTx2.id])
         );
 
-        await request(app).post('/api/sync/wallet-cash').send({
+        await request(app).post('/api/test/seed-wallet-cash').send({
           userId: s16SubA.id,
           accountId: s16SubA.id,
           walletCash: 500000,
@@ -7970,7 +7530,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect.arrayContaining([txReg.id, extraRegTx.id])
         );
 
-        await request(app).post('/api/sync/wallet-cash').send({
+        await request(app).post('/api/test/seed-wallet-cash').send({
           userId: s16RegA.id,
           accountId: s16RegA.id,
           walletCash: 500000,
@@ -8352,7 +7912,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect(restoreSub.status).toBe(200);
         expect(restoreSub.body.walletCash).toBe(320);
 
-        await request(app).post('/api/sync/wallet-cash').send({
+        await request(app).post('/api/test/seed-wallet-cash').send({
           userId: s16SubA.id,
           accountId: s16SubA.id,
           walletCash: 500000,
@@ -11510,7 +11070,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     describe('19.9: Smart Confirmed Debt Amount Modification (Unilateral Creditor Decrease vs Bilateral Approval on Increase/Debtor Decrease) Across 4 Ways', () => {
       test('Symmetrical 4-Way Creditor decreases confirmed debt immediately without debtor approval, whereas debt increase requires counterparty approval & blocks self-approval', async () => {
         for (const accU of [reg1A, reg1B, sub2A, sub2B]) {
-          await request(app).post('/api/sync/wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+          await request(app).post('/api/test/seed-wallet-cash').send({ userId: accU.id, accountId: accU.id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
         }
         const ways19_9 = [
           { label: 'WAY 1', cred: reg1A, deb: reg1B, mode: 'ONLINE' },
@@ -12210,8 +11770,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(pullDev2.body.walletCash).toBe(120);
           expect(pullDev2.body.transactions.length).toBeGreaterThanOrEqual(1);
 
-          // Device 2 updates wallet cash to 250 USD
-          const updateCashDev2 = await request(app)
+          // Direct client walletCash override via /api/sync/wallet-cash must be rejected (403)
+          const forgedWalletRes = await request(app)
             .post('/api/sync/wallet-cash')
             .set('Authorization', `Bearer ${tokenDev2}`)
             .set('x-device-id', `dev_tablet_${w.uName}`)
@@ -12221,9 +11781,40 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               walletCash: 250,
               mode: w.mode,
             });
-          expect(updateCashDev2.status).toBe(200);
+          expect(forgedWalletRes.status).toBe(403);
+          expect(forgedWalletRes.body.walletCashServerAuthoritative).toBe(true);
+          expect(forgedWalletRes.body.walletCash).toBe(120);
 
-          // Device 1 pulls the ledger and verifies seeing Device 2 update
+          // Device 2 records a real server-authoritative +130 USD direct income transaction (120 -> 250 USD)
+          const createIncomeDev2 = await request(app)
+            .post('/api/transactions/create-direct')
+            .set('Authorization', `Bearer ${tokenDev2}`)
+            .set('x-device-id', `dev_tablet_${w.uName}`)
+            .set('x-forwarded-for', nextUniqueIp())
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              userId: dev1UserId,
+              accountId: 'acc_current',
+              mode: w.mode,
+              transaction: {
+                id: `tx_dev2_inc_${w.uName}`,
+                contactId: 'c-cash-1',
+                contactName: 'Direct Income',
+                signedAmount: 130,
+                originalAmount: 130,
+                originalCurrency: 'USD',
+                flowType: 'INCOME',
+                isDirectCashflow: true,
+                category: 'General',
+                date: new Date().toISOString(),
+                mode: w.mode,
+              },
+            });
+          expect(createIncomeDev2.status).toBe(200);
+          expect(createIncomeDev2.body.success).toBe(true);
+          expect(createIncomeDev2.body.walletCash).toBe(250);
+
+          // Device 1 pulls the ledger and verifies seeing Device 2 authoritative update (wallet + tx)
           const pullDev1 = await request(app)
             .post('/api/sync/restore')
             .set('Authorization', `Bearer ${tokenDev1}`)
@@ -12235,6 +11826,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             });
           expect(pullDev1.status).toBe(200);
           expect(pullDev1.body.walletCash).toBe(250);
+          expect((pullDev1.body.transactions || []).some((t: any) => t.id === `tx_dev2_inc_${w.uName}`)).toBe(true);
 
           // Verify neither device was kicked out (zero 401)
           const finalVal1 = await request(app)
@@ -13403,7 +12995,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             .set('x-forwarded-for', uniqueIp)
             .send({ userId: 'any_dummy_id', mode: 'ONLINE' });
           expect(res.headers['ratelimit-limit']).toBe('5');
-          expect(res.status).not.toBe(429);
+          expect(res.status).toBe(401);
         }
 
         // 6th request must trigger HTTP 429

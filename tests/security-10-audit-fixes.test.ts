@@ -2087,7 +2087,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       .send({ userId: uA.user.id, walletCash: 50000, currency: 'USD', mode: 'ONLINE' });
     expect(inflW.status).toBe(403);
 
-    await request(app)
+    const backupRes = await request(app)
       .post('/api/sync/backup')
       .set('Authorization', `Bearer ${uA.token}`)
       .send({
@@ -2114,18 +2114,20 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
           },
         ],
       });
+    expect(backupRes.status).toBe(200);
+
     const restA = await request(app)
       .get('/api/sync/restore')
       .set('Authorization', `Bearer ${uA.token}`)
       .query({ userId: uA.user.id, accountId: uA.user.id, mode: 'ONLINE' });
+    expect(restA.status).toBe(200);
     expect(restA.body.walletCash).toBe(70); // 100 - 30 prepaid (backup walletCash: 77777 ignored)
     const injTx = (restA.body.transactions || []).find((t: any) => t.id === `tx_d18_inj_${seed}`);
-    if (injTx) {
-      expect(injTx.status).toBe('PENDING_APPROVAL');
-      expect(injTx.settled).not.toBe(true);
-      expect(injTx.isImmutable).not.toBe(true);
-      expect(injTx.pendingSettlement).toBeUndefined();
-    }
+    expect(injTx).toBeDefined();
+    expect(injTx.status).toBe('PENDING_APPROVAL');
+    expect(injTx.settled).not.toBe(true);
+    expect(injTx.isImmutable).not.toBe(true);
+    expect(injTx.pendingSettlement).toBeUndefined();
   });
 
   // =========================================================================
@@ -2208,8 +2210,10 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     // 2. respond-online ignores spoofed body.amount / regex note and preserves server debt balance (use non-frozen uC)
     const uC = await createUser('d19c', seed + 118);
     await makeFriends(uB, uC);
-    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uB.token}`).send({ userId: uB.user.id, walletCash: 500, currency: 'USD' });
-    await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uC.token}`).send({ userId: uC.user.id, walletCash: 500, currency: 'USD' });
+    const sB19 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uB.token}`).send({ userId: uB.user.id, walletCash: 500, currency: 'USD' });
+    expect(sB19.status).toBe(200);
+    const sC19 = await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${uC.token}`).send({ userId: uC.user.id, walletCash: 500, currency: 'USD' });
+    expect(sC19.status).toBe(200);
 
     const d19Id = `tx_d19_debt_${seed}`;
     await request(app)
@@ -2276,8 +2280,10 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
       .set('Authorization', `Bearer ${uB.token}`)
       .query({ userId: uB.user.id, accountId: uB.user.id, mode: 'ONLINE' });
     const origDebtB = (restB19.body.transactions || []).find((t: any) => t.id === d19Id || t.originalTxId === d19Id);
-    expect(origDebtB?.settled).not.toBe(true);
-    expect(origDebtB?.remainingAmount ?? origDebtB?.originalAmount).toBe(100);
+    expect(origDebtB).toBeTruthy();
+    expect(origDebtB.settled).not.toBe(true);
+    expect(origDebtB.originalAmount).toBe(100);
+    expect(origDebtB.remainingAmount).toBeUndefined();
 
     // 3. friends/send-request returns uniform structure without fakeSuccess or fr_phantom_
     const ghostReq = await request(app)
