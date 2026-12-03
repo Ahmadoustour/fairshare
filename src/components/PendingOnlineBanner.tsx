@@ -750,17 +750,30 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   <div className="flex items-center gap-2">
                     <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 animate-pulse flex-shrink-0" />
                     <span className="text-xs font-bold text-amber-800 dark:text-amber-200">
-                      {isSettlementClaim
-                        ? (isArabic
-                            ? '🤝 طلب سداد دين أرسلته للدائن (بانتظار تأكيد استلامه للمبلغ)'
-                            : '🤝 Debt Repayment Request Sent to Creditor (Awaiting Confirmation of Receipt)')
-                        : tx.isRequestCashflow
-                        ? (isArabic
-                            ? `⏳ طلب ${tx.flowType === 'EXPENSE' ? 'مصروف' : 'عوائد'} أرسلته (بانتظار موافقة الطرف الآخر)`
-                            : `⏳ ${tx.flowType === 'EXPENSE' ? 'Expense' : 'Income'} Request Sent (Awaiting Counterparty Approval)`)
-                        : (isArabic
-                            ? '⏳ معاملة دين أرسلتها (بانتظار موافقة الطرف الآخر)'
-                            : '⏳ Debt Transaction Sent (Awaiting Counterparty Approval)')}
+                      {(() => {
+                        const hasTerm = Boolean(tx.dueDate && String(tx.dueDate).trim());
+                        if (isSettlementClaim) {
+                          return isArabic ? 'طلب سداد الدين' : 'Debt Repayment Request';
+                        }
+                        if (tx.isRequestCashflow) {
+                          const isExp = tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || tx.signedAmount < 0;
+                          if (isExp) {
+                            return isArabic
+                              ? (hasTerm ? 'طلب مصروف بأجل' : 'طلب مصروف دون أجل')
+                              : (hasTerm ? 'Dated Expense Request' : 'Undated Expense Request');
+                          }
+                          return isArabic
+                            ? (hasTerm ? 'طلب عائد بأجل' : 'طلب عائد دون أجل')
+                            : (hasTerm ? 'Dated Income Request' : 'Undated Income Request');
+                        }
+                        return isGreenBadge
+                          ? (isArabic
+                              ? (hasTerm ? 'طلب إقراض بأجل' : 'طلب إقراض دون أجل')
+                              : (hasTerm ? 'Dated Lending Request' : 'Undated Lending Request'))
+                          : (isArabic
+                              ? (hasTerm ? 'طلب اقتراض بأجل' : 'طلب اقتراض دون أجل')
+                              : (hasTerm ? 'Dated Borrowing Request' : 'Undated Borrowing Request'));
+                      })()}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -895,8 +908,12 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                     <Clock className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-pulse flex-shrink-0" />
                     <span className="text-xs font-bold text-blue-800 dark:text-blue-200">
                       {isArabic
-                        ? (isIncrease ? '📈 طلب زيادة مبلغ الدين (أرسلته وبانتظار موافقته)' : '📉 طلب تخفيض مبلغ الدين (أرسلته وبانتظار موافقته)')
-                        : (isIncrease ? '📈 Debt Increase Request (Sent, Awaiting Their Approval)' : '📉 Debt Reduction Request (Sent, Awaiting Their Approval)')}
+                        ? tx.isRequestCashflow
+                          ? (isIncrease ? 'طلب زيادة مبلغ المعاملة بأجل' : 'طلب تخفيض مبلغ المعاملة بأجل')
+                          : (isIncrease ? 'طلب زيادة مبلغ الدين' : 'طلب تخفيض مبلغ الدين')
+                        : tx.isRequestCashflow
+                        ? (isIncrease ? 'Dated Transaction Increase Request' : 'Dated Transaction Reduction Request')
+                        : (isIncrease ? 'Debt Increase Request' : 'Debt Reduction Request')}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -969,9 +986,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                   <div className="flex items-center gap-2">
                     <Clock className="w-4 h-4 text-violet-600 dark:text-violet-400 animate-pulse flex-shrink-0" />
                     <span className="text-xs font-bold text-violet-800 dark:text-violet-200">
-                      {isArabic
-                        ? '⏳ طلب تمديد مهلة الدين (أرسلته وبانتظار الموافقة)'
-                        : '⏳ Debt Extension Request (Sent, Awaiting Approval)'}
+                      {isArabic ? 'طلب تمديد مهلة سداد الدين' : 'Debt Repayment Deadline Extension Request'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">

@@ -614,6 +614,53 @@ describe('UI Components Render & Guard Verification Suite', () => {
     expect(debtOnlyHtml).toContain('>مفاوضة<');
     expect(debtOnlyHtml).toContain('>رفض<');
 
+    // Outgoing cards use concise titles with بأجل / دون أجل and no legacy verbose waiting text
+    const outExpenseTerm: Transaction = {
+      id: 'tx_out_exp_term',
+      contactName: '@ahmad2',
+      senderUsername: 'me_user',
+      targetUsername: 'ahmad2',
+      signedAmount: -35,
+      originalAmount: 35,
+      originalCurrency: 'USD',
+      category: 'عام',
+      date: nowIso,
+      dueDate: futureDue,
+      isRequestCashflow: true,
+      flowType: 'EXPENSE',
+      status: 'PENDING_APPROVAL',
+      mode: 'ONLINE',
+    };
+    const outIncomeNoTerm: Transaction = {
+      ...outExpenseTerm,
+      id: 'tx_out_inc_noterm',
+      signedAmount: 60,
+      originalAmount: 60,
+      dueDate: undefined,
+      flowType: 'INCOME',
+    };
+    const outLendTerm: Transaction = {
+      ...outExpenseTerm,
+      id: 'tx_out_lend_term',
+      isRequestCashflow: false,
+      flowType: 'YOU_PAID_THEM',
+    };
+    const outHtml = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [outExpenseTerm, outIncomeNoTerm, outLendTerm],
+        contacts: [],
+        authUser: baseAuthUser,
+        currencyCode: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+      })
+    );
+    expect(outHtml).toContain('طلب مصروف بأجل');
+    expect(outHtml).toContain('طلب عائد دون أجل');
+    expect(outHtml).toContain('طلب إقراض بأجل');
+    expect(outHtml).not.toContain('أرسلته (بانتظار موافقة الطرف الآخر)');
+    expect(outHtml).not.toContain('معاملة دين أرسلتها');
+
     // AccountSecurityView has no duplicate inline "⏱ 00:" OTP countdown badges
     const accSecSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountSecurityView.tsx'), 'utf8');
     expect(accSecSrc).not.toContain('⏱ 00:');
