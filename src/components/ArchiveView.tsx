@@ -438,25 +438,32 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
           className="w-full p-2.5 flex items-center justify-between gap-2 text-xs text-start hover:bg-slate-50/80 dark:hover:bg-zinc-900/50 transition-colors cursor-pointer"
         >
           <div className="min-w-0 flex-1">
-            <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
-              {translateCategory(tx.category, lang)}
-              {tx.isDeletedPeerSnapshot && (
-                <span className="text-[10px] font-bold text-slate-500 ms-1.5">
-                  ({getTransactionCounterpartyDisplayName(tx, isArabic)})
-                </span>
-              )}
-              {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
-                <span className="text-[10px] font-bold text-slate-500 ms-1.5">
-                  ({isArabic ? 'صديق سابق' : 'Former Friend'})
-                </span>
-              )}
-              {(() => {
-                const noteInfo = getRecordedTransactionNoteText(tx.note, isArabic);
-                return noteInfo.hasNote ? (
-                  <span className="text-slate-400 font-normal"> - {translateServerMessage(noteInfo.displayNote, lang)}</span>
-                ) : null;
-              })()}
-            </div>
+            {(() => {
+              const noteInfo = getRecordedTransactionNoteText(tx.note, isArabic);
+              const hasExtraHeader = tx.isDeletedPeerSnapshot || tx.isFormerFriendTx || noteInfo.hasNote;
+              if (!hasExtraHeader) return null;
+              return (
+                <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                  {tx.isDeletedPeerSnapshot && (
+                    <span className="text-[10px] font-bold text-slate-500">
+                      {getTransactionCounterpartyDisplayName(tx, isArabic)}
+                    </span>
+                  )}
+                  {tx.isFormerFriendTx && !tx.isDeletedPeerSnapshot && (
+                    <span className="text-[10px] font-bold text-slate-500">
+                      ({isArabic ? 'صديق سابق' : 'Former Friend'})
+                    </span>
+                  )}
+                  {noteInfo.hasNote && (
+                    <span className={tx.isDeletedPeerSnapshot || tx.isFormerFriendTx ? 'text-slate-400 font-normal ms-1.5' : ''}>
+                      {tx.isDeletedPeerSnapshot || tx.isFormerFriendTx
+                        ? `- ${translateServerMessage(noteInfo.displayNote, lang)}`
+                        : translateServerMessage(noteInfo.displayNote, lang)}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
             <div className="my-1 flex items-center gap-1.5 flex-wrap">
               <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${badgeColor}`}>
                 {hasTerm && <Clock className="w-2.5 h-2.5" />}
@@ -479,11 +486,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                     (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
                 );
                 const wasCancelledByMe = isCancellation && ((Boolean(canceledClean) && canceledClean === myClean) || (Boolean(senderClean) && senderClean === myClean));
+                if (isCancellation && !wasCancelledByMe) {
+                  return null;
+                }
                 const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
                 const statusBadgeLabel = isCancellation
-                  ? (wasCancelledByMe
-                      ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you')
-                      : (isArabic ? 'ملغاة من المرسل' : 'Cancelled by sender'))
+                  ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you')
                   : (wasRejectedByMe
                       ? (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you')
                       : (isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty'));

@@ -1605,11 +1605,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const wasRejectedByMe = !isCancellation && rejectedClean === myClean;
                             const wasCancelledBySender = isCancellation && !wasCancelledByMe;
 
+                            if (wasCancelledBySender) {
+                              return null;
+                            }
+
                             let badgeText = isArabic ? 'مرفوضة' : 'Rejected';
                             if (wasCancelledByMe) {
                               badgeText = isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you';
-                            } else if (wasCancelledBySender) {
-                              badgeText = isArabic ? 'ملغاة من المرسل' : 'Cancelled by sender';
                             } else if (wasRejectedByMe) {
                               badgeText = isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you';
                             } else {
@@ -2670,28 +2672,39 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                           {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Single Delete Button) */}
                           {(() => {
+                            const isClosedRejectedOrCancelled = tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy);
+                            const isReqCashflow = Boolean(
+                              tx.isRequestCashflow ||
+                              tx.requestCashflowKind ||
+                              (!tx.isDirectCashflow &&
+                                (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
+                                Boolean(tx.targetUsername || tx.senderUsername || tx.id?.startsWith('tx_mirror_')))
+                            );
+                            const isPending = tx.status === 'PENDING_APPROVAL';
                             const isConfirmedRequest = Boolean(
-                              tx.isRequestCashflow && (tx.status === 'CONFIRMED' || tx.isImmutable)
+                              isReqCashflow && !isClosedRejectedOrCancelled && !isPending
                             );
                             const isDirectCashflow = Boolean(
-                              (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !tx.isRequestCashflow
+                              (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isReqCashflow
                             );
                             const isDirectDebtOnly = Boolean(tx.isDirectDebt);
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
-                            const isPending = tx.status === 'PENDING_APPROVAL';
-                            const isSenderOfPending = isPending && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
+                            const isSenderOfPending = isPending && (
+                              (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
+                              (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean))
+                            );
                             const isIncomingPending = isPending && !isSenderOfPending;
-                            const isClosedRejectedOrCancelled = tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy);
-                            const isConfirmedBilateralOnlineDebt = !isClosedRejectedOrCancelled && !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && Boolean(tx.targetUsername) && tx.status === 'CONFIRMED';
-                            const isDebtUnsettled = !isClosedRejectedOrCancelled && !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status === 'CONFIRMED';
+                            const hasBilateralPeer = Boolean(tx.targetUsername || tx.senderUsername || tx.targetUserId || tx.senderUserId || tx.id?.startsWith('tx_mirror_'));
+                            const isConfirmedBilateralOnlineDebt = !isClosedRejectedOrCancelled && !isDirectCashflow && !isReqCashflow && !isDirectDebtOnly && hasBilateralPeer && !isPending;
+                            const isDebtUnsettled = !isClosedRejectedOrCancelled && !isDirectCashflow && !isReqCashflow && !isDirectDebtOnly && !tx.settled && !isPending;
                             const isImmutableHistory = isTransactionImmutableHistoryRecord(tx);
-                            const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || (isConfirmedRequest && !isClosedRejectedOrCancelled) || isIncomingPending;
+                            const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
 
                             const deleteTooltip = tx.isDeletedPeerSnapshot
                               ? (isArabic ? 'سجل موثق لحساب محذوف ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a deleted account permanently locked against deletion and editing')
                               : tx.isFormerFriendTx
                               ? (isArabic ? 'سجل موثق لصديق سابق ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a former friend permanently locked against deletion and editing')
-                              : isConfirmedRequest && !isClosedRejectedOrCancelled
+                              : isConfirmedRequest
                               ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Cannot delete request transactions (income or expenses) after acceptance and approval by the counterparty')
                               : isConfirmedBilateralOnlineDebt
                               ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Cannot delete bilateral debts in Online mode to protect financial integrity and rights')

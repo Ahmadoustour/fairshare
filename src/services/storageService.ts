@@ -1021,166 +1021,92 @@ export const storageService = {
   },
 
   getDeletedTransactionKeys(accountId?: string, mode?: AppSyncMode): string[] {
-    const key = this.getStorageKey('fairshare_deleted_txs', accountId, mode);
-    const raw = safeLocalStorageGet(key);
-    let list: string[] = [];
-    if (raw) {
-      try {
-        list = JSON.parse(raw);
-      } catch {
-        list = [];
-      }
-    }
     const cleanAcc = (!accountId || accountId === 'acc_main') ? 'acc_current' : accountId;
-    const globalKey = `fairshare_deleted_txs_${cleanAcc}`;
-    const rawGlobal = safeLocalStorageGet(globalKey);
-    if (rawGlobal) {
-      try {
-        const globalList: string[] = JSON.parse(rawGlobal);
-        for (const id of globalList) {
-          if (!list.includes(id)) list.push(id);
-        }
-      } catch {}
-    }
-    const masterRaw = safeLocalStorageGet('fairshare_master_deleted_txs');
-    if (masterRaw) {
-      try {
-        const masterList: string[] = JSON.parse(masterRaw);
-        for (const id of masterList) {
-          if (!list.includes(id)) list.push(id);
-        }
-      } catch {}
-    }
-    return list;
-  },
-
-  getGlobalDeletedTransactionKeys(): string[] {
+    const keysToRead = [
+      this.getStorageKey('fairshare_deleted_txs', accountId, mode),
+      `fairshare_deleted_txs_${cleanAcc}`,
+    ];
     const set = new Set<string>();
-    const masterRaw = safeLocalStorageGet('fairshare_master_deleted_txs');
-    if (masterRaw) {
-      try {
-        const parsed = JSON.parse(masterRaw);
-        if (Array.isArray(parsed)) parsed.forEach((id) => set.add(String(id).trim()));
-      } catch {}
-    }
-    // Also scan any existing account-level deleted tx keys
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith('fairshare_deleted_txs')) {
-          const raw = localStorage.getItem(k);
-          if (raw) {
-            const arr = JSON.parse(raw);
-            if (Array.isArray(arr)) arr.forEach((id) => set.add(String(id).trim()));
+    for (const k of keysToRead) {
+      const raw = safeLocalStorageGet(k);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((id) => {
+              const s = String(id || '').trim();
+              if (s) set.add(s);
+            });
           }
-        }
+        } catch {}
       }
-    } catch {}
+    }
     return Array.from(set);
   },
 
-  trackDeletedTransactionKey(txId: string, accountId?: string, _mode?: AppSyncMode): void {
+  getGlobalDeletedTransactionKeys(accountId?: string, mode?: AppSyncMode): string[] {
+    if (!accountId) return [];
+    return this.getDeletedTransactionKeys(accountId, mode);
+  },
+
+  trackDeletedTransactionKey(txId: string, accountId?: string, mode: AppSyncMode = 'ONLINE'): void {
     if (!txId) return;
     const cleanId = String(txId).trim();
+    const targetAcc = (!accountId || accountId === 'acc_main') ? 'acc_current' : accountId;
 
-    // 1. Master global deleted transactions registry (survives any account or mode change)
-    const masterKey = 'fairshare_master_deleted_txs';
-    const rawMaster = safeLocalStorageGet(masterKey);
-    let masterList: string[] = [];
-    try {
-      if (rawMaster) masterList = JSON.parse(rawMaster);
-    } catch {}
-    if (!masterList.includes(cleanId)) {
-      masterList.push(cleanId);
-      safeLocalStorageSet(masterKey, JSON.stringify(masterList));
+    const scopedKey = this.getStorageKey('fairshare_deleted_txs', targetAcc, mode);
+    const existing = this.getDeletedTransactionKeys(targetAcc, mode);
+    if (!existing.includes(cleanId)) {
+      existing.push(cleanId);
+      safeLocalStorageSet(scopedKey, JSON.stringify(existing));
     }
 
-    // 2. ONLINE mode for this account
-    const accList = Array.from(new Set([accountId, 'acc_main', 'acc_current'].filter(Boolean) as string[]));
-    for (const acc of accList) {
-      const key = this.getStorageKey('fairshare_deleted_txs', acc, 'ONLINE');
-      const existing = this.getDeletedTransactionKeys(acc, 'ONLINE');
-      if (!existing.includes(cleanId)) {
-        existing.push(cleanId);
-        safeLocalStorageSet(key, JSON.stringify(existing));
-      }
-      // Also purge immediately from fairshare_txs so it never resurrects
-      const txKey = this.getStorageKey('fairshare_txs', acc, 'ONLINE');
-      const rawTxs = safeLocalStorageGet(txKey);
-      if (rawTxs) {
-        try {
-          const txs: Transaction[] = JSON.parse(rawTxs);
-          const remaining = txs.filter((t) => t && t.id !== cleanId && t.originalTxId !== cleanId);
-          safeLocalStorageSet(txKey, JSON.stringify(remaining));
-        } catch {}
-      }
-      const globalKey = `fairshare_deleted_txs_${acc}`;
-      const rawGlobal = safeLocalStorageGet(globalKey);
-      let globalList: string[] = [];
+    const txKey = this.getStorageKey('fairshare_txs', targetAcc, mode);
+    const rawTxs = safeLocalStorageGet(txKey);
+    if (rawTxs) {
       try {
-        if (rawGlobal) globalList = JSON.parse(rawGlobal);
+        const txs: Transaction[] = JSON.parse(rawTxs);
+        const remaining = txs.filter((t) => t && t.id !== cleanId && t.originalTxId !== cleanId);
+        safeLocalStorageSet(txKey, JSON.stringify(remaining));
       } catch {}
-      if (!globalList.includes(cleanId)) {
-        globalList.push(cleanId);
-        safeLocalStorageSet(globalKey, JSON.stringify(globalList));
-      }
+    }
+
+    const accKey = `fairshare_deleted_txs_${targetAcc}`;
+    const rawAcc = safeLocalStorageGet(accKey);
+    let accList: string[] = [];
+    try {
+      if (rawAcc) accList = JSON.parse(rawAcc);
+    } catch {}
+    if (!Array.isArray(accList)) accList = [];
+    if (!accList.includes(cleanId)) {
+      accList.push(cleanId);
+      safeLocalStorageSet(accKey, JSON.stringify(accList));
     }
   },
 
-  untrackDeletedTransactionKey(txId: string, accountId?: string): void {
+  untrackDeletedTransactionKey(txId: string, accountId?: string, mode: AppSyncMode = 'ONLINE'): void {
     if (!txId) return;
     const cleanId = String(txId).trim();
+    const targetAcc = (!accountId || accountId === 'acc_main') ? 'acc_current' : accountId;
 
-    const masterKey = 'fairshare_master_deleted_txs';
-    const rawMaster = safeLocalStorageGet(masterKey);
-    if (rawMaster) {
+    const scopedKey = this.getStorageKey('fairshare_deleted_txs', targetAcc, mode);
+    const existing = this.getDeletedTransactionKeys(targetAcc, mode).filter((id) => id !== cleanId);
+    safeLocalStorageSet(scopedKey, JSON.stringify(existing));
+
+    const accKey = `fairshare_deleted_txs_${targetAcc}`;
+    const rawAcc = safeLocalStorageGet(accKey);
+    if (rawAcc) {
       try {
-        const masterList: string[] = JSON.parse(rawMaster);
-        const filtered = masterList.filter((id) => id !== cleanId);
-        safeLocalStorageSet(masterKey, JSON.stringify(filtered));
+        const accList: string[] = JSON.parse(rawAcc);
+        const filtered = Array.isArray(accList) ? accList.filter((id) => id !== cleanId) : [];
+        safeLocalStorageSet(accKey, JSON.stringify(filtered));
       } catch {}
-    }
-
-    const accList = Array.from(new Set([accountId, 'acc_main', 'acc_current'].filter(Boolean) as string[]));
-    for (const acc of accList) {
-      const key = this.getStorageKey('fairshare_deleted_txs', acc, 'ONLINE');
-      const existing = this.getDeletedTransactionKeys(acc, 'ONLINE').filter((id) => id !== cleanId);
-      safeLocalStorageSet(key, JSON.stringify(existing));
-
-      const globalKey = `fairshare_deleted_txs_${acc}`;
-      const rawGlobal = safeLocalStorageGet(globalKey);
-      if (rawGlobal) {
-        try {
-          const globalList: string[] = JSON.parse(rawGlobal);
-          const filtered = globalList.filter((id) => id !== cleanId);
-          safeLocalStorageSet(globalKey, JSON.stringify(filtered));
-        } catch {}
-      }
     }
   },
 
   isTransactionDeleted(txId: string, accountId?: string, mode?: AppSyncMode): boolean {
     if (!txId) return false;
     const cleanId = String(txId).trim();
-
-    // Check master global list first
-    const masterRaw = safeLocalStorageGet('fairshare_master_deleted_txs');
-    if (masterRaw) {
-      try {
-        const masterList: string[] = JSON.parse(masterRaw);
-        if (masterList.includes(cleanId)) return true;
-      } catch {}
-    }
-
-    const cleanAcc = (!accountId || accountId === 'acc_main') ? 'acc_current' : accountId;
-    const globalKey = `fairshare_deleted_txs_${cleanAcc}`;
-    const rawGlobal = safeLocalStorageGet(globalKey);
-    if (rawGlobal) {
-      try {
-        const list: string[] = JSON.parse(rawGlobal);
-        if (list.includes(cleanId)) return true;
-      } catch {}
-    }
     const list = this.getDeletedTransactionKeys(accountId, mode);
     return list.includes(cleanId);
   },

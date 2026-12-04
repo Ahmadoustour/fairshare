@@ -10,8 +10,8 @@ import crypto from 'crypto';
 
 const SERVER_UNIFIED_LIMIT_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
 const SERVER_UNIFIED_LIMIT_EN = 'Maximum limit reached. Please try again after 24 hours.';
-const SERVER_PENDING_PEER_LIMIT_AR = 'تم بلوغ الحد الأقصى للطلبات المعلقة مع هذا الصديق، يرجى انتظار الرد على الطلبات الحالية أو إلغاء بعضها قبل إرسال طلب جديد.';
-const SERVER_PENDING_PEER_LIMIT_EN = 'Maximum pending requests reached for this friend. Please wait for a response or cancel an existing pending request before sending a new one.';
+const SERVER_PENDING_PEER_LIMIT_AR = 'بلغت الحد الأقصى للطلبات المعلّقة لمنع السبام؛ يرجى انتظار موافقة الطرف الآخر على أحد طلباتك الحالية.';
+const SERVER_PENDING_PEER_LIMIT_EN = 'Pending request limit reached to prevent spam; please wait for the peer to accept an existing request.';
 import {
   type CloudflareConfig,
   getCloudflareConfig,
@@ -7644,12 +7644,23 @@ async function getStoredPendingDeletionByKeys(keys: string[]): Promise<PendingAc
     const direct = readSingleSplitJsonFile<PendingAccountDeletion>(PENDING_DELETION_SPLIT_DIR, clean);
     if (direct) return direct;
   }
-  if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+  if (isCloudflareConfigured()) {
     for (const rawKey of keys) {
       const clean = String(rawKey || '').trim().toLowerCase();
       if (!clean) continue;
       const kvRec = await getCloudflareKV<PendingAccountDeletion>(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => null);
       if (kvRec && kvRec.otp) return kvRec;
+      const d1OtpRec = await getOtpFromCloudflareCloud(`pdel:${clean}`).catch(() => null);
+      if (d1OtpRec && d1OtpRec.otp) {
+        return {
+          userId: d1OtpRec.userId || clean,
+          username: clean,
+          email: d1OtpRec.email || '',
+          otp: d1OtpRec.otp,
+          expiresAt: d1OtpRec.expiresAt || Date.now() + 15 * 60 * 1000,
+          failedAttempts: d1OtpRec.failedAttempts || 0,
+        };
+      }
     }
   }
   return undefined;
@@ -7660,8 +7671,16 @@ async function saveStoredPendingDeletion(key: string, data: PendingAccountDeleti
   const clean = key.toLowerCase();
   try {
     writeSplitJsonFile(PENDING_DELETION_SPLIT_DIR, clean, data);
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    if (isCloudflareConfigured()) {
       await putCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`, data).catch(() => {});
+      await saveOtpToCloudflareCloud(`pdel:${clean}`, {
+        otp: data.otp,
+        type: 'DELETE_ACCOUNT',
+        email: data.email,
+        userId: data.userId,
+        expiresAt: data.expiresAt,
+        failedAttempts: data.failedAttempts || 0,
+      });
     }
   } catch (err) {
     console.error('[Storage Error] Failed to write pending account deletion:', err);
@@ -7673,8 +7692,9 @@ async function deleteStoredPendingDeletion(key: string): Promise<void> {
   const clean = key.toLowerCase();
   try {
     deleteSplitJsonFile(PENDING_DELETION_SPLIT_DIR, clean);
-    if (isCloudflareConfigured() && getCloudflareConfig().kvNamespaceId) {
+    if (isCloudflareConfigured()) {
       await deleteCloudflareKV(`fairshare_pdel:${encodeURIComponent(clean)}`).catch(() => {});
+      await deleteOtpFromCloudflareCloud(`pdel:${clean}`);
     }
   } catch {}
 }
@@ -15543,8 +15563,8 @@ app.post(['/api/auth/delete-account/preflight', '/auth/delete-account/preflight'
       twoFactorEnabled: Boolean(targetUser?.twoFactorEnabled && targetUser?.twoFactorSecret),
       error: !check.canDelete
         ? (isAr
-            ? 'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة (بما فيها الحسابات الفرعية) بجميع العملات.'
-            : 'Cannot delete account before settling all debts and pending requests (including sub-accounts) in all currencies.')
+            ? 'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة بجميع العملات.'
+            : 'Cannot delete account before settling all debts and pending requests in all currencies.')
         : undefined,
     });
   } catch (err: any) {
@@ -15662,6 +15682,8 @@ app.post(['/api/auth/delete-account/request-otp', '/auth/delete-account/request-
     };
     const delKeysToSave = Array.from(new Set([
       targetUser.id.toLowerCase(),
+      String(auth.authUser.id || '').trim().toLowerCase(),
+      sanitizeUsername(targetUser.username),
       targetEmail,
       canonicalizeEmail(targetEmail),
     ].filter(Boolean)));
@@ -15812,8 +15834,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           blockers: clearance.blockers,
           blockerSummary: clearance.blockerSummary,
           error: isAr
-            ? 'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة (بما فيها الحسابات الفرعية).'
-            : 'Cannot delete account because unsettled balances, transactions, or pending requests remain (including sub-accounts).',
+            ? 'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة.'
+            : 'Cannot delete account because unsettled balances, transactions, or pending requests remain.',
         });
       }
 
@@ -15871,12 +15893,31 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         ];
         if (!(await checkSecurityVerifyThrottle(delOtpThrottleKeys, res, isAr))) return;
 
-        const cleanOtp = String(otp || '').trim();
-        const delLookupKeys = [targetUid, targetUemail, canonicalizeEmail(targetUemail)].filter(Boolean);
-        let delPending =
-          pendingAccountDeletions.get(targetUid) ||
-          pendingAccountDeletions.get(targetUemail) ||
-          pendingAccountDeletions.get(canonicalizeEmail(targetUemail));
+        const normalizeDelDigits = (rawVal: any): string =>
+          String(rawVal || '')
+            .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+            .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0))
+            .replace(/\D/g, '')
+            .slice(0, 6);
+        const cleanOtp = normalizeDelDigits(otp);
+        const delLookupKeys = Array.from(new Set([
+          targetUid,
+          String(authContext?.authUser?.id || '').trim().toLowerCase(),
+          targetUname,
+          sanitizeUsername(authContext?.authUser?.username),
+          targetUemail,
+          canonicalizeEmail(targetUemail),
+          String(authContext?.authUser?.email || '').trim().toLowerCase(),
+          canonicalizeEmail(String(authContext?.authUser?.email || '').trim().toLowerCase()),
+        ].filter(Boolean)));
+        let delPending: PendingAccountDeletion | undefined;
+        for (const dk of delLookupKeys) {
+          const hit = pendingAccountDeletions.get(dk);
+          if (hit) {
+            delPending = hit;
+            break;
+          }
+        }
         if (!delPending) {
           delPending = await getStoredPendingDeletionByKeys(delLookupKeys);
         }
@@ -15886,11 +15927,22 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             await deleteStoredPendingDeletion(dk);
           }
         };
-        if (!delPending || !cleanOtp) {
+        if (!cleanOtp || cleanOtp.length < 6) {
           return res.status(400).json({
             success: false,
             otpRequired: true,
             error: isAr ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام' : 'Please enter the 6-digit verification code.',
+          });
+        }
+        if (!delPending) {
+          return res.status(400).json({
+            success: false,
+            otpRequired: true,
+            otpExpired: true,
+            otpMissing: true,
+            error: isAr
+              ? 'رمز التحقق غير موجود أو انتهت صلاحيته، يرجى الضغط على "إرسال رمز التحقق" أولاً'
+              : 'Verification code not found or expired. Please click "Send Verification Code" first.',
           });
         }
         if (Date.now() > delPending.expiresAt) {
@@ -17136,7 +17188,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           });
           continue;
         }
-        const serverFinalized = serverMatch.status === 'CONFIRMED' || serverMatch.status === 'REJECTED';
+        const serverConfirmed = serverMatch.status === 'CONFIRMED';
+        const serverClosedRejCan =
+          serverMatch.status === 'REJECTED' || serverMatch.status === 'CANCELLED' || Boolean(serverMatch.canceledBy);
         const clientSign = (clientTx.signedAmount || 0) < 0 ? -1 : 1;
         const isPeerBilateralServer = Boolean(
           !isDirectTxServer(serverMatch) &&
@@ -17176,7 +17230,9 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
                 }
               : {}),
             status: serverMatch.status || 'PENDING_APPROVAL',
-            isImmutable: clientMergedFormerFriend ? serverFinalized : (serverMatch.isImmutable ?? serverFinalized),
+            isImmutable: serverClosedRejCan
+              ? isServerImmutableHistoryTx(serverMatch)
+              : (clientMergedFormerFriend ? serverConfirmed : (serverMatch.isImmutable ?? serverConfirmed)),
             confirmedBy: serverMatch.confirmedBy,
             rejectedBy: serverMatch.rejectedBy,
             canceledBy: serverMatch.canceledBy,
@@ -18651,11 +18707,19 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
                   else if (effUnarchMs >= prevArchOnlyMs || parentArchInfo.unarchMs >= prevArchOnlyMs) finalTxArchived = false;
                 }
 
+                const restoredStatus = (txFinal || prevFinal) ? (txFinal ? effectiveTx.status : prev.status) : effectiveTx.status;
+                const isRestoredConfirmed = restoredStatus === 'CONFIRMED';
+                const isRestoredClosedRejCan =
+                  restoredStatus === 'REJECTED' || restoredStatus === 'CANCELLED' || Boolean(effectiveTx.canceledBy || prev.canceledBy);
                 const restoredEntry: any = {
                   ...effectiveTx,
                   id: stableId,
-                  status: (txFinal || prevFinal) ? (txFinal ? effectiveTx.status : prev.status) : effectiveTx.status,
-                  isImmutable: (txFinal || prevFinal) ? true : Boolean(effectiveTx.isImmutable || prev.isImmutable),
+                  status: restoredStatus,
+                  isImmutable: isRestoredConfirmed
+                    ? true
+                    : isRestoredClosedRejCan
+                    ? (isServerImmutableHistoryTx(effectiveTx) || isServerImmutableHistoryTx(prev))
+                    : Boolean(effectiveTx.isImmutable || prev.isImmutable),
                   settled: isSettled ? true : effectiveTx.settled,
                   ...(remAmt !== undefined ? { remainingAmount: remAmt } : {}),
                   isArchived: finalTxArchived,
@@ -26991,9 +27055,21 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           error: 'لا يمكن حذف هذه المعاملة لأنها موثقة في السجل التاريخي المغلق لحماية الحقوق المالية والمصداقية.',
         });
       }
+      const isClosedRejectedOrCancelledTx = Boolean(
+        locatedTx.status === 'REJECTED' ||
+        locatedTx.status === 'CANCELLED' ||
+        locatedTx.canceledBy
+      );
+      const isServerRequestCashflow = Boolean(
+        locatedTx.isRequestCashflow ||
+        locatedTx.requestCashflowKind ||
+        (!locatedTx.isDirectCashflow &&
+          (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE') &&
+          Boolean(locatedTx.targetUsername || locatedTx.senderUsername || locatedTx.id?.startsWith('tx_mirror_')))
+      );
       const isConfirmedRequestCashflow = Boolean(
-        locatedTx.isRequestCashflow &&
-        (locatedTx.status === 'CONFIRMED' || locatedTx.isImmutable)
+        isServerRequestCashflow &&
+        !isClosedRejectedOrCancelledTx
       );
       if (isConfirmedRequestCashflow) {
         return res.status(403).json({
@@ -27004,17 +27080,16 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
       }
 
       const isDirectCashflow = Boolean(
-        locatedTx.isDirectCashflow ||
-        (locatedTx.isDirectDebt && !locatedTx.targetUsername) ||
-        (!locatedTx.isRequestCashflow && !locatedTx.targetUsername && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE'))
+        !isServerRequestCashflow &&
+        (locatedTx.isDirectCashflow ||
+          (locatedTx.isDirectDebt && !locatedTx.targetUsername) ||
+          (!locatedTx.targetUsername && !locatedTx.senderUsername && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE')))
       );
       if (!isDirectCashflow) {
         const isSettledOrClosed = Boolean(
           locatedTx.settled ||
           locatedTx.isSettled ||
-          locatedTx.status === 'REJECTED' ||
-          locatedTx.status === 'CANCELLED' ||
-          locatedTx.canceledBy
+          isClosedRejectedOrCancelledTx
         );
         if (!isSettledOrClosed) {
           return res.status(403).json({
@@ -27137,6 +27212,8 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         if (!doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, delSubUname)) continue;
       } else {
         if (!delCallerIsSub && isSubAccountLedgerEntryServer(key, entry, callerUser)) continue;
+        const entryOwnerUid = String(entry.userId || '').trim().toLowerCase();
+        if (entryOwnerUid && !delCallerSet.has(entryOwnerUid)) continue;
       }
       const belongsToCaller = isSubAccDelTarget
         ? doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, delSubUname)

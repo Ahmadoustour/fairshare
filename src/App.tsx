@@ -30,6 +30,7 @@ import {
   executeSequentialDirectTxDeletes,
 } from './utils/optimisticSync';
 import { generateSecureIdSuffix } from './utils/debtMatching';
+import { normalizeOtpDigits } from './utils/authValidation';
 
 import { Header } from './components/Header';
 import { BottomTabBar, TabletNavBar, DesktopSidebar, MainTab } from './components/BottomTabBar';
@@ -358,7 +359,7 @@ export default function App() {
   activeAccountIdRef.current = activeAccount?.id || '';
   const activeAccountEpochRef = useRef<number>(0);
   const deletedTxIdsRef = useRef<Set<string>>(
-    new Set(storageService.getDeletedTransactionKeys(activeAccount?.id))
+    new Set(storageService.getDeletedTransactionKeys(activeAccount?.id, activeAccount?.mode))
   );
   const inFlightMutationsRef = useRef<number>(0);
   const mutationCooldownUntilRef = useRef<number>(0);
@@ -488,11 +489,14 @@ export default function App() {
         // NEVER downgrades back to PENDING_APPROVAL!
         const stabilizedTx = { ...tx };
 
-        if (clientExisting && (clientExisting.status === 'CONFIRMED' || clientExisting.status === 'REJECTED') && tx.status === 'PENDING_APPROVAL') {
+        if (clientExisting && (clientExisting.status === 'CONFIRMED' || clientExisting.status === 'REJECTED' || clientExisting.status === 'CANCELLED') && tx.status === 'PENDING_APPROVAL') {
           stabilizedTx.status = clientExisting.status;
-          stabilizedTx.isImmutable = clientExisting.isImmutable ?? true;
+          stabilizedTx.isImmutable = clientExisting.status === 'CONFIRMED'
+            ? true
+            : Boolean(isTransactionImmutableHistoryRecord(clientExisting) || isTransactionImmutableHistoryRecord(stabilizedTx));
           if (clientExisting.confirmedBy) stabilizedTx.confirmedBy = clientExisting.confirmedBy;
           if (clientExisting.rejectedBy) stabilizedTx.rejectedBy = clientExisting.rejectedBy;
+          if (clientExisting.canceledBy) stabilizedTx.canceledBy = clientExisting.canceledBy;
         }
 
         if (clientExisting) {
@@ -630,11 +634,17 @@ export default function App() {
           ? Math.abs(chosen.signedAmount)
           : Math.abs(convertToBase(chosen.originalAmount || 0, targetCurr));
 
+        const chosenClosedRejectedOrCancelled =
+          chosen.status === 'REJECTED' || chosen.status === 'CANCELLED' || Boolean(chosen.canceledBy);
         result[matchIndex] = {
           ...chosen,
           id: stableId,
           status: isConfirmed ? 'CONFIRMED' : chosen.status,
-          isImmutable: isConfirmed ? true : Boolean(chosen.isImmutable || existing.isImmutable),
+          isImmutable: isConfirmed
+            ? true
+            : chosenClosedRejectedOrCancelled
+            ? Boolean(isTransactionImmutableHistoryRecord(chosen) || isTransactionImmutableHistoryRecord(existing))
+            : Boolean(chosen.isImmutable || existing.isImmutable),
           originalCurrency: targetCurr,
           signedAmount: finalSign * baseVal,
           contactName: authenticContactName || chosen.contactName,
@@ -2771,6 +2781,8 @@ export default function App() {
       inFlightMutationsRef.current = 0;
       mutationCooldownUntilRef.current = 0;
       lastLocalWalletCashMutationRef.current = 0;
+      deletedTxIdsRef.current = new Set();
+      pendingCancelTxIdsRef.current.clear();
     }
     const loadEpoch = activeAccountEpochRef.current;
 
@@ -2850,10 +2862,10 @@ export default function App() {
       setAcceptedFriends(cachedFriends);
     }
 
-    // Refresh deletedTxIdsRef from all local and master global keys
+    // Refresh deletedTxIdsRef strictly from THIS account & mode's isolated keys
     const rehydratedDeleted = new Set([
-      ...Array.from(deletedTxIdsRef.current),
-      ...storageService.getGlobalDeletedTransactionKeys(),
+      ...(isSwitchingAccount ? [] : Array.from(deletedTxIdsRef.current)),
+      ...storageService.getGlobalDeletedTransactionKeys(acc.id, acc.mode),
       ...storageService.getDeletedTransactionKeys(acc.id, acc.mode),
     ]);
     deletedTxIdsRef.current = rehydratedDeleted;
@@ -4138,7 +4150,7 @@ export default function App() {
         new Set([
           ...(deletedTransactionIds || []),
           ...Array.from(deletedTxIdsRef.current),
-          ...storageService.getGlobalDeletedTransactionKeys(),
+          ...storageService.getGlobalDeletedTransactionKeys(targetAccId, targetAccMode),
           ...storageService.getDeletedTransactionKeys(targetAccId, targetAccMode),
         ])
       );
@@ -5015,10 +5027,27 @@ export default function App() {
       return;
     }
 
-    const isRequestCashflow = Boolean(tx.isRequestCashflow);
+    const isClosedRejectedOrCancelled = Boolean(
+      tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy)
+    );
+    const isPendingApproval = tx.status === 'PENDING_APPROVAL';
+    const myDelClean = cleanUsername(authUser?.username || activeAccount?.username || '');
+    const isSenderOfPendingDel =
+      isPendingApproval &&
+      (!myDelClean ||
+        (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myDelClean) ||
+        (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myDelClean)));
+    const isRequestCashflow = Boolean(
+      tx.isRequestCashflow ||
+      tx.requestCashflowKind ||
+      (!tx.isDirectCashflow &&
+        (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
+        Boolean(tx.targetUsername || tx.senderUsername || tx.id?.startsWith('tx_mirror_')))
+    );
     const isConfirmedRequest = Boolean(
       isRequestCashflow &&
-      (tx.status === 'CONFIRMED' || tx.isImmutable)
+      !isClosedRejectedOrCancelled &&
+      (!isPendingApproval || !isSenderOfPendingDel)
     );
     if (isConfirmedRequest) {
       showToast(
@@ -5035,8 +5064,8 @@ export default function App() {
 
     const isDirectDebtOnly = Boolean(tx.isDirectDebt);
 
-    // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled (confirmed)
-    if (!isDirect && !isDirectDebtOnly && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
+    // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled or confirmed
+    if (!isDirect && !isDirectDebtOnly && !tx.settled && !isClosedRejectedOrCancelled && (!isPendingApproval || !isSenderOfPendingDel)) {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها أو إلغاء الطلب.'
@@ -5045,9 +5074,10 @@ export default function App() {
       return;
     }
 
-    // Guard 2: Online bilateral debts cannot be deleted unilaterally once confirmed
-    const isBilateralDebt = !isDirect && !tx.isDirectDebt && Boolean(tx.targetUsername);
-    if (isBilateralDebt && tx.status === 'CONFIRMED') {
+    // Guard 2: Online bilateral debts cannot be deleted unilaterally once confirmed (or incoming pending)
+    const hasBilateralPeer = Boolean(tx.targetUsername || tx.senderUsername || tx.targetUserId || tx.senderUserId || tx.id?.startsWith('tx_mirror_'));
+    const isBilateralDebt = !isDirect && !tx.isDirectDebt && hasBilateralPeer;
+    if (isBilateralDebt && !isClosedRejectedOrCancelled && (!isPendingApproval || !isSenderOfPendingDel)) {
       showToast(
         isArabic
           ? '⛔ لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق.'
@@ -5112,10 +5142,10 @@ export default function App() {
     } else {
       // Non-pending-bilateral guards passed: track deleted transaction ID (NEVER track originalTxId for settlement requests!)
       deletedTxIdsRef.current.add(id);
-      storageService.trackDeletedTransactionKey(id, activeAccount.id);
+      storageService.trackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
       if (!isSettlementTx && tx.originalTxId) {
         deletedTxIdsRef.current.add(tx.originalTxId);
-        storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
+        storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
       }
     }
 
@@ -5229,10 +5259,10 @@ export default function App() {
           const rollbackCancelledPending = async (isConflict: boolean, errMsg?: string) => {
             pendingCancelTxIdsRef.current.delete(id);
             deletedTxIdsRef.current.delete(id);
-            storageService.untrackDeletedTransactionKey(id, activeAccount.id);
+            storageService.untrackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
             if (!isSettlementTx && tx.originalTxId) {
               deletedTxIdsRef.current.delete(tx.originalTxId);
-              storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
+              storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
             }
             const restored = await apiService.restoreLedger({
               userId: authUser.id,
@@ -5327,10 +5357,10 @@ export default function App() {
             // Server confirmed 200 OK cancellation: NOW persist deletion key (never tx.originalTxId for settlement!) and sync
             pendingCancelTxIdsRef.current.delete(id);
             deletedTxIdsRef.current.add(id);
-            storageService.trackDeletedTransactionKey(id, activeAccount.id);
+            storageService.trackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
             if (!isSettlementTx && tx.originalTxId) {
               deletedTxIdsRef.current.add(tx.originalTxId);
-              storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
+              storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
             }
             syncCurrentLedger(contactsRef.current, transactionsRef.current, currentWalletCashRef.current, updatedSettings, [id]);
             if (counterUser) {
@@ -5342,10 +5372,10 @@ export default function App() {
         } else {
           const rollbackDirectDebtDelete = (errMsg?: string) => {
             deletedTxIdsRef.current.delete(id);
-            storageService.untrackDeletedTransactionKey(id, activeAccount.id);
+            storageService.untrackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
             if (!isSettlementTx && tx.originalTxId) {
               deletedTxIdsRef.current.delete(tx.originalTxId);
-              storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
+              storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
             }
             transactionsRef.current = baseTxs;
             contactsRef.current = baseContacts;
@@ -5408,8 +5438,8 @@ export default function App() {
       }
       showToast(
         isArabic
-          ? (tx.status === 'REJECTED'
-              ? '✓ تم حذف المعاملة المرفوضة من السجل بنجاح'
+          ? (isClosedRejectedOrCancelled
+              ? '✓ تم حذف المعاملة المرفوضة أو الملغاة من سجلك بنجاح'
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ تم إلغاء وسحب طلب المعاملة المعلق بنجاح'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
@@ -5417,8 +5447,8 @@ export default function App() {
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
               ? '✓ تم حذف معاملة الدين، وخصم المبلغ من كاش المحفظة وتحديث رصيد جهة الاتصال'
               : '✓ تم حذف المعاملة وتحديث السجل بنجاح')
-          : (tx.status === 'REJECTED'
-              ? '✓ Rejected transaction deleted from log successfully'
+          : (isClosedRejectedOrCancelled
+              ? '✓ Rejected/cancelled transaction deleted from your log successfully'
               : tx.status === 'PENDING_APPROVAL'
               ? '✓ Pending transaction request cancelled and withdrawn successfully'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
@@ -5499,10 +5529,10 @@ export default function App() {
       }
       const rollbackDirectCfDelete = (errMsg?: string) => {
         deletedTxIdsRef.current.delete(id);
-        storageService.untrackDeletedTransactionKey(id, activeAccount.id);
+        storageService.untrackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
         if (!isSettlementTx && tx.originalTxId) {
           deletedTxIdsRef.current.delete(tx.originalTxId);
-          storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id);
+          storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
         }
         transactionsRef.current = baseTxs;
         contactsRef.current = baseContacts;
@@ -7856,7 +7886,7 @@ export default function App() {
         for (const tid of txIdsToDelete) {
           if (!succeededIds.has(tid)) {
             deletedTxIdsRef.current.delete(tid);
-            storageService.untrackDeletedTransactionKey(tid, activeAccount.id);
+            storageService.untrackDeletedTransactionKey(tid, activeAccount.id, activeAccount.mode);
           }
         }
         const revContacts = recalculateContactBalances(currentContactsSnapshot, keepTxs);
@@ -11494,10 +11524,18 @@ export default function App() {
     id: string,
     credentials?: { password?: string; otp?: string; totpCode?: string }
   ): Promise<{ success: boolean; error?: string; otpLocked?: boolean; otpExpired?: boolean; requires2FA?: boolean }> => {
-    const targetToDelete = accounts.find((a) => a.id === id) || (activeAccount?.id === id ? activeAccount : undefined);
-    const targetEmail = targetToDelete?.email || (authUser?.id === id || activeAccount?.id === id ? authUser?.email : '');
-    const targetUsername = targetToDelete?.username || (authUser?.id === id || activeAccount?.id === id ? authUser?.username : '');
-    const serverUserId = (authUser && (authUser.id === id || activeAccount?.id === id)) ? authUser.id : (targetToDelete?.id || id);
+    const isCurrentActiveAccount = id === 'acc_current' || id === 'acc_main' || activeAccount?.id === id;
+    const targetToDelete = accounts.find((a) => a.id === id) || (isCurrentActiveAccount ? activeAccount : undefined);
+    const targetEmail = targetToDelete?.email || (authUser && (authUser.id === id || isCurrentActiveAccount) ? authUser.email : '');
+    const targetUsername = targetToDelete?.username || (authUser && (authUser.id === id || isCurrentActiveAccount) ? authUser.username : '');
+    const serverUserId =
+      authUser && (authUser.id === id || isCurrentActiveAccount || id === 'acc_current' || id === 'acc_main')
+        ? authUser.id
+        : (targetToDelete?.id && targetToDelete.id !== 'acc_current' && targetToDelete.id !== 'acc_main'
+            ? targetToDelete.id
+            : id);
+    const cleanDeleteOtp = credentials?.otp !== undefined ? normalizeOtpDigits(credentials.otp, 6) : undefined;
+    const cleanDeleteTotp = credentials?.totpCode !== undefined ? normalizeOtpDigits(credentials.totpCode, 6) : undefined;
 
     deletingAccountIdsRef.current.add(id);
     if (serverUserId) deletingAccountIdsRef.current.add(serverUserId);
@@ -11509,8 +11547,8 @@ export default function App() {
         email: targetEmail,
         username: targetUsername,
         password: credentials?.password,
-        otp: credentials?.otp,
-        totpCode: credentials?.totpCode,
+        otp: cleanDeleteOtp,
+        totpCode: cleanDeleteTotp,
         secureDelete: true,
         lang,
       });
@@ -11762,6 +11800,8 @@ export default function App() {
     storageService.setActiveAccount(targetAcc.id);
     activeAccountRef.current = targetAcc;
     activeAccountIdRef.current = targetAcc.id;
+    deletedTxIdsRef.current = new Set(storageService.getDeletedTransactionKeys(targetAcc.id, targetAcc.mode));
+    pendingCancelTxIdsRef.current.clear();
     setActiveAccount(targetAcc);
     setAccountSecuritySection('PROFILE');
     syncUserAccounts(uniqueAccounts, user.id);

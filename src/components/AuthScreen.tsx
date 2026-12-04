@@ -26,7 +26,7 @@ import { CooldownStorage } from '../utils/cooldown';
 import { AntiBotChallenge } from './AntiBotChallenge';
 import { UserAccount } from '../types';
 import { getAvatarBgClass } from '../utils/avatarColors';
-import { isValidEmailFormat, isDisposableEmailClient, validateUsernameFormat as validateUsernameFmt, validatePasswordClient } from '../utils/authValidation';
+import { isValidEmailFormat, isDisposableEmailClient, validateUsernameFormat as validateUsernameFmt, validatePasswordClient, normalizeOtpDigits, formatOtpCountdown } from '../utils/authValidation';
 
 interface AuthScreenProps {
   onSuccess: (user: AuthUser, isNewRegistration?: boolean) => void;
@@ -222,6 +222,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const isPasswordValid = passEval.valid;
 
+
+  // Sync persisted cooldowns when switching auth modes or identifiers
+  useEffect(() => {
+    if (authMode === 'VERIFY_OTP' && email) {
+      const rem = getRegVerifyCd(email);
+      if (rem > 0) setResendCooldown(rem);
+    } else if (authMode === 'FORGOT_PASSWORD' && forgotIdentifier) {
+      const rem = getForgotCd(forgotIdentifier);
+      if (rem > 0) setForgotCooldown(rem);
+    }
+  }, [authMode, email, forgotIdentifier]);
 
   // Timer for resend cooldown
   useEffect(() => {
@@ -1099,7 +1110,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       required
                       value={loginTotpCode}
                       dir="ltr"
-                      onChange={(e) => setLoginTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      onChange={(e) => setLoginTotpCode(normalizeOtpDigits(e.target.value, 6))}
                       placeholder="••••••"
                       className="w-full px-4 py-2.5 text-center tracking-[6px] rounded-xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                     />
@@ -1206,7 +1217,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       {loading
                         ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
                         : forgotCooldown > 0
-                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${forgotCooldown < 10 ? '0' : ''}${forgotCooldown})`
+                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(forgotCooldown)})`
                         : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email')}
                     </span>
                   </button>
@@ -1235,32 +1246,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
+                        inputMode="numeric"
                         required
                         maxLength={6}
                         value={forgotOtp}
-                        onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, ''))}
+                        dir="ltr"
+                        onChange={(e) => setForgotOtp(normalizeOtpDigits(e.target.value, 6))}
                         placeholder="••••••"
                         className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                       />
                     </div>
                     <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                       <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                        {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                        {forgotCooldown > 0
+                          ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(forgotCooldown)})`
+                          : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
                       </span>
                       <button
                         type="button"
                         disabled={forgotCooldown > 0 || loading}
                         onClick={() => handleSendForgotOtp()}
-                        className={`flex items-center gap-1 cursor-pointer font-bold ${
+                        className={`flex items-center gap-1 font-bold disabled:opacity-50 disabled:cursor-not-allowed ${
                           forgotCooldown > 0
                             ? 'text-slate-400 cursor-not-allowed'
-                            : 'text-emerald-600 dark:text-emerald-400 hover:underline'
+                            : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
                         }`}
                       >
                         <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                         <span>
                           {forgotCooldown > 0
-                            ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${forgotCooldown < 10 ? '0' : ''}${forgotCooldown})`
+                            ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(forgotCooldown)})`
                             : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
                         </span>
                       </button>
@@ -1753,32 +1768,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
+                    inputMode="numeric"
                     required
                     maxLength={6}
                     value={otpInput}
-                    onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
+                    dir="ltr"
+                    onChange={(e) => setOtpInput(normalizeOtpDigits(e.target.value, 6))}
                     placeholder="••••••"
                     className="w-full text-center tracking-[8px] font-mono text-lg font-extrabold py-2.5 rounded-2xl bg-slate-50 dark:bg-[#161B28] border-2 border-emerald-500/50 dark:border-emerald-500/40 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                   <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                    {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                    {resendCooldown > 0
+                      ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(resendCooldown)})`
+                      : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
                   </span>
                   <button
                     type="button"
                     disabled={resendCooldown > 0 || loading}
                     onClick={handleResendOtp}
-                    className={`flex items-center gap-1 cursor-pointer font-bold ${
+                    className={`flex items-center gap-1 font-bold disabled:opacity-50 disabled:cursor-not-allowed ${
                       resendCooldown > 0
                         ? 'text-slate-400 cursor-not-allowed'
-                        : 'text-emerald-600 dark:text-emerald-400 hover:underline'
+                        : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
                     }`}
                   >
                     <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                     <span>
                       {resendCooldown > 0
-                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} ${resendCooldown}s`
+                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(resendCooldown)})`
                         : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
                     </span>
                   </button>

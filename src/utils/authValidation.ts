@@ -197,3 +197,16 @@ export function validatePasswordClient(
 
   return { ...base, valid: true, message: null };
 }
+
+export function normalizeOtpDigits(val: string, maxLength: number = 6): string {
+  const mapped = String(val || '')
+    .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0));
+  return mapped.replace(/\D/g, '').slice(0, maxLength);
+}
+
+export function formatOtpCountdown(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  return `00:${s < 10 ? '0' : ''}${s}`;
+}
+

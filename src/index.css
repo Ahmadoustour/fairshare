@@ -55,3 +55,13 @@
   transform-origin: top center;
 }
 
+@keyframes hourglass-flip {
+  0%, 38% { transform: rotate(0deg); }
+  48%, 88% { transform: rotate(180deg); }
+  98%, 100% { transform: rotate(360deg); }
+}
+
+.animate-hourglass-flip {
+  animation: hourglass-flip 2.2s ease-in-out infinite;
+  transform-origin: center;
+}

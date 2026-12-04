@@ -938,11 +938,26 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                       {getTransactionTermBadge(tx, isArabic)}
                                     </span>
 
-                                    {isCancelledOrRejected && (
-                                      <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-rose-500/10 text-rose-700 border-rose-500/30 dark:text-rose-300">
-                                        <span>{getTransactionCancelOrRejectDisplay(tx, currentUsername, isArabic)}</span>
-                                      </span>
-                                    )}
+                                    {isCancelledOrRejected && (() => {
+                                      const cleanU = (v?: string) => String(v || '').trim().replace(/^@+/, '').toLowerCase();
+                                      const myClean = cleanU(currentUsername);
+                                      const canceledClean = cleanU(tx.canceledBy);
+                                      const senderClean = cleanU(tx.senderUsername);
+                                      const isCancellation = Boolean(
+                                        canceledClean ||
+                                        tx.status === 'CANCELLED' ||
+                                        (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
+                                      );
+                                      const wasCancelledByMe = isCancellation && (canceledClean === myClean || (!canceledClean && senderClean === myClean));
+                                      if (isCancellation && !wasCancelledByMe) {
+                                        return null;
+                                      }
+                                      return (
+                                        <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-rose-500/10 text-rose-700 border-rose-500/30 dark:text-rose-300">
+                                          <span>{getTransactionCancelOrRejectDisplay(tx, currentUsername, isArabic)}</span>
+                                        </span>
+                                      );
+                                    })()}
 
                                     {isSettledTx && (
                                       <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border bg-emerald-500/10 text-emerald-700 border-emerald-500/30 dark:text-emerald-300">
@@ -958,7 +973,11 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                           {' • '}{isArabic ? 'سُدد: ' : 'Settled: '}{formatLocalDateTime(tx.settledAt, isArabic)}
                                         </span>
                                       )}
-                                      {' • '}{(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [translatedCat]).map((r) => translateCategory(r, lang)).join(', ')}
+                                      {(noteInfo.hasNote || (tx.reasons && tx.reasons.length > 0)) && (
+                                        <>
+                                          {' • '}{(tx.reasons && tx.reasons.length > 0 ? tx.reasons : [translatedCat]).map((r) => translateCategory(r, lang)).join(', ')}
+                                        </>
+                                      )}
                                     </span>
                                     {tx.settlementRateType && (
                                       <span
@@ -1138,17 +1157,17 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
             </div>
             <div className="text-center space-y-1.5">
               <h4 className="text-base font-bold text-slate-900 dark:text-white">
-                {isArabic ? 'تأكيد إلغاء الصداقة المتبادل' : 'Confirm Mutual Unfriend'}
+                {isArabic ? 'إلغاء الصداقة المتبادل' : 'Mutual Unfriend'}
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 {isArabic
-                  ? `هل تريد إلغاء الصداقة مع ${friendToUnfriend.name}؟ ستختفي بطاقة الصديق من الطرفين وتبقى كافة المعاملات الموثقة والمسددة محفوظة ومقفلة في السجل بوسم (صديق سابق) دون مساس برصيد المحفظة.`
-                  : `Do you want to unfriend ${friendToUnfriend.name}? The friend card will disappear from both sides while all verified and settled transactions remain preserved and locked in History tagged (Former Friend) without affecting wallet balance.`}
+                  ? `هل تريد إلغاء الصداقة مع ${friendToUnfriend.name}؟ ستختفي البطاقة من الطرفين وتبقى المعاملات الموثقة في السجل بوسم (صديق سابق).`
+                  : `Unfriend ${friendToUnfriend.name}? The card will disappear from both sides while verified records stay locked under (Former Friend).`}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isArabic
-                  ? 'ملاحظة: يُشترط صافي رصيد 0.00 بكل العملات وعدم وجود طلبات أو ديون معلقة، وتستمر قيود الـ 24 ساعة في حال إعادة الصداقة لاحقاً.'
-                  : 'Note: Requires 0.00 net balance across all currencies and zero pending requests or debts. 24-hour limits remain active if re-friended later.'}
+                  ? 'يُشترط صافي رصيد 0.00 وعدم وجود طلبات أو ديون معلقة.'
+                  : 'Requires 0.00 net balance and no pending requests or debts.'}
               </p>
             </div>
             {unfriendError && (

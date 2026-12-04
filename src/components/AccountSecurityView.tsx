@@ -52,6 +52,8 @@ import {
   isValidEmailFormat,
   isDisposableEmailClient,
   validatePasswordClient as validatePasswordFmt,
+  normalizeOtpDigits,
+  formatOtpCountdown,
 } from '../utils/authValidation';
 
 interface AccountSecurityViewProps {
@@ -139,10 +141,63 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
   const [delOtpSent, setDelOtpSent] = useState(false);
   const [delOtp, setDelOtp] = useState('');
   const [delOtpLoading, setDelOtpLoading] = useState(false);
+  const [delOtpCooldown, setDelOtpCooldown] = useState(0);
   const [delTotpCode, setDelTotpCode] = useState('');
   const [delRequires2FA, setDelRequires2FA] = useState(false);
   const [delSubmitting, setDelSubmitting] = useState(false);
   const [delError, setDelError] = useState<string | null>(null);
+
+  const resolveDeleteTargetIds = (acc?: UserAccount | null) => {
+    if (!acc) return { userId: '', email: '', username: '' };
+    const isActiveOrPlaceholder = Boolean(
+      authUser && (acc.id === activeAccount?.id || acc.id === 'acc_current' || acc.id === 'acc_main' || acc.id === authUser.id)
+    );
+    return {
+      userId: (isActiveOrPlaceholder ? authUser!.id : acc.id) || '',
+      email: (acc.email || (isActiveOrPlaceholder ? authUser?.email : '') || '').trim().toLowerCase(),
+      username: (acc.username || (isActiveOrPlaceholder ? authUser?.username : '') || '').trim().toLowerCase().replace(/^@+/, ''),
+    };
+  };
+
+  const getDelCd = (acc?: UserAccount | null) => {
+    const t = resolveDeleteTargetIds(acc || accountToDelete);
+    return Math.max(
+      t.userId ? CooldownStorage.get('delete_account_' + t.userId) : 0,
+      t.email ? CooldownStorage.get('delete_account_' + t.email) : 0,
+      t.username ? CooldownStorage.get('delete_account_' + t.username) : 0
+    );
+  };
+
+  const setDelCdStorage = (seconds: number, acc?: UserAccount | null) => {
+    const t = resolveDeleteTargetIds(acc || accountToDelete);
+    if (seconds > 0) {
+      if (t.userId) CooldownStorage.set('delete_account_' + t.userId, seconds);
+      if (t.email) CooldownStorage.set('delete_account_' + t.email, seconds);
+      if (t.username) CooldownStorage.set('delete_account_' + t.username, seconds);
+    } else {
+      if (t.userId) CooldownStorage.clear('delete_account_' + t.userId);
+      if (t.email) CooldownStorage.clear('delete_account_' + t.email);
+      if (t.username) CooldownStorage.clear('delete_account_' + t.username);
+    }
+    setDelOtpCooldown(Math.max(0, Math.floor(seconds)));
+  };
+
+  useEffect(() => {
+    if (delOtpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setDelOtpCooldown((prev) => {
+        const next = prev > 0 ? prev - 1 : 0;
+        if (next === 0 && accountToDelete) {
+          const t = resolveDeleteTargetIds(accountToDelete);
+          if (t.userId) CooldownStorage.clear('delete_account_' + t.userId);
+          if (t.email) CooldownStorage.clear('delete_account_' + t.email);
+          if (t.username) CooldownStorage.clear('delete_account_' + t.username);
+        }
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [delOtpCooldown, accountToDelete?.id, authUser?.id]);
 
   useEffect(() => {
     setDelPassword('');
@@ -150,6 +205,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setDelOtpSent(false);
     setDelOtp('');
     setDelOtpLoading(false);
+    setDelOtpCooldown(getDelCd(accountToDelete));
     setDelTotpCode('');
     setDelRequires2FA(false);
     setDelSubmitting(false);
@@ -157,10 +213,11 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setDelPreflight(null);
 
     if (!accountToDelete) return;
+    const targetIds = resolveDeleteTargetIds(accountToDelete);
     const isServerBacked = Boolean(
-      accountToDelete.username ||
-      accountToDelete.email ||
-      (accountToDelete.id && accountToDelete.id !== 'acc_current' && accountToDelete.id !== 'acc_main')
+      targetIds.username ||
+      targetIds.email ||
+      (targetIds.userId && targetIds.userId !== 'acc_current' && targetIds.userId !== 'acc_main')
     );
     if (!isServerBacked) {
       setDelPreflight({ canDelete: true, hasPassword: false, hasVerifiedEmail: false, twoFactorEnabled: false });
@@ -181,14 +238,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     setDelPreflightLoading(true);
     apiService
       .checkAccountDeletionPreflight({
-        userId: accountToDelete.id,
-        email: accountToDelete.email,
-        username: accountToDelete.username,
+        userId: targetIds.userId,
+        email: targetIds.email || undefined,
+        username: targetIds.username || undefined,
         lang,
       })
       .then((res) => {
         if (cancelled) return;
-        const twoFaReq = Boolean(res?.twoFactorEnabled || (authUser?.twoFactorEnabled && String(accountToDelete.id) === String(authUser.id)));
+        const twoFaReq = Boolean(res?.twoFactorEnabled || (authUser?.twoFactorEnabled && String(targetIds.userId) === String(authUser.id)));
         setDelRequires2FA(twoFaReq);
         setDelPreflight({
           canDelete: Boolean(res?.canDelete),
@@ -216,7 +273,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [accountToDelete, lang]);
+  }, [accountToDelete?.id, lang]);
 
   const handleExportSafeBackupBeforeDelete = () => {
     try {
@@ -2071,14 +2128,14 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           type="button"
                           onClick={handleSendVerifyEmailOtp}
                           disabled={verifyLoading || verifyResendCooldown > 0}
-                          className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-2"
+                          className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer shadow-xs transition-all flex items-center justify-center gap-2"
                         >
                           <Mail className="w-4 h-4" />
                           <span>
                             {verifyLoading
                               ? (isArabic ? 'جارٍ إرسال الرمز...' : 'Sending code...')
                               : verifyResendCooldown > 0
-                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${verifyResendCooldown < 10 ? '0' : ''}${verifyResendCooldown})`
+                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(verifyResendCooldown)})`
                               : (isArabic ? 'إرسال رمز التحقق إلى البريد' : 'Send Verification Code to Email')}
                           </span>
                         </button>
@@ -2107,23 +2164,26 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </div>
                           <input
                             type="text"
+                            inputMode="numeric"
                             required
                             maxLength={6}
                             value={verifyOtpInput}
                             dir="ltr"
-                            onChange={(e) => setVerifyOtpInput(e.target.value.replace(/\D/g, ''))}
+                            onChange={(e) => setVerifyOtpInput(normalizeOtpDigits(e.target.value, 6))}
                             placeholder="••••••"
                             className="w-full px-3 py-2 text-center tracking-[6px] rounded-xl bg-white dark:bg-[#121622] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white"
                           />
                           <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                             <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                              {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                              {verifyResendCooldown > 0
+                                ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(verifyResendCooldown)})`
+                                : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
                             </span>
                             <button
                               type="button"
                               onClick={handleResendVerifyEmailOtp}
                               disabled={verifyLoading || verifyResendCooldown > 0}
-                              className={`text-xs font-bold flex items-center gap-1.5 transition-all ${
+                              className={`text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                                 verifyResendCooldown > 0
                                   ? 'text-slate-400 dark:text-slate-500 cursor-not-allowed'
                                   : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
@@ -2132,7 +2192,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               <RotateCcw className={`w-3.5 h-3.5 ${verifyLoading ? 'animate-spin' : ''}`} />
                               <span>
                                 {verifyResendCooldown > 0
-                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${verifyResendCooldown < 10 ? '0' : ''}${verifyResendCooldown})`
+                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(verifyResendCooldown)})`
                                   : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
                               </span>
                             </button>
@@ -2245,7 +2305,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 <span>{isArabic ? 'جارٍ الإرسال...' : 'Sending...'}</span>
                               </>
                             ) : emailResendCooldown > 0 ? (
-                              <span>{isArabic ? `إعادة الإرسال بعد (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})` : `Resend in (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`}</span>
+                              <span>{`${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(emailResendCooldown)})`}</span>
                             ) : authUser.emailVerified ? (
                               <span>{isArabic ? 'إرسال رمز التحقق للبريد الحالي' : 'Send Verification Code to Current Email'}</span>
                             ) : (
@@ -2294,23 +2354,26 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </div>
                           <input
                             type="text"
+                            inputMode="numeric"
                             required
                             maxLength={6}
                             value={emailOtpInput}
                             dir="ltr"
-                            onChange={(e) => setEmailOtpInput(e.target.value.replace(/\D/g, ''))}
+                            onChange={(e) => setEmailOtpInput(normalizeOtpDigits(e.target.value, 6))}
                             placeholder="••••••"
                             className="w-full px-3 py-2 text-center tracking-[6px] rounded-xl bg-white dark:bg-[#121622] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white"
                           />
                           <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                             <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                              {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                              {emailResendCooldown > 0
+                                ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(emailResendCooldown)})`
+                                : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
                             </span>
                             <button
                               type="button"
                               onClick={handleResendEmailChangeOtp}
                               disabled={emailLoading || emailResendCooldown > 0}
-                              className={`text-xs font-bold flex items-center gap-1.5 transition-all ${
+                              className={`text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                                 emailResendCooldown > 0
                                   ? 'text-slate-400 dark:text-slate-500 cursor-not-allowed'
                                   : 'text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer'
@@ -2319,7 +2382,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               <RotateCcw className={`w-3.5 h-3.5 ${emailLoading ? 'animate-spin' : ''}`} />
                               <span>
                                 {emailResendCooldown > 0
-                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (00:${emailResendCooldown < 10 ? '0' : ''}${emailResendCooldown})`
+                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(emailResendCooldown)})`
                                   : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
                               </span>
                             </button>
@@ -2673,7 +2736,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 {passwordLoading
                                   ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
                                   : resetOtpCooldown > 0
-                                  ? (isArabic ? `إعادة الإرسال بعد (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})` : `Resend in (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})`)
+                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(resetOtpCooldown)})`
                                   : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email')}
                               </span>
                             </button>
@@ -2686,10 +2749,12 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               </label>
                               <input
                                 type="text"
+                                inputMode="numeric"
                                 required
                                 maxLength={6}
                                 value={forgotOtpInput}
-                                onChange={(e) => setForgotOtpInput(e.target.value.replace(/\D/g, ''))}
+                                dir="ltr"
+                                onChange={(e) => setForgotOtpInput(normalizeOtpDigits(e.target.value, 6))}
                                 placeholder="••••••"
                                 className="w-full px-3 py-2 text-center tracking-[6px] rounded-xl bg-white dark:bg-[#121622] border-2 border-emerald-500/40 text-sm font-extrabold font-mono text-slate-900 dark:text-white"
                               />
@@ -2698,18 +2763,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             {/* Resend OTP Section */}
                             <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                               <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                                {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
+                                {resetOtpCooldown > 0
+                                  ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(resetOtpCooldown)})`
+                                  : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
                               </span>
                               <button
                                 type="button"
                                 onClick={handleSendPasswordResetOtp}
                                 disabled={passwordLoading || resetOtpCooldown > 0}
-                                className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-xs transition-colors"
+                                className={`font-bold flex items-center gap-1.5 text-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                                  resetOtpCooldown > 0
+                                    ? 'text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                    : 'text-emerald-700 dark:text-emerald-300 hover:text-emerald-800 dark:hover:text-emerald-200 cursor-pointer'
+                                }`}
                               >
                                 <RefreshCw className={`w-3.5 h-3.5 ${passwordLoading ? 'animate-spin' : ''}`} />
                                 <span>
                                   {resetOtpCooldown > 0
-                                    ? (isArabic ? `إعادة الإرسال بعد (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})` : `Resend in (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})`)
+                                    ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(resetOtpCooldown)})`
                                     : (isArabic ? 'إعادة إرسال الرمز الآن' : 'Resend Code Now')}
                                 </span>
                               </button>
@@ -3042,20 +3113,24 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           inputMode="numeric"
                           maxLength={6}
                           value={delOtp}
-                          onChange={(e) => setDelOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          dir="ltr"
+                          onChange={(e) => setDelOtp(normalizeOtpDigits(e.target.value, 6))}
                           placeholder={isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
                           className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
                         />
                         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
                           <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                            {delOtpSent
+                            {delOtpCooldown > 0
+                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(delOtpCooldown)})`
+                              : delOtpSent
                               ? (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")
                               : (isArabic ? 'اطلب رمز التحقق أولاً:' : 'Request code first:')}
                           </span>
                           <button
                             type="button"
-                            disabled={delOtpLoading || (delPreflight.hasPassword !== false && !delPassword)}
+                            disabled={delOtpLoading || delOtpCooldown > 0 || (delPreflight.hasPassword !== false && !delPassword)}
                             onClick={async () => {
+                              if (delOtpCooldown > 0 || delOtpLoading) return;
                               if (typeof navigator !== 'undefined' && navigator.onLine === false) {
                                 setDelError(
                                   isArabic
@@ -3064,18 +3139,20 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 );
                                 return;
                               }
+                              const targetIds = resolveDeleteTargetIds(accountToDelete);
                               setDelOtpLoading(true);
                               setDelError(null);
                               try {
                                 const otpRes = await apiService.requestAccountDeletionOtp({
-                                  userId: accountToDelete.id,
-                                  email: accountToDelete.email,
-                                  username: accountToDelete.username,
+                                  userId: targetIds.userId,
+                                  email: targetIds.email || undefined,
+                                  username: targetIds.username || undefined,
                                   password: delPassword,
                                   lang,
                                 });
                                 if (otpRes.success) {
                                   setDelOtpSent(true);
+                                  setDelCdStorage(60, accountToDelete);
                                   onShowToast(
                                     otpRes.otp
                                       ? `${isArabic ? 'تم إرسال رمز الحذف: ' : 'Deletion Code: '}${otpRes.otp}`
@@ -3085,6 +3162,10 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                             : 'Verification code (6 digits) sent to your email successfully — valid for 15 minutes (check Inbox & Spam).'))
                                   );
                                 } else {
+                                  if ((otpRes as any).remainingSeconds) {
+                                    setDelOtpSent(true);
+                                    setDelCdStorage(Number((otpRes as any).remainingSeconds), accountToDelete);
+                                  }
                                   setDelError(
                                     translateServerMessage(otpRes.error, lang) ||
                                       (isArabic
@@ -3096,10 +3177,16 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 setDelOtpLoading(false);
                               }
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 disabled:opacity-50 text-blue-700 dark:text-blue-300 border border-blue-500/30 text-[11px] font-bold cursor-pointer"
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                              delOtpCooldown > 0 || (delPreflight.hasPassword !== false && !delPassword)
+                                ? 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-300/70 dark:border-slate-700 cursor-not-allowed'
+                                : 'bg-blue-500/15 hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 border-blue-500/30 cursor-pointer'
+                            }`}
                           >
                             {delOtpLoading
                               ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
+                              : delOtpCooldown > 0
+                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(delOtpCooldown)})`
                               : delOtpSent
                               ? (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')
                               : (isArabic ? 'إرسال رمز التحقق' : 'Send Code')}
@@ -3118,7 +3205,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           inputMode="numeric"
                           maxLength={6}
                           value={delTotpCode}
-                          onChange={(e) => setDelTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          dir="ltr"
+                          onChange={(e) => setDelTotpCode(normalizeOtpDigits(e.target.value, 6))}
                           placeholder={isArabic ? 'أدخل رمز التحقق الثنائي (6 أرقام)' : 'Enter the 6-digit 2FA code'}
                           className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500/40"
                         />

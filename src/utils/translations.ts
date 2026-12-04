@@ -713,14 +713,14 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'يجب ألا يتجاوز العمر 100 سنة': 'Age must not exceed 100 years.',
     'صيغة رقم الهاتف غير صالحة': 'Invalid phone number format.',
     'المعرف أو البريد مطلوب': 'ID or email is required.',
-    'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة (بما فيها الحسابات الفرعية) بجميع العملات.': 'Cannot delete account before settling all debts and pending requests (including sub-accounts) in all currencies.',
+    'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة بجميع العملات.': 'Cannot delete account before settling all debts and pending requests in all currencies.',
     'الحساب غير موجود': 'Account not found.',
     'لا يمكن إرسال رمز الحذف لوجود ديون أو طلبات معلقة لم تُصفَّ بعد.': 'Cannot send deletion code while unsettled debts or pending requests remain.',
     'لا يوجد بريد إلكتروني مرتبط بهذا الحساب لإرسال رمز التأكيد': 'No email address is linked to this account to send the confirmation code.',
     'تعذر إرسال رمز التأكيد عبر البريد حالياً': 'Could not send confirmation code via email right now.',
     'تم إرسال رمز تأكيد حذف الحساب (6 أرقام) إلى بريدك الإلكتروني بنجاح': 'Account deletion confirmation code (6 digits) sent to your email successfully.',
     'عملية حذف الحساب قيد التنفيذ حالياً، يرجى الانتظار.': 'Account deletion is already in progress, please wait.',
-    'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة (بما فيها الحسابات الفرعية).': 'Cannot delete account while unsettled balances, transactions, or pending requests remain (including sub-accounts).',
+    'لا يمكن حذف الحساب لوجود أرصدة غير مصفّاة أو معاملات أو طلبات معلقة.': 'Cannot delete account while unsettled balances, transactions, or pending requests remain.',
     'كلمة المرور غير صحيحة لتأكيد حذف الحساب': 'Incorrect password for confirming account deletion.',
     'تم حذف الحساب بالكامل وتسجيل الخروج من جميع الأجهزة مع حفظ السجلات المجمدة لدى الأطراف الأخرى ✓': 'Account deleted completely and signed out from all devices, with frozen records preserved for counterparties ✓',
     'تم حذف كافة الحسابات والبيانات من السيرفر بالكامل ✓': 'All accounts and data deleted from the server completely ✓',
@@ -813,8 +813,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة': 'Could not reach the server to sync direct transactions.',
     'تعذر تسوية المعاملة المباشرة على السيرفر': 'Could not settle the direct transaction on the server.',
     'تعذر تصدير النسخة الاحتياطية': 'Could not export backup.',
-    'تم بلوغ الحد الأقصى للطلبات المعلقة مع هذا الصديق، يرجى انتظار الرد على الطلبات الحالية أو إلغاء بعضها قبل إرسال طلب جديد.':
-      'Maximum pending requests reached for this friend. Please wait for a response or cancel an existing pending request before sending a new one.',
+    'بلغت الحد الأقصى للطلبات المعلّقة لمنع السبام؛ يرجى انتظار موافقة الطرف الآخر على أحد طلباتك الحالية.':
+      'Pending request limit reached to prevent spam; please wait for the peer to accept an existing request.',
   };
 
   const toArMap: Record<string, string> = {};

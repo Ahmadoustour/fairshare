@@ -17,7 +17,11 @@ import {
   getRecordedTransactionNoteText,
   filterLedgerTransactions,
   isCancelledOrRejectedTransaction,
+  getPendingPeerLimitReachedMessage,
 } from '../src/utils/debtMatching';
+import { storageService } from '../src/services/storageService';
+import { normalizeOtpDigits, formatOtpCountdown } from '../src/utils/authValidation';
+import { translateServerMessage } from '../src/utils/translations';
 
 describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Deletion', () => {
   const pastDueIso = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
@@ -874,5 +878,413 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
     );
     expect(notifHtml).toContain('عرض في صفحة المعاملات 📋');
     expect(notifHtml).not.toContain('للبت');
+  });
+
+  test('8. Enforces clean badges/labels, flipping hourglass, unfriend summary, OTP normalization, and limit wording', () => {
+    const archCancelledTx: Transaction = {
+      id: 'tx_arch_can_ui_1',
+      contactId: 'c-online-friend-senderx',
+      contactName: '@sender_x',
+      senderUsername: 'sender_x',
+      targetUsername: 'receiver_y',
+      signedAmount: -55,
+      originalAmount: 55,
+      originalCurrency: 'USD',
+      flowType: 'EXPENSE',
+      isRequestCashflow: true,
+      requestCashflowKind: 'EXPENSE',
+      category: 'General',
+      date: nowIso,
+      mode: 'ONLINE',
+      status: 'CANCELLED',
+      canceledBy: 'sender_x',
+      isArchived: true,
+    };
+    const archFriendCard: Contact = {
+      id: 'c-online-friend-senderx',
+      userId: 'usr_senderx',
+      name: '@sender_x',
+      username: 'sender_x',
+      isOnline: true,
+      isFriend: true,
+      isArchived: true,
+      mode: 'ONLINE',
+      createdAt: nowIso,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+
+    const archCollapsedHtml = renderToStaticMarkup(
+      React.createElement(ArchiveView, {
+        archivedContacts: [archFriendCard],
+        transactions: [archCancelledTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        currentUsername: 'receiver_y',
+        onRestoreContact: () => {},
+        initialExpandedGroupKey: archFriendCard.id,
+      })
+    );
+    expect(archCollapsedHtml).not.toContain('ملغاة من المرسل');
+    expect(archCollapsedHtml).not.toContain('Cancelled by sender');
+    expect(archCollapsedHtml).not.toMatch(/(?:^|[>\s•])عام(?:$|[<\s•])/);
+
+    const archExpandedHtml = renderToStaticMarkup(
+      React.createElement(ArchiveView, {
+        archivedContacts: [archFriendCard],
+        transactions: [archCancelledTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        currentUsername: 'receiver_y',
+        onRestoreContact: () => {},
+        initialExpandedGroupKey: archFriendCard.id,
+        initialExpandedTxId: archCancelledTx.id,
+      })
+    );
+    expect(archExpandedHtml).not.toContain('ملغاة من المرسل');
+    expect(archExpandedHtml).toMatch(/(?:^|[>\s•])عام(?:$|[<\s•])/);
+
+    // UnifiedExpensesAndGroups removes "ملغاة من المرسل" badge too
+    const txFeedCancelledHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [archCancelledTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'receiver_y',
+        activeSyncMode: 'ONLINE',
+      })
+    );
+    expect(txFeedCancelledHtml).not.toContain('ملغاة من المرسل');
+
+    // ContactCardList Friends card removes "قام @... بإلغاء الطلب"
+    const friendPeer: Contact = {
+      id: 'c-online-friend-senderx',
+      userId: 'usr_senderx',
+      name: '@sender_x',
+      username: 'sender_x',
+      isOnline: true,
+      isFriend: true,
+      isArchived: false,
+      mode: 'ONLINE',
+      createdAt: nowIso,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+    const friendListCancelledHtml = renderToStaticMarkup(
+      React.createElement(ContactCardList, {
+        contacts: [friendPeer],
+        transactions: [{ ...archCancelledTx, contactId: friendPeer.id, contactName: '@sender_x', isArchived: false }],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onQuickSettle: () => {},
+        onShareWhatsApp: () => {},
+        onOpenQuickInputForContact: () => {},
+        onUpdateContact: () => {},
+        currentUsername: 'receiver_y',
+        viewCategory: 'FRIENDS',
+      })
+    );
+    expect(friendListCancelledHtml).not.toContain('قام @sender_x بإلغاء الطلب');
+
+    // PendingOnlineBanner outgoing cards use flipping hourglass, clean title, and no "أرسلت المعاملة إلى:" prefix
+    const outgoingIncomeReqTx: Transaction = {
+      id: 'tx_out_inc_1',
+      contactId: friendPeer.id,
+      contactName: '@ahmad1',
+      senderUsername: 'bob',
+      targetUsername: 'ahmad1',
+      signedAmount: 80,
+      originalAmount: 80,
+      originalCurrency: 'USD',
+      flowType: 'INCOME',
+      isRequestCashflow: true,
+      requestCashflowKind: 'INCOME',
+      category: 'General',
+      date: nowIso,
+      mode: 'ONLINE',
+      status: 'PENDING_APPROVAL',
+    };
+    const outgoingBannerHtml = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [outgoingIncomeReqTx],
+        contacts: [],
+        authUser: { id: 'usr_bob', username: 'bob', name: 'Bob' } as any,
+        activeAccount: { id: 'usr_bob', username: 'bob', name: 'Bob' },
+        currencyCode: 'USD',
+        walletCash: 500,
+        walletCurrency: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+        onRespondDebtModification: () => {},
+      })
+    );
+    expect(outgoingBannerHtml).toContain('animate-hourglass-flip');
+    expect(outgoingBannerHtml).toContain('طلب عائد دون أجل');
+    expect(outgoingBannerHtml).not.toContain('بانتظار موافقة الطرف الآخر');
+    expect(outgoingBannerHtml).not.toContain('أرسلت المعاملة إلى:');
+    expect(outgoingBannerHtml).toContain('@ahmad1');
+
+    // OTP helper normalization and countdown formatting
+    expect(normalizeOtpDigits('١٢٣٤٥٦')).toBe('123456');
+    expect(normalizeOtpDigits('۰۹۸۷۶۵')).toBe('098765');
+    expect(formatOtpCountdown(9)).toBe('00:09');
+    expect(formatOtpCountdown(45)).toBe('00:45');
+
+    // Blocker wording omits sub-account parenthesis and limit message avoids 24h / numeric cap
+    const blockerAr = 'لا يمكن حذف الحساب قبل تصفية كافة الديون والطلبات المعلقة بجميع العملات.';
+    expect(translateServerMessage(blockerAr, 'en')).not.toContain('sub-accounts');
+    expect(getPendingPeerLimitReachedMessage(true)).not.toContain('٢٤');
+    expect(getPendingPeerLimitReachedMessage(false)).not.toContain('24');
+    expect(getPendingPeerLimitReachedMessage(false)).not.toContain('8');
+  });
+
+  test('9. Request tx deletion: active/confirmed/settled/incoming-pending stay strictly locked; rejected/cancelled delete works ONLY on caller side; Arabic OTP deletion works', async () => {
+    const ts = Date.now();
+    const uA = `iso_a_${ts}`;
+    const uB = `iso_b_${ts}`;
+
+    const regA = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Iso A',
+      username: uA,
+      email: `${uA}@example.com`,
+      password: 'Password123!',
+    });
+    const regB = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Iso B',
+      username: uB,
+      email: `${uB}@example.com`,
+      password: 'Password123!',
+    });
+    expect(regA.status).toBe(201);
+    expect(regB.status).toBe(201);
+
+    const idA = regA.body.user.id;
+    const tokA = regA.body.token as string;
+    const idB = regB.body.user.id;
+    const tokB = regB.body.token as string;
+
+    for (const u of [
+      { id: idA, email: `${uA}@example.com`, token: tokA },
+      { id: idB, email: `${uB}@example.com`, token: tokB },
+    ]) {
+      const otpRes = await request(app)
+        .post('/api/auth/send-verification-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: u.email, userId: u.id });
+      await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({ email: u.email, userId: u.id, otp: otpRes.body.code });
+    }
+
+    const fr = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${tokA}`)
+      .send({ senderUserId: idA, senderUsername: uA, senderName: 'Iso A', targetUsername: uB });
+    await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${tokB}`)
+      .send({ requestId: fr.body.request.id, username: uB, action: 'ACCEPT' });
+
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${tokA}`)
+      .set('x-fairshare-test', 'true')
+      .send({ userId: idA, accountId: idA, mode: 'ONLINE', walletCash: 500, currency: 'USD', walletCurrency: 'USD' });
+
+    // Create a confirmed undated request transaction -> MUST stay strictly locked on UI and server
+    const reqConfirmedId = `tx_req_conf_${ts}`;
+    await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokA}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: idA,
+        senderUsername: uA,
+        senderName: 'Iso A',
+        targetUsername: uB,
+        transaction: {
+          id: reqConfirmedId,
+          contactName: `@${uB}`,
+          targetUsername: uB,
+          senderUsername: uA,
+          signedAmount: -30,
+          originalAmount: 30,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isRequestCashflow: true,
+          requestCashflowKind: 'EXPENSE',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokB}`)
+      .send({ responderUsername: uB, senderUsername: uA, actionType: 'CONFIRM', transactionId: reqConfirmedId });
+
+    const delConfirmedAttempt = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${tokA}`)
+      .send({ userId: idA, accountId: idA, username: uA, transactionId: reqConfirmedId, mode: 'ONLINE' });
+    expect(delConfirmedAttempt.status).toBe(403);
+    expect(delConfirmedAttempt.body.immutableError).toBe(true);
+
+    // Check UI delete disabled across confirmed/settled/incoming-pending request transactions
+    const confirmedReqObj: Transaction = {
+      id: reqConfirmedId,
+      contactName: `@${uB}`,
+      senderUsername: uA,
+      targetUsername: uB,
+      signedAmount: -30,
+      originalAmount: 30,
+      originalCurrency: 'USD',
+      flowType: 'EXPENSE',
+      isRequestCashflow: true,
+      requestCashflowKind: 'EXPENSE',
+      category: 'General',
+      date: nowIso,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: true,
+    };
+    const incomingPendingReqObj: Transaction = {
+      ...confirmedReqObj,
+      id: 'tx_in_pend_req',
+      status: 'PENDING_APPROVAL',
+      settled: false,
+    };
+    expect(isTransactionDeleteDisabled(confirmedReqObj, true, uA)).toBe(true);
+    expect(isTransactionDeleteDisabled(incomingPendingReqObj, true, uB)).toBe(true);
+    const uiLockedHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [confirmedReqObj],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: uA,
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: reqConfirmedId,
+      })
+    );
+    expect(uiLockedHtml).toMatch(/disabled=""|disabled(?=[ >])/);
+
+    // Create a request transaction -> recipient B rejects -> A deletes from A's side -> B MUST still keep it!
+    const reqRejId = `tx_req_rej_${ts}`;
+    await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokA}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: idA,
+        senderUsername: uA,
+        senderName: 'Iso A',
+        targetUsername: uB,
+        transaction: {
+          id: reqRejId,
+          contactName: `@${uB}`,
+          targetUsername: uB,
+          senderUsername: uA,
+          signedAmount: -45,
+          originalAmount: 45,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isRequestCashflow: true,
+          requestCashflowKind: 'EXPENSE',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokB}`)
+      .send({ responderUsername: uB, senderUsername: uA, actionType: 'REJECT', transactionId: reqRejId });
+
+    // Even after restore, rejected request tx MUST NOT be stamped isImmutable: true
+    const restoreABeforeDel = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokA}`)
+      .send({ userId: idA, accountId: idA, mode: 'ONLINE' });
+    const restoredRejA = (restoreABeforeDel.body.transactions || []).find((t: any) => t.id === reqRejId || t.originalTxId === reqRejId);
+    expect(restoredRejA).toBeTruthy();
+    expect(restoredRejA.isImmutable).toBe(false);
+    expect(isTransactionDeleteDisabled(restoredRejA, true, uA)).toBe(false);
+
+    // Client storage tracking for A does NOT affect B
+    storageService.trackDeletedTransactionKey(reqRejId, idA, 'ONLINE');
+    expect(storageService.isTransactionDeleted(reqRejId, idA, 'ONLINE')).toBe(true);
+    expect(storageService.isTransactionDeleted(reqRejId, idB, 'ONLINE')).toBe(false);
+    expect(storageService.getGlobalDeletedTransactionKeys(idB, 'ONLINE')).not.toContain(reqRejId);
+
+    // Server delete by A removes ONLY from A, NOT from B!
+    const delABySelf = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${tokA}`)
+      .send({ userId: idA, accountId: idA, username: uA, transactionId: reqRejId, mode: 'ONLINE' });
+    expect(delABySelf.status).toBe(200);
+
+    const restoreAAfter = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokA}`)
+      .send({ userId: idA, accountId: idA, mode: 'ONLINE' });
+    expect((restoreAAfter.body.transactions || []).some((t: any) => t.id === reqRejId || t.originalTxId === reqRejId)).toBe(false);
+
+    const restoreBAfter = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokB}`)
+      .send({ userId: idB, accountId: idB, mode: 'ONLINE' });
+    expect((restoreBAfter.body.transactions || []).some((t: any) => t.id === reqRejId || t.originalTxId === reqRejId)).toBe(true);
+
+    // Clear balance-independent test user C to test Arabic-Indic OTP account deletion flow
+    const uC = `del_ar_${ts}`;
+    const regC = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Del Ar',
+      username: uC,
+      email: `${uC}@example.com`,
+      password: 'Password123!',
+    });
+    const idC = regC.body.user.id;
+    const tokC = regC.body.token as string;
+    const otpVerifyC = await request(app)
+      .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${tokC}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({ email: `${uC}@example.com`, userId: idC });
+    await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({ email: `${uC}@example.com`, userId: idC, otp: otpVerifyC.body.code });
+
+    // Deleting before requesting OTP returns otpMissing (never falsely asks for 6 digits when 6 digits were typed)
+    const delBeforeReq = await request(app)
+      .post('/api/auth/delete-account')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({ userId: idC, password: 'Password123!', otp: '123456', secureDelete: true, lang: 'ar' });
+    expect(delBeforeReq.status).toBe(400);
+    expect(delBeforeReq.body.otpMissing).toBe(true);
+    expect(delBeforeReq.body.error).not.toBe('يرجى إدخال رمز التحقق المكون من 6 أرقام');
+
+    // Request deletion OTP and submit using Arabic-Indic numerals via generic 'acc_current' fallback key simulation
+    const reqDelOtp = await request(app)
+      .post('/api/auth/delete-account/request-otp')
+      .set('Authorization', `Bearer ${tokC}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({ userId: idC, email: `${uC}@example.com`, password: 'Password123!', lang: 'ar' });
+    expect(reqDelOtp.status).toBe(200);
+    expect(reqDelOtp.body.code).toBeTruthy();
+
+    const arabicIndicOtp = String(reqDelOtp.body.code).replace(/[0-9]/g, (d) => String.fromCharCode(0x0660 + Number(d)));
+    const delSuccess = await request(app)
+      .post('/api/auth/delete-account')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({ userId: idC, password: 'Password123!', otp: arabicIndicOtp, secureDelete: true, lang: 'ar' });
+    expect(delSuccess.status).toBe(200);
+    expect(delSuccess.body.success).toBe(true);
   });
 });
