@@ -73,6 +73,7 @@ import {
   computeLedgerPredictiveSubCounts,
   getRecordedTransactionNoteText,
   getTransactionCancelOrRejectDisplay,
+  isTransactionDeleteDisabled,
   isCancelledOrRejectedTransaction,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
@@ -751,6 +752,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
   const handleDeleteClick = (tx: Transaction, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isTransactionDeleteDisabled(tx, String(activeSyncMode) !== 'LOCAL', currentUsername)) {
+      return;
+    }
     setTxToDelete(tx);
   };
 
@@ -2672,15 +2676,28 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                           {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Single Delete Button) */}
                           {(() => {
-                            const isClosedRejectedOrCancelled = tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy);
+                            const txSt = String(tx.status || '').toUpperCase();
+                            const isClosedRejectedOrCancelled = Boolean(
+                              txSt === 'REJECTED' ||
+                              txSt === 'CANCELLED' ||
+                              Boolean(tx.canceledBy) ||
+                              (Boolean(tx.rejectedBy) && txSt !== 'CONFIRMED' && txSt !== 'SETTLED')
+                            );
                             const isReqCashflow = Boolean(
                               tx.isRequestCashflow ||
                               tx.requestCashflowKind ||
                               (!tx.isDirectCashflow &&
                                 (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
-                                Boolean(tx.targetUsername || tx.senderUsername || tx.id?.startsWith('tx_mirror_')))
+                                Boolean(
+                                  tx.targetUsername ||
+                                  tx.senderUsername ||
+                                  tx.targetUserId ||
+                                  tx.senderUserId ||
+                                  tx.id?.startsWith('tx_mirror_') ||
+                                  tx.contactId?.startsWith('c-online-friend-')
+                                ))
                             );
-                            const isPending = tx.status === 'PENDING_APPROVAL';
+                            const isPending = txSt === 'PENDING_APPROVAL' || txSt === 'PENDING';
                             const isConfirmedRequest = Boolean(
                               isReqCashflow && !isClosedRejectedOrCancelled && !isPending
                             );
@@ -2689,16 +2706,26 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             );
                             const isDirectDebtOnly = Boolean(tx.isDirectDebt);
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
-                            const isSenderOfPending = isPending && (
-                              (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
-                              (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean))
+                            const isMirror = Boolean(tx.id?.startsWith('tx_mirror_'));
+                            const isSenderOfPending = Boolean(
+                              isPending &&
+                              myClean &&
+                              !isMirror &&
+                              ((Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
+                                (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean)))
                             );
                             const isIncomingPending = isPending && !isSenderOfPending;
                             const hasBilateralPeer = Boolean(tx.targetUsername || tx.senderUsername || tx.targetUserId || tx.senderUserId || tx.id?.startsWith('tx_mirror_'));
                             const isConfirmedBilateralOnlineDebt = !isClosedRejectedOrCancelled && !isDirectCashflow && !isReqCashflow && !isDirectDebtOnly && hasBilateralPeer && !isPending;
                             const isDebtUnsettled = !isClosedRejectedOrCancelled && !isDirectCashflow && !isReqCashflow && !isDirectDebtOnly && !tx.settled && !isPending;
                             const isImmutableHistory = isTransactionImmutableHistoryRecord(tx);
-                            const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
+                            const isDeleteDisabled =
+                              isImmutableHistory ||
+                              isDebtUnsettled ||
+                              isConfirmedBilateralOnlineDebt ||
+                              isConfirmedRequest ||
+                              isIncomingPending ||
+                              isTransactionDeleteDisabled(tx, String(activeSyncMode) !== 'LOCAL', currentUsername);
 
                             const deleteTooltip = tx.isDeletedPeerSnapshot
                               ? (isArabic ? 'سجل موثق لحساب محذوف ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a deleted account permanently locked against deletion and editing')

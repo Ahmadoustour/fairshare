@@ -225,12 +225,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   // Sync persisted cooldowns when switching auth modes or identifiers
   useEffect(() => {
-    if (authMode === 'VERIFY_OTP' && email) {
-      const rem = getRegVerifyCd(email);
-      if (rem > 0) setResendCooldown(rem);
-    } else if (authMode === 'FORGOT_PASSWORD' && forgotIdentifier) {
-      const rem = getForgotCd(forgotIdentifier);
-      if (rem > 0) setForgotCooldown(rem);
+    if (authMode === 'VERIFY_OTP') {
+      setResendCooldown(email ? getRegVerifyCd(email) : 0);
+    } else if (authMode === 'FORGOT_PASSWORD') {
+      setForgotCooldown(forgotIdentifier ? getForgotCd(forgotIdentifier) : 0);
     }
   }, [authMode, email, forgotIdentifier]);
 
@@ -1222,6 +1220,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </span>
                   </button>
 
+                  {forgotCooldown > 0 && (
+                    <div className="flex items-center justify-center text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30 text-slate-700 dark:text-slate-200 font-medium text-[11px]">
+                      {`${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(forgotCooldown)})`}
+                    </div>
+                  )}
+
                   <div className="text-center pt-1">
                     <button
                       type="button"
@@ -1248,7 +1252,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                         type="text"
                         inputMode="numeric"
                         required
-                        maxLength={6}
+                        maxLength={24}
                         value={forgotOtp}
                         dir="ltr"
                         onChange={(e) => setForgotOtp(normalizeOtpDigits(e.target.value, 6))}
@@ -1770,7 +1774,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     type="text"
                     inputMode="numeric"
                     required
-                    maxLength={6}
+                    maxLength={24}
                     value={otpInput}
                     dir="ltr"
                     onChange={(e) => setOtpInput(normalizeOtpDigits(e.target.value, 6))}

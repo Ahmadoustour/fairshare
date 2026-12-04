@@ -2113,9 +2113,9 @@ export function getUnifiedLimitReachedMessage(isArabic: boolean = true): string 
 }
 
 export const PENDING_PEER_LIMIT_REACHED_AR =
-  'بلغت الحد الأقصى للطلبات المعلّقة لمنع السبام؛ يرجى انتظار موافقة الطرف الآخر على أحد طلباتك الحالية.';
+  'عذراً، لديك طلبات معلّقة كثيرة مع هذا الطرف؛ يُرجى انتظار قبول أو رفض أحدها قبل إرسال طلب جديد.';
 export const PENDING_PEER_LIMIT_REACHED_EN =
-  'Pending request limit reached to prevent spam; please wait for the peer to accept an existing request.';
+  'Too many pending requests with this peer; please wait for one to be accepted or declined before sending another.';
 
 export function getPendingPeerLimitReachedMessage(isArabic: boolean = true): string {
   return isArabic ? PENDING_PEER_LIMIT_REACHED_AR : PENDING_PEER_LIMIT_REACHED_EN;
@@ -2487,7 +2487,13 @@ export function isTransactionDeleteDisabled(
   if (!tx) return false;
   if (isTransactionImmutableHistoryRecord(tx)) return true;
   const st = String(tx.status || '').toUpperCase();
-  if (st === 'REJECTED' || st === 'CANCELLED' || Boolean(tx.canceledBy)) {
+  const isClosedRejectedOrCancelled = Boolean(
+    st === 'REJECTED' ||
+    st === 'CANCELLED' ||
+    Boolean(tx.canceledBy) ||
+    (Boolean(tx.rejectedBy) && st !== 'CONFIRMED' && st !== 'SETTLED')
+  );
+  if (isClosedRejectedOrCancelled) {
     return false;
   }
   const cfKind = getTransactionCashflowKind(tx);
@@ -2497,18 +2503,33 @@ export function isTransactionDeleteDisabled(
     tx.requestCashflowKind ||
     (!tx.isDirectCashflow &&
       (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
-      Boolean(tx.targetUsername || tx.senderUsername || tx.id?.startsWith('tx_mirror_')))
+      Boolean(
+        tx.targetUsername ||
+        tx.senderUsername ||
+        tx.targetUserId ||
+        tx.senderUserId ||
+        tx.id?.startsWith('tx_mirror_') ||
+        tx.contactId?.startsWith('c-online-friend-')
+      ))
   );
   const isDirectDebt = Boolean(tx.isDirectDebt);
-  const hasBilateralPeer = Boolean(tx.targetUsername || tx.senderUsername || tx.targetUserId || tx.senderUserId || tx.id?.startsWith('tx_mirror_'));
+  const hasBilateralPeer = Boolean(
+    tx.targetUsername ||
+    tx.senderUsername ||
+    tx.targetUserId ||
+    tx.senderUserId ||
+    tx.id?.startsWith('tx_mirror_')
+  );
+  const isPending = st === 'PENDING_APPROVAL' || st === 'PENDING';
+  const myClean = currentUsername ? cleanUsername(currentUsername) : '';
+  const isMirror = Boolean(tx.id?.startsWith('tx_mirror_'));
 
   if (isReqCashflow) {
     if (st === 'CONFIRMED' || st === 'SETTLED' || Boolean(tx.isImmutable) || isTransactionSettled(tx)) {
       return true;
     }
-    if (st === 'PENDING_APPROVAL') {
-      if (!currentUsername) return false;
-      const myClean = cleanUsername(currentUsername);
+    if (isPending) {
+      if (!myClean || isMirror) return true;
       const isSender =
         (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
         (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean));
@@ -2518,8 +2539,8 @@ export function isTransactionDeleteDisabled(
     return true;
   }
 
-  if (st === 'PENDING_APPROVAL' && hasBilateralPeer && !isDirectDebt && !tx.isDirectCashflow && currentUsername) {
-    const myClean = cleanUsername(currentUsername);
+  if (isPending && hasBilateralPeer && !isDirectDebt && !tx.isDirectCashflow) {
+    if (!myClean || isMirror) return true;
     const isSender =
       (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
       (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean));

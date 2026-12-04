@@ -22,6 +22,8 @@ import {
 import { storageService } from '../src/services/storageService';
 import { normalizeOtpDigits, formatOtpCountdown } from '../src/utils/authValidation';
 import { translateServerMessage } from '../src/utils/translations';
+import { AccountSecurityView } from '../src/components/AccountSecurityView';
+import { CooldownStorage } from '../src/utils/cooldown';
 
 describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Deletion', () => {
   const pastDueIso = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
@@ -1286,5 +1288,426 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       .send({ userId: idC, password: 'Password123!', otp: arabicIndicOtp, secureDelete: true, lang: 'ar' });
     expect(delSuccess.status).toBe(200);
     expect(delSuccess.body.success).toBe(true);
+  });
+
+  test('10. Hardened fixes: OTP countdown always visible & disabled, bidi/fullwidth OTP deletion, concise limit msg, complete request delete-lock audit, and single-side-only deletion', async () => {
+    // A. Limit message check: no spam, no 24h, no numeric 8
+    const arLim = getPendingPeerLimitReachedMessage(true);
+    const enLim = getPendingPeerLimitReachedMessage(false);
+    expect(arLim).not.toContain('سبام');
+    expect(arLim).not.toContain('٢٤');
+    expect(arLim).not.toContain('8');
+    expect(enLim.toLowerCase()).not.toContain('spam');
+    expect(enLim).not.toContain('24');
+    expect(enLim).not.toContain('8');
+    expect(translateServerMessage(arLim, 'en')).toBe(enLim);
+
+    // B. Hardened OTP digit normalization (invisible Unicode bidi/zero-width marks + fullwidth + Arabic-Indic + dashes)
+    expect(normalizeOtpDigits('\u200F\u202B١٢٣-٤٥٦\u202C\u200B', 6)).toBe('123456');
+    expect(normalizeOtpDigits('  １２ ３４\uFEFF５６  ', 6)).toBe('123456');
+
+    // C. AccountSecurityView OTP countdown visible & resend disabled until 00:00, with maxLength=24
+    CooldownStorage.set('email_verify_usr_cd_test', 42);
+    CooldownStorage.set('password_reset_usr_cd_test', 35);
+    const cdHtml = renderToStaticMarkup(
+      React.createElement(AccountSecurityView, {
+        authUser: {
+          id: 'usr_cd_test',
+          name: 'Timer User',
+          username: 'timeruser',
+          email: 'timer@example.com',
+          emailVerified: false,
+        } as any,
+        accounts: [
+          {
+            id: 'usr_cd_test',
+            name: 'Timer User',
+            username: 'timeruser',
+            email: 'timer@example.com',
+            emailVerified: false,
+            phone: '',
+            avatarColor: 'from-emerald-500 to-teal-600',
+            createdAt: nowIso,
+            mode: 'ONLINE',
+            isCurrent: true,
+          },
+        ],
+        activeAccount: {
+          id: 'usr_cd_test',
+          name: 'Timer User',
+          username: 'timeruser',
+          email: 'timer@example.com',
+          emailVerified: false,
+          phone: '',
+          avatarColor: 'from-emerald-500 to-teal-600',
+          createdAt: nowIso,
+          mode: 'ONLINE',
+          isCurrent: true,
+        },
+        onUpdateAccount: () => {},
+        onSwitchAccount: () => {},
+        onDeleteAccount: async () => ({ success: true }),
+        security: { isEnabled: false, method: 'pin', biometricsEnabled: false, hideBalances: false } as any,
+        onSaveSecurity: () => {},
+        onLogout: () => {},
+        contacts: [],
+        transactions: [],
+        walletCash: 0,
+        onShowToast: () => {},
+        lang: 'ar',
+        autoOpenVerifyEmail: true,
+        initialEditingPassword: true,
+      })
+    );
+    expect(cdHtml).toContain('00:42');
+    expect(cdHtml).toContain('maxLength="24"');
+    expect(cdHtml).toMatch(/disabled=""|disabled(?=[ >])/);
+    CooldownStorage.clear('email_verify_usr_cd_test');
+    CooldownStorage.clear('password_reset_usr_cd_test');
+
+    // D. Exhaustive audit: ALL non-rejected/non-cancelled request transactions MUST keep Delete button disabled
+    const reqVariants: Array<{ label: string; tx: Transaction; viewer?: string }> = [
+      {
+        label: 'undated income request CONFIRMED',
+        viewer: 'alice',
+        tx: {
+          id: 'req_u_inc_conf',
+          contactId: 'c-online-friend-bob',
+          contactName: '@bob',
+          senderUsername: 'alice',
+          targetUsername: 'bob',
+          signedAmount: 50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          flowType: 'INCOME',
+          isRequestCashflow: true,
+          requestCashflowKind: 'INCOME',
+          category: 'General',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          settled: true,
+        },
+      },
+      {
+        label: 'undated expense request CONFIRMED (mirror copy on recipient)',
+        viewer: 'bob',
+        tx: {
+          id: 'tx_mirror_req_u_exp_conf',
+          originalTxId: 'req_u_exp_conf',
+          contactId: 'c-online-friend-alice',
+          contactName: '@alice',
+          senderUsername: 'alice',
+          targetUsername: 'bob',
+          signedAmount: 50,
+          originalAmount: 50,
+          originalCurrency: 'USD',
+          flowType: 'INCOME',
+          isRequestCashflow: true,
+          requestCashflowKind: 'INCOME',
+          category: 'General',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          settled: true,
+        },
+      },
+      {
+        label: 'dated expense request CONFIRMED settled',
+        viewer: 'alice',
+        tx: {
+          id: 'req_d_exp_conf_settled',
+          contactId: 'c-online-friend-bob',
+          contactName: '@bob',
+          senderUsername: 'alice',
+          targetUsername: 'bob',
+          signedAmount: -120,
+          originalAmount: 120,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isRequestCashflow: true,
+          requestCashflowKind: 'EXPENSE',
+          dueDate: futureDueIso,
+          category: 'General',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          settled: true,
+        },
+      },
+      {
+        label: 'incoming pending request with omitted currentUsername (fail-closed)',
+        viewer: undefined,
+        tx: {
+          id: 'tx_mirror_req_in_pend',
+          originalTxId: 'req_in_pend',
+          contactId: 'c-online-friend-alice',
+          contactName: '@alice',
+          senderUsername: 'alice',
+          targetUsername: 'bob',
+          signedAmount: 70,
+          originalAmount: 70,
+          originalCurrency: 'USD',
+          flowType: 'INCOME',
+          isRequestCashflow: true,
+          requestCashflowKind: 'INCOME',
+          category: 'General',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          settled: false,
+        },
+      },
+      {
+        label: 'request with targetUserId only and lowercase confirmed status',
+        viewer: 'alice',
+        tx: {
+          id: 'req_uid_only_conf',
+          contactId: 'c-online-friend-bob',
+          contactName: '@bob',
+          senderUserId: 'usr_a',
+          targetUserId: 'usr_b',
+          signedAmount: -35,
+          originalAmount: 35,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          category: 'General',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'confirmed' as any,
+          settled: true,
+        },
+      },
+      {
+        label: 'settled bilateral settlement request',
+        viewer: 'alice',
+        tx: {
+          id: 'tx-settle-123',
+          contactId: 'c-online-friend-bob',
+          contactName: '@bob',
+          senderUsername: 'alice',
+          targetUsername: 'bob',
+          subType: 'SETTLEMENT',
+          signedAmount: -60,
+          originalAmount: 60,
+          originalCurrency: 'USD',
+          category: 'Settlement',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'CONFIRMED',
+          settled: true,
+        },
+      },
+    ];
+
+    for (const v of reqVariants) {
+      expect(isTransactionDeleteDisabled(v.tx, true, v.viewer)).toBe(true);
+      if (v.tx.status === 'PENDING_APPROVAL') {
+        // Pending incoming requests are displayed in PendingOnlineBanner (Accept/Reject only, no delete action)
+        expect(isTransactionDeleteDisabled(v.tx, true, 'bob')).toBe(true);
+        continue;
+      }
+      const html = renderToStaticMarkup(
+        React.createElement(UnifiedExpensesAndGroups, {
+          transactions: [v.tx],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onDeleteTransaction: () => {},
+          currentUsername: v.viewer,
+          activeSyncMode: 'ONLINE',
+          highlightedTxId: v.tx.id,
+        })
+      );
+      expect(html).toContain('حذف المعاملة');
+      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+    }
+
+    // E. Server API test: Stale-pending caller ledger copy of rejected request MUST delete cleanly without 403,
+    // AND B deleting tx_mirror_ MUST leave A's copy completely intact + A deleting never touches B + bidi OTP deletes account!
+    const ts = Date.now() + 17;
+    const u1 = `iso_s1_${ts}`;
+    const u2 = `iso_s2_${ts}`;
+    const reg1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Iso S1',
+      username: u1,
+      email: `${u1}@example.com`,
+      password: 'Password123!',
+    });
+    const reg2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Iso S2',
+      username: u2,
+      email: `${u2}@example.com`,
+      password: 'Password123!',
+    });
+    const id1 = reg1.body.user.id;
+    const tok1 = reg1.body.token as string;
+    const id2 = reg2.body.user.id;
+    const tok2 = reg2.body.token as string;
+
+    for (const u of [
+      { id: id1, email: `${u1}@example.com`, token: tok1 },
+      { id: id2, email: `${u2}@example.com`, token: tok2 },
+    ]) {
+      const otpRes = await request(app)
+        .post('/api/auth/send-verification-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: u.email, userId: u.id });
+      await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({ email: u.email, userId: u.id, otp: otpRes.body.code });
+    }
+
+    const fr2 = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ senderUserId: id1, senderUsername: u1, senderName: 'Iso S1', targetUsername: u2 });
+    expect(fr2.status).toBe(200);
+    const fr2Resp = await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ requestId: fr2.body.request.id, username: u2, action: 'ACCEPT' });
+    expect(fr2Resp.status).toBe(200);
+
+    const seedRes = await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${tok1}`)
+      .set('x-fairshare-test', 'true')
+      .send({ userId: id1, accountId: id1, mode: 'ONLINE', walletCash: 500, currency: 'USD', walletCurrency: 'USD' });
+    expect(seedRes.status).toBe(200);
+
+    // 1. User 1 sends request -> User 2 rejects -> User 2 deletes ONLY tx_mirror_ -> User 1 MUST keep copy!
+    const reqIdSingleSide = `tx_req_mirror_iso_${ts}`;
+    const crSingle = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tok1}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: id1,
+        senderUsername: u1,
+        senderName: 'Iso S1',
+        targetUsername: u2,
+        transaction: {
+          id: reqIdSingleSide,
+          contactName: `@${u2}`,
+          targetUsername: u2,
+          senderUsername: u1,
+          signedAmount: -25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          flowType: 'EXPENSE',
+          isRequestCashflow: true,
+          requestCashflowKind: 'EXPENSE',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(crSingle.status).toBe(200);
+    const rejSingle = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ responderUsername: u2, senderUsername: u1, actionType: 'REJECT', transactionId: reqIdSingleSide });
+    expect(rejSingle.status).toBe(200);
+
+    const rest2BeforeDel = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ userId: id2, accountId: id2, mode: 'ONLINE' });
+    const user2MirrorTx = (rest2BeforeDel.body.transactions || []).find((t: any) => t.originalTxId === reqIdSingleSide || t.id === reqIdSingleSide);
+    expect(user2MirrorTx).toBeTruthy();
+
+    const delBy2Mirror = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ userId: id2, accountId: id2, username: u2, transactionId: user2MirrorTx.id, mode: 'ONLINE' });
+    expect({ status: delBy2Mirror.status, body: delBy2Mirror.body }).toEqual(expect.objectContaining({ status: 200 }));
+
+    const rest2AfterDel = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ userId: id2, accountId: id2, mode: 'ONLINE' });
+    expect((rest2AfterDel.body.transactions || []).some((t: any) => t.id === reqIdSingleSide || t.originalTxId === reqIdSingleSide)).toBe(false);
+
+    const rest1StillHasIt = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ userId: id1, accountId: id1, mode: 'ONLINE' });
+    expect((rest1StillHasIt.body.transactions || []).some((t: any) => t.id === reqIdSingleSide)).toBe(true);
+
+    // 2. User 1 deletes their copy EVEN IF caller has a second stale PENDING_APPROVAL ledger copy (acc_current)
+    await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${tok1}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: id1,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        contacts: [],
+        transactions: [
+          {
+            id: reqIdSingleSide,
+            contactName: `@${u2}`,
+            targetUsername: u2,
+            senderUsername: u1,
+            signedAmount: -25,
+            originalAmount: 25,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isRequestCashflow: true,
+            requestCashflowKind: 'EXPENSE',
+            date: nowIso,
+            mode: 'ONLINE',
+            status: 'REJECTED',
+            rejectedBy: u2,
+          },
+        ],
+      });
+    const delBy1 = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ userId: id1, accountId: id1, username: u1, transactionId: reqIdSingleSide, mode: 'ONLINE' });
+    expect(delBy1.status).toBe(200);
+
+    // 3. Delete account with Arabic-Indic OTP wrapped in invisible Unicode RTL marks and hyphen
+    const delUser = `del_bidi_${ts}`;
+    const regDelBidi = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Del Bidi',
+      username: delUser,
+      email: `${delUser}@example.com`,
+      password: 'Password123!',
+    });
+    const idDelBidi = regDelBidi.body.user.id;
+    const tokDelBidi = regDelBidi.body.token as string;
+    const verOtpBidi = await request(app)
+      .post('/api/auth/send-verification-otp')
+      .set('Authorization', `Bearer ${tokDelBidi}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({ email: `${delUser}@example.com`, userId: idDelBidi });
+    await request(app)
+      .post('/api/auth/confirm-verify-email-otp')
+      .set('Authorization', `Bearer ${tokDelBidi}`)
+      .send({ email: `${delUser}@example.com`, userId: idDelBidi, otp: verOtpBidi.body.code });
+
+    const reqOtpBidi = await request(app)
+      .post('/api/auth/delete-account/request-otp')
+      .set('Authorization', `Bearer ${tokDelBidi}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({ userId: idDelBidi, email: `${delUser}@example.com`, password: 'Password123!', lang: 'ar' });
+    expect(reqOtpBidi.status).toBe(200);
+    const bidiWrappedOtp =
+      '\u200F' +
+      String(reqOtpBidi.body.code)
+        .replace(/[0-9]/g, (d) => String.fromCharCode(0x0660 + Number(d)))
+        .replace(/^(.{3})(.{3})$/, '$1-$2') +
+      '\u202C';
+    const delBidiRes = await request(app)
+      .post('/api/auth/delete-account')
+      .set('Authorization', `Bearer ${tokDelBidi}`)
+      .send({ userId: idDelBidi, password: 'Password123!', otp: bidiWrappedOtp, secureDelete: true, lang: 'ar' });
+    expect(delBidiRes.status).toBe(200);
+    expect(delBidiRes.body.success).toBe(true);
   });
 });

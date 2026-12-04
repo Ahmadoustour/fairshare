@@ -813,8 +813,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تعذر الوصول للسيرفر لمزامنة المعاملات المباشرة': 'Could not reach the server to sync direct transactions.',
     'تعذر تسوية المعاملة المباشرة على السيرفر': 'Could not settle the direct transaction on the server.',
     'تعذر تصدير النسخة الاحتياطية': 'Could not export backup.',
-    'بلغت الحد الأقصى للطلبات المعلّقة لمنع السبام؛ يرجى انتظار موافقة الطرف الآخر على أحد طلباتك الحالية.':
-      'Pending request limit reached to prevent spam; please wait for the peer to accept an existing request.',
+    'عذراً، لديك طلبات معلّقة كثيرة مع هذا الطرف؛ يُرجى انتظار قبول أو رفض أحدها قبل إرسال طلب جديد.':
+      'Too many pending requests with this peer; please wait for one to be accepted or declined before sending another.',
   };
 
   const toArMap: Record<string, string> = {};

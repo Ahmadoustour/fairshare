@@ -10,8 +10,16 @@ import crypto from 'crypto';
 
 const SERVER_UNIFIED_LIMIT_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
 const SERVER_UNIFIED_LIMIT_EN = 'Maximum limit reached. Please try again after 24 hours.';
-const SERVER_PENDING_PEER_LIMIT_AR = 'بلغت الحد الأقصى للطلبات المعلّقة لمنع السبام؛ يرجى انتظار موافقة الطرف الآخر على أحد طلباتك الحالية.';
-const SERVER_PENDING_PEER_LIMIT_EN = 'Pending request limit reached to prevent spam; please wait for the peer to accept an existing request.';
+const SERVER_PENDING_PEER_LIMIT_AR = 'عذراً، لديك طلبات معلّقة كثيرة مع هذا الطرف؛ يُرجى انتظار قبول أو رفض أحدها قبل إرسال طلب جديد.';
+const SERVER_PENDING_PEER_LIMIT_EN = 'Too many pending requests with this peer; please wait for one to be accepted or declined before sending another.';
+const normalizeOtpInputServer = (rawVal: any, maxLen: number = 6): string =>
+  String(rawVal || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0))
+    .replace(/[\uFF10-\uFF19]/g, (c) => String(c.charCodeAt(0) - 0xFF10))
+    .replace(/\D/g, '')
+    .slice(0, maxLen);
 import {
   type CloudflareConfig,
   getCloudflareConfig,
@@ -12435,7 +12443,7 @@ app.post(['/api/auth/confirm-verify-email-otp', '/auth/confirm-verify-email-otp'
       });
     }
 
-    const cleanOtp = String(otp).trim();
+    const cleanOtp = normalizeOtpInputServer(otp, 6);
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
     const cleanUserId = userId ? String(userId).trim().toLowerCase() : '';
     const cleanUsername = username ? String(username).trim().toLowerCase().replace(/^@+/, '') : '';
@@ -12775,7 +12783,7 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
 
     const cleanEmail = String(email).trim().toLowerCase();
     const canonEmail = canonicalizeEmail(cleanEmail);
-    const cleanOtp = String(otp).trim();
+    const cleanOtp = normalizeOtpInputServer(otp, 6);
     const isArRegVer = !(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toString().toLowerCase().startsWith('en');
     const regOtpThreat = extractThreatContext(req);
     const regOtpThrottleKeys = [
@@ -14080,7 +14088,7 @@ app.post(['/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp'],
       });
     }
 
-    const cleanOtp = String(otp).trim();
+    const cleanOtp = normalizeOtpInputServer(otp, 6);
     const cleanNew = String(newPassword).trim();
     const cleanConfirm = String(confirmPassword).trim();
     const cleanEmail = email ? String(email).trim().toLowerCase() : '';
@@ -14913,7 +14921,7 @@ app.post(['/api/auth/verify-email-change', '/auth/verify-email-change'], async (
       });
     }
 
-    const cleanOtp = String(otp).trim();
+    const cleanOtp = normalizeOtpInputServer(otp, 6);
     const currentEmail = String(req.body.currentEmail || req.body.email || req.body.oldEmail || '').trim().toLowerCase();
     const currentUsername = String(req.body.username || '').trim().toLowerCase().replace(/^@+/, '');
 
@@ -15893,13 +15901,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         ];
         if (!(await checkSecurityVerifyThrottle(delOtpThrottleKeys, res, isAr))) return;
 
-        const normalizeDelDigits = (rawVal: any): string =>
-          String(rawVal || '')
-            .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
-            .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06F0))
-            .replace(/\D/g, '')
-            .slice(0, 6);
-        const cleanOtp = normalizeDelDigits(otp);
+        const cleanOtp = normalizeOtpInputServer(otp, 6);
         const delLookupKeys = Array.from(new Set([
           targetUid,
           String(authContext?.authUser?.id || '').trim().toLowerCase(),
@@ -26999,29 +27001,70 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     let locatedTx: any = null;
     let locatedOwnerKey = '';
 
-    const delOwnKeys = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
+    const callerUserUname = callerUser?.username ? sanitizeUsername(callerUser.username) : '';
+    const delOwnKeys = new Set([effectiveUserId, callerUserUname, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
+    const matchesDeleteTargetTx = (tx: any): boolean =>
+      Boolean(
+        tx &&
+        (tx.id === cleanTxId ||
+          tx.originalTxId === cleanTxId ||
+          (tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`)))
+      );
+
+    const ownMatchedCopies: Array<{ key: string; tx: any }> = [];
+    const peerMatchedCopies: Array<{ key: string; tx: any }> = [];
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!Array.isArray(entry?.transactions)) continue;
-      const found = entry.transactions.find(
-        (tx: any) => tx && (tx.id === cleanTxId || tx.originalTxId === cleanTxId)
-      );
-      if (found) {
-        locatedTx = found;
-        locatedOwnerKey = key;
+      for (const found of entry.transactions) {
+        if (!matchesDeleteTargetTx(found)) continue;
         if (doesLedgerKeyBelongToKeys(key, entry, delOwnKeys)) {
-          break;
+          ownMatchedCopies.push({ key, tx: found });
+        } else {
+          peerMatchedCopies.push({ key, tx: found });
         }
       }
+    }
+
+    const isTxClosedRejOrCanServer = (tx: any): boolean => {
+      if (!tx) return false;
+      const st = String(tx.status || '').toUpperCase();
+      return Boolean(
+        st === 'REJECTED' ||
+        st === 'CANCELLED' ||
+        tx.canceledBy ||
+        (tx.rejectedBy && st !== 'CONFIRMED' && st !== 'SETTLED')
+      );
+    };
+    const isTxConfirmedOrSettledServer = (tx: any): boolean => {
+      if (!tx) return false;
+      const st = String(tx.status || '').toUpperCase();
+      return Boolean(
+        !isTxClosedRejOrCanServer(tx) &&
+        (st === 'CONFIRMED' || st === 'SETTLED' || tx.isImmutable)
+      );
+    };
+    const pickBestCopy = (copies: Array<{ key: string; tx: any }>) => {
+      if (copies.length === 0) return null;
+      return (
+        copies.find((c) => isServerImmutableHistoryTx(c.tx)) ||
+        copies.find((c) => isTxConfirmedOrSettledServer(c.tx)) ||
+        copies.find((c) => isTxClosedRejOrCanServer(c.tx)) ||
+        copies[0]
+      );
+    };
+
+    const allMatchedCopies = [...ownMatchedCopies, ...peerMatchedCopies];
+    const bestOwn = pickBestCopy(ownMatchedCopies);
+    const bestOverall = bestOwn || pickBestCopy(peerMatchedCopies);
+    if (bestOverall) {
+      locatedTx = bestOverall.tx;
+      locatedOwnerKey = bestOverall.key;
     }
 
     // If caller already cancelled/deleted their own copy (e.g. via CANCEL action) and only counterparty's mirror copy remains,
     // treat delete-direct as an idempotent no-op for caller's ledger rather than leaking/blocking via counterparty's ledger key.
     if (locatedTx && locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delOwnKeys)) {
-      const isCancelledOrRejectedCopy = Boolean(
-        locatedTx.status === 'REJECTED' ||
-        locatedTx.status === 'CANCELLED' ||
-        locatedTx.canceledBy
-      );
+      const isCancelledOrRejectedCopy = isTxClosedRejOrCanServer(locatedTx);
       const txSenderLow = sanitizeUsername(locatedTx.senderUsername);
       const txTargetLow = sanitizeUsername(locatedTx.targetUsername);
       const callerLowSet = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
@@ -27047,7 +27090,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
 
     // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
     if (locatedTx) {
-      if (isServerImmutableHistoryTx(locatedTx)) {
+      if (allMatchedCopies.some((c) => isServerImmutableHistoryTx(c.tx)) || isServerImmutableHistoryTx(locatedTx)) {
         return res.status(403).json({
           success: false,
           immutableError: true,
@@ -27055,17 +27098,24 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           error: 'لا يمكن حذف هذه المعاملة لأنها موثقة في السجل التاريخي المغلق لحماية الحقوق المالية والمصداقية.',
         });
       }
+      const anyConfirmedOrSettledCopy = allMatchedCopies.some((c) => isTxConfirmedOrSettledServer(c.tx));
+      const anyClosedRejectedOrCancelledCopy = allMatchedCopies.some((c) => isTxClosedRejOrCanServer(c.tx));
       const isClosedRejectedOrCancelledTx = Boolean(
-        locatedTx.status === 'REJECTED' ||
-        locatedTx.status === 'CANCELLED' ||
-        locatedTx.canceledBy
+        !anyConfirmedOrSettledCopy &&
+        (anyClosedRejectedOrCancelledCopy || isTxClosedRejOrCanServer(locatedTx))
       );
       const isServerRequestCashflow = Boolean(
         locatedTx.isRequestCashflow ||
         locatedTx.requestCashflowKind ||
         (!locatedTx.isDirectCashflow &&
           (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE') &&
-          Boolean(locatedTx.targetUsername || locatedTx.senderUsername || locatedTx.id?.startsWith('tx_mirror_')))
+          Boolean(
+            locatedTx.targetUsername ||
+            locatedTx.senderUsername ||
+            locatedTx.targetUserId ||
+            locatedTx.senderUserId ||
+            locatedTx.id?.startsWith('tx_mirror_')
+          ))
       );
       const isConfirmedRequestCashflow = Boolean(
         isServerRequestCashflow &&
@@ -27100,6 +27150,25 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         }
       }
 
+      // Ownership verification for direct cashflow or bilateral participant deletion (caller ledger only)
+      const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
+      const isLocatedOwnLedger = Boolean(locatedOwnerKey && doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet));
+      if (locatedOwnerKey && !isLocatedOwnLedger) {
+        const txSender = sanitizeUsername(locatedTx.senderUsername);
+        const txTarget = sanitizeUsername(locatedTx.targetUsername);
+        const effLow = String(effectiveUserId || '').trim().toLowerCase();
+        const isParticipant = Boolean(
+          (cleanUsername && (txSender === cleanUsername || txTarget === cleanUsername)) ||
+          (effLow && (String(locatedTx.senderUserId || '').trim().toLowerCase() === effLow || String(locatedTx.targetUserId || '').trim().toLowerCase() === effLow))
+        );
+        if (!isParticipant) {
+          return res.status(403).json({
+            success: false,
+            error: 'لا تملك صلاحية حذف معاملة تخص حساباً آخر',
+          });
+        }
+      }
+
       // Sub-account ledger isolation: never allow sub-account to delete primary tx, or primary to delete sub-account tx
       if (isSubAccDelTarget && locatedOwnerKey) {
         const subLockObj = await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId);
@@ -27111,24 +27180,12 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
             error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
           });
         }
-      } else if (!isSubAccDelTarget && locatedOwnerKey && !isUserRecordSubAccountServer(callerUser) && isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)) {
+      } else if (!isSubAccDelTarget && isLocatedOwnLedger && locatedOwnerKey && !isUserRecordSubAccountServer(callerUser) && isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)) {
         return res.status(403).json({
           success: false,
           subAccountForbidden: true,
           error: 'لا يُسمح للحساب الرئيسي بحذف معاملات الحساب الفرعي دون تحديد الحساب الفرعي',
         });
-      }
-
-      // Ownership verification for direct cashflow
-      const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
-      if (locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet)) {
-        const txSender = String(locatedTx.senderUsername || '').trim().toLowerCase().replace(/^@+/, '');
-        if (!cleanUsername || txSender !== cleanUsername) {
-          return res.status(403).json({
-            success: false,
-            error: 'لا تملك صلاحية حذف معاملة تخص حساباً آخر',
-          });
-        }
       }
     }
 
@@ -27143,6 +27200,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         ? [cleanAccId.toLowerCase(), delSubUname ? delSubUname.toLowerCase() : '']
         : [
             effectiveUserId ? effectiveUserId.toLowerCase() : '',
+            callerUserUname,
             cleanUid.toLowerCase(),
             cleanAccId && !genericDelAccIds.has(cleanAccId.toLowerCase()) ? cleanAccId.toLowerCase() : '',
             cleanUsername,
@@ -27208,12 +27266,17 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
     const delCallerSet = new Set(callerCandidatePrefixes);
     for (const [key, entry] of Object.entries(ledgers)) {
       if (!entry || !Array.isArray(entry.transactions)) continue;
+      const entryOwnerUid = String(entry.userId || '').trim().toLowerCase();
+      const entryOwnerUname = sanitizeUsername(entry.username);
+      const entryOwnerAcc = String((entry as any).accountId || '').trim().toLowerCase();
       if (isSubAccDelTarget) {
         if (!doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, delSubUname)) continue;
+        if (entryOwnerUid && !delCallerSet.has(entryOwnerUid) && entryOwnerUid !== authIdDelLow && entryOwnerUid !== String(effectiveUserId || '').toLowerCase()) continue;
       } else {
         if (!delCallerIsSub && isSubAccountLedgerEntryServer(key, entry, callerUser)) continue;
-        const entryOwnerUid = String(entry.userId || '').trim().toLowerCase();
         if (entryOwnerUid && !delCallerSet.has(entryOwnerUid)) continue;
+        if (entryOwnerUname && !delCallerSet.has(entryOwnerUname)) continue;
+        if (entryOwnerAcc && !genericDelAccIds.has(entryOwnerAcc) && !delCallerSet.has(entryOwnerAcc)) continue;
       }
       const belongsToCaller = isSubAccDelTarget
         ? doesLedgerEntryMatchSubAccountOnlyServer(key, entry, cleanAccId, delSubUname)
@@ -27226,25 +27289,26 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         const matchesId =
           tx.id === cleanTxId ||
           tx.originalTxId === cleanTxId ||
-          (locatedTx && (tx.id === locatedTx.id || tx.id === locatedTx.originalTxId || tx.originalTxId === locatedTx.id || (locatedTx.originalTxId && tx.originalTxId === locatedTx.originalTxId)));
+          (tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`)) ||
+          (locatedTx &&
+            (tx.id === locatedTx.id ||
+              tx.id === locatedTx.originalTxId ||
+              tx.originalTxId === locatedTx.id ||
+              (locatedTx.originalTxId && tx.originalTxId === locatedTx.originalTxId)));
         return !matchesId;
       });
 
-      if (belongsToCaller) {
-        if (!Array.isArray(entry.deletedTransactionIds)) entry.deletedTransactionIds = [];
-        const idsToMark = [cleanTxId, locatedTx?.id, locatedTx?.originalTxId].filter(Boolean).map((s: any) => String(s).trim());
-        for (const did of idsToMark) {
-          if (!entry.deletedTransactionIds.includes(did)) {
-            entry.deletedTransactionIds.push(did);
-          }
+      if (!Array.isArray(entry.deletedTransactionIds)) entry.deletedTransactionIds = [];
+      const idsToMark = [cleanTxId, locatedTx?.id, locatedTx?.originalTxId].filter(Boolean).map((s: any) => String(s).trim());
+      for (const did of idsToMark) {
+        if (!entry.deletedTransactionIds.includes(did)) {
+          entry.deletedTransactionIds.push(did);
         }
       }
 
       if (entry.transactions.length < beforeLen) {
         deletedCount += beforeLen - entry.transactions.length;
-        if (belongsToCaller) {
-          recalculateLedgerEntryContactsServer(entry, users);
-        }
+        recalculateLedgerEntryContactsServer(entry, users);
         entry.updatedAt = nowIso;
       }
     }

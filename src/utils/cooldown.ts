@@ -4,10 +4,45 @@
  * so that navigating back, unmounting modals, or page switches cannot bypass rate limits.
  */
 
+const memoryCooldownFallback = new Map<string, string>();
+
+const safeGetStorageItem = (storageKey: string): string | null => {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      return localStorage.getItem(storageKey);
+    } catch {
+      return memoryCooldownFallback.get(storageKey) ?? null;
+    }
+  }
+  return memoryCooldownFallback.get(storageKey) ?? null;
+};
+
+const safeSetStorageItem = (storageKey: string, value: string): void => {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(storageKey, value);
+      return;
+    } catch {
+      memoryCooldownFallback.set(storageKey, value);
+      return;
+    }
+  }
+  memoryCooldownFallback.set(storageKey, value);
+};
+
+const safeRemoveStorageItem = (storageKey: string): void => {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {}
+  }
+  memoryCooldownFallback.delete(storageKey);
+};
+
 export const CooldownStorage = {
   get(key: string): number {
     try {
-      const stored = localStorage.getItem(`fs_cd_${key}`);
+      const stored = safeGetStorageItem(`fs_cd_${key}`);
       if (!stored) return 0;
       const targetTime = Number(stored);
       if (isNaN(targetTime)) return 0;
@@ -31,7 +66,7 @@ export const CooldownStorage = {
   set(key: string, seconds = 60): number {
     try {
       const targetTime = Date.now() + seconds * 1000;
-      localStorage.setItem(`fs_cd_${key}`, String(targetTime));
+      safeSetStorageItem(`fs_cd_${key}`, String(targetTime));
       return seconds;
     } catch {
       return seconds;
@@ -47,7 +82,7 @@ export const CooldownStorage = {
 
   clear(key: string): void {
     try {
-      localStorage.removeItem(`fs_cd_${key}`);
+      safeRemoveStorageItem(`fs_cd_${key}`);
     } catch {}
   },
 
@@ -60,7 +95,7 @@ export const CooldownStorage = {
   // Anti-Spam: 7 failed attempts threshold & 15-minute cooldown (900 seconds)
   getFailedUsernameAttempts(identifier = 'global'): number {
     try {
-      const val = localStorage.getItem(`fs_fail_user_${identifier}`);
+      const val = safeGetStorageItem(`fs_fail_user_${identifier}`);
       return val ? parseInt(val, 10) || 0 : 0;
     } catch {
       return 0;
@@ -71,7 +106,7 @@ export const CooldownStorage = {
     try {
       const current = this.getFailedUsernameAttempts(identifier);
       const next = current + 1;
-      localStorage.setItem(`fs_fail_user_${identifier}`, String(next));
+      safeSetStorageItem(`fs_fail_user_${identifier}`, String(next));
       if (next >= 7) {
         // Enforce 15-minute cooldown (15 * 60 = 900 seconds)
         this.set(`anti_spam_${identifier}`, 15 * 60);
@@ -84,7 +119,7 @@ export const CooldownStorage = {
 
   resetFailedUsernameAttempts(identifier = 'global'): void {
     try {
-      localStorage.removeItem(`fs_fail_user_${identifier}`);
+      safeRemoveStorageItem(`fs_fail_user_${identifier}`);
       this.clear(`anti_spam_${identifier}`);
     } catch {}
   },

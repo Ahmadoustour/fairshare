@@ -5027,22 +5027,36 @@ export default function App() {
       return;
     }
 
+    const delTxSt = String(tx.status || '').toUpperCase();
     const isClosedRejectedOrCancelled = Boolean(
-      tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy)
+      delTxSt === 'REJECTED' ||
+      delTxSt === 'CANCELLED' ||
+      Boolean(tx.canceledBy) ||
+      (Boolean(tx.rejectedBy) && delTxSt !== 'CONFIRMED' && delTxSt !== 'SETTLED')
     );
-    const isPendingApproval = tx.status === 'PENDING_APPROVAL';
+    const isPendingApproval = delTxSt === 'PENDING_APPROVAL' || delTxSt === 'PENDING';
     const myDelClean = cleanUsername(authUser?.username || activeAccount?.username || '');
-    const isSenderOfPendingDel =
+    const isMirrorDel = Boolean(tx.id?.startsWith('tx_mirror_'));
+    const isSenderOfPendingDel = Boolean(
       isPendingApproval &&
-      (!myDelClean ||
-        (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myDelClean) ||
-        (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myDelClean)));
+      myDelClean &&
+      !isMirrorDel &&
+      ((Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myDelClean) ||
+        (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myDelClean)))
+    );
     const isRequestCashflow = Boolean(
       tx.isRequestCashflow ||
       tx.requestCashflowKind ||
       (!tx.isDirectCashflow &&
         (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
-        Boolean(tx.targetUsername || tx.senderUsername || tx.id?.startsWith('tx_mirror_')))
+        Boolean(
+          tx.targetUsername ||
+          tx.senderUsername ||
+          tx.targetUserId ||
+          tx.senderUserId ||
+          tx.id?.startsWith('tx_mirror_') ||
+          tx.contactId?.startsWith('c-online-friend-')
+        ))
     );
     const isConfirmedRequest = Boolean(
       isRequestCashflow &&
