@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { app, txWriteRateLimitStore } from '../api/index.ts';
+import { app, txWriteRateLimitStore, txCancelRateLimitStore } from '../api/index.ts';
 import { storageService, clearVaultCacheForTest } from '../src/services/storageService.ts';
 import {
   calculateContactDebtMetrics,
@@ -48,7 +48,9 @@ function installMemoryLocalStorage() {
 }
 
 function clearRateLimitFor(userId: string) {
-  txWriteRateLimitStore.delete(`txw:sub:${String(userId || '').trim().toLowerCase()}`);
+  const key = String(userId || '').trim().toLowerCase();
+  txWriteRateLimitStore.delete(`txw:sub:${key}`);
+  txCancelRateLimitStore.delete(`txc:sub:${key}`);
 }
 
 async function getBotToken(ua = 'Mozilla/5.0 FairShare-70ScenariosE2E'): Promise<string> {
@@ -1413,7 +1415,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         const archiveIso = new Date(archBaseMs + (round - 1) * 2000).toISOString();
         const archivedContacts = (restored.contacts || []).map((c: any) =>
           localContactIds.has(c.id)
-            ? { ...c, isArchived: true, archivedAt: archiveIso, updatedAt: archIso, unarchivedAt: undefined }
+            ? { ...c, isArchived: true, archivedAt: archiveIso, updatedAt: archiveIso, unarchivedAt: undefined }
             : c
         );
         const archivedTxs = (restored.transactions || []).map((t: any) =>
