@@ -822,8 +822,8 @@ async function main() {
           aliceObj.errorState.allowExpectedNetworkErrors = false;
 
           await clickDesktopTab(alicePage, /سجل المعاملات/);
-          const extBannerA = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"]');
-          const rejectExtBtn = extBannerA.getByRole('button', { name: /رفض التمديد/ }).first();
+          const extBannerA = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"] div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
+          const rejectExtBtn = extBannerA.getByRole('button', { name: 'رفض', exact: true }).first();
           await rejectExtBtn.waitFor({ state: 'visible', timeout: 10000 });
           await triggerAndWaitApi(alicePage, '/api/transactions/extend-debt', () => rejectExtBtn.click());
           await verifyMultiReload15s(alicePage, async (round) => {

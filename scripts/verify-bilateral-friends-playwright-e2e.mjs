@@ -899,9 +899,9 @@ async function runPlaywrightBilateralFriendsSuite() {
       await clickDesktopTab(ownPage, /سجل المعاملات/);
       const ownExtRejBanner = ownPage.locator('section div.rounded-2xl', { hasText: datedDebtNote }).first();
       await ownExtRejBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtRejBanner.getByRole('button', { name: 'رفض التمديد' }).click());
+      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtRejBanner.getByRole('button', { name: 'رفض', exact: true }).click());
 
-      // Step 3c: Debtor requests extension -> Creditor ACCEPTS ('موافقة على التمديد')
+      // Step 3c: Debtor requests extension -> Creditor ACCEPTS ('قبول')
       await f1Page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(f1Page);
       const f1ExtCardAcc = await ensureFeedCardExpanded(f1Page, datedDebtNote);
@@ -915,7 +915,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await clickDesktopTab(ownPage, /سجل المعاملات/);
       const ownExtAccBanner = ownPage.locator('section div.rounded-2xl', { hasText: datedDebtNote }).first();
       await ownExtAccBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtAccBanner.getByRole('button', { name: 'موافقة على التمديد' }).click());
+      await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtAccBanner.getByRole('button', { name: 'قبول', exact: true }).click());
 
       // Verify notifications routing (Waiver & Reminder delivered ONLY to Debtor F1, NOT Creditor Owner!)
       const [ownNotifsP3, f1NotifsP3] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
@@ -981,7 +981,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await clickDesktopTab(ownPage, /سجل المعاملات/);
       const settleClaimBanner = ownPage.locator('section div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|40/ }).first();
       await settleClaimBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await settleClaimBanner.getByRole('button', { name: /تأكيد استلام المبلغ وتصفية الدين/ }).click();
+      await settleClaimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
 
       // 4c. Bilateral Netting ('تصفية المقاصة') via Owner UI on F1 contact card!
