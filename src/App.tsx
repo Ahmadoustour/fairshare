@@ -165,6 +165,36 @@ const broadcastRealtimeSync = () => {
   } catch {}
 };
 
+const expandClientTxAliases = (id?: string | null): string[] => {
+  const clean = String(id || '').trim();
+  if (!clean) return [];
+  const stripped = clean.replace(/^tx_mirror_/, '');
+  return Array.from(new Set([clean, stripped, `tx_mirror_${stripped}`].filter(Boolean)));
+};
+
+const mergeClientRepaymentHistories = (a: any[] | undefined, b: any[] | undefined): any[] | undefined => {
+  const listA = Array.isArray(a) ? a : [];
+  const listB = Array.isArray(b) ? b : [];
+  if (listA.length === 0 && listB.length === 0) return Array.isArray(b) ? b : a;
+  const map = new Map<string, any>();
+  for (const item of [...listA, ...listB]) {
+    if (!item) continue;
+    const key = item.repaymentId
+      ? `rid:${item.repaymentId}`
+      : item.settlementTxId
+        ? `stx:${item.settlementTxId}`
+        : `dt:${item.date || ''}_amt:${Number(item.amount || 0)}_tp:${item.type || ''}_nt:${item.note || ''}`;
+    if (!map.has(key)) {
+      map.set(key, item);
+    } else {
+      map.set(key, { ...map.get(key), ...item });
+    }
+  }
+  return Array.from(map.values()).sort(
+    (x, y) => new Date(x?.date || 0).getTime() - new Date(y?.date || 0).getTime()
+  );
+};
+
 export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => {
     const session = apiService.getCurrentSession();
@@ -3281,14 +3311,22 @@ export default function App() {
 
           if (res.hasData && Array.isArray(res.transactions)) {
             const rawNewTxs = deduplicateLedgerTransactions(res.transactions).filter(isTransactionOnline);
-            const serverTxs = rawNewTxs.filter(
-              (t) =>
-                !pendingCancelTxIdsRef.current.has(t.id) &&
-                !deletedTxIdsRef.current.has(t.id) &&
-                (!t.originalTxId || !deletedTxIdsRef.current.has(t.originalTxId)) &&
-                !storageService.isTransactionDeleted(t.id, activeAccount.id, activeAccount.mode) &&
-                (!t.originalTxId || !storageService.isTransactionDeleted(t.originalTxId, activeAccount.id, activeAccount.mode))
-            );
+            const serverTxs = rawNewTxs.filter((t) => {
+              const tIsSettle = isSettlementTransaction(t);
+              const idAliases = expandClientTxAliases(t.id);
+              const origAliases =
+                t.originalTxId && (!tIsSettle || String(t.originalTxId).startsWith('tx-settle-'))
+                  ? expandClientTxAliases(t.originalTxId)
+                  : [];
+              const allCheckAliases = [...idAliases, ...origAliases];
+              if (allCheckAliases.some((a) => pendingCancelTxIdsRef.current.has(a) || deletedTxIdsRef.current.has(a))) {
+                return false;
+              }
+              if (allCheckAliases.some((a) => storageService.isTransactionDeleted(a, activeAccount.id, activeAccount.mode))) {
+                return false;
+              }
+              return true;
+            });
             const findLocalMatchForPoll = (target: Transaction) =>
               currentTxs.find((otx) => {
                 if (isSettlementTransaction(otx) !== isSettlementTransaction(target)) {
@@ -3315,14 +3353,18 @@ export default function App() {
               const localFinal = local.status === 'CONFIRMED' || local.status === 'REJECTED';
               const stMs = st.updatedAt ? new Date(st.updatedAt).getTime() : 0;
               const localMs = local.updatedAt ? new Date(local.updatedAt).getTime() : 0;
+              const isBilateralServerTx = !isDirectOnlyTransaction(st);
 
               let baseMerged: any;
+              let preferServerBilateral = true;
               if (stFinal && !localFinal) {
                 baseMerged = { ...local, ...st };
               } else if (!stFinal && localFinal) {
                 baseMerged = { ...st, ...local };
-              } else if (localMs > stMs) {
+                preferServerBilateral = false;
+              } else if (!isBilateralServerTx && localMs > stMs) {
                 baseMerged = { ...st, ...local };
+                preferServerBilateral = false;
               } else {
                 baseMerged = { ...local, ...st };
               }
@@ -3377,24 +3419,24 @@ export default function App() {
               }
 
               const isUndatedCf = isUndatedConfirmedCashflow(baseMerged) || isUndatedConfirmedCashflow(st);
+              const resolvedSettled = Boolean(baseMerged.settled || isUndatedCf);
               const mergedRemaining = isUndatedCf
                 ? undefined
-                : Math.min(
-                    local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
-                    st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
-                  );
+                : (resolvedSettled
+                    ? 0
+                    : (baseMerged.remainingAmount !== undefined
+                        ? baseMerged.remainingAmount
+                        : (baseMerged.originalAmount || 0)));
 
               const mergedPollTx: any = {
                 ...baseMerged,
                 isArchived: resolvedArchived,
                 archivedAt: resolvedArchived ? resolvedArchivedAt : undefined,
                 ...(resolvedUnarchivedAt ? { unarchivedAt: resolvedUnarchivedAt } : {}),
-                settled: Boolean(local.settled || st.settled || isUndatedCf),
-                settledAt: local.settledAt || st.settledAt,
+                settled: resolvedSettled,
+                settledAt: resolvedSettled ? (baseMerged.settledAt || st.settledAt || local.settledAt) : undefined,
                 remainingAmount: mergedRemaining,
-                repaymentHistory: (local.repaymentHistory?.length || 0) >= (st.repaymentHistory?.length || 0)
-                  ? local.repaymentHistory
-                  : st.repaymentHistory,
+                repaymentHistory: mergeClientRepaymentHistories(local.repaymentHistory, st.repaymentHistory),
                 amountModificationHistory: modRec.amountModificationHistory,
                 pendingAmountModification: modRec.pendingAmountModification,
                 negotiationTimestamps: modRec.negotiationTimestamps,
@@ -3405,6 +3447,10 @@ export default function App() {
                 ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
               };
               if (!resolvedArchived) delete mergedPollTx.archivedAt;
+              if (preferServerBilateral) {
+                if (!st.pendingExtension) delete mergedPollTx.pendingExtension;
+                if (!st.pendingSettlement) delete mergedPollTx.pendingSettlement;
+              }
               return mergedPollTx as Transaction;
             });
 
@@ -5116,16 +5162,19 @@ export default function App() {
       (tx.targetUsername || tx.senderUsername)
     );
 
+    const delTrackingAliases = Array.from(new Set([
+      ...expandClientTxAliases(id),
+      ...(!isSettlementTx && tx.originalTxId ? expandClientTxAliases(tx.originalTxId) : []),
+      ...(isSettlementTx && tx.originalTxId && String(tx.originalTxId).startsWith('tx-settle-') ? expandClientTxAliases(tx.originalTxId) : []),
+    ]));
     if (isPendingBilateralRequest) {
       // Hold cancelled pending ID only in-memory until server confirms 200 (never purge/track in localStorage pre-response, so a 409 conflict + immediate reload won't lose the confirmed debt!)
-      pendingCancelTxIdsRef.current.add(id);
+      for (const da of delTrackingAliases) pendingCancelTxIdsRef.current.add(da);
     } else {
-      // Non-pending-bilateral guards passed: track deleted transaction ID (NEVER track originalTxId for settlement requests!)
-      deletedTxIdsRef.current.add(id);
-      storageService.trackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
-      if (!isSettlementTx && tx.originalTxId) {
-        deletedTxIdsRef.current.add(tx.originalTxId);
-        storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
+      // Non-pending-bilateral guards passed: track deleted transaction ID aliases (NEVER track parent debt originalTxId for settlement requests!)
+      for (const da of delTrackingAliases) {
+        deletedTxIdsRef.current.add(da);
+        storageService.trackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
       }
     }
 
@@ -5199,20 +5248,39 @@ export default function App() {
         notificationService.removePendingNotifications(tx.originalTxId, activeAccount.id);
       }
 
+      const delAliasSet = new Set(delTrackingAliases);
       const targetDebtIdForSettle =
         tx.debtTransactionId ||
-        (tx.id?.startsWith('tx-settle-') ? tx.originalTxId : undefined);
+        (isSettlementTx && tx.originalTxId && !String(tx.originalTxId).startsWith('tx-settle-') ? tx.originalTxId : undefined);
+      const targetDebtAliasSet = targetDebtIdForSettle ? new Set(expandClientTxAliases(targetDebtIdForSettle)) : null;
       const remainingTxs = baseTxs
-        .filter((t) => t.id !== id && t.originalTxId !== id)
+        .filter((t) => {
+          const tIsSettle =
+            isSettlementTransaction(t) ||
+            t.subType === 'SETTLEMENT' ||
+            Boolean(t.id?.startsWith('tx-settle-')) ||
+            Boolean(t.debtTransactionId);
+          if (expandClientTxAliases(t.id).some((a) => delAliasSet.has(a))) return false;
+          if (!tIsSettle && t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a))) return false;
+          if (tIsSettle && t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a))) return false;
+          return true;
+        })
         .map((t) => {
-          if (
-            targetDebtIdForSettle &&
-            !isSettlementTransaction(t) &&
-            (t.id === targetDebtIdForSettle || t.originalTxId === targetDebtIdForSettle) &&
-            t.pendingSettlement
-          ) {
-            const { pendingSettlement: _removed, ...rest } = t;
-            return rest as Transaction;
+          const tIsSettle = isSettlementTransaction(t);
+          if (!tIsSettle && t.pendingSettlement) {
+            const matchesParentDebt = Boolean(
+              targetDebtAliasSet &&
+              (expandClientTxAliases(t.id).some((a) => targetDebtAliasSet.has(a)) ||
+                (t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => targetDebtAliasSet.has(a))))
+            );
+            const matchesSettleRef = Boolean(
+              t.pendingSettlement.settlementTxId &&
+              expandClientTxAliases(t.pendingSettlement.settlementTxId).some((a) => delAliasSet.has(a))
+            );
+            if (matchesParentDebt || matchesSettleRef) {
+              const { pendingSettlement: _removed, ...rest } = t;
+              return rest as Transaction;
+            }
           }
           return t;
         });
@@ -5243,12 +5311,10 @@ export default function App() {
         if (isPendingBilateralRequest) {
           const counterUser = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@+/, '');
           const rollbackCancelledPending = async (isConflict: boolean, errMsg?: string) => {
-            pendingCancelTxIdsRef.current.delete(id);
-            deletedTxIdsRef.current.delete(id);
-            storageService.untrackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
-            if (!isSettlementTx && tx.originalTxId) {
-              deletedTxIdsRef.current.delete(tx.originalTxId);
-              storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
+            for (const da of delTrackingAliases) {
+              pendingCancelTxIdsRef.current.delete(da);
+              deletedTxIdsRef.current.delete(da);
+              storageService.untrackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
             }
             const restored = await apiService.restoreLedger({
               userId: authUser.id,
@@ -5340,15 +5406,26 @@ export default function App() {
               await rollbackCancelledPending(Boolean(resp?.conflict), resp?.error || resp?.message);
               return;
             }
-            // Server confirmed 200 OK cancellation: NOW persist deletion key (never tx.originalTxId for settlement!) and sync
-            pendingCancelTxIdsRef.current.delete(id);
-            deletedTxIdsRef.current.add(id);
-            storageService.trackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
-            if (!isSettlementTx && tx.originalTxId) {
-              deletedTxIdsRef.current.add(tx.originalTxId);
-              storageService.trackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
+            // Server confirmed 200 OK cancellation: NOW persist deletion key aliases (never parent debt originalTxId for settlement!) and sync
+            for (const da of delTrackingAliases) {
+              pendingCancelTxIdsRef.current.delete(da);
+              deletedTxIdsRef.current.add(da);
+              storageService.trackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
             }
-            syncCurrentLedger(contactsRef.current, transactionsRef.current, currentWalletCashRef.current, updatedSettings, [id]);
+            const resolvedCancelCash =
+              typeof resp.walletCash === 'number' ? resp.walletCash : currentWalletCashRef.current;
+            let cancelSyncSettings = updatedSettings;
+            if (typeof resp.walletCash === 'number' && resp.walletCash !== currentWalletCashRef.current) {
+              currentWalletCashRef.current = resp.walletCash;
+              cancelSyncSettings = { ...updatedSettings, currentWalletCash: resp.walletCash };
+              settingsRef.current = cancelSyncSettings;
+              setSettings(cancelSyncSettings);
+              storageService.saveSettings(cancelSyncSettings, activeAccount.id, activeAccount.mode);
+              storageService.saveWalletCash(resp.walletCash, activeAccount.id, activeAccount.mode);
+              apiService.updateSessionUser({ walletCash: resp.walletCash });
+              saveRegisteredUser({ ...authUser, walletCash: resp.walletCash });
+            }
+            syncCurrentLedger(contactsRef.current, transactionsRef.current, resolvedCancelCash, cancelSyncSettings, delTrackingAliases);
             if (counterUser) {
               broadcastRealtimeSync();
             }
@@ -5357,11 +5434,9 @@ export default function App() {
           });
         } else {
           const rollbackDirectDebtDelete = (errMsg?: string) => {
-            deletedTxIdsRef.current.delete(id);
-            storageService.untrackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
-            if (!isSettlementTx && tx.originalTxId) {
-              deletedTxIdsRef.current.delete(tx.originalTxId);
-              storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
+            for (const da of delTrackingAliases) {
+              deletedTxIdsRef.current.delete(da);
+              storageService.untrackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
             }
             transactionsRef.current = baseTxs;
             contactsRef.current = baseContacts;
@@ -5414,13 +5489,13 @@ export default function App() {
               apiService.updateSessionUser({ walletCash: resolvedCash });
               saveRegisteredUser({ ...authUser, walletCash: resolvedCash });
             }
-            syncCurrentLedger(updatedContacts, remainingTxs, resolvedCash, resolvedSettings, [id]);
+            syncCurrentLedger(contactsRef.current, transactionsRef.current, resolvedCash, resolvedSettings, delTrackingAliases);
           }).catch(() => {
             rollbackDirectDebtDelete();
           });
         }
       } else {
-        syncCurrentLedger(updatedContacts, remainingTxs, nextCash, updatedSettings, [id]);
+        syncCurrentLedger(contactsRef.current, transactionsRef.current, nextCash, updatedSettings, delTrackingAliases);
       }
       showToast(
         isArabic
@@ -5481,7 +5556,12 @@ export default function App() {
     lastLocalWalletCashMutationRef.current = Date.now();
     mutationCooldownUntilRef.current = Date.now() + 4000;
 
-    const updated = baseTxs.filter((t) => t.id !== id && t.originalTxId !== id);
+    const directDelAliasSet = new Set(delTrackingAliases);
+    const updated = baseTxs.filter((t) => {
+      if (expandClientTxAliases(t.id).some((a) => directDelAliasSet.has(a))) return false;
+      if (t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => directDelAliasSet.has(a))) return false;
+      return true;
+    });
     transactionsRef.current = updated;
     const updatedContactsAfterDirect = recalculateContactBalances(baseContacts, updated);
     contactsRef.current = updatedContactsAfterDirect;
@@ -5514,11 +5594,9 @@ export default function App() {
         saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });
       }
       const rollbackDirectCfDelete = (errMsg?: string) => {
-        deletedTxIdsRef.current.delete(id);
-        storageService.untrackDeletedTransactionKey(id, activeAccount.id, activeAccount.mode);
-        if (!isSettlementTx && tx.originalTxId) {
-          deletedTxIdsRef.current.delete(tx.originalTxId);
-          storageService.untrackDeletedTransactionKey(tx.originalTxId, activeAccount.id, activeAccount.mode);
+        for (const da of delTrackingAliases) {
+          deletedTxIdsRef.current.delete(da);
+          storageService.untrackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
         }
         transactionsRef.current = baseTxs;
         contactsRef.current = baseContacts;
@@ -5568,12 +5646,12 @@ export default function App() {
           apiService.updateSessionUser({ walletCash: resolvedCash });
           saveRegisteredUser({ ...authUser, walletCash: resolvedCash });
         }
-        syncCurrentLedger(updatedContactsAfterDirect, updated, resolvedCash, resolvedSettings, [id]);
+        syncCurrentLedger(updatedContactsAfterDirect, updated, resolvedCash, resolvedSettings, delTrackingAliases);
       }).catch(() => {
         rollbackDirectCfDelete();
       });
     } else {
-      syncCurrentLedger(updatedContactsAfterDirect, updated, updatedWalletCash, updatedSettings, [id]);
+      syncCurrentLedger(updatedContactsAfterDirect, updated, updatedWalletCash, updatedSettings, delTrackingAliases);
     }
 
     showToast(
@@ -5609,8 +5687,20 @@ export default function App() {
     // =========================================================================
     // 1. Strictly isolate active transactions for this contact without exception
     // =========================================================================
-    const contactActiveTxs = transactions.filter((t) => {
-      if (!t || t.settled || isTransactionImmutableHistoryRecord(t) || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
+    const currentNetBaseTxs = transactionsRef.current || transactions;
+    const currentNetBaseContacts = contactsRef.current || contacts;
+    const contactActiveTxs = currentNetBaseTxs.filter((t) => {
+      if (
+        !t ||
+        t.settled ||
+        isTransactionImmutableHistoryRecord(t) ||
+        t.status === 'REJECTED' ||
+        t.status === 'CANCELLED' ||
+        Boolean(t.canceledBy) ||
+        t.status === 'PENDING_APPROVAL' ||
+        t.pendingAmountModification?.status === 'PENDING' ||
+        t.pendingSettlement?.status === 'PENDING'
+      ) return false;
       const isMatch =
         isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
         isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id);
@@ -5736,7 +5826,7 @@ export default function App() {
       applyOffset(txsYouOwe, offsetUSD, true);
       applyOffset(txsOwedToYou, offsetUSD, false);
 
-      const updatedExistingTxs = transactions.map((t) => txUpdates.get(t.id) || t);
+      const updatedExistingTxs = currentNetBaseTxs.map((t) => txUpdates.get(t.id) || t);
       const dedupedUpdatedTxs = deduplicateLedgerTransactions(updatedExistingTxs);
 
       const remainingYouOwe = Math.max(0, totalYouOweUSD - offsetUSD);
@@ -5744,7 +5834,7 @@ export default function App() {
       const postNetUSD = Math.round((remainingYouOwe - remainingOwedToYou) * 100) / 100;
       const finalNet = Math.abs(postNetUSD) <= 0.01 ? 0 : postNetUSD;
 
-      const updatedContacts = contacts.map((c) => {
+      const updatedContacts = currentNetBaseContacts.map((c) => {
         const isTarget =
           isTransactionForContact({ ...c, signedAmount: 0 } as any, contact, authUser?.username, authUser?.id) ||
           (c.id ? c.id === contact.id : c.name.toLowerCase() === contact.name.toLowerCase());
@@ -5765,6 +5855,11 @@ export default function App() {
       contactsRef.current = updatedContacts;
       setContacts(updatedContacts);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
+
+      const nettingCurrencies = Array.from(
+        new Set([...txsYouOwe, ...txsOwedToYou].map((t) => String(t.originalCurrency || 'USD').trim().toUpperCase()))
+      );
+      const nettingCurrencyParam = nettingCurrencies.length === 1 ? nettingCurrencies[0] : 'MULTI';
 
       // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
       if (isOnline && authUser && isPeerFriend) {
@@ -5791,13 +5886,41 @@ export default function App() {
               apiService.performBilateralNetting({
                 userA: authUser.username,
                 userB: contact.name.replace(/^@/, ''),
+                currency: nettingCurrencyParam,
                 mode: activeAccount.mode,
                 debtTransactionIds: Array.from(new Set(offsetSettledIds)),
               }),
             onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
             onRollback: (err) => rollbackNetting(err),
-            onCommit: () => {
-              syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, netWalletCashSnap, netSettingsSnap);
+            onCommit: (_resCash, netRes) => {
+              let committedTxs = transactionsRef.current || dedupedUpdatedTxs;
+              const srvUpdatedList = Array.isArray((netRes as any)?.updatedTransactions)
+                ? ((netRes as any).updatedTransactions as Transaction[])
+                : [];
+              if (srvUpdatedList.length > 0) {
+                const srvMap = new Map<string, Transaction>();
+                for (const stx of srvUpdatedList) {
+                  for (const a of expandClientTxAliases(stx.id)) srvMap.set(a, stx);
+                }
+                committedTxs = committedTxs.map((lt) => {
+                  const match = srvMap.get(lt.id);
+                  return match ? { ...lt, ...match, signedAmount: lt.signedAmount } : lt;
+                });
+              }
+              const netRec = (netRes as any)?.nettingRecord as Transaction | undefined;
+              if (netRec?.id && !committedTxs.some((t) => t.id === netRec.id)) {
+                committedTxs = [netRec, ...committedTxs];
+              }
+              committedTxs = deduplicateLedgerTransactions(committedTxs);
+              const committedContacts = recalculateContactBalances(contactsRef.current || updatedContacts, committedTxs);
+              transactionsRef.current = committedTxs;
+              contactsRef.current = committedContacts;
+              setTransactions(committedTxs);
+              setContacts(committedContacts);
+              storageService.saveTransactions(committedTxs, activeAccount.id, activeAccount.mode);
+              storageService.saveContacts(committedContacts, activeAccount.id, activeAccount.mode);
+              syncCurrentLedger(committedContacts, committedTxs, netWalletCashSnap, netSettingsSnap);
+              broadcastRealtimeSync();
             },
           })
         ).catch(() => {});
@@ -8734,6 +8857,7 @@ export default function App() {
           const res = await runTrackedMutation(
             apiService.modifyConfirmedDebt({
               transactionId: tx.id,
+              accountId: activeAccount.id,
               actorUsername: authUser.username,
               counterpartyUsername: counterparty,
               actionType: 'PROPOSE_OR_APPLY',
@@ -8995,6 +9119,7 @@ export default function App() {
         const res = await runTrackedMutation(
           apiService.editPendingTransaction({
             transactionId: tx.id,
+            accountId: activeAccount.id,
             senderUsername: authUser.username,
             newAmount: updates.newAmount,
             newCurrency: updates.newCurrency,
@@ -9020,11 +9145,29 @@ export default function App() {
             apiService.updateSessionUser({ walletCash: serverSyncedCash });
             saveRegisteredUser({ ...authUser, walletCash: serverSyncedCash });
           }
+          let committedPendTxs = transactionsRef.current || dedupedUpdatedTxs;
+          let committedPendContacts = contactsRef.current || updatedContacts;
+          const srvPendTx = (res as any)?.transaction as Transaction | undefined;
+          if (srvPendTx?.id) {
+            const pendAliases = new Set(expandClientTxAliases(srvPendTx.id));
+            committedPendTxs = deduplicateLedgerTransactions(
+              committedPendTxs.map((t) =>
+                pendAliases.has(t.id) ? { ...t, ...srvPendTx, signedAmount: t.signedAmount } : t
+              )
+            );
+            committedPendContacts = recalculateContactBalances(committedPendContacts, committedPendTxs);
+            transactionsRef.current = committedPendTxs;
+            contactsRef.current = committedPendContacts;
+            setTransactions(committedPendTxs);
+            setContacts(committedPendContacts);
+            storageService.saveTransactions(committedPendTxs, activeAccount.id, activeAccount.mode);
+            storageService.saveContacts(committedPendContacts, activeAccount.id, activeAccount.mode);
+          }
           if (res.message) {
             showToast(translateServerMessage(res.message, settingsRef.current.language));
           }
           // Sync backup only after server successfully applies edit-pending
-          syncCurrentLedger(updatedContacts, dedupedUpdatedTxs, serverSyncedCash, serverSyncedSettings);
+          syncCurrentLedger(committedPendContacts, committedPendTxs, serverSyncedCash, serverSyncedSettings);
         } else {
           rollbackPendingEdit(res?.error);
         }
@@ -9268,6 +9411,7 @@ export default function App() {
             mutate: () =>
               apiService.modifyConfirmedDebt({
                 transactionId: tx.id,
+                accountId: activeAccount.id,
                 actorUsername: authUser.username,
                 counterpartyUsername: pendingMod.requestedBy,
                 actionType: 'ACCEPT',
@@ -9276,8 +9420,39 @@ export default function App() {
               }),
             onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
             onRollback: (err) => rollbackModAccept(err),
-            onCommit: () => {
-              syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
+            onCommit: (resWalletCash, resMod) => {
+              let finalAccCash = typeof resWalletCash === 'number' ? resWalletCash : updatedWalletCash;
+              let finalAccSettings = updatedSettings;
+              if (!isDatedRequestCashflow && typeof resWalletCash === 'number') {
+                currentWalletCashRef.current = resWalletCash;
+                lastLocalWalletCashMutationRef.current = Date.now();
+                finalAccSettings = { ...updatedSettings, currentWalletCash: resWalletCash };
+                settingsRef.current = finalAccSettings;
+                setSettings(finalAccSettings);
+                storageService.saveSettings(finalAccSettings, activeAccount.id, activeAccount.mode);
+                storageService.saveWalletCash(resWalletCash, activeAccount.id, activeAccount.mode);
+                apiService.updateSessionUser({ walletCash: resWalletCash });
+                saveRegisteredUser({ ...authUser, walletCash: resWalletCash });
+              }
+              let committedAccTxs = transactionsRef.current || updatedTxs;
+              let committedAccContacts = contactsRef.current || updatedContacts;
+              const srvAccTx = (resMod as any)?.transaction as Transaction | undefined;
+              if (srvAccTx?.id) {
+                committedAccTxs = committedAccTxs.map((t) =>
+                  !isSettlementTransaction(t) && isSameDebt(t, tx)
+                    ? { ...t, ...srvAccTx, signedAmount: t.signedAmount }
+                    : t
+                );
+                committedAccContacts = recalculateContactBalances(committedAccContacts, committedAccTxs);
+                transactionsRef.current = committedAccTxs;
+                contactsRef.current = committedAccContacts;
+                setTransactions(committedAccTxs);
+                setContacts(committedAccContacts);
+                storageService.saveTransactions(committedAccTxs, activeAccount.id, activeAccount.mode);
+                storageService.saveContacts(committedAccContacts, activeAccount.id, activeAccount.mode);
+              }
+              syncCurrentLedger(committedAccContacts, committedAccTxs, finalAccCash, finalAccSettings);
+              broadcastRealtimeSync();
             },
           })
         ).catch(() => {});
@@ -9374,6 +9549,7 @@ export default function App() {
           mutate: () =>
             apiService.modifyConfirmedDebt({
               transactionId: tx.id,
+              accountId: activeAccount.id,
               actorUsername: authUser.username,
               counterpartyUsername: counterparty,
               actionType: action,
@@ -9382,8 +9558,21 @@ export default function App() {
             }),
           onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
           onRollback: (err) => rollbackModReject(err),
-          onCommit: () => {
-            syncCurrentLedger(currentModContactsSnap, dedupedUpdatedTxs);
+          onCommit: (_wc, resModRej) => {
+            let committedRejTxs = transactionsRef.current || dedupedUpdatedTxs;
+            const srvRejTx = (resModRej as any)?.transaction as Transaction | undefined;
+            if (srvRejTx?.id) {
+              committedRejTxs = committedRejTxs.map((t) =>
+                !isSettlementTransaction(t) && isSameDebt(t, tx)
+                  ? { ...t, ...srvRejTx, signedAmount: t.signedAmount }
+                  : t
+              );
+              transactionsRef.current = committedRejTxs;
+              setTransactions(committedRejTxs);
+              storageService.saveTransactions(committedRejTxs, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(contactsRef.current, committedRejTxs);
+            broadcastRealtimeSync();
           },
         })
       ).catch(() => {});
@@ -9809,14 +9998,39 @@ export default function App() {
         (targetTx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(targetTx.note))
       )
     );
+    const isActualSenderCancel = Boolean(
+      actionType === 'REJECT' &&
+      isSenderCancelling &&
+      (!targetTx || targetTx.status === 'PENDING_APPROVAL')
+    );
+    const cancelDelAliases = Array.from(new Set([
+      ...expandClientTxAliases(txId),
+      ...(!isSettlementTx && targetTx?.originalTxId ? expandClientTxAliases(targetTx.originalTxId) : []),
+      ...(isSettlementTx && targetTx?.originalTxId && String(targetTx.originalTxId).startsWith('tx-settle-')
+        ? expandClientTxAliases(targetTx.originalTxId)
+        : []),
+    ]));
+    const cancelDelAliasSet = new Set(cancelDelAliases);
+    if (isActualSenderCancel) {
+      for (const da of cancelDelAliases) pendingCancelTxIdsRef.current.add(da);
+    }
 
     const settleAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
     const debtTxId = targetTx?.debtTransactionId || (targetTx?.originalTxId && !targetTx.originalTxId.startsWith('tx-settle-') ? targetTx.originalTxId : undefined);
     const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
 
     let originalDebtFound = false;
-    const updated = verifyTxsSnap.map((tx) => {
-      if (tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId)) {
+    const updated = verifyTxsSnap
+      .filter((tx) => {
+        if (!isActualSenderCancel) return true;
+        const tIsSettle = isSettlementTransaction(tx) || Boolean(tx.id?.startsWith('tx-settle-')) || Boolean(tx.debtTransactionId);
+        if (expandClientTxAliases(tx.id).some((a) => cancelDelAliasSet.has(a))) return false;
+        if (!tIsSettle && tx.originalTxId && expandClientTxAliases(tx.originalTxId).some((a) => cancelDelAliasSet.has(a))) return false;
+        if (tIsSettle && tx.originalTxId && String(tx.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(tx.originalTxId).some((a) => cancelDelAliasSet.has(a))) return false;
+        return true;
+      })
+      .map((tx) => {
+      if (!isActualSenderCancel && (tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId))) {
         if (actionType === 'CONFIRM') {
           const isConfirmedUndatedCf =
             !tx.dueDate &&
@@ -10090,9 +10304,14 @@ export default function App() {
 
     if (activeAccount.mode === 'ONLINE' && authUser && counterTarget) {
       const mutEpoch = activeAccountEpochRef.current;
-      inFlightMutationsRef.current += 1;
-      mutationCooldownUntilRef.current = Date.now() + 3000;
       const rollbackVerification = (errMsg?: string) => {
+        if (isActualSenderCancel) {
+          for (const da of cancelDelAliases) {
+            pendingCancelTxIdsRef.current.delete(da);
+            deletedTxIdsRef.current.delete(da);
+            storageService.untrackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
+          }
+        }
         contactsRef.current = verifyContactsSnap;
         setContacts(verifyContactsSnap);
         storageService.saveContacts(verifyContactsSnap, activeAccount.id, activeAccount.mode);
@@ -10111,64 +10330,119 @@ export default function App() {
             (isArabic ? '⚠️ تعذر تأكيد الرد في السيرفر، تم التراجع محلياً' : '⚠️ Server failed to verify action; local changes reverted')
         );
       };
-      apiService.respondOnlineTransaction({
-        responderUsername: authUser.username,
-        senderUsername: isSenderCancelling ? authUser.username : counterTarget,
-        actionType: isSenderCancelling ? 'CANCEL' : actionType,
-        transactionId: txId,
-        amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
-        currency: targetTx?.originalCurrency || currencyCode,
-        reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner') : undefined),
-      }).then((res) => {
-        if (mutEpoch !== activeAccountEpochRef.current) return;
-        if (res && res.conflict && actionType === 'CONFIRM') {
-          // Counterparty had already cancelled the transaction before this confirmation attempt!
-          const currentAccTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
-          const revertedTxs = currentAccTxs.map((t) => {
-            if (t.id === txId || t.originalTxId === txId) {
-              return {
-                ...t,
-                status: 'REJECTED' as const,
-                isImmutable: false,
-                rejectionReason: isArabic ? 'ملغاة من قِبل الطرف الآخر قبل الموافقة' : 'Cancelled by counterparty before confirmation',
-              };
-            }
-            return t;
-          });
-          const revertedContacts = recalculateContactBalances(contactsRef.current, revertedTxs);
-          contactsRef.current = revertedContacts;
-          setContacts(revertedContacts);
-          storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
-          transactionsRef.current = revertedTxs;
-          setTransactions(revertedTxs);
-          storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
-          syncCurrentLedger(revertedContacts, revertedTxs);
-          notificationService.removePendingNotifications(txId, activeAccount.id);
-          if (targetTx?.originalTxId) {
-            notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
+      runTrackedMutation(
+        () =>
+          apiService.respondOnlineTransaction({
+            responderUsername: authUser.username,
+            senderUsername: isSenderCancelling ? authUser.username : counterTarget,
+            actionType: isSenderCancelling ? 'CANCEL' : actionType,
+            transactionId: txId,
+            amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
+            currency: targetTx?.originalCurrency || currencyCode,
+            reason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner') : undefined),
+          }),
+        3500
+      )
+        .then((res) => {
+          if (mutEpoch !== activeAccountEpochRef.current) return;
+          if (res && (res.accountDeleted || res.sessionRevoked)) {
+            forcedLogoutHandlerRef.current(res.error);
+            return;
           }
-          showToast(
-            isArabic
-              ? '⚠️ تعذر التأكيد: قام الطرف الآخر بإلغاء المعاملة قبل قليل، وتم تحديث السجل كمعاملة ملغاة!'
-              : '⚠️ Cannot confirm: The other party cancelled this transaction moments ago, and the log has been updated as cancelled!'
-          );
-          broadcastRealtimeSync();
-        } else if (!res || !res.success) {
-          rollbackVerification(res?.error);
-        } else {
-          syncCurrentLedger(contactsRef.current, transactionsRef.current, nextWalletCash, nextSettingsForSync);
-          broadcastRealtimeSync();
-        }
-      }).catch(() => {
-        if (mutEpoch !== activeAccountEpochRef.current) return;
-        rollbackVerification();
-      }).finally(() => {
-        if (mutEpoch !== activeAccountEpochRef.current) return;
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
-        mutationCooldownUntilRef.current = Date.now() + 2000;
-      });
+          if (res && res.conflict && actionType === 'CONFIRM') {
+            // Counterparty had already cancelled the transaction before this confirmation attempt!
+            const currentAccTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
+            const conflictAliases = new Set(expandClientTxAliases(txId));
+            const revertedTxs = currentAccTxs.map((t) => {
+              if (expandClientTxAliases(t.id).some((a) => conflictAliases.has(a)) || (t.originalTxId && conflictAliases.has(t.originalTxId))) {
+                return {
+                  ...t,
+                  status: 'REJECTED' as const,
+                  isImmutable: false,
+                  rejectionReason: isArabic ? 'ملغاة من قِبل الطرف الآخر قبل الموافقة' : 'Cancelled by counterparty before confirmation',
+                  updatedAt: new Date().toISOString(),
+                };
+              }
+              return t;
+            });
+            const revertedContacts = recalculateContactBalances(contactsRef.current, revertedTxs);
+            contactsRef.current = revertedContacts;
+            setContacts(revertedContacts);
+            storageService.saveContacts(revertedContacts, activeAccount.id, activeAccount.mode);
+            transactionsRef.current = revertedTxs;
+            setTransactions(revertedTxs);
+            storageService.saveTransactions(revertedTxs, activeAccount.id, activeAccount.mode);
+            syncCurrentLedger(revertedContacts, revertedTxs);
+            notificationService.removePendingNotifications(txId, activeAccount.id);
+            if (targetTx?.originalTxId) {
+              notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
+            }
+            showToast(
+              isArabic
+                ? '⚠️ تعذر التأكيد: قام الطرف الآخر بإلغاء المعاملة قبل قليل، وتم تحديث السجل كمعاملة ملغاة!'
+                : '⚠️ Cannot confirm: The other party cancelled this transaction moments ago, and the log has been updated as cancelled!'
+            );
+            broadcastRealtimeSync();
+          } else if (!res || !res.success) {
+            rollbackVerification(res?.error);
+          } else {
+            let committedVerifyCash = nextWalletCash;
+            let committedVerifySettings = nextSettingsForSync;
+            if (typeof res.walletCash === 'number') {
+              committedVerifyCash = res.walletCash;
+              currentWalletCashRef.current = res.walletCash;
+              lastLocalWalletCashMutationRef.current = Date.now();
+              committedVerifySettings = { ...nextSettingsForSync, currentWalletCash: res.walletCash };
+              settingsRef.current = committedVerifySettings;
+              setSettings(committedVerifySettings);
+              storageService.saveSettings(committedVerifySettings, activeAccount.id, activeAccount.mode);
+              storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
+              apiService.updateSessionUser({ walletCash: res.walletCash });
+              saveRegisteredUser({ ...authUser, walletCash: res.walletCash });
+            }
+            if (isActualSenderCancel) {
+              for (const da of cancelDelAliases) {
+                pendingCancelTxIdsRef.current.delete(da);
+                deletedTxIdsRef.current.add(da);
+                storageService.trackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
+              }
+              syncCurrentLedger(
+                contactsRef.current,
+                transactionsRef.current,
+                committedVerifyCash,
+                committedVerifySettings,
+                cancelDelAliases
+              );
+            } else {
+              let committedVerifyTxs = transactionsRef.current || dedupedUpdated;
+              let committedVerifyContacts = contactsRef.current || updatedContacts;
+              const srvVerifyTx = (res as any)?.transaction as Transaction | undefined;
+              if (srvVerifyTx?.id) {
+                const srvAliases = new Set(expandClientTxAliases(srvVerifyTx.id));
+                committedVerifyTxs = deduplicateLedgerTransactions(
+                  committedVerifyTxs.map((t) =>
+                    srvAliases.has(t.id) ? { ...t, ...srvVerifyTx, signedAmount: t.signedAmount } : t
+                  )
+                );
+                committedVerifyContacts = recalculateContactBalances(committedVerifyContacts, committedVerifyTxs);
+                transactionsRef.current = committedVerifyTxs;
+                contactsRef.current = committedVerifyContacts;
+                setTransactions(committedVerifyTxs);
+                setContacts(committedVerifyContacts);
+                storageService.saveTransactions(committedVerifyTxs, activeAccount.id, activeAccount.mode);
+                storageService.saveContacts(committedVerifyContacts, activeAccount.id, activeAccount.mode);
+              }
+              syncCurrentLedger(committedVerifyContacts, committedVerifyTxs, committedVerifyCash, committedVerifySettings);
+            }
+            broadcastRealtimeSync();
+          }
+        })
+        .catch(() => {
+          if (mutEpoch !== activeAccountEpochRef.current) return;
+          rollbackVerification();
+        });
     } else {
-      syncCurrentLedger(updatedContacts, dedupedUpdated, nextWalletCash, nextSettingsForSync);
+      syncCurrentLedger(updatedContacts, dedupedUpdated, nextWalletCash, nextSettingsForSync, isActualSenderCancel ? cancelDelAliases : undefined);
     }
 
     if (actionType === 'REJECT') {
@@ -10304,7 +10578,7 @@ export default function App() {
       return;
     }
     const updatedTxs = prevTxsExtDirect.map((t) => {
-      if (t.id === txId || (targetTx?.originalTxId && t.id === targetTx.originalTxId)) {
+      if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
         history.push({
           extendedBy: authUser?.username || activeAccount.name,
@@ -10350,6 +10624,7 @@ export default function App() {
           mutate: () =>
             apiService.extendDebtOnline({
               transactionId: txId,
+              accountId: activeAccount.id,
               requestedBy: authUser.username,
               newDueDate,
               actionType: 'DIRECT_EXTEND',
@@ -10358,13 +10633,26 @@ export default function App() {
             }),
           onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
           onRollback: (err) => rollbackExtDirect(err),
-          onCommit: () => {
-            syncCurrentLedger(contactsRef.current, updatedTxs);
+          onCommit: (_wc, extRes) => {
+            let committedExtTxs = transactionsRef.current || updatedTxs;
+            const srvExtTx = (extRes as any)?.transaction as Transaction | undefined;
+            if (srvExtTx?.id) {
+              committedExtTxs = committedExtTxs.map((t) =>
+                !isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))
+                  ? { ...t, ...srvExtTx, signedAmount: t.signedAmount }
+                  : t
+              );
+              transactionsRef.current = committedExtTxs;
+              setTransactions(committedExtTxs);
+              storageService.saveTransactions(committedExtTxs, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(contactsRef.current, committedExtTxs);
+            broadcastRealtimeSync();
           },
         })
       ).catch(() => {});
     } else {
-      syncCurrentLedger(contacts, updatedTxs);
+      syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
     // Request-only notification for counterparty (never self-notify and never notify on Direct transactions)
@@ -10419,7 +10707,7 @@ export default function App() {
       return;
     }
     const updatedTxs = prevTxsExtReq.map((t) => {
-      if (t.id === txId || (targetTx?.originalTxId && t.id === targetTx.originalTxId)) {
+      if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         return {
           ...t,
           pendingExtension: {
@@ -10460,6 +10748,7 @@ export default function App() {
           mutate: () =>
             apiService.extendDebtOnline({
               transactionId: txId,
+              accountId: activeAccount.id,
               requestedBy: authUser.username,
               newDueDate,
               actionType: 'REQUEST',
@@ -10468,13 +10757,26 @@ export default function App() {
             }),
           onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
           onRollback: (err) => rollbackExtReq(err),
-          onCommit: () => {
-            syncCurrentLedger(contactsRef.current, updatedTxs);
+          onCommit: (_wc, extRes) => {
+            let committedExtTxs = transactionsRef.current || updatedTxs;
+            const srvExtTx = (extRes as any)?.transaction as Transaction | undefined;
+            if (srvExtTx?.id) {
+              committedExtTxs = committedExtTxs.map((t) =>
+                !isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))
+                  ? { ...t, ...srvExtTx, signedAmount: t.signedAmount }
+                  : t
+              );
+              transactionsRef.current = committedExtTxs;
+              setTransactions(committedExtTxs);
+              storageService.saveTransactions(committedExtTxs, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(contactsRef.current, committedExtTxs);
+            broadcastRealtimeSync();
           },
         })
       ).catch(() => {});
     } else {
-      syncCurrentLedger(contacts, updatedTxs);
+      syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
     // Notify ONLY receiver (creditor) if in local account list; never self-notify requester
@@ -10528,7 +10830,7 @@ export default function App() {
     if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) return;
     const newDue = targetTx?.pendingExtension?.newDueDate || new Date(Date.now() + 7 * 86400000).toISOString();
     const updatedTxs = prevTxsExtAccept.map((t) => {
-      if (t.id === txId) {
+      if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
         history.push({
           extendedBy: authUser?.username || activeAccount.name,
@@ -10571,6 +10873,7 @@ export default function App() {
           mutate: () =>
             apiService.extendDebtOnline({
               transactionId: txId,
+              accountId: activeAccount.id,
               requestedBy: authUser.username,
               newDueDate: newDue,
               actionType: 'ACCEPT',
@@ -10578,13 +10881,29 @@ export default function App() {
             }),
           onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
           onRollback: (err) => rollbackExtAccept(err),
-          onCommit: () => {
-            syncCurrentLedger(contactsRef.current, updatedTxs);
+          onCommit: (_wc, extRes) => {
+            let committedExtTxs = transactionsRef.current || updatedTxs;
+            const srvExtTx = (extRes as any)?.transaction as Transaction | undefined;
+            if (srvExtTx?.id) {
+              committedExtTxs = committedExtTxs.map((t) => {
+                if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
+                  const merged: Transaction = { ...t, ...srvExtTx, signedAmount: t.signedAmount };
+                  if (!srvExtTx.pendingExtension) delete merged.pendingExtension;
+                  return merged;
+                }
+                return t;
+              });
+              transactionsRef.current = committedExtTxs;
+              setTransactions(committedExtTxs);
+              storageService.saveTransactions(committedExtTxs, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(contactsRef.current, committedExtTxs);
+            broadcastRealtimeSync();
           },
         })
       ).catch(() => {});
     } else {
-      syncCurrentLedger(contacts, updatedTxs);
+      syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
     // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
@@ -10638,7 +10957,7 @@ export default function App() {
     const targetTx = prevTxsExtReject.find((t) => t.id === txId);
     if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) return;
     const updatedTxs = prevTxsExtReject.map((t) => {
-      if (t.id === txId) {
+      if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
         history.push({
           extendedBy: authUser?.username || activeAccount.name,
@@ -10684,6 +11003,7 @@ export default function App() {
           mutate: () =>
             apiService.extendDebtOnline({
               transactionId: txId,
+              accountId: activeAccount.id,
               requestedBy: authUser.username,
               newDueDate: '',
               actionType: 'REJECT',
@@ -10691,13 +11011,29 @@ export default function App() {
             }),
           onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
           onRollback: (err) => rollbackExtReject(err),
-          onCommit: () => {
-            syncCurrentLedger(contactsRef.current, updatedTxs);
+          onCommit: (_wc, extRes) => {
+            let committedExtTxs = transactionsRef.current || updatedTxs;
+            const srvExtTx = (extRes as any)?.transaction as Transaction | undefined;
+            if (srvExtTx?.id) {
+              committedExtTxs = committedExtTxs.map((t) => {
+                if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
+                  const merged: Transaction = { ...t, ...srvExtTx, signedAmount: t.signedAmount };
+                  if (!srvExtTx.pendingExtension) delete merged.pendingExtension;
+                  return merged;
+                }
+                return t;
+              });
+              transactionsRef.current = committedExtTxs;
+              setTransactions(committedExtTxs);
+              storageService.saveTransactions(committedExtTxs, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(contactsRef.current, committedExtTxs);
+            broadcastRealtimeSync();
           },
         })
       ).catch(() => {});
     } else {
-      syncCurrentLedger(contacts, updatedTxs);
+      syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
     // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
@@ -10750,7 +11086,7 @@ export default function App() {
     const targetTx = prevTxsExtCancel.find((t) => t.id === txId);
     if (!targetTx || isTransactionImmutableHistoryRecord(targetTx)) return;
     const updatedTxs = prevTxsExtCancel.map((t) => {
-      if (t.id === txId) {
+      if (!isSettlementTransaction(t) && isSameDebt(t, targetTx)) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
         history.push({
           extendedBy: authUser?.username || activeAccount.name,
@@ -10795,6 +11131,7 @@ export default function App() {
           mutate: () =>
             apiService.extendDebtOnline({
               transactionId: txId,
+              accountId: activeAccount.id,
               requestedBy: authUser.username,
               newDueDate: '',
               actionType: 'CANCEL',
@@ -10802,13 +11139,29 @@ export default function App() {
             }),
           onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
           onRollback: (err) => rollbackExtCancel(err),
-          onCommit: () => {
-            syncCurrentLedger(contactsRef.current, updatedTxs);
+          onCommit: (_wc, extRes) => {
+            let committedExtTxs = transactionsRef.current || updatedTxs;
+            const srvExtTx = (extRes as any)?.transaction as Transaction | undefined;
+            if (srvExtTx?.id) {
+              committedExtTxs = committedExtTxs.map((t) => {
+                if (!isSettlementTransaction(t) && isSameDebt(t, targetTx)) {
+                  const merged: Transaction = { ...t, ...srvExtTx, signedAmount: t.signedAmount };
+                  if (!srvExtTx.pendingExtension) delete merged.pendingExtension;
+                  return merged;
+                }
+                return t;
+              });
+              transactionsRef.current = committedExtTxs;
+              setTransactions(committedExtTxs);
+              storageService.saveTransactions(committedExtTxs, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(contactsRef.current, committedExtTxs);
+            broadcastRealtimeSync();
           },
         })
       ).catch(() => {});
     } else {
-      syncCurrentLedger(contacts, updatedTxs);
+      syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
     showToast(isArabic ? '✓ تم سحب وإلغاء طلب التمديد بنجاح' : '✓ Extension request withdrawn and cancelled');
