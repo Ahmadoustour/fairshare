@@ -309,7 +309,7 @@ export const Header: React.FC<HeaderProps> = ({
   let totalCashInflowUSD = 0;
   let totalCashOutflowUSD = 0;
   effectiveTransactions.forEach((tx) => {
-    if (tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') return;
+    if (tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy) || tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') return;
     const cfKind = getTransactionCashflowKind(tx);
     if (tx.isDirectCashflow || cfKind !== null) {
       const curr = (tx.originalCurrency || 'USD') as CurrencyCode;

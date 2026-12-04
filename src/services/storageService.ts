@@ -1813,6 +1813,8 @@ export const storageService = {
             !hasTxDueDate &&
             (Boolean(tx.isDirectCashflow) || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
             tx.status !== 'REJECTED' &&
+            tx.status !== 'CANCELLED' &&
+            !tx.canceledBy &&
             tx.status !== 'PENDING_APPROVAL' &&
             tx.status !== 'PENDING';
           return {

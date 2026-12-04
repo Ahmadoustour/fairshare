@@ -329,13 +329,22 @@ export function isDebtTransaction(tx: Partial<Transaction> | null | undefined): 
 }
 
 /**
+ * Returns true if the transaction has been rejected or cancelled (including CANCELLED status or canceledBy attribution).
+ */
+export function isCancelledOrRejectedTransaction(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  const st = String(tx.status || '').toUpperCase();
+  return st === 'REJECTED' || st === 'CANCELLED' || Boolean(tx.canceledBy);
+}
+
+/**
  * Returns true if the transaction is an immediate/confirmed undated Expense or Income
  * (both Direct Contacts and Mutual Friend Requests, excluding pending/rejected/cancelled drafts).
  */
 export function isUndatedConfirmedCashflow(tx: Partial<Transaction> | null | undefined): boolean {
   if (!tx || typeof tx !== 'object') return false;
   const st = String(tx.status || '').toUpperCase();
-  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING') {
+  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING' || Boolean(tx.canceledBy)) {
     return false;
   }
   if (hasTransactionDueDate(tx)) return false;
@@ -351,7 +360,7 @@ export function isUndatedConfirmedCashflow(tx: Partial<Transaction> | null | und
 export function isTransactionSettled(tx: Partial<Transaction> | null | undefined): boolean {
   if (!tx || typeof tx !== 'object') return false;
   const st = String(tx.status || '').toUpperCase();
-  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING') {
+  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING' || Boolean(tx.canceledBy)) {
     return false;
   }
   if (isUndatedConfirmedCashflow(tx)) return true;
@@ -368,7 +377,7 @@ export function isTransactionSettled(tx: Partial<Transaction> | null | undefined
 export function isTransactionUnsettled(tx: Partial<Transaction> | null | undefined): boolean {
   if (!tx || typeof tx !== 'object') return false;
   const st = String(tx.status || '').toUpperCase();
-  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING') {
+  if (st === 'REJECTED' || st === 'CANCELLED' || st === 'PENDING_APPROVAL' || st === 'PENDING' || Boolean(tx.canceledBy)) {
     return false;
   }
   return !isTransactionSettled(tx);
@@ -726,7 +735,7 @@ export function calculateContactDebtMetrics(
 
   for (const t of transactions) {
     if (!t || isTransactionSettled(t)) continue;
-    if (t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') continue;
+    if (isCancelledOrRejectedTransaction(t) || t.status === 'PENDING_APPROVAL' || t.status === 'PENDING') continue;
 
     const cfKind = getTransactionCashflowKind(t);
     const isDated = hasTransactionDueDate(t);
@@ -1690,7 +1699,7 @@ export function getDailyNewRequestCountForPeer(
 
   for (const t of transactions) {
     if (!t) continue;
-    if ((t.isDirectCashflow && !t.isRequestCashflow) || t.isDirectDebt || t.status === 'REJECTED') continue;
+    if ((t.isDirectCashflow && !t.isRequestCashflow) || t.isDirectDebt || isCancelledOrRejectedTransaction(t)) continue;
     if (isSettlementTransaction(t)) continue;
 
     // If senderUsername is recorded, only count outgoing requests sent by current user
@@ -1761,10 +1770,11 @@ export function getDailyPeerRejectionShieldCount(
     const txTime = new Date(t.date || t.createdAt || '').getTime();
     if (isNaN(txTime) || nowMs - txTime >= WINDOW_MS || txTime > nowMs + 60000) continue;
 
-    if (t.status === 'REJECTED') {
+    if (isCancelledOrRejectedTransaction(t)) {
       const canceledByClean = cleanUsername((t as any).canceledBy);
       const rejectedByClean = cleanUsername((t as any).rejectedBy);
-      if (myClean && (canceledByClean === myClean || rejectedByClean === myClean)) continue;
+      if (String(t.status || '').toUpperCase() === 'CANCELLED' || Boolean(canceledByClean)) continue;
+      if (myClean && rejectedByClean === myClean) continue;
     }
 
     const key = String(t.originalTxId || t.id || `anon_${deduped.size}`);
@@ -1965,7 +1975,7 @@ export function getActiveUnsettledTransactionCount(
     const isSettle = isSettlementTransaction(t);
     const isInactive =
       Boolean(t.settled) ||
-      t.status === 'REJECTED' ||
+      isCancelledOrRejectedTransaction(t) ||
       (isSettle && t.status === 'CONFIRMED');
     if (isInactive) {
       if (t.id) inactiveKeys.add(String(t.id));
@@ -1981,7 +1991,7 @@ export function getActiveUnsettledTransactionCount(
   for (const t of transactions) {
     if (!t) continue;
     const isSettle = isSettlementTransaction(t);
-    if (t.settled || t.status === 'REJECTED') continue;
+    if (t.settled || isCancelledOrRejectedTransaction(t)) continue;
     if (isSettle && t.status === 'CONFIRMED') continue;
     const idStr = t.id ? String(t.id) : '';
     const origStr =
@@ -2475,6 +2485,10 @@ export function isTransactionDeleteDisabled(
 ): boolean {
   if (!tx) return false;
   if (isTransactionImmutableHistoryRecord(tx)) return true;
+  const st = String(tx.status || '').toUpperCase();
+  if (st === 'REJECTED' || st === 'CANCELLED' || Boolean(tx.canceledBy)) {
+    return false;
+  }
   const cfKind = getTransactionCashflowKind(tx);
   const isCashflow = Boolean(tx.isDirectCashflow || cfKind !== null);
   const isReqCashflow = Boolean(tx.isRequestCashflow);
@@ -2485,9 +2499,7 @@ export function isTransactionDeleteDisabled(
     !isCashflow &&
     !isReqCashflow &&
     !isDirectDebt &&
-    !isTransactionSettled(tx) &&
-    tx.status !== 'REJECTED' &&
-    !tx.canceledBy;
+    !isTransactionSettled(tx);
   return isDebtUnsettled || isBilateralOnlineDebt;
 }
 
@@ -2594,7 +2606,7 @@ export function canArchiveContact(
   currentUserId?: string | null
 ): { allowed: boolean; hasUnsettledObligation: boolean; hasNonZeroBalance: boolean } {
   const hasUnsettledObligation = (transactions || []).some((tx) => {
-    if (!tx || tx.status === 'REJECTED') return false;
+    if (!tx || isCancelledOrRejectedTransaction(tx)) return false;
     const isPendingAction = Boolean(
       tx.status === 'PENDING_APPROVAL' ||
       tx.status === 'PENDING' ||
@@ -2968,8 +2980,8 @@ export function filterLedgerTransactions(
 
   const activeTransactions = baseOnline.filter((t) => {
     if (txStatusFilter === 'PENDING') return isPendingTransactionRecord(t);
-    if (txStatusFilter === 'CONFIRMED') return !isPendingTransactionRecord(t) && t.status !== 'REJECTED';
-    if (txStatusFilter === 'REJECTED') return t.status === 'REJECTED';
+    if (txStatusFilter === 'CONFIRMED') return !isPendingTransactionRecord(t) && !isCancelledOrRejectedTransaction(t);
+    if (txStatusFilter === 'REJECTED') return isCancelledOrRejectedTransaction(t);
     return !isPendingTransactionRecord(t);
   });
 
@@ -3048,7 +3060,7 @@ export function filterLedgerTransactions(
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
   const filteredNetBalance = filteredTransactions.reduce((acc, tx) => {
-    if (tx.status === 'REJECTED') return acc;
+    if (isCancelledOrRejectedTransaction(tx)) return acc;
     if (isDebtTransaction(tx) || hasTransactionDueDate(tx)) {
       if (isTransactionSettled(tx)) return acc;
       const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));
@@ -3256,3 +3268,111 @@ export function recalculateAndSummarizeContacts(
     iOwe: roundCurrencyAmount(iOwe, 'USD'),
   };
 }
+
+/**
+ * Strips server sender prefixes/placeholders like `[معاملة من @user]` or `[من @user]`
+ * and returns a clean recorded note or `'فارغة'` / `'Empty'` when absent.
+ */
+export function getRecordedTransactionNoteText(
+  note?: string | null,
+  isArabic: boolean = true
+): { hasNote: boolean; displayNote: string } {
+  const raw = String(note || '').trim();
+  if (!raw) {
+    return { hasNote: false, displayNote: isArabic ? 'فارغة' : 'Empty' };
+  }
+  const stripped = raw
+    .replace(/\[(?:معاملة\s+)?من\s+@?[^\]]+\]\s*(?:•\s*)?/gi, '')
+    .replace(/\[(?:Transaction\s+)?from\s+@?[^\]]+\]\s*(?:•\s*)?/gi, '')
+    .replace(/^[\s•]+|[\s•]+$/g, '')
+    .trim();
+  if (!stripped) {
+    return { hasNote: false, displayNote: isArabic ? 'فارغة' : 'Empty' };
+  }
+  return { hasNote: true, displayNote: stripped };
+}
+
+/**
+ * Returns the exact unified cancellation/rejection status text for both parties:
+ * - Sender cancelled (sender view): 'قمت بإلغاء المعاملة' / 'You cancelled the transaction'
+ * - Sender cancelled (recipient view): 'قام @name بإلغاء الطلب' / '@name cancelled the request'
+ * - Recipient rejected (recipient view): 'قمت برفض المعاملة' / 'You rejected the transaction'
+ * - Recipient rejected (sender view): 'قام @name برفض طلبك' / '@name rejected your request'
+ */
+export function getTransactionCancelOrRejectDisplay(
+  tx: Transaction,
+  currentUsername?: string | null,
+  isArabic: boolean = true
+): string {
+  const formatActor = (raw?: string | null): string => {
+    const cleanRaw = String(raw || '').trim();
+    const stripped = cleanRaw.replace(/^@+/, '').trim();
+    if (
+      !stripped ||
+      tx.isDeletedPeerSnapshot ||
+      cleanRaw.includes('الحساب محذوف') ||
+      cleanRaw.includes('حساب محذوف') ||
+      cleanRaw.toLowerCase().includes('deleted account')
+    ) {
+      return isArabic ? 'حساب محذوف' : 'Deleted Account';
+    }
+    return `@${stripped}`;
+  };
+
+  const myClean = cleanUsername(currentUsername);
+  const canceledClean = cleanUsername(tx.canceledBy);
+  const rejectedClean = cleanUsername(tx.rejectedBy);
+  const confirmedClean = cleanUsername(tx.confirmedBy);
+  const senderClean = cleanUsername(tx.senderUsername);
+  const targetClean = cleanUsername(tx.targetUsername);
+
+  const isCancellation = Boolean(
+    canceledClean ||
+      String(tx.status || '').toUpperCase() === 'CANCELLED' ||
+      (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
+  );
+
+  if (isCancellation) {
+    const wasCancelledByMe = Boolean(
+      myClean &&
+        (canceledClean ? canceledClean === myClean : senderClean === myClean)
+    );
+    if (wasCancelledByMe) {
+      return isArabic ? 'قمت بإلغاء المعاملة' : 'You cancelled the transaction';
+    }
+    const actorRaw =
+      tx.canceledBy ||
+      tx.senderUsername ||
+      tx.confirmedBy ||
+      tx.contactName ||
+      '';
+    const actorLabel = formatActor(actorRaw);
+    return isArabic
+      ? `قام ${actorLabel} بإلغاء الطلب`
+      : `${actorLabel} cancelled the request`;
+  }
+
+  const wasRejectedByMe = Boolean(
+    myClean &&
+      (rejectedClean
+        ? rejectedClean === myClean
+        : confirmedClean
+        ? confirmedClean === myClean
+        : Boolean(targetClean && targetClean === myClean && senderClean !== myClean))
+  );
+  if (wasRejectedByMe) {
+    return isArabic ? 'قمت برفض المعاملة' : 'You rejected the transaction';
+  }
+  const actorRaw =
+    tx.rejectedBy ||
+    tx.confirmedBy ||
+    (myClean && senderClean === myClean && targetClean ? tx.targetUsername : '') ||
+    tx.contactName ||
+    tx.targetUsername ||
+    tx.senderUsername;
+  const actorLabel = formatActor(actorRaw);
+  return isArabic
+    ? `قام ${actorLabel} برفض طلبك`
+    : `${actorLabel} rejected your request`;
+}
+

@@ -6,12 +6,17 @@ import { Transaction, Contact } from '../src/types';
 import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups';
 import { ArchiveView } from '../src/components/ArchiveView';
 import { ContactCardList } from '../src/components/ContactCardList';
+import { PendingOnlineBanner } from '../src/components/PendingOnlineBanner';
+import { VerificationConfirmModal } from '../src/components/VerificationConfirmModal';
+import { NotificationCenterModal } from '../src/components/NotificationCenterModal';
 import {
   isTransactionDeleteDisabled,
   isOverdueTransaction,
   computeDirectDeletionWalletCash,
   getTransactionCancelOrRejectDisplay,
   getRecordedTransactionNoteText,
+  filterLedgerTransactions,
+  isCancelledOrRejectedTransaction,
 } from '../src/utils/debtMatching';
 
 describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Deletion', () => {
@@ -624,5 +629,250 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
     const finalR = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokR}`).send({ userId: idR, accountId: idR, mode: 'ONLINE' });
     expect(finalS.body.walletCash).toBe(300);
     expect(finalR.body.walletCash).toBe(150);
+  });
+
+  test('6. PendingOnlineBanner, ArchiveView, and ContactCardList match updated Arabic UI requirements', () => {
+    const incomingDebtDated: Transaction = {
+      id: 'tx_banner_debt_1',
+      contactId: 'c-online-friend-ahmad2',
+      contactName: '@ahmad2',
+      senderUsername: 'ahmad2',
+      targetUsername: 'bob',
+      signedAmount: 60,
+      originalAmount: 60,
+      originalCurrency: 'USD',
+      flowType: 'THEY_GAVE_YOU',
+      category: 'General',
+      note: '[معاملة من @ahmad2]',
+      date: nowIso,
+      dueDate: futureDueIso,
+      mode: 'ONLINE',
+      status: 'PENDING_APPROVAL',
+    };
+    const incomingCashflowUndated: Transaction = {
+      id: 'tx_banner_cf_1',
+      contactId: 'c-online-friend-ahmad2',
+      contactName: '@ahmad2',
+      senderUsername: 'ahmad2',
+      targetUsername: 'bob',
+      signedAmount: -25,
+      originalAmount: 25,
+      originalCurrency: 'USD',
+      flowType: 'EXPENSE',
+      isRequestCashflow: true,
+      requestCashflowKind: 'EXPENSE',
+      category: 'General',
+      note: '[معاملة من @ahmad2]',
+      date: nowIso,
+      mode: 'ONLINE',
+      status: 'PENDING_APPROVAL',
+    };
+
+    const bannerHtml = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [incomingDebtDated, incomingCashflowUndated],
+        contacts: [],
+        authUser: { id: 'usr_bob', username: 'bob', name: 'Bob' } as any,
+        activeAccount: { id: 'usr_bob', username: 'bob', name: 'Bob' },
+        currencyCode: 'USD',
+        walletCash: 500,
+        walletCurrency: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+        onRespondDebtModification: () => {},
+      })
+    );
+
+    expect(bannerHtml).toContain('الطلبات المعلقة');
+    expect(bannerHtml).not.toContain('الطلبات المعلقة للبت');
+    expect(bannerHtml).not.toContain('مرتبة من الأحدث إلى الأقدم');
+    expect(bannerHtml).not.toContain('طلب اعتماد معاملة مالية واردة');
+    expect(bannerHtml).not.toContain('[معاملة من @ahmad2]');
+    expect(bannerHtml).toContain('animate-bell-shake');
+    expect(bannerHtml).toContain('طلب منك دين بأجل');
+    expect(bannerHtml).toContain('طلب منك مصروف دون أجل');
+    expect(bannerHtml).toContain('قبول');
+    expect(bannerHtml).toContain('مفاوضة');
+    expect(bannerHtml).toContain('رفض');
+
+    // Undated cashflow request alone must NOT show Negotiate button
+    const cfOnlyBannerHtml = renderToStaticMarkup(
+      React.createElement(PendingOnlineBanner, {
+        transactions: [incomingCashflowUndated],
+        contacts: [],
+        authUser: { id: 'usr_bob', username: 'bob', name: 'Bob' } as any,
+        activeAccount: { id: 'usr_bob', username: 'bob', name: 'Bob' },
+        currencyCode: 'USD',
+        walletCash: 500,
+        walletCurrency: 'USD',
+        lang: 'ar',
+        onVerifyTransaction: () => {},
+        onRespondDebtModification: () => {},
+      })
+    );
+    expect(cfOnlyBannerHtml).toContain('قبول');
+    expect(cfOnlyBannerHtml).toContain('رفض');
+    expect(cfOnlyBannerHtml).not.toContain('مفاوضة');
+
+    // ArchiveView removes Verified Online badge & shows فارغة when note is placeholder
+    const archFriend: Contact = {
+      id: 'c-online-friend-ahmad2',
+      userId: 'usr_ahmad2',
+      name: '@ahmad2',
+      username: 'ahmad2',
+      isOnline: true,
+      isFriend: true,
+      isArchived: true,
+      mode: 'ONLINE',
+      createdAt: nowIso,
+      netBalanceUSD: 0,
+      totalGivenUSD: 0,
+      totalPaidUSD: 0,
+    };
+    const confirmedPlaceholderTx: Transaction = {
+      ...incomingDebtDated,
+      id: 'tx_arch_clean_note',
+      status: 'CONFIRMED',
+      settled: true,
+      isArchived: true,
+    };
+    const archCleanHtml = renderToStaticMarkup(
+      React.createElement(ArchiveView, {
+        archivedContacts: [archFriend],
+        transactions: [confirmedPlaceholderTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        currentUsername: 'bob',
+        onRestoreContact: () => {},
+        initialExpandedGroupKey: archFriend.id,
+        initialExpandedTxId: confirmedPlaceholderTx.id,
+      })
+    );
+    expect(archCleanHtml).not.toContain('موثق أونلاين');
+    expect(archCleanHtml).not.toContain('[معاملة من @ahmad2]');
+    expect(archCleanHtml).toContain('الملاحظة المسجلة:');
+    expect(archCleanHtml).toContain('فارغة');
+
+    // ContactCardList friend inline activity strips [معاملة من @ahmad2] and renders category cleanly
+    const activeFriend: Contact = { ...archFriend, isArchived: false };
+    const friendCardHtml = renderToStaticMarkup(
+      React.createElement(ContactCardList, {
+        contacts: [activeFriend],
+        transactions: [{ ...confirmedPlaceholderTx, isArchived: false }],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onQuickSettle: () => {},
+        onShareWhatsApp: () => {},
+        onOpenQuickInputForContact: () => {},
+        onUpdateContact: () => {},
+        currentUsername: 'bob',
+        viewCategory: 'FRIENDS',
+        initialExpandedContactId: activeFriend.id,
+      })
+    );
+    expect(friendCardHtml).not.toContain('[معاملة من @ahmad2]');
+    expect(friendCardHtml).toContain('عام');
+  });
+
+  test('7. Enforces CANCELLED status consistency, VerificationConfirmModal note cleaning, NotificationCenterModal label cleanup, and actor fallbacks', () => {
+    const cancelledOnlyStatusTx: Transaction = {
+      id: 'tx_status_cancelled_only',
+      contactId: 'c-online-friend-bob',
+      contactName: 'Bob',
+      senderUsername: 'alice',
+      targetUsername: 'bob',
+      signedAmount: -110,
+      originalAmount: 110,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      category: 'General',
+      note: '[معاملة من @alice] • غداء',
+      date: nowIso,
+      dueDate: futureDueIso,
+      mode: 'ONLINE',
+      status: 'CANCELLED',
+      settled: false,
+    };
+
+    expect(isCancelledOrRejectedTransaction(cancelledOnlyStatusTx)).toBe(true);
+    const ledgerFilteredRejected = filterLedgerTransactions([cancelledOnlyStatusTx], { txStatusFilter: 'REJECTED' });
+    expect(ledgerFilteredRejected.filteredTransactions).toHaveLength(1);
+    expect(ledgerFilteredRejected.filteredNetBalance).toBe(0);
+    const ledgerFilteredConfirmed = filterLedgerTransactions([cancelledOnlyStatusTx], { txStatusFilter: 'CONFIRMED' });
+    expect(ledgerFilteredConfirmed.filteredTransactions).toHaveLength(0);
+
+    // UnifiedExpensesAndGroups hides active debt/modify actions for CANCELLED status and shows date without countdown
+    const cancelledExpandedHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [cancelledOnlyStatusTx],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'alice',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: cancelledOnlyStatusTx.id,
+      })
+    );
+    expect(cancelledExpandedHtml).toContain('قمت بإلغاء المعاملة');
+    expect(cancelledExpandedHtml).toContain('أجل استحقاق الدين:');
+    expect(cancelledExpandedHtml).not.toContain('متبقي:');
+    expect(cancelledExpandedHtml).not.toContain('تمديد المهلة');
+    expect(cancelledExpandedHtml).not.toContain('طلب تعديل المعاملة');
+    expect(cancelledExpandedHtml).not.toContain('تأكيد السداد');
+    expect(cancelledExpandedHtml).not.toContain('[معاملة من @alice]');
+    expect(cancelledExpandedHtml).toContain('غداء');
+
+    // Actor fallback checks without '@' prefix on contactName and empty rejectedBy on target view
+    const rejectedWithoutRejectedBy: Transaction = {
+      ...cancelledOnlyStatusTx,
+      status: 'REJECTED',
+      rejectionReason: 'تم الرفض',
+      contactName: 'Ahmad',
+      canceledBy: undefined,
+    };
+    expect(getTransactionCancelOrRejectDisplay(rejectedWithoutRejectedBy, 'bob', true)).toBe('قمت برفض المعاملة');
+    expect(getTransactionCancelOrRejectDisplay(rejectedWithoutRejectedBy, 'alice', true)).toBe('قام @bob برفض طلبك');
+
+    // VerificationConfirmModal strips [معاملة من @alice]
+    const verifyHtml = renderToStaticMarkup(
+      React.createElement(VerificationConfirmModal, {
+        isOpen: true,
+        onClose: () => {},
+        transaction: { ...cancelledOnlyStatusTx, status: 'PENDING_APPROVAL', note: '[معاملة من @alice]' },
+        actionType: 'CONFIRM',
+        onExecute: () => {},
+        currencyCode: 'USD',
+        lang: 'ar',
+      })
+    );
+    expect(verifyHtml).not.toContain('[معاملة من @alice]');
+
+    // NotificationCenterModal removes 'للبت' from button label
+    const notifHtml = renderToStaticMarkup(
+      React.createElement(NotificationCenterModal, {
+        isOpen: true,
+        onClose: () => {},
+        notifications: [
+          {
+            id: 'n1',
+            accountId: 'acc1',
+            type: 'TRANSACTION_PENDING',
+            title: 'طلب جديد',
+            message: 'لديك طلب جديد',
+            createdAt: nowIso,
+            isRead: false,
+            transactionId: 'tx_1',
+          },
+        ],
+        onMarkAsRead: () => {},
+        onMarkAllAsRead: () => {},
+        onDeleteNotification: () => {},
+        onClearAll: () => {},
+        onOpenTransactionDetails: () => {},
+        lang: 'ar',
+      })
+    );
+    expect(notifHtml).toContain('عرض في صفحة المعاملات 📋');
+    expect(notifHtml).not.toContain('للبت');
   });
 });

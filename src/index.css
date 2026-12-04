@@ -38,3 +38,20 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+@keyframes bell-shake {
+  0%, 100% { transform: rotate(0deg); }
+  12% { transform: rotate(16deg); }
+  24% { transform: rotate(-14deg); }
+  36% { transform: rotate(12deg); }
+  48% { transform: rotate(-10deg); }
+  60% { transform: rotate(6deg); }
+  72% { transform: rotate(-4deg); }
+  84% { transform: rotate(0deg); }
+}
+
+.animate-bell-shake {
+  animation: bell-shake 1.6s ease-in-out infinite;
+  transform-origin: top center;
+}
+

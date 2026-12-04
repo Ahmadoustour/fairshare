@@ -312,7 +312,7 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
     }
     if (!isSingleTx && contact) {
       const contactDebts = (transactions || []).filter((t) => {
-        if (!t || t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+        if (!t || t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
         if (t.isDirectCashflow && !t.isRequestCashflow) return false;
         if (isSettlementTransaction(t)) return false;
         const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);

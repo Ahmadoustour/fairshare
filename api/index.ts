@@ -26950,6 +26950,37 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
       }
     }
 
+    // If caller already cancelled/deleted their own copy (e.g. via CANCEL action) and only counterparty's mirror copy remains,
+    // treat delete-direct as an idempotent no-op for caller's ledger rather than leaking/blocking via counterparty's ledger key.
+    if (locatedTx && locatedOwnerKey && !doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delOwnKeys)) {
+      const isCancelledOrRejectedCopy = Boolean(
+        locatedTx.status === 'REJECTED' ||
+        locatedTx.status === 'CANCELLED' ||
+        locatedTx.canceledBy
+      );
+      const txSenderLow = sanitizeUsername(locatedTx.senderUsername);
+      const txTargetLow = sanitizeUsername(locatedTx.targetUsername);
+      const callerLowSet = new Set([effectiveUserId, cleanUid, cleanUsername].filter(Boolean).map((s) => String(s).toLowerCase()));
+      const isParticipantCaller = Boolean(
+        (txSenderLow && callerLowSet.has(txSenderLow)) ||
+        (txTargetLow && callerLowSet.has(txTargetLow)) ||
+        (locatedTx.senderUserId && callerLowSet.has(String(locatedTx.senderUserId).toLowerCase())) ||
+        (locatedTx.targetUserId && callerLowSet.has(String(locatedTx.targetUserId).toLowerCase()))
+      );
+      const callerAlreadyDeletedId =
+        isCancelledOrRejectedCopy &&
+        isParticipantCaller &&
+        Object.entries(ledgers).some(([k, entry]) => {
+          if (!entry || !doesLedgerKeyBelongToKeys(k, entry, delOwnKeys)) return false;
+          const delIds = Array.isArray(entry.deletedTransactionIds) ? entry.deletedTransactionIds : [];
+          return delIds.includes(cleanTxId) || (locatedTx.originalTxId && delIds.includes(String(locatedTx.originalTxId)));
+        });
+      if (callerAlreadyDeletedId) {
+        locatedTx = null;
+        locatedOwnerKey = '';
+      }
+    }
+
     // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
     if (locatedTx) {
       if (isServerImmutableHistoryTx(locatedTx)) {

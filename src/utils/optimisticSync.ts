@@ -15,7 +15,7 @@ export function computePreSyncOfflineWalletDelta(
   for (const ut of unsyncedTxs) {
     if (!ut) continue;
     const isUndatedDirectCf = Boolean(ut.isDirectCashflow && !ut.dueDate);
-    if (ut.status === 'REJECTED' || (ut.settled && !isUndatedDirectCf)) continue;
+    if (ut.status === 'REJECTED' || ut.status === 'CANCELLED' || Boolean(ut.canceledBy) || (ut.settled && !isUndatedDirectCf)) continue;
     const isDatedCf = Boolean(
       (ut.isRequestCashflow ||
         ut.isDirectCashflow ||
@@ -97,6 +97,8 @@ export function canDeleteOfflineLocalContactSafely(params: {
   const hasOnlyOfflineOrRejectedTxs = associatedTxsForContact.every(
     (t) =>
       t.status === 'REJECTED' ||
+      t.status === 'CANCELLED' ||
+      Boolean(t.canceledBy) ||
       Boolean(authUserId && isTxQueuedOffline(authUserId, t.id))
   );
   const canDeleteOfflineLocalContact = Boolean(

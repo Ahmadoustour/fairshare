@@ -71,6 +71,9 @@ import {
   computeIsSettlementFilterVisible,
   filterLedgerTransactions,
   computeLedgerPredictiveSubCounts,
+  getRecordedTransactionNoteText,
+  getTransactionCancelOrRejectDisplay,
+  isCancelledOrRejectedTransaction,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
@@ -405,7 +408,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         pending++;
       } else {
         all++;
-        if (t.status === 'REJECTED') rejected++;
+        if (isCancelledOrRejectedTransaction(t)) rejected++;
         else confirmed++;
       }
     }
@@ -417,8 +420,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     () =>
       baseOnlineTransactions.filter((t) => {
         if (txStatusFilter === 'PENDING') return isTxPending(t);
-        if (txStatusFilter === 'CONFIRMED') return !isTxPending(t) && t.status !== 'REJECTED';
-        if (txStatusFilter === 'REJECTED') return t.status === 'REJECTED';
+        if (txStatusFilter === 'CONFIRMED') return !isTxPending(t) && !isCancelledOrRejectedTransaction(t);
+        if (txStatusFilter === 'REJECTED') return isCancelledOrRejectedTransaction(t);
         return !isTxPending(t);
       }),
     [baseOnlineTransactions, txStatusFilter]
@@ -734,9 +737,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const interp = interpretTransaction(tx.contactName, tx.signedAmount, currencyCode, isArabic, tx.flowType);
     const dateFormatted = formatLocalDate(tx.date, isArabic);
     const paymentPhrase = getPaymentMethodPhrase(tx.flowType || (tx.signedAmount >= 0), tx.originalCurrency || 'USD', isArabic);
+    const cleanReceiptNote = getRecordedTransactionNoteText(tx.note, isArabic);
     const text = isArabic
-      ? `*إيصال FairShare*\n👤 الاسم / الجهة: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${translateCategory(tx.category, 'ar')}\n${tx.note ? `💬 ملاحظة: ${translateServerMessage(tx.note, 'ar')}\n` : ''}عبر تطبيق FairShare`
-      : `*FairShare Receipt*\n👤 Name / Entity: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Movement: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${tx.note ? `💬 Note: ${translateServerMessage(tx.note, 'en')}\n` : ''}via FairShare App`;
+      ? `*إيصال FairShare*\n👤 الاسم / الجهة: ${tx.contactName}\n📝 التفاصيل: "${interp.humanReadablePhrase}"\n💵 الحركة: ${paymentPhrase}\n📅 التاريخ: ${dateFormatted}\n🏷️ الفئة: ${translateCategory(tx.category, 'ar')}\n${cleanReceiptNote.hasNote ? `💬 ملاحظة: ${translateServerMessage(cleanReceiptNote.displayNote, 'ar')}\n` : ''}عبر تطبيق FairShare`
+      : `*FairShare Receipt*\n👤 Name / Entity: ${tx.contactName}\n📝 Details: "${interp.humanReadablePhrase}"\n💵 Movement: ${paymentPhrase}\n📅 Date: ${dateFormatted}\n🏷️ Category: ${translateCategory(tx.category, 'en')}\n${cleanReceiptNote.hasNote ? `💬 Note: ${translateServerMessage(cleanReceiptNote.displayNote, 'en')}\n` : ''}via FairShare App`;
 
     if (navigator.clipboard) {
       navigator.clipboard.writeText(text);
@@ -1338,11 +1342,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 )}
                               </div>
 
-                              {tx.note && !isExpanded && (
-                                <p className="text-[11px] text-slate-500 dark:text-zinc-400 italic line-clamp-1 mt-0.5">
-                                  <bdi>"{translateServerMessage(tx.note, lang)}"</bdi>
-                                </p>
-                              )}
+                              {!isExpanded && (() => {
+                                const noteInfo = getRecordedTransactionNoteText(tx.note, isArabic);
+                                if (!noteInfo.hasNote) return null;
+                                return (
+                                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 italic line-clamp-1 mt-0.5">
+                                    <bdi>"{translateServerMessage(noteInfo.displayNote, lang)}"</bdi>
+                                  </p>
+                                );
+                              })()}
                             </div>
                           </div>
 
@@ -1355,7 +1363,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               const isPartiallyRepaid =
                                 !isSettledTx &&
                                 !isUndatedCf &&
-                                tx.status !== 'REJECTED' &&
+                                !isCancelledOrRejectedTransaction(tx) &&
                                 tx.status !== 'PENDING_APPROVAL' &&
                                 tx.status !== 'PENDING' &&
                                 tx.remainingAmount !== undefined &&
@@ -1366,7 +1374,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <div className="flex flex-col items-center flex-shrink-0 text-center">
                                   <div
                                     className={`px-2.5 py-1 rounded-xl font-mono text-xs font-bold flex items-center gap-1 border shadow-xs tabular-nums ${
-                                      tx.status === 'REJECTED'
+                                      isCancelledOrRejectedTransaction(tx)
                                         ? 'bg-slate-100 text-slate-400 border-slate-200 line-through decoration-[1px] decoration-current/35 dark:bg-slate-800 dark:text-slate-500'
                                         : isGreenItem
                                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-400 dark:border-emerald-500/20'
@@ -1560,18 +1568,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <span>{isArabic ? 'بانتظار التأكيد' : 'Awaiting Confirmation'}</span>
                                 </span>
                               )}
-                              {tx.status === 'CONFIRMED' && !tx.isDirectDebt && !tx.isDirectCashflow && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                                  <ShieldCheck className="w-2.5 h-2.5" />
-                                  <span>{isArabic ? 'موثق أونلاين' : 'Verified Online'}</span>
-                                </span>
-                              )}
-                              {tx.isRequestCashflow && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 dark:text-blue-300 bg-blue-500/15 border border-blue-500/30 px-2 py-0.5 rounded-md">
-                                  <span>📩</span>
-                                  <span>{isArabic ? 'طلب متبادل (غير دين)' : 'Peer Request (Non-debt)'}</span>
-                                </span>
-                              )}
                               {tx.isDeletedPeerSnapshot && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-2.5 h-2.5" />
@@ -1595,16 +1591,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             </span>
                           )}
 
-                          {tx.status === 'REJECTED' && (() => {
+                          {(tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy)) && (() => {
                             const myClean = (currentUsername || '').replace(/^@+/, '').toLowerCase();
                             const rejectedClean = (tx.rejectedBy || '').replace(/^@+/, '').toLowerCase();
                             const canceledClean = (tx.canceledBy || '').replace(/^@+/, '').toLowerCase();
                             const senderClean = (tx.senderUsername || '').replace(/^@+/, '').toLowerCase();
                             const isCancellation = Boolean(
                               canceledClean ||
+                              tx.status === 'CANCELLED' ||
                               (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
                             );
-                            const wasCancelledByMe = isCancellation && (canceledClean === myClean || senderClean === myClean);
+                            const wasCancelledByMe = isCancellation && (canceledClean === myClean || (!canceledClean && senderClean === myClean));
                             const wasRejectedByMe = !isCancellation && rejectedClean === myClean;
                             const wasCancelledBySender = isCancellation && !wasCancelledByMe;
 
@@ -1628,7 +1625,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           })()}
 
                           {/* Extension Badge if Present */}
-                          {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && (() => {
+                          {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && tx.status !== 'CANCELLED' && !tx.canceledBy && (() => {
                             const hasExtension = tx.extensionHistory && tx.extensionHistory.some((h) => h.status !== 'REJECTED');
                             if (!hasExtension) return null;
                             return (
@@ -1640,13 +1637,23 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           })()}
                         </div>
 
-                        {/* Interactive Countdown & Urgency Strip (Green / Yellow / Pulsing Red) */}
-                        {tx.dueDate && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && (() => {
-                          const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
+                        {/* Interactive Countdown & Urgency Strip (Stopped completely for Cancelled / Rejected — date only) */}
+                        {tx.dueDate && !isTransactionSettled(tx) && (() => {
                           const dateFormatted = new Date(tx.dueDate).toLocaleDateString(
                             isArabic ? 'ar-SA' : 'en-US',
                             { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
                           );
+                          if (isCancelledOrRejectedTransaction(tx)) {
+                            return (
+                              <div className="mt-1.5 px-3 py-1.5 rounded-xl border bg-slate-100/80 dark:bg-zinc-900/60 border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400 flex items-center justify-between text-xs font-medium">
+                                <span className="flex items-center gap-1.5">
+                                  <Calendar className="w-3.5 h-3.5 flex-shrink-0 text-slate-400" />
+                                  <span className="text-[10px] font-mono">{dateFormatted}</span>
+                                </span>
+                              </div>
+                            );
+                          }
+                          const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                           return (
                             <div className={`mt-1.5 px-3 py-1.5 rounded-xl border flex items-center justify-between text-xs font-semibold ${
                               dueInfo.isOverdue
@@ -1666,7 +1673,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                       {/* PENDING DEBT EXTENSION ACTION BANNER */}
-                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingExtension?.status === 'PENDING' && !isTransactionSettled(tx) && (() => {
+                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && !isCancelledOrRejectedTransaction(tx) && tx.pendingExtension?.status === 'PENDING' && !isTransactionSettled(tx) && (() => {
                         const isCreditor = tx.isRequestCashflow
                           ? (getTransactionCashflowKind(tx) === 'INCOME' || tx.signedAmount > 0)
                           : tx.signedAmount < 0; // they owe you -> YOU are the creditor
@@ -1731,7 +1738,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       })()}
 
                       {/* PENDING DEBT AMOUNT MODIFICATION ACTION BANNER */}
-                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && tx.pendingAmountModification?.status === 'PENDING' && !isTransactionSettled(tx) && (() => {
+                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && !isCancelledOrRejectedTransaction(tx) && tx.pendingAmountModification?.status === 'PENDING' && !isTransactionSettled(tx) && (() => {
                         const pm = tx.pendingAmountModification!;
                         const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
                         const cleanRequester = (pm.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
@@ -1856,49 +1863,33 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         <div className="px-4 pb-4 pt-2 border-t border-slate-200/90 dark:border-zinc-800/80 bg-slate-50/70 dark:bg-[#0E1117] space-y-2.5 animate-in fade-in-50 duration-150">
 
 
-                          {/* REJECTED TRANSACTION DETAIL BOX */}
-                          {tx.status === 'REJECTED' && (
-                            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1 shadow-xs">
+                          {/* CANCELLED / REJECTED TRANSACTION DETAIL BOX */}
+                          {(tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy)) && (
+                            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 shadow-xs">
                               <div className="flex items-center gap-1.5 font-bold text-xs">
                                 <XCircle className="w-4 h-4 text-rose-500 flex-shrink-0" />
-                                <span>{isArabic ? 'المعاملة مرفوضة رسمياً من الطرفين' : 'Transaction Officially Rejected by Both Parties'}</span>
+                                <span>{getTransactionCancelOrRejectDisplay(tx, currentUsername, isArabic)}</span>
                               </div>
-                              {tx.rejectionReason && (
-                                <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                                  {isArabic ? 'سبب الرفض:' : 'Rejection Reason:'} "{translateServerMessage(tx.rejectionReason, lang)}"
-                                </p>
-                              )}
-                              {tx.confirmedBy && (
-                                <p className="text-[10px] text-rose-500/80 font-mono">
-                                  {(() => {
-                                    const cleanActor = String(tx.confirmedBy || '').replace(/^@+/, '').trim();
-                                    const actorText =
-                                      tx.isDeletedPeerSnapshot ||
-                                      cleanActor === 'حساب محذوف' ||
-                                      cleanActor.toLowerCase() === 'deleted account'
-                                        ? (isArabic ? 'حساب محذوف' : 'Deleted Account')
-                                        : `@${cleanActor}`;
-                                    return isArabic ? `رُفِضت بواسطة: ${actorText}` : `Rejected by: ${actorText}`;
-                                  })()}
-                                </p>
-                              )}
                             </div>
                           )}
 
-                          {/* Note / Memo if present */}
-                          {tx.note && (
-                            <div className="flex items-start gap-2 text-xs text-slate-700 dark:text-zinc-300 p-2.5 rounded-xl bg-white dark:bg-[#13161F]/70 border border-slate-200 dark:border-zinc-800/70 shadow-xs">
-                              <FileText className="w-4 h-4 text-slate-500 dark:text-zinc-400 flex-shrink-0 mt-0.5" />
-                              <div>
-                                <span className="text-slate-500 dark:text-zinc-400 text-[11px] block font-semibold">
-                                  {isArabic ? 'الملاحظة المسجلة:' : 'Recorded Note:'}
-                                </span>
-                                <p className="text-slate-800 dark:text-zinc-200 break-words mt-0.5 leading-relaxed">
-                                  {translateServerMessage(tx.note, lang)}
-                                </p>
+                          {/* Recorded Note / Memo (Always displayed for both parties; shows "فارغة" / "Empty" when absent) */}
+                          {(() => {
+                            const noteInfo = getRecordedTransactionNoteText(tx.note, isArabic);
+                            return (
+                              <div className="flex items-start gap-2 text-xs text-slate-700 dark:text-zinc-300 p-2.5 rounded-xl bg-white dark:bg-[#13161F]/70 border border-slate-200 dark:border-zinc-800/70 shadow-xs">
+                                <FileText className="w-4 h-4 text-slate-500 dark:text-zinc-400 flex-shrink-0 mt-0.5" />
+                                <div>
+                                  <span className="text-slate-500 dark:text-zinc-400 text-[11px] block font-semibold">
+                                    {isArabic ? 'الملاحظة المسجلة:' : 'Recorded Note:'}
+                                  </span>
+                                  <p className={`break-words mt-0.5 leading-relaxed ${noteInfo.hasNote ? 'text-slate-800 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500 italic'}`}>
+                                    {noteInfo.hasNote ? translateServerMessage(noteInfo.displayNote, lang) : noteInfo.displayNote}
+                                  </p>
+                                </div>
                               </div>
-                            </div>
-                          )}
+                            );
+                          })()}
 
 
                           {/* Multi-Currency Settlement Agreement Detail (Point 6) */}
@@ -1920,11 +1911,33 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {(isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && (
                             <div className="space-y-2 pt-1 border-t border-slate-200/80 dark:border-zinc-800/60">
                               {tx.dueDate ? (() => {
-                                const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
+                                const isStoppedTimer = tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy);
                                 const dateFormatted = new Date(tx.dueDate).toLocaleDateString(
                                   isArabic ? 'ar-SA' : 'en-US',
                                   { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
                                 );
+                                if (isStoppedTimer) {
+                                  return (
+                                    <div className="p-2.5 rounded-xl border bg-white dark:bg-[#13161F]/70 border-slate-200 dark:border-zinc-800/70 text-slate-600 dark:text-zinc-300 space-y-1.5 shadow-xs">
+                                      <div className="flex items-center justify-between text-xs">
+                                        <span className="font-medium flex items-center gap-1">
+                                          <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                                          <span>
+                                            {isActualExpense
+                                              ? (isArabic ? 'أجل استحقاق المصروف:' : 'Expense Due Date:')
+                                              : isActualIncome
+                                              ? (isArabic ? 'موعد استلام العائد:' : 'Income Expected Date:')
+                                              : (isArabic ? 'أجل استحقاق الدين:' : 'Debt Due Date:')}
+                                          </span>
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
+                                        {dateFormatted}
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                                const dueInfo = getRemainingTimeText(tx.dueDate, isArabic);
                                 return (
                                   <div className={`p-2.5 rounded-xl border space-y-1.5 shadow-xs ${
                                     dueInfo.isOverdue
@@ -1973,7 +1986,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               )}
 
                               {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
-                              {!isTransactionImmutableHistoryRecord(tx) && !isTransactionSettled(tx) && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                              {!isTransactionImmutableHistoryRecord(tx) && !isTransactionSettled(tx) && !isCancelledOrRejectedTransaction(tx) && !isTxPending(tx) && (() => {
                                 const isBilateralDatedRequest = Boolean(
                                   tx.isRequestCashflow &&
                                   tx.dueDate &&
@@ -2403,7 +2416,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                           {/* Settle Debt Button or Pending Settlement Status for this transaction */}
-                          {!isTransactionImmutableHistoryRecord(tx) && (isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (
+                          {!isTransactionImmutableHistoryRecord(tx) && (isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && !isCancelledOrRejectedTransaction(tx) && !isTxPending(tx) && (
                             <div className="pt-1">
                               {tx.pendingSettlement?.status === 'PENDING' ? (
                                 <div className="w-full py-2.5 px-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs">
@@ -2464,7 +2477,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
 
                           {/* Extend Deadline Button for ALL Transactions (placed between Confirm Settlement and Edit Transaction) */}
-                          {!isTransactionImmutableHistoryRecord(tx) && (isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && tx.status !== 'REJECTED' && !isTxPending(tx) && (() => {
+                          {!isTransactionImmutableHistoryRecord(tx) && (isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && !isCancelledOrRejectedTransaction(tx) && !isTxPending(tx) && (() => {
                             const isBilateralDatedRequest = Boolean(
                               tx.isRequestCashflow &&
                               tx.dueDate &&
@@ -2515,9 +2528,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             );
                           })()}
 
-                          {/* Edit / Request Edit Button for ALL Transactions (Hidden permanently after full settlement, or if confirmed undated request or immutable history) */}
+                          {/* Edit / Request Edit Button for ALL Transactions (Hidden permanently after full settlement, cancelled/rejected, confirmed undated request, or immutable history) */}
                           {(() => {
-                            if (isTransactionImmutableHistoryRecord(tx)) return null;
+                            if (isTransactionImmutableHistoryRecord(tx) || isCancelledOrRejectedTransaction(tx)) return null;
                             const isDirectUndatedCf = isEditableDirectUndatedCashflow(tx);
                             const isFullySettled = !isDirectUndatedCf && isTransactionSettled(tx);
                             if (isFullySettled) return null;
@@ -2608,7 +2621,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               !isDirectTx &&
                               !isTransactionImmutableHistoryRecord(tx) &&
                               tx.signedAmount !== 0 &&
-                              tx.status !== 'REJECTED' &&
+                              !isCancelledOrRejectedTransaction(tx) &&
                               tx.status !== 'PENDING_APPROVAL' &&
                               !isTxPending(tx) &&
                               tx.pendingAmountModification?.status !== 'PENDING'
@@ -2668,25 +2681,26 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             const isPending = tx.status === 'PENDING_APPROVAL';
                             const isSenderOfPending = isPending && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
                             const isIncomingPending = isPending && !isSenderOfPending;
-                            const isConfirmedBilateralOnlineDebt = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && Boolean(tx.targetUsername) && tx.status === 'CONFIRMED';
-                            const isDebtUnsettled = !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status === 'CONFIRMED' && !tx.canceledBy;
+                            const isClosedRejectedOrCancelled = tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy);
+                            const isConfirmedBilateralOnlineDebt = !isClosedRejectedOrCancelled && !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && Boolean(tx.targetUsername) && tx.status === 'CONFIRMED';
+                            const isDebtUnsettled = !isClosedRejectedOrCancelled && !isDirectCashflow && !tx.isRequestCashflow && !isDirectDebtOnly && !tx.settled && tx.status === 'CONFIRMED';
                             const isImmutableHistory = isTransactionImmutableHistoryRecord(tx);
-                            const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || isConfirmedRequest || isIncomingPending;
+                            const isDeleteDisabled = isImmutableHistory || isDebtUnsettled || isConfirmedBilateralOnlineDebt || (isConfirmedRequest && !isClosedRejectedOrCancelled) || isIncomingPending;
 
                             const deleteTooltip = tx.isDeletedPeerSnapshot
                               ? (isArabic ? 'سجل موثق لحساب محذوف ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a deleted account permanently locked against deletion and editing')
                               : tx.isFormerFriendTx
                               ? (isArabic ? 'سجل موثق لصديق سابق ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a former friend permanently locked against deletion and editing')
-                              : isConfirmedRequest
+                              : isConfirmedRequest && !isClosedRejectedOrCancelled
                               ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Cannot delete request transactions (income or expenses) after acceptance and approval by the counterparty')
                               : isConfirmedBilateralOnlineDebt
                               ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Cannot delete bilateral debts in Online mode to protect financial integrity and rights')
                               : isDebtUnsettled
                               ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')
                               : isIncomingPending
-                              ? (isArabic ? 'يرجى البت في الطلب المعلق بالقبول أو الرفض' : 'Please accept or reject the pending request')
-                              : tx.status === 'REJECTED'
-                              ? (isArabic ? 'حذف المعاملة المرفوضة نهائياً' : 'Permanently delete rejected transaction')
+                              ? (isArabic ? 'يرجى قبول أو رفض الطلب المعلق' : 'Please accept or reject the pending request')
+                              : isClosedRejectedOrCancelled
+                              ? (isArabic ? 'حذف المعاملة نهائياً' : 'Permanently delete transaction')
                               : isPending
                               ? (isArabic ? 'إلغاء وسحب طلب المعاملة المعلق' : 'Cancel and withdraw pending request')
                               : (!tx.settled && isDirectDebtOnly)
@@ -2793,17 +2807,17 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         lang={lang}
         itemTitle={txToDelete ? `${getTransactionCounterpartyDisplayName(txToDelete, isArabic)} (${formatTransactionInCurrency(txToDelete, currencyCode, isArabic)})` : undefined}
         customTitle={
-          // 1. REJECTED TRANSACTIONS
-          txToDelete?.status === 'REJECTED'
+          // 1. REJECTED / CANCELLED TRANSACTIONS
+          isCancelledOrRejectedTransaction(txToDelete)
             ? (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
-              ? (isArabic ? 'تأكيد حذف معاملة العوائد المرفوضة' : 'Confirm Delete Rejected Income Transaction')
+              ? (isArabic ? 'تأكيد حذف معاملة العوائد الملغاة أو المرفوضة' : 'Confirm Delete Cancelled/Rejected Income Transaction')
               : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
-              ? (isArabic ? 'تأكيد حذف معاملة المصاريف المرفوضة' : 'Confirm Delete Rejected Expense Transaction')
+              ? (isArabic ? 'تأكيد حذف معاملة المصاريف الملغاة أو المرفوضة' : 'Confirm Delete Cancelled/Rejected Expense Transaction')
               : txToDelete?.subType === 'SETTLEMENT'
-              ? (isArabic ? 'تأكيد حذف معاملة التصفية المرفوضة' : 'Confirm Delete Rejected Settlement Transaction')
+              ? (isArabic ? 'تأكيد حذف معاملة التصفية الملغاة أو المرفوضة' : 'Confirm Delete Cancelled/Rejected Settlement Transaction')
               : ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM')
-              ? (isArabic ? 'تأكيد حذف معاملة الدين لك المرفوضة' : 'Confirm Delete Rejected Debt Owed to You')
-              : (isArabic ? 'تأكيد حذف معاملة الدين عليك المرفوضة' : 'Confirm Delete Rejected Debt You Owe')
+              ? (isArabic ? 'تأكيد حذف معاملة الدين لك الملغاة أو المرفوضة' : 'Confirm Delete Cancelled/Rejected Debt Owed to You')
+              : (isArabic ? 'تأكيد حذف معاملة الدين عليك الملغاة أو المرفوضة' : 'Confirm Delete Cancelled/Rejected Debt You Owe')
 
           // 2. PENDING REQUEST TRANSACTIONS
           : txToDelete?.status === 'PENDING_APPROVAL'

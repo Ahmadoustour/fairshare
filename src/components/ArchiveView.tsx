@@ -31,6 +31,8 @@ import {
   hasTransactionDueDate,
   getTransactionCashflowKind,
   isTransactionSettled,
+  getRecordedTransactionNoteText,
+  getTransactionCancelOrRejectDisplay,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveContactAvatar } from '../utils/avatarColors';
 import { storageService } from '../services/storageService';
@@ -448,7 +450,12 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   ({isArabic ? 'صديق سابق' : 'Former Friend'})
                 </span>
               )}
-              {tx.note && <span className="text-slate-400 font-normal"> - {translateServerMessage(tx.note, lang)}</span>}
+              {(() => {
+                const noteInfo = getRecordedTransactionNoteText(tx.note, isArabic);
+                return noteInfo.hasNote ? (
+                  <span className="text-slate-400 font-normal"> - {translateServerMessage(noteInfo.displayNote, lang)}</span>
+                ) : null;
+              })()}
             </div>
             <div className="my-1 flex items-center gap-1.5 flex-wrap">
               <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${badgeColor}`}>
@@ -461,13 +468,14 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   <span>{isArabic ? 'مسدد بالكامل ✓' : 'Settled in full ✓'}</span>
                 </span>
               )}
-              {tx.status === 'REJECTED' && (() => {
+              {(tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy)) && (() => {
                 const myClean = cleanUsername(currentUsername);
                 const rejectedClean = cleanUsername(tx.rejectedBy);
                 const canceledClean = cleanUsername(tx.canceledBy);
                 const senderClean = cleanUsername(tx.senderUsername);
                 const isCancellation = Boolean(
                   canceledClean ||
+                    tx.status === 'CANCELLED' ||
                     (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
                 );
                 const wasCancelledByMe = isCancellation && ((Boolean(canceledClean) && canceledClean === myClean) || (Boolean(senderClean) && senderClean === myClean));
@@ -530,12 +538,6 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                   <span>{translateCategory(tag, lang)}</span>
                 </span>
               ))}
-              {tx.status === 'CONFIRMED' && !tx.isDirectDebt && !tx.isDirectCashflow && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                  <ShieldCheck className="w-2.5 h-2.5" />
-                  <span>{isArabic ? 'موثق أونلاين' : 'Verified Online'}</span>
-                </span>
-              )}
               {tx.isDeletedPeerSnapshot && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-700 dark:text-zinc-300 bg-slate-500/15 border border-slate-400/30 px-2 py-0.5 rounded-md">
                   <ShieldCheck className="w-2.5 h-2.5" />
@@ -550,56 +552,32 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
             </div>
 
             {/* Rejected / Cancelled Info */}
-            {tx.status === 'REJECTED' && (() => {
-              const myClean = cleanUsername(currentUsername);
-              const rejectedClean = cleanUsername(tx.rejectedBy);
-              const canceledClean = cleanUsername(tx.canceledBy);
-              const senderClean = cleanUsername(tx.senderUsername);
-              const isCancellation = Boolean(
-                canceledClean ||
-                  (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
-              );
-              const wasCancelledByMe = isCancellation && ((Boolean(canceledClean) && canceledClean === myClean) || (Boolean(senderClean) && senderClean === myClean));
-              const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
-              const detailHeading = isCancellation
-                ? (wasCancelledByMe
-                    ? (isArabic ? 'تم إلغاء الطلب من قِبلك' : 'Request Cancelled by You')
-                    : (isArabic ? 'تم إلغاء الطلب من المرسل' : 'Request Cancelled by Sender'))
-                : (wasRejectedByMe
-                    ? (isArabic ? 'تم رفض الطلب من قِبلك' : 'Request Rejected by You')
-                    : (isArabic ? 'تم رفض الطلب من الطرف الآخر' : 'Request Rejected by Counterparty'));
-              return (
-                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-1">
-                  <div className="font-bold text-[11px] flex items-center gap-1.5">
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>{detailHeading}</span>
-                  </div>
-                  {tx.rejectionReason && (
-                    <p className="text-[11px]">
-                      {isArabic ? 'السبب:' : 'Reason:'} "{translateServerMessage(tx.rejectionReason, lang)}"
-                    </p>
-                  )}
-                  {(tx.canceledBy || tx.rejectedBy || tx.confirmedBy) && (
-                    <p className="text-[10px] font-mono">
-                      {isArabic ? 'بواسطة:' : 'By:'} {formatActorLabel(tx.canceledBy || tx.rejectedBy || tx.confirmedBy)}
-                    </p>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Memo */}
-            {tx.note && (
-              <div className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-zinc-300 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800">
-                <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
-                <div>
-                  <span className="text-slate-500 dark:text-zinc-400 block font-semibold text-[10px]">
-                    {isArabic ? 'الملاحظة المسجلة:' : 'Recorded Note:'}
-                  </span>
-                  <p className="break-words mt-0.5">{translateServerMessage(tx.note, lang)}</p>
+            {(tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy)) && (
+              <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300">
+                <div className="font-bold text-[11px] flex items-center gap-1.5">
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>{getTransactionCancelOrRejectDisplay(tx, currentUsername, isArabic)}</span>
                 </div>
               </div>
             )}
+
+            {/* Memo */}
+            {(() => {
+              const noteInfo = getRecordedTransactionNoteText(tx.note, isArabic);
+              return (
+                <div className="flex items-start gap-2 text-[11px] text-slate-700 dark:text-zinc-300 p-2.5 rounded-lg bg-white dark:bg-[#13161F]/80 border border-slate-200/80 dark:border-zinc-800">
+                  <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <span className="text-slate-500 dark:text-zinc-400 block font-semibold text-[10px]">
+                      {isArabic ? 'الملاحظة المسجلة:' : 'Recorded Note:'}
+                    </span>
+                    <p className={`break-words mt-0.5 ${!noteInfo.hasNote ? 'text-slate-400 dark:text-zinc-500 italic' : ''}`}>
+                      {noteInfo.hasNote ? translateServerMessage(noteInfo.displayNote, lang) : noteInfo.displayNote}
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Multi-Currency Agreement */}
             {tx.settlementRateType && (
@@ -1216,7 +1194,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                               <span>{formatLocalDate(contact.archivedAt, isArabic)}</span>
                             </span>
                           )}
-                          <span>•</span>
+                          {contact.archivedAt && <span>•</span>}
                           <span className="font-mono">
                             {contactTxs.length} {isArabic ? 'معاملة' : 'transactions'}
                           </span>

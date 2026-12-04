@@ -99,7 +99,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
       setError(isArabic ? 'لا يمكن تمديد أجل دين تم سداده وتصفيته بالفعل' : 'Cannot extend a debt that is already settled');
       return;
     }
-    if (transaction.status === 'REJECTED') {
+    if (transaction.status === 'REJECTED' || transaction.status === 'CANCELLED' || Boolean(transaction.canceledBy)) {
       setError(isArabic ? 'لا يمكن تمديد معاملة مالية مرفوضة أو ملغاة' : 'Cannot extend a rejected or cancelled financial transaction');
       return;
     }

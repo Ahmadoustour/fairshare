@@ -2104,11 +2104,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                               {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
                             </label>
-                            {verifyResendCooldown > 0 && (
-                              <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
-                                ⏱ 00:{verifyResendCooldown < 10 ? '0' : ''}{verifyResendCooldown}
-                              </span>
-                            )}
                           </div>
                           <input
                             type="text"
@@ -2296,11 +2291,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                               {isArabic ? 'أدخل رمز التحقق المكون من 6 أرقام' : 'Enter the 6-digit verification code'}
                             </label>
-                            {emailResendCooldown > 0 && (
-                              <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
-                                ⏱ 00:{emailResendCooldown < 10 ? '0' : ''}{emailResendCooldown}
-                              </span>
-                            )}
                           </div>
                           <input
                             type="text"
@@ -2719,7 +2709,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 <RefreshCw className={`w-3.5 h-3.5 ${passwordLoading ? 'animate-spin' : ''}`} />
                                 <span>
                                   {resetOtpCooldown > 0
-                                    ? (isArabic ? `إعادة الإرسال بعد (${resetOtpCooldown} ث)` : `Resend in (${resetOtpCooldown}s)`)
+                                    ? (isArabic ? `إعادة الإرسال بعد (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})` : `Resend in (00:${resetOtpCooldown < 10 ? '0' : ''}${resetOtpCooldown})`)
                                     : (isArabic ? 'إعادة إرسال الرمز الآن' : 'Resend Code Now')}
                                 </span>
                               </button>

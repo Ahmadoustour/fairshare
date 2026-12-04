@@ -7,7 +7,7 @@ export type FlowType = 'THEY_GAVE_YOU' | 'YOU_PAID_THEM' | 'INCOME' | 'EXPENSE';
 
 export type AppSyncMode = 'ONLINE';
 
-export type TxApprovalStatus = 'CONFIRMED' | 'PENDING_APPROVAL' | 'PENDING' | 'REJECTED';
+export type TxApprovalStatus = 'CONFIRMED' | 'PENDING_APPROVAL' | 'PENDING' | 'REJECTED' | 'CANCELLED';
 
 export interface UserAccount {
   id: string;

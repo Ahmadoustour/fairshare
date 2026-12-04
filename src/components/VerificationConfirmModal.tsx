@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency, convertBetweenCurrencies, formatRawInCurrency } from '../utils/currencyRates';
-import { isConfirmOutflowTransaction } from '../utils/debtMatching';
+import { isConfirmOutflowTransaction, getRecordedTransactionNoteText } from '../utils/debtMatching';
 import { Language, translateServerMessage } from '../utils/translations';
 
 interface VerificationConfirmModalProps {
@@ -139,12 +139,16 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
               })()}
             </div>
 
-            {transaction.note && (
-              <p className="text-xs text-slate-600 dark:text-slate-300 flex items-start gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800">
-                <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
-                <span>{translateServerMessage(transaction.note, lang)}</span>
-              </p>
-            )}
+            {(() => {
+              const noteInfo = getRecordedTransactionNoteText(transaction.note, isArabic);
+              if (!noteInfo.hasNote) return null;
+              return (
+                <p className="text-xs text-slate-600 dark:text-slate-300 flex items-start gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800">
+                  <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
+                  <span>{translateServerMessage(noteInfo.displayNote, lang)}</span>
+                </p>
+              );
+            })()}
 
             <div className="text-[10px] text-slate-400 dark:text-slate-500 flex items-center gap-1">
               <Calendar className="w-3 h-3" />

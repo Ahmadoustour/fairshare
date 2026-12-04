@@ -5119,8 +5119,8 @@ export default function App() {
       }
     }
 
-    // Direct Debt Deletion OR Pending/Rejected Bilateral Transaction Deletion
-    if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'PENDING_APPROVAL')) {
+    // Direct Debt Deletion OR Pending/Rejected/Cancelled Bilateral Transaction Deletion
+    if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy) || tx.status === 'PENDING_APPROVAL')) {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       let updatedSettings = settings;
       // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
@@ -5155,7 +5155,7 @@ export default function App() {
         settingsRef.current = updatedSettings;
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         setSettings(updatedSettings);
-      } else if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
+      } else if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'CANCELLED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
         const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
           ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
@@ -5594,7 +5594,7 @@ export default function App() {
     // 1. Strictly isolate active transactions for this contact without exception
     // =========================================================================
     const contactActiveTxs = transactions.filter((t) => {
-      if (!t || t.settled || isTransactionImmutableHistoryRecord(t) || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+      if (!t || t.settled || isTransactionImmutableHistoryRecord(t) || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
       const isMatch =
         isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
         isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id);
@@ -5918,7 +5918,7 @@ export default function App() {
 
       const matchingDebts = transactions
         .filter((t) => {
-          if (t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'PENDING_APPROVAL') return false;
+          if (t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
           if (t.isDirectCashflow && !t.isRequestCashflow) return false;
           const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
           const isDatedIncome = (t.flowType === 'INCOME' || (t.isRequestCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
@@ -8266,7 +8266,7 @@ export default function App() {
 
     // CASE 2: CONFIRMED DEBT MODIFICATION (Smart Asymmetric Bilateral Rules)
     if (tx.status !== 'PENDING_APPROVAL') {
-      if (tx.settled || tx.status === 'REJECTED') {
+      if (tx.settled || tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy)) {
         showToast(
           isArabic
             ? 'لا يمكن تعديل معاملة دين مسددة بالكامل أو مرفوضة'
@@ -9466,7 +9466,7 @@ export default function App() {
     reason?: string
   ) => {
     if (!requireOnlineNetworkForAction()) return;
-    if (isTransactionImmutableHistoryRecord(tx) || tx.status === 'REJECTED' || tx.settled) {
+    if (isTransactionImmutableHistoryRecord(tx) || tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy) || tx.settled) {
       showToast(
         isArabic
           ? '⛔ لا يمكن تعديل أو التفاوض على معاملة مرفوضة أو مسددة أو مقفلة'
@@ -12186,6 +12186,8 @@ export default function App() {
       if (
         !tx.settled &&
         tx.status !== 'REJECTED' &&
+        tx.status !== 'CANCELLED' &&
+        !tx.canceledBy &&
         tx.pendingAmountModification?.status === 'PENDING' &&
         myU &&
         tx.pendingAmountModification.requestedBy.toLowerCase().replace(/^@+/, '').trim() !== myU
@@ -12201,6 +12203,8 @@ export default function App() {
       if (
         !tx.settled &&
         tx.status !== 'REJECTED' &&
+        tx.status !== 'CANCELLED' &&
+        !tx.canceledBy &&
         tx.pendingExtension?.status === 'PENDING' &&
         myU &&
         tx.pendingExtension.requestedBy.toLowerCase().replace(/^@+/, '').trim() !== myU

@@ -789,7 +789,7 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
                       className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
                     >
                       <Clock className="w-3 h-3 flex-shrink-0" />
-                      <span>{isArabic ? 'عرض في صفحة المعاملات للبت بالطلب 📋' : 'View in Transactions page to decide on the request 📋'}</span>
+                      <span>{isArabic ? 'عرض في صفحة المعاملات 📋' : 'View in Transactions page 📋'}</span>
                     </button>
                   </div>
                 )}
