@@ -1947,7 +1947,6 @@ function getSettlementLimitResetTimestampServer(
 }
 
 const MAX_SETTLEMENTS_PER_CYCLE_SERVER = 3;
-const MAX_DAILY_ONLINE_REQUESTS_PER_PEER_SERVER = 7;
 const MAX_DAILY_ONLINE_REQUESTS_GLOBAL_SERVER = 40;
 const MAX_PENDING_REQUESTS_PER_PEER_SERVER = 8;
 const MAX_DAILY_DIRECT_TRANSACTIONS_SERVER = 75;
@@ -18713,11 +18712,30 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
                 const isRestoredConfirmed = restoredStatus === 'CONFIRMED';
                 const isRestoredClosedRejCan =
                   restoredStatus === 'REJECTED' || restoredStatus === 'CANCELLED' || Boolean(effectiveTx.canceledBy || prev.canceledBy);
+                const effCidLow = String(effectiveTx.contactId || '').trim().toLowerCase();
+                const isRestoredDirect = Boolean(
+                  !effectiveTx.isRequestCashflow &&
+                  !isServerSettlementTx(effectiveTx) &&
+                  (
+                    effectiveTx.isDirectDebt ||
+                    effectiveTx.isDirectCashflow ||
+                    (!effectiveTx.targetUsername &&
+                      !effectiveTx.senderUsername &&
+                      !effectiveTx.targetUserId &&
+                      !effectiveTx.senderUserId &&
+                      !String(effectiveTx.id || '').startsWith('tx_mirror_') &&
+                      !String(effectiveTx.originalTxId || '').startsWith('tx_mirror_') &&
+                      !effCidLow.startsWith('c-online-friend-') &&
+                      !String(effectiveTx.contactName || '').trim().startsWith('@'))
+                  )
+                );
                 const restoredEntry: any = {
                   ...effectiveTx,
                   id: stableId,
                   status: restoredStatus,
-                  isImmutable: isRestoredConfirmed
+                  isImmutable: isRestoredDirect && !isServerImmutableHistoryTx(effectiveTx) && !isServerImmutableHistoryTx(prev)
+                    ? false
+                    : isRestoredConfirmed
                     ? true
                     : isRestoredClosedRejCan
                     ? (isServerImmutableHistoryTx(effectiveTx) || isServerImmutableHistoryTx(prev))
@@ -21930,17 +21948,15 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       }
     }
 
-    // 3. Online New Request Quotas (40 global/24h, 7/24h per peer, 8 pending per peer, 3 consecutive rejections shield)
+    // 3. Online New Request Quotas (40 global/24h, 8 pending per peer, 3 consecutive rejections shield)
     if (!isNewSettlementReq && !isDirectTxInput && enforceAllLimits) {
       const nowMs = Date.now();
       const oneDayMs = 24 * 60 * 60 * 1000;
-      let countIn24h = 0;
       let global24hCount = 0;
       let pendingForPeerCount = 0;
 
       const seenGlobalKeys = new Set<string>();
       const seenPendingKeys = new Set<string>();
-      const seen24hTxKeys = new Set<string>();
       const peerTimeline = new Map<string, { status: string; timeMs: number }>();
 
       for (const t of senderAllTxsForQuota) {
@@ -21993,10 +22009,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           if (!prevEntry || t.status === 'CONFIRMED') {
             peerTimeline.set(txKey, { status: String(t.status || ''), timeMs: tTime });
           }
-          if (seen24hTxKeys.has(txKey)) continue;
-          seen24hTxKeys.add(txKey);
         }
-        countIn24h++;
       }
 
       const orderedPeerRequests = Array.from(peerTimeline.values()).sort((a, b) => b.timeMs - a.timeMs);
@@ -22032,15 +22045,6 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           success: false,
           quotaExceeded: true,
           globalQuotaExceeded: true,
-          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
-        });
-      }
-
-      if (countIn24h >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER_SERVER) {
-        return res.status(429).json({
-          success: false,
-          quotaExceeded: true,
-          maxDailyNewRequests: MAX_DAILY_ONLINE_REQUESTS_PER_PEER_SERVER,
           error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
         });
       }
@@ -27035,12 +27039,51 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         (tx.rejectedBy && st !== 'CONFIRMED' && st !== 'SETTLED')
       );
     };
+    const isServerRequestOrBilateralTx = (tx: any): boolean => {
+      if (!tx || typeof tx !== 'object') return false;
+      if (
+        Boolean(tx.isRequestCashflow) ||
+        Boolean(tx.requestCashflowKind) ||
+        isServerSettlementTx(tx)
+      ) {
+        return true;
+      }
+      const cIdLow = String(tx.contactId || '').trim().toLowerCase();
+      const isExplicitLocalContact =
+        cIdLow.startsWith('c-online-local-') || cIdLow.startsWith('c-local-');
+      const hasExplicitPeer = Boolean(
+        tx.targetUsername ||
+        tx.senderUsername ||
+        tx.targetUserId ||
+        tx.senderUserId ||
+        String(tx.id || '').startsWith('tx_mirror_') ||
+        String(tx.originalTxId || '').startsWith('tx_mirror_') ||
+        cIdLow.startsWith('c-online-friend-')
+      );
+      if (hasExplicitPeer) return true;
+      if (
+        !tx.isDirectDebt &&
+        !tx.isDirectCashflow &&
+        !isExplicitLocalContact &&
+        String(tx.contactName || '').trim().startsWith('@')
+      ) {
+        return true;
+      }
+      return false;
+    };
     const isTxConfirmedOrSettledServer = (tx: any): boolean => {
       if (!tx) return false;
+      if (isTxClosedRejOrCanServer(tx)) return false;
+      if (!isServerRequestOrBilateralTx(tx)) return false;
       const st = String(tx.status || '').toUpperCase();
       return Boolean(
-        !isTxClosedRejOrCanServer(tx) &&
-        (st === 'CONFIRMED' || st === 'SETTLED' || tx.isImmutable)
+        st === 'CONFIRMED' ||
+        st === 'SETTLED' ||
+        tx.settled === true ||
+        tx.isSettled === true ||
+        (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0) ||
+        tx.isImmutable ||
+        tx.confirmedBy
       );
     };
     const pickBestCopy = (copies: Array<{ key: string; tx: any }>) => {
@@ -27088,8 +27131,39 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
       }
     }
 
-    // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
     if (locatedTx) {
+      // Sub-account ledger isolation: never allow sub-account to delete primary tx, or primary to delete sub-account tx
+      const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
+      const isLocatedOwnLedger = Boolean(locatedOwnerKey && doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet));
+      const isLocatedOwnOrOwnedSubLedger = Boolean(
+        locatedOwnerKey &&
+        doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet, { includeSubAccounts: true })
+      );
+      if (isSubAccDelTarget && locatedOwnerKey) {
+        const subLockObj = await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId);
+        const subAccUname = subLockObj?.username ? String(subLockObj.username) : undefined;
+        if (!doesLedgerEntryMatchSubAccountOnlyServer(locatedOwnerKey, ledgers[locatedOwnerKey], cleanAccId, subAccUname)) {
+          return res.status(403).json({
+            success: false,
+            subAccountForbidden: true,
+            error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
+          });
+        }
+      } else if (
+        !isSubAccDelTarget &&
+        isLocatedOwnOrOwnedSubLedger &&
+        locatedOwnerKey &&
+        !isUserRecordSubAccountServer(callerUser) &&
+        isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)
+      ) {
+        return res.status(403).json({
+          success: false,
+          subAccountForbidden: true,
+          error: 'لا يُسمح للحساب الرئيسي بحذف معاملات الحساب الفرعي دون تحديد الحساب الفرعي',
+        });
+      }
+
+      // STRICT BILATERAL DEBT & CONFIRMED REQUEST IMMUTABILITY SHIELD
       if (allMatchedCopies.some((c) => isServerImmutableHistoryTx(c.tx)) || isServerImmutableHistoryTx(locatedTx)) {
         return res.status(403).json({
           success: false,
@@ -27104,55 +27178,30 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         !anyConfirmedOrSettledCopy &&
         (anyClosedRejectedOrCancelledCopy || isTxClosedRejOrCanServer(locatedTx))
       );
+      const isReqOrBilateralTx = isServerRequestOrBilateralTx(locatedTx);
       const isServerRequestCashflow = Boolean(
         locatedTx.isRequestCashflow ||
         locatedTx.requestCashflowKind ||
-        (!locatedTx.isDirectCashflow &&
-          (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE') &&
-          Boolean(
-            locatedTx.targetUsername ||
-            locatedTx.senderUsername ||
-            locatedTx.targetUserId ||
-            locatedTx.senderUserId ||
-            locatedTx.id?.startsWith('tx_mirror_')
-          ))
+        (isReqOrBilateralTx && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE'))
       );
-      const isConfirmedRequestCashflow = Boolean(
-        isServerRequestCashflow &&
-        !isClosedRejectedOrCancelledTx
-      );
-      if (isConfirmedRequestCashflow) {
+
+      if (!isClosedRejectedOrCancelledTx && isReqOrBilateralTx) {
+        if (isServerRequestCashflow) {
+          return res.status(403).json({
+            success: false,
+            immutableError: true,
+            error: 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها أو انتهائها لحماية الحقوق والنزاهة المالية',
+          });
+        }
         return res.status(403).json({
           success: false,
           immutableError: true,
-          error: 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر لحماية الحقوق والنزاهة المالية',
+          debtDeletionForbidden: true,
+          error: 'يُمنع منعاً باتاً حذف معاملات الطلبات المقبولة أو المنتهية لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية',
         });
       }
 
-      const isDirectCashflow = Boolean(
-        !isServerRequestCashflow &&
-        (locatedTx.isDirectCashflow ||
-          (locatedTx.isDirectDebt && !locatedTx.targetUsername) ||
-          (!locatedTx.targetUsername && !locatedTx.senderUsername && (locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE')))
-      );
-      if (!isDirectCashflow) {
-        const isSettledOrClosed = Boolean(
-          locatedTx.settled ||
-          locatedTx.isSettled ||
-          isClosedRejectedOrCancelledTx
-        );
-        if (!isSettledOrClosed) {
-          return res.status(403).json({
-            success: false,
-            debtDeletionForbidden: true,
-            error: 'يُمنع منعاً باتاً حذف معاملات الديون النشطة لكلا الطرفين (الدائن والمدين) لحماية الحقوق والنزاهة المالية',
-          });
-        }
-      }
-
       // Ownership verification for direct cashflow or bilateral participant deletion (caller ledger only)
-      const delCheckSet = new Set([effectiveUserId, cleanUid, cleanUsername, !isGenericDelAcc ? cleanAccId : ''].filter(Boolean).map((s) => String(s).toLowerCase()));
-      const isLocatedOwnLedger = Boolean(locatedOwnerKey && doesLedgerKeyBelongToKeys(locatedOwnerKey, ledgers[locatedOwnerKey], delCheckSet));
       if (locatedOwnerKey && !isLocatedOwnLedger) {
         const txSender = sanitizeUsername(locatedTx.senderUsername);
         const txTarget = sanitizeUsername(locatedTx.targetUsername);
@@ -27167,25 +27216,6 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
             error: 'لا تملك صلاحية حذف معاملة تخص حساباً آخر',
           });
         }
-      }
-
-      // Sub-account ledger isolation: never allow sub-account to delete primary tx, or primary to delete sub-account tx
-      if (isSubAccDelTarget && locatedOwnerKey) {
-        const subLockObj = await resolveOwnedSubAccountLockTargetServer(req, auth.authUser, cleanAccId);
-        const subAccUname = subLockObj?.username ? String(subLockObj.username) : undefined;
-        if (!doesLedgerEntryMatchSubAccountOnlyServer(locatedOwnerKey, ledgers[locatedOwnerKey], cleanAccId, subAccUname)) {
-          return res.status(403).json({
-            success: false,
-            subAccountForbidden: true,
-            error: 'غير مصرح بتنفيذ هذه العملية من هذا الحساب',
-          });
-        }
-      } else if (!isSubAccDelTarget && isLocatedOwnLedger && locatedOwnerKey && !isUserRecordSubAccountServer(callerUser) && isSubAccountLedgerEntryServer(locatedOwnerKey, ledgers[locatedOwnerKey], callerUser)) {
-        return res.status(403).json({
-          success: false,
-          subAccountForbidden: true,
-          error: 'لا يُسمح للحساب الرئيسي بحذف معاملات الحساب الفرعي دون تحديد الحساب الفرعي',
-        });
       }
     }
 
@@ -27232,16 +27262,26 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
         : (canonDelWallet ? canonDelWallet.cash : (canDelUseCallerUserWallet && typeof callerUser?.walletCash === 'number' ? callerUser.walletCash : 0));
       const walletCurr = String(ownerEntry?.walletCurrency || canonDelWallet?.currency || (canDelUseCallerUserWallet ? callerUser?.walletCurrency : undefined) || 'USD').toUpperCase();
 
-      const isDirectCash = !locatedTx.isRequestCashflow && Boolean(
-        locatedTx.isDirectCashflow || locatedTx.flowType === 'INCOME' || locatedTx.flowType === 'EXPENSE'
+      const isClosedRejCanForCash = isTxClosedRejOrCanServer(locatedTx);
+      const isDirectForCash = !isClosedRejCanForCash && !isServerRequestOrBilateralTx(locatedTx);
+      const isDirectDebtForCash = Boolean(
+        isDirectForCash &&
+        (locatedTx.isDirectDebt || (!locatedTx.isDirectCashflow && locatedTx.flowType !== 'INCOME' && locatedTx.flowType !== 'EXPENSE'))
+      );
+      const isDirectDebtSettledForCash = Boolean(
+        isDirectDebtForCash &&
+        (locatedTx.settled === true ||
+          locatedTx.isSettled === true ||
+          String(locatedTx.status || '').toUpperCase() === 'SETTLED' ||
+          (typeof locatedTx.remainingAmount === 'number' && locatedTx.remainingAmount <= 0))
       );
       const hasServerAppliedWallet = Boolean(
         locatedTx.serverWalletApplied === true &&
         typeof locatedTx.serverWalletDelta === 'number' &&
         Number.isFinite(locatedTx.serverWalletDelta)
       );
-      if (isDirectCash || locatedTx.isDirectDebt) {
-        if (locatedTx.isDirectDebt && locatedTx.settled === true) {
+      if (isDirectForCash) {
+        if (isDirectDebtSettledForCash) {
           resolvedWalletCash = baseCash;
         } else if (hasServerAppliedWallet) {
           const trackedCurr = String(locatedTx.serverWalletCurrency || locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();

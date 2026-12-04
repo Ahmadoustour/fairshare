@@ -17,6 +17,8 @@ import {
   getRecordedTransactionNoteText,
   filterLedgerTransactions,
   isCancelledOrRejectedTransaction,
+  isDirectTransactionEntity,
+  isRequestOrBilateralTransaction,
   getPendingPeerLimitReachedMessage,
 } from '../src/utils/debtMatching';
 import { storageService } from '../src/services/storageService';
@@ -695,8 +697,8 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
     expect(bannerHtml).not.toContain('طلب اعتماد معاملة مالية واردة');
     expect(bannerHtml).not.toContain('[معاملة من @ahmad2]');
     expect(bannerHtml).toContain('animate-bell-shake');
-    expect(bannerHtml).toContain('طلب منك دين بأجل');
-    expect(bannerHtml).toContain('طلب منك مصروف دون أجل');
+    expect(bannerHtml).toContain('طلب إقراضك بأجل');
+    expect(bannerHtml).toContain('طلب سداد مصروف دون أجل');
     expect(bannerHtml).toContain('قبول');
     expect(bannerHtml).toContain('مفاوضة');
     expect(bannerHtml).toContain('رفض');
@@ -1709,5 +1711,361 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       .send({ userId: idDelBidi, password: 'Password123!', otp: bidiWrappedOtp, secureDelete: true, lang: 'ar' });
     expect(delBidiRes.status).toBe(200);
     expect(delBidiRes.body.success).toBe(true);
+  });
+
+  test('11. Enforces universal delete policy: ANY direct tx & rejected/cancelled requests are deletable; accepted & ended/settled requests are strictly locked', async () => {
+    const directIncome: Transaction = {
+      id: 'tx_dir_inc_11',
+      contactId: 'c_direct_income',
+      contactName: 'Salary',
+      signedAmount: 200,
+      originalAmount: 200,
+      originalCurrency: 'USD',
+      flowType: 'INCOME',
+      category: 'Income',
+      date: nowIso,
+      dueDate: futureDueIso,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: true,
+      isImmutable: true, // even if stale data stamped isImmutable, direct tx must remain deletable
+    };
+    const directDebtNoFlag: Transaction = {
+      id: 'tx_dir_debt_noflag_11',
+      contactId: 'c_local_personal_1',
+      contactName: 'Khalid Personal',
+      signedAmount: -120,
+      originalAmount: 120,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      category: 'Loan & Repayment',
+      date: nowIso,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: false,
+    };
+    const directDebtSettled: Transaction = {
+      ...directDebtNoFlag,
+      id: 'tx_dir_debt_settled_11',
+      settled: true,
+      isDirectDebt: true,
+    };
+
+    for (const dtx of [directIncome, directDebtNoFlag, directDebtSettled]) {
+      expect(isDirectTransactionEntity(dtx)).toBe(true);
+      expect(isRequestOrBilateralTransaction(dtx)).toBe(false);
+      expect(isTransactionDeleteDisabled(dtx, true, 'alice')).toBe(false);
+      const html = renderToStaticMarkup(
+        React.createElement(UnifiedExpensesAndGroups, {
+          transactions: [dtx],
+          contacts: [
+            {
+              id: 'c_local_personal_1',
+              name: 'Khalid Personal',
+              isOnline: false,
+              netBalanceUSD: -120,
+              totalGivenUSD: 120,
+              totalPaidUSD: 0,
+              createdAt: nowIso,
+            },
+          ],
+          currencyCode: 'USD',
+          walletCash: 500,
+          walletCurrency: 'USD',
+          lang: 'ar',
+          onDeleteTransaction: () => {},
+          currentUsername: 'alice',
+          activeSyncMode: 'ONLINE',
+          highlightedTxId: dtx.id,
+        })
+      );
+      expect(html).toMatch(/حذف المعاملة|إلغاء وحذف/);
+      expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?(?:حذف المعاملة|إلغاء وحذف)|<button[^>]*disabled[^>]*>.*?(?:حذف المعاملة|إلغاء وحذف)/);
+    }
+
+    // Rejected/cancelled inflows are NOT blocked by 0 wallet cash
+    const rejectedInflow: Transaction = {
+      id: 'tx_rej_inflow_0cash',
+      contactId: 'c-online-friend-bob',
+      contactName: '@bob',
+      senderUsername: 'alice',
+      targetUsername: 'bob',
+      signedAmount: 300,
+      originalAmount: 300,
+      originalCurrency: 'USD',
+      flowType: 'INCOME',
+      isRequestCashflow: true,
+      requestCashflowKind: 'INCOME',
+      category: 'General',
+      date: nowIso,
+      mode: 'ONLINE',
+      status: 'REJECTED',
+      rejectedBy: 'bob',
+    };
+    expect(isTransactionDeleteDisabled(rejectedInflow, true, 'alice')).toBe(false);
+    expect(computeDirectDeletionWalletCash({ tx: rejectedInflow, currentCash: 0, walletCurrency: 'USD' })).toMatchObject({
+      allowed: true,
+      oldCashDelta: 0,
+      nextCash: 0,
+    });
+    const rejInflowHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [rejectedInflow],
+        currencyCode: 'USD',
+        walletCash: 0,
+        walletCurrency: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        currentUsername: 'alice',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: rejectedInflow.id,
+      })
+    );
+    expect(rejInflowHtml).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+
+    // Accepted / Ended / Settled bilateral debt & request transactions MUST stay strictly disabled on UI
+    const acceptedBilateralDebt: Transaction = {
+      id: 'tx_bilat_accepted_11',
+      contactId: 'c-online-friend-bob',
+      contactName: '@bob',
+      senderUsername: 'alice',
+      targetUsername: 'bob',
+      signedAmount: -150,
+      originalAmount: 150,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      category: 'General',
+      date: nowIso,
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+      settled: false,
+    };
+    const settledBilateralDebt: Transaction = {
+      ...acceptedBilateralDebt,
+      id: 'tx_bilat_settled_11',
+      status: 'SETTLED' as any,
+      settled: true,
+      isSettled: true,
+      remainingAmount: 0,
+    };
+    for (const lockedTx of [acceptedBilateralDebt, settledBilateralDebt]) {
+      expect(isRequestOrBilateralTransaction(lockedTx)).toBe(true);
+      expect(isTransactionDeleteDisabled(lockedTx, true, 'alice')).toBe(true);
+      const lockedHtml = renderToStaticMarkup(
+        React.createElement(UnifiedExpensesAndGroups, {
+          transactions: [lockedTx],
+          currencyCode: 'USD',
+          walletCash: 500,
+          walletCurrency: 'USD',
+          lang: 'ar',
+          onDeleteTransaction: () => {},
+          currentUsername: 'alice',
+          activeSyncMode: 'ONLINE',
+          highlightedTxId: lockedTx.id,
+        })
+      );
+      expect(lockedHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+    }
+
+    // Real server API verification
+    const ts = Date.now() + 99;
+    const u1 = `pol_a_${ts}`;
+    const u2 = `pol_b_${ts}`;
+    const r1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Pol A',
+      username: u1,
+      email: `${u1}@example.com`,
+      password: 'Password123!',
+    });
+    const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Pol B',
+      username: u2,
+      email: `${u2}@example.com`,
+      password: 'Password123!',
+    });
+    const id1 = r1.body.user.id;
+    const tok1 = r1.body.token as string;
+    const id2 = r2.body.user.id;
+    const tok2 = r2.body.token as string;
+
+    for (const u of [
+      { id: id1, email: `${u1}@example.com`, token: tok1 },
+      { id: id2, email: `${u2}@example.com`, token: tok2 },
+    ]) {
+      const otpRes = await request(app)
+        .post('/api/auth/send-verification-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: u.email, userId: u.id });
+      await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({ email: u.email, userId: u.id, otp: otpRes.body.code });
+    }
+
+    const fr = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ senderUserId: id1, senderUsername: u1, senderName: 'Pol A', targetUsername: u2 });
+    await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ requestId: fr.body.request.id, username: u2, action: 'ACCEPT' });
+
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${tok1}`)
+      .set('x-fairshare-test', 'true')
+      .send({ userId: id1, accountId: id1, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD' });
+
+    // Backup direct transactions (cashflow + direct debt without isDirectDebt flag + settled direct debt)
+    const dirCfId = `tx_srv_dir_cf_${ts}`;
+    const dirDebtId = `tx_srv_dir_debt_${ts}`;
+    const dirDebtSettledId = `tx_srv_dir_debt_set_${ts}`;
+    const bkRes = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${tok1}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: id1,
+        accountId: id1,
+        mode: 'ONLINE',
+        contacts: [
+          {
+            id: `c_local_khalid_${ts}`,
+            name: 'Khalid Personal',
+            isOnline: false,
+            netBalanceUSD: -50,
+            totalGivenUSD: 50,
+            totalPaidUSD: 0,
+            createdAt: nowIso,
+          },
+        ],
+        transactions: [
+          {
+            id: dirCfId,
+            contactId: 'c_direct_expense',
+            contactName: 'Direct Coffee',
+            signedAmount: -15,
+            originalAmount: 15,
+            originalCurrency: 'USD',
+            flowType: 'EXPENSE',
+            isDirectCashflow: true,
+            category: 'General',
+            date: nowIso,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            settled: true,
+          },
+          {
+            id: dirDebtId,
+            contactId: `c_local_khalid_${ts}`,
+            contactName: 'Khalid Personal',
+            signedAmount: -50,
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            date: nowIso,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            settled: false,
+          },
+          {
+            id: dirDebtSettledId,
+            contactId: `c_local_khalid_${ts}`,
+            contactName: 'Khalid Personal',
+            signedAmount: -80,
+            originalAmount: 80,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            category: 'General',
+            date: nowIso,
+            mode: 'ONLINE',
+            status: 'CONFIRMED',
+            settled: true,
+          },
+        ],
+      });
+    expect(bkRes.status).toBe(200);
+
+    // Restored direct transactions must NOT be stamped isImmutable: true
+    const restAfterBk = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ userId: id1, accountId: id1, mode: 'ONLINE' });
+    for (const id of [dirCfId, dirDebtId, dirDebtSettledId]) {
+      const found = (restAfterBk.body.transactions || []).find((t: any) => t.id === id);
+      expect(found).toBeTruthy();
+      expect(found.isImmutable).toBe(false);
+    }
+
+    // All direct transactions delete cleanly with 200 OK
+    for (const id of [dirCfId, dirDebtId, dirDebtSettledId]) {
+      const delRes = await request(app)
+        .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ userId: id1, accountId: id1, username: u1, transactionId: id, mode: 'ONLINE' });
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.success).toBe(true);
+    }
+
+    // Bilateral debt: create -> confirm -> 403 -> settle -> STILL 403 (never deletable once accepted/ended!)
+    const bilatDebtId = `tx_srv_bilat_debt_${ts}`;
+    const crBilat = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tok1}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: id1,
+        senderUsername: u1,
+        senderName: 'Pol A',
+        targetUsername: u2,
+        transaction: {
+          id: bilatDebtId,
+          contactName: `@${u2}`,
+          targetUsername: u2,
+          senderUsername: u1,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          flowType: 'YOU_PAID_THEM',
+          date: nowIso,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+        },
+      });
+    expect(crBilat.status).toBe(200);
+
+    const confBilat = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tok2}`)
+      .send({ responderUsername: u2, senderUsername: u1, actionType: 'CONFIRM', transactionId: bilatDebtId });
+    expect(confBilat.status).toBe(200);
+
+    const delAcceptedDebt = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ userId: id1, accountId: id1, username: u1, transactionId: bilatDebtId, mode: 'ONLINE' });
+    expect(delAcceptedDebt.status).toBe(403);
+
+    const settleBilat = await request(app)
+      .post('/api/ledger/settle')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ transactionId: bilatDebtId, creditorUsername: u1, payerUsername: u2, amount: 100 });
+    expect(settleBilat.status).toBe(200);
+
+    const delSettledDebt1 = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ userId: id1, accountId: id1, username: u1, transactionId: bilatDebtId, mode: 'ONLINE' });
+    expect(delSettledDebt1.status).toBe(403);
+    expect(delSettledDebt1.body.immutableError).toBe(true);
+
+    const delSettledDebt2 = await request(app)
+      .post('/api/transactions/delete')
+      .set('Authorization', `Bearer ${tok1}`)
+      .send({ userId: id1, accountId: id1, username: u1, transactionId: bilatDebtId, mode: 'ONLINE' });
+    expect(delSettledDebt2.status).toBe(403);
   });
 });

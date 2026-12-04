@@ -6035,7 +6035,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const contactW4: Contact = { id: `cnt_w4_${s15Ts}`, name: `@${s15RegB.username}`, netBalanceUSD: 0, totalGivenUSD: 0, totalPaidUSD: 0, createdAt: new Date().toISOString() };
         const txW4: Transaction = { id: txId, contactId: contactW4.id, contactName: contactW4.name, signedAmount: -300, settled: true, category: 'General', date: new Date().toISOString(), mode: 'ONLINE', status: 'CONFIRMED' };
         expect(canArchiveContact(contactW4, [txW4]).allowed).toBe(true);
-        expect(isTransactionDeleteDisabled(txW4, true)).toBe(false);
+        expect(isTransactionDeleteDisabled(txW4, true)).toBe(true);
 
         storageService.saveContacts([{ ...contactW4, isArchived: true }], s15SubA.id, 'ONLINE');
         expect(storageService.getContacts(s15SubA.id, 'ONLINE').filter((c) => c.isArchived)).toHaveLength(1);

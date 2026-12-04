@@ -75,6 +75,8 @@ import {
   getTransactionCancelOrRejectDisplay,
   isTransactionDeleteDisabled,
   isCancelledOrRejectedTransaction,
+  isRequestOrBilateralTransaction,
+  computeDirectDeletionWalletCash,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
@@ -234,75 +236,20 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   const [txToDelete, setTxToDelete] = useState<Transaction | null>(null);
 
   // Wallet Sufficiency Invariant: Block deleting inflows if wallet balance would become negative
-  const isDeleteBlocked = useMemo(() => {
-    if (!txToDelete) return false;
-    const isDirect = Boolean(
-      !txToDelete.isRequestCashflow &&
-      (txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE')
-    );
+  const deleteWalletEval = useMemo(() => {
+    if (!txToDelete) return null;
+    return computeDirectDeletionWalletCash({
+      tx: txToDelete,
+      currentCash: walletCash,
+      walletCurrency: effectiveWalletCurr,
+    });
+  }, [txToDelete, walletCash, effectiveWalletCurr]);
 
-    if (isDirect) {
-      let actualPaidOrCollected = 0;
-      if (!txToDelete.dueDate || txToDelete.settled) {
-        actualPaidOrCollected = txToDelete.originalAmount !== undefined ? txToDelete.originalAmount : Math.abs(txToDelete.signedAmount);
-      } else {
-        const orig = txToDelete.originalAmount !== undefined ? txToDelete.originalAmount : Math.abs(txToDelete.signedAmount);
-        if (Array.isArray(txToDelete.repaymentHistory) && txToDelete.repaymentHistory.length > 0) {
-          actualPaidOrCollected = txToDelete.repaymentHistory.reduce((s, r) => s + (r.amount || 0), 0);
-        } else if (Array.isArray(txToDelete.repayments) && txToDelete.repayments.length > 0) {
-          actualPaidOrCollected = txToDelete.repayments.reduce((s, r) => s + (r.amount || 0), 0);
-        } else if (txToDelete.remainingAmount !== undefined) {
-          actualPaidOrCollected = Math.max(0, orig - txToDelete.remainingAmount);
-        }
-      }
-      if (actualPaidOrCollected > 0) {
-        const oldCashDelta = (txToDelete.flowType === 'EXPENSE' || txToDelete.signedAmount < 0) ? -actualPaidOrCollected : actualPaidOrCollected;
-        const oldCashDeltaInWallet = convertBetweenCurrencies(oldCashDelta, txToDelete.originalCurrency || 'USD', effectiveWalletCurr);
-        if (oldCashDeltaInWallet > 0) {
-          return (walletCash - oldCashDeltaInWallet) < -0.001;
-        }
-      }
-      return false;
-    } else if (txToDelete.isDirectDebt && !txToDelete.settled) {
-      if (txToDelete.signedAmount > 0 || txToDelete.flowType === 'THEY_GAVE_YOU') {
-        const unrepaidAmt = txToDelete.remainingAmount !== undefined ? txToDelete.remainingAmount : (txToDelete.originalAmount || Math.abs(txToDelete.signedAmount));
-        const txCashAmt = txToDelete.originalCurrency && unrepaidAmt !== undefined
-          ? convertBetweenCurrencies(unrepaidAmt, txToDelete.originalCurrency, effectiveWalletCurr)
-          : convertFromBase(unrepaidAmt, effectiveWalletCurr);
-        return (walletCash - txCashAmt) < -0.001;
-      }
-    }
-    return false;
-  }, [txToDelete, walletCash, effectiveWalletCurr, activeSyncMode]);
+  const isDeleteBlocked = Boolean(deleteWalletEval && !deleteWalletEval.allowed);
 
   const deleteBlockedReason = useMemo(() => {
-    if (!isDeleteBlocked || !txToDelete) return undefined;
-    const isDirect = Boolean(
-      !txToDelete.isRequestCashflow &&
-      (txToDelete.isDirectCashflow || txToDelete.flowType === 'INCOME' || txToDelete.flowType === 'EXPENSE')
-    );
-    let txCashAmt = 0;
-    if (isDirect) {
-      let actualPaidOrCollected = 0;
-      if (!txToDelete.dueDate || txToDelete.settled) {
-        actualPaidOrCollected = txToDelete.originalAmount !== undefined ? txToDelete.originalAmount : Math.abs(txToDelete.signedAmount);
-      } else {
-        const orig = txToDelete.originalAmount !== undefined ? txToDelete.originalAmount : Math.abs(txToDelete.signedAmount);
-        if (Array.isArray(txToDelete.repaymentHistory) && txToDelete.repaymentHistory.length > 0) {
-          actualPaidOrCollected = txToDelete.repaymentHistory.reduce((s, r) => s + (r.amount || 0), 0);
-        } else if (Array.isArray(txToDelete.repayments) && txToDelete.repayments.length > 0) {
-          actualPaidOrCollected = txToDelete.repayments.reduce((s, r) => s + (r.amount || 0), 0);
-        } else if (txToDelete.remainingAmount !== undefined) {
-          actualPaidOrCollected = Math.max(0, orig - txToDelete.remainingAmount);
-        }
-      }
-      txCashAmt = convertBetweenCurrencies(actualPaidOrCollected, txToDelete.originalCurrency || 'USD', effectiveWalletCurr);
-    } else {
-      const unrepaidAmt = txToDelete.remainingAmount !== undefined ? txToDelete.remainingAmount : (txToDelete.originalAmount || Math.abs(txToDelete.signedAmount));
-      txCashAmt = txToDelete.originalCurrency && unrepaidAmt !== undefined
-        ? convertBetweenCurrencies(unrepaidAmt, txToDelete.originalCurrency, effectiveWalletCurr)
-        : convertFromBase(unrepaidAmt, effectiveWalletCurr);
-    }
+    if (!isDeleteBlocked || !deleteWalletEval) return undefined;
+    const txCashAmt = deleteWalletEval.blockedAmount;
     const potentialRemaining = walletCash - txCashAmt;
     const formattedCurrent = formatRawInCurrency(walletCash, effectiveWalletCurr, isArabic);
     const formattedTxAmt = formatRawInCurrency(txCashAmt, effectiveWalletCurr, isArabic);
@@ -311,7 +258,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     return isArabic
       ? `⛔ لا يمكن حذف هذه المعاملة (${formattedTxAmt}) لأن رصيد محفظتك المتبقي (${formattedCurrent}) غير كافٍ، وحذفها سيجعل الرصيد سالباً بعجز قدره (${formattedDeficit}). لحذفها، يجب أولاً تعديل أو حذف المصاريف والديون التي أُنفقت منها.`
       : `⛔ Cannot delete this transaction (${formattedTxAmt}) because your remaining wallet cash (${formattedCurrent}) is insufficient, and deleting it would result in a deficit of (${formattedDeficit}). To delete it, please first adjust or delete the expenses/debts spent from it.`;
-  }, [isDeleteBlocked, txToDelete, walletCash, effectiveWalletCurr, isArabic]);
+  }, [isDeleteBlocked, deleteWalletEval, walletCash, effectiveWalletCurr, isArabic]);
 
   // Edit Transaction state
   const [editingPendingTx, setEditingPendingTx] = useState<Transaction | null>(null);
@@ -2677,34 +2624,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           {/* Quick Actions Toolbar in Expanded View (WhatsApp Share, Copy Receipt, Single Delete Button) */}
                           {(() => {
                             const txSt = String(tx.status || '').toUpperCase();
-                            const isClosedRejectedOrCancelled = Boolean(
-                              txSt === 'REJECTED' ||
-                              txSt === 'CANCELLED' ||
-                              Boolean(tx.canceledBy) ||
-                              (Boolean(tx.rejectedBy) && txSt !== 'CONFIRMED' && txSt !== 'SETTLED')
-                            );
+                            const isClosedRejectedOrCancelled = isCancelledOrRejectedTransaction(tx);
+                            const isReqOrBilateral = isRequestOrBilateralTransaction(tx);
                             const isReqCashflow = Boolean(
                               tx.isRequestCashflow ||
                               tx.requestCashflowKind ||
-                              (!tx.isDirectCashflow &&
-                                (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
-                                Boolean(
-                                  tx.targetUsername ||
-                                  tx.senderUsername ||
-                                  tx.targetUserId ||
-                                  tx.senderUserId ||
-                                  tx.id?.startsWith('tx_mirror_') ||
-                                  tx.contactId?.startsWith('c-online-friend-')
-                                ))
+                              (isReqOrBilateral && (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'))
                             );
                             const isPending = txSt === 'PENDING_APPROVAL' || txSt === 'PENDING';
-                            const isConfirmedRequest = Boolean(
-                              isReqCashflow && !isClosedRejectedOrCancelled && !isPending
-                            );
                             const isDirectCashflow = Boolean(
-                              (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isReqCashflow
+                              !isReqOrBilateral &&
+                              (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
+                              !tx.isDirectDebt
                             );
-                            const isDirectDebtOnly = Boolean(tx.isDirectDebt);
+                            const isDirectDebtOnly = Boolean(
+                              !isReqOrBilateral && !isDirectCashflow
+                            );
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
                             const isMirror = Boolean(tx.id?.startsWith('tx_mirror_'));
                             const isSenderOfPending = Boolean(
@@ -2714,29 +2649,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               ((Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
                                 (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean)))
                             );
-                            const isIncomingPending = isPending && !isSenderOfPending;
-                            const hasBilateralPeer = Boolean(tx.targetUsername || tx.senderUsername || tx.targetUserId || tx.senderUserId || tx.id?.startsWith('tx_mirror_'));
-                            const isConfirmedBilateralOnlineDebt = !isClosedRejectedOrCancelled && !isDirectCashflow && !isReqCashflow && !isDirectDebtOnly && hasBilateralPeer && !isPending;
-                            const isDebtUnsettled = !isClosedRejectedOrCancelled && !isDirectCashflow && !isReqCashflow && !isDirectDebtOnly && !tx.settled && !isPending;
-                            const isImmutableHistory = isTransactionImmutableHistoryRecord(tx);
-                            const isDeleteDisabled =
-                              isImmutableHistory ||
-                              isDebtUnsettled ||
-                              isConfirmedBilateralOnlineDebt ||
-                              isConfirmedRequest ||
-                              isIncomingPending ||
-                              isTransactionDeleteDisabled(tx, String(activeSyncMode) !== 'LOCAL', currentUsername);
+                            const isIncomingPending = isReqOrBilateral && isPending && !isSenderOfPending;
+                            const isDeleteDisabled = isTransactionDeleteDisabled(
+                              tx,
+                              String(activeSyncMode) !== 'LOCAL',
+                              currentUsername
+                            );
+                            const isLockedRequest = Boolean(
+                              isDeleteDisabled && isReqOrBilateral && !isClosedRejectedOrCancelled && !isPending
+                            );
 
                             const deleteTooltip = tx.isDeletedPeerSnapshot
                               ? (isArabic ? 'سجل موثق لحساب محذوف ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a deleted account permanently locked against deletion and editing')
                               : tx.isFormerFriendTx
                               ? (isArabic ? 'سجل موثق لصديق سابق ومقفل نهائياً عن الحذف والتعديل' : 'Verified record for a former friend permanently locked against deletion and editing')
-                              : isConfirmedRequest
+                              : isLockedRequest && isReqCashflow
                               ? (isArabic ? 'لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر' : 'Cannot delete request transactions (income or expenses) after acceptance and approval by the counterparty')
-                              : isConfirmedBilateralOnlineDebt
-                              ? (isArabic ? 'لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق' : 'Cannot delete bilateral debts in Online mode to protect financial integrity and rights')
-                              : isDebtUnsettled
-                              ? (isArabic ? 'لا يمكن حذف المعاملة لأنها لم تسدد بعد' : 'Cannot delete transaction because it is not settled yet')
+                              : isLockedRequest
+                              ? (isArabic ? 'لا يمكن حذف معاملات الطلبات المقبولة أو المنتهية نهائياً لحماية الحقوق المالية' : 'Accepted or settled request transactions cannot be deleted')
                               : isIncomingPending
                               ? (isArabic ? 'يرجى قبول أو رفض الطلب المعلق' : 'Please accept or reject the pending request')
                               : isClosedRejectedOrCancelled
@@ -2804,7 +2734,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   title={deleteTooltip}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? (isPending || (!tx.settled && isDirectDebtOnly) ? 'إلغاء وحذف' : 'حذف المعاملة') : (isPending || (!tx.settled && isDirectDebtOnly) ? 'Cancel & Delete' : 'Delete Transaction')}</span>
+                                  <span>{isArabic ? (isPending || (!isClosedRejectedOrCancelled && !tx.settled && isDirectDebtOnly) ? 'إلغاء وحذف' : 'حذف المعاملة') : (isPending || (!isClosedRejectedOrCancelled && !tx.settled && isDirectDebtOnly) ? 'Cancel & Delete' : 'Delete Transaction')}</span>
                                 </button>
                               </div>
                             );
@@ -2878,7 +2808,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
             ? (isArabic ? 'تأكيد حذف معاملة المصاريف' : 'Confirm Delete Expense Transaction')
             : txToDelete?.subType === 'SETTLEMENT'
             ? (isArabic ? 'تأكيد حذف معاملة التصفية' : 'Confirm Delete Settlement Transaction')
-            : (!txToDelete?.settled || txToDelete?.isDirectDebt)
+            : (!txToDelete?.settled || !isRequestOrBilateralTransaction(txToDelete))
             ? (isArabic
                 ? ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM'
                     ? 'تأكيد حذف معاملة الدين لك'
@@ -2999,23 +2929,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
               </div>
 
               <form onSubmit={handleSaveEditPending} className="space-y-3">
-                {isRequestCashflow && editingPendingTx.status === 'PENDING_APPROVAL' && (
-                  <div className="p-2.5 rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-800 dark:text-blue-200 text-xs font-medium space-y-1">
-                    <p className="font-bold flex items-center gap-1.5">
-                      <span>📩</span>
-                      <span>
-                        {isArabic
-                          ? `طلب ${editingPendingTx.flowType === 'INCOME' ? 'عائد' : 'مصروف'} معلق بانتظار موافقة الصديق`
-                          : `Pending ${editingPendingTx.flowType === 'INCOME' ? 'Income' : 'Expense'} Request awaiting friend approval`}
-                      </span>
-                    </p>
-                    <p className="text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
-                      {isArabic
-                        ? '💡 يمكنك تعديل تفاصيل ومبلغ الطلب قبل قبول الطرف الآخر فقط. بعد القبول يصبح تعديل المعاملات بأجل خاضعاً للمفاوضة وموافقة الطرف الآخر.'
-                        : '💡 You can edit the request details and amount only before counterparty approval. After acceptance, editing dated transactions requires counterparty negotiation and approval.'}
-                    </p>
-                  </div>
-                )}
                 {isConfirmedDatedRequest && (
                   <div className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-xs font-medium space-y-1">
                     <p className="font-bold flex items-center gap-1.5">
@@ -3031,17 +2944,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         ? '💡 سيتم إرسال طلب التعديل (زيادة أو تخفيض) إلى الطرف الآخر ولن يتغير المبلغ إلا بعد موافقته واعتماده.'
                         : '💡 The modification request (increase or decrease) will be sent to the counterparty, and the amount will not change until they approve and confirm it.'}
                     </p>
-                  </div>
-                )}
-
-                {isRequestCashflow && (
-                  <div>
-                    <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400 block mb-1">
-                      {isArabic ? 'الصديق المستلم للطلب:' : 'Recipient Friend:'}
-                    </label>
-                    <div className="w-full px-3 py-2 bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-mono font-bold text-slate-800 dark:text-zinc-200 select-none">
-                      {editingPendingTx.targetUsername ? `@${editingPendingTx.targetUsername.replace(/^@+/, '')}` : editingPendingTx.contactName}
-                    </div>
                   </div>
                 )}
 

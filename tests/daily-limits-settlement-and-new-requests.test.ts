@@ -761,7 +761,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       expect(rejDebt2.status).toBe(200);
     });
 
-    test('enforces max 7 NEW requests per 24h per person (isolated per peer, excludes settlements)', async () => {
+    test('allows >7 NEW requests per 24h per person once resolved (only permanent 8 pending per peer applies)', async () => {
       // Previous test only created settlements for uSender -> uPeerA (0 new requests sent by uSender to uPeerA!)
       // Send 7 NEW requests from uSender to uPeerA -> all 7 must succeed
       for (let i = 1; i <= 7; i++) {
@@ -789,7 +789,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
             },
           });
         expect(res.status).toBe(200);
-        // Resolve the request so max-8-pending-per-peer isn't hit before 7/24h quota (confirmed txs remain counted in 7/24h quota)
+        // Resolve the request so pending count stays < 8
         const acc = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${peerAToken}`).send({
           responderUsername: uPeerA,
           senderUsername: uSender,
@@ -801,7 +801,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         expect(acc.status).toBe(200);
       }
 
-      // 8th NEW request to PeerA MUST be blocked with 429 quotaExceeded (maxDailyNewRequests: 7)
+      // 8th NEW request to PeerA MUST SUCCEED because there is no 24h per-peer cap (only 8 permanent pending cap)
       const res8 = await request(app)
         .post('/api/transactions/create-online')
         .set('Authorization', `Bearer ${senderToken}`)
@@ -825,11 +825,9 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
             status: 'PENDING_APPROVAL',
           },
         });
-      expect(res8.status).toBe(429);
-      expect(res8.body.quotaExceeded).toBe(true);
-      expect(res8.body.maxDailyNewRequests).toBe(7);
+      expect(res8.status).toBe(200);
 
-      // Sending a settlement request on Debt 2 to PeerA STILL works even when 7/7 new requests are exhausted!
+      // Sending a settlement request on Debt 2 to PeerA STILL works independently
       const settleAfterQuota = await request(app)
         .post('/api/transactions/create-online')
         .set('Authorization', `Bearer ${senderToken}`)

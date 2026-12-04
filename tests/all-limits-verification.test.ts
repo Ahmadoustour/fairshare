@@ -756,11 +756,11 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       expect(round4After24h.status).toBe(200);
     });
 
-    it('3.2: Daily Peer Quota (7/24h) & Per-Debt Settlement Cycle (3/24h) automatically unlock after 24h without manual reset', async () => {
+    it('3.2: Per-Peer 8th Request Allowed When Confirmed & Per-Debt Settlement Cycle (3/24h) unlocks after 24h', async () => {
       const ts = baseNow;
       const { user1, user2, tok1, tok2 } = await createVerifiedFriendsPair('roll24', ts);
 
-      // Create 7 online requests to reach peer daily cap of 7
+      // Create 7 online requests and confirm them
       const debtTxId = `tx_roll_1_${ts}`;
       for (let i = 1; i <= 7; i++) {
         const id = i === 1 ? debtTxId : `tx_roll_${i}_${ts}`;
@@ -787,7 +787,6 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
             },
           });
         expect(cr.status).toBe(200);
-        // Confirm & keep pending count < 8 so only the 7/24h peer limit triggers
         const conf = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
           responderUsername: user2.username,
           senderUsername: user1.username,
@@ -800,8 +799,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         baseNow += 100;
       }
 
-      // 8th new request to same peer within 24h MUST fail (429)
-      const eighthBlocked = await request(app)
+      // 8th new request to same peer within 24h SUCCEEDS (no 24h per-peer cap; only 8 permanent pending cap)
+      const eighthAllowed = await request(app)
         .post('/api/transactions/create-online')
         .set('Authorization', `Bearer ${tok1}`)
         .send({
@@ -823,7 +822,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
             status: 'PENDING_APPROVAL',
           },
         });
-      expect(eighthBlocked.status).toBe(429);
+      expect(eighthAllowed.status).toBe(200);
 
       // Test 3/24h settlement requests on debtTxId (4th rejected with 429)
       for (let s = 1; s <= 3; s++) {
@@ -1080,17 +1079,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         }
       }
 
-      // Confirm #7 too and try #8 (even backdated 48h) -> MUST fail with 429!
-      const cf7 = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tok2}`).send({
-        responderUsername: u2Name,
-        senderUsername: u1Name,
-        actionType: 'CONFIRM',
-        transactionId: `tx_bd_7_${ts}`,
-        amount: 50,
-        currency: 'USD',
-      });
-      expect(cf7.status).toBe(200);
-
+      // 8th request (even backdated 48h) SUCCEEDS because there is no 24h per-peer cap; only 8 pending per peer applies
       const eighthBackdated = await request(app)
         .post('/api/transactions/create-online')
         .set('Authorization', `Bearer ${tok1}`)
@@ -1113,7 +1102,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
             status: 'PENDING_APPROVAL',
           },
         });
-      expect(eighthBackdated.status).toBe(429);
+      expect(eighthBackdated.status).toBe(200);
 
       // 2) Pending edits with modifiedAt = 48h ago STILL hit the 3/24h limit
       baseNow += 24 * 60 * 60 * 1000 + 5000;

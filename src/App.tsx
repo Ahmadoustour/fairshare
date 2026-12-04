@@ -102,13 +102,11 @@ import {
   getNegotiationCountInLast24Hours,
   getPendingEditCountInLast24Hours,
   getSettlementRequestCountInLast24Hours,
-  getDailyNewRequestCountForPeer,
   isDailyPeerRejectionShieldActive,
   getDailyGlobalOnlineRequestCount,
   getPendingRequestCountForPeer,
   getDailyDirectTransactionCount,
   getActiveUnsettledTransactionCount,
-  MAX_DAILY_ONLINE_REQUESTS_PER_PEER,
   MAX_DAILY_ONLINE_REQUESTS_GLOBAL,
   MAX_PENDING_REQUESTS_PER_PEER,
   MAX_DAILY_DIRECT_TRANSACTIONS,
@@ -145,6 +143,10 @@ import {
   computeDirectDeletionWalletCash,
   computeRepaymentDeltaInUSD,
   applyContactUpdateToState,
+  isCancelledOrRejectedTransaction,
+  isRequestOrBilateralTransaction,
+  isDirectTransactionEntity,
+  isTransactionDeleteDisabled,
 } from './utils/debtMatching';
 import { CheckCircle2, AlertCircle, WifiOff, RefreshCw } from 'lucide-react';
 import { DEFAULT_AVATAR_COLOR } from './utils/avatarColors';
@@ -491,7 +493,9 @@ export default function App() {
 
         if (clientExisting && (clientExisting.status === 'CONFIRMED' || clientExisting.status === 'REJECTED' || clientExisting.status === 'CANCELLED') && tx.status === 'PENDING_APPROVAL') {
           stabilizedTx.status = clientExisting.status;
-          stabilizedTx.isImmutable = clientExisting.status === 'CONFIRMED'
+          stabilizedTx.isImmutable = isDirectTransactionEntity(stabilizedTx)
+            ? false
+            : clientExisting.status === 'CONFIRMED'
             ? true
             : Boolean(isTransactionImmutableHistoryRecord(clientExisting) || isTransactionImmutableHistoryRecord(stabilizedTx));
           if (clientExisting.confirmedBy) stabilizedTx.confirmedBy = clientExisting.confirmedBy;
@@ -636,11 +640,14 @@ export default function App() {
 
         const chosenClosedRejectedOrCancelled =
           chosen.status === 'REJECTED' || chosen.status === 'CANCELLED' || Boolean(chosen.canceledBy);
+        const isChosenDirect = isDirectTransactionEntity(chosen);
         result[matchIndex] = {
           ...chosen,
           id: stableId,
           status: isConfirmed ? 'CONFIRMED' : chosen.status,
-          isImmutable: isConfirmed
+          isImmutable: isChosenDirect
+            ? false
+            : isConfirmed
             ? true
             : chosenClosedRejectedOrCancelled
             ? Boolean(isTransactionImmutableHistoryRecord(chosen) || isTransactionImmutableHistoryRecord(existing))
@@ -4499,19 +4506,6 @@ export default function App() {
         showToast(getUnifiedLimitReachedMessage(isArabic));
         return false;
       }
-
-      const recentNewRequestsCount = getDailyNewRequestCountForPeer(currentTxsSnapshot, {
-        myUsername: myUsernameVal,
-        contactId: txData.contactId,
-        contactName: txData.contactName,
-        targetUsername: targetUserClean,
-        nowMs,
-      });
-
-      if (recentNewRequestsCount >= MAX_DAILY_ONLINE_REQUESTS_PER_PEER) {
-        showToast(getUnifiedLimitReachedMessage(isArabic));
-        return false;
-      }
     }
     let currentContacts = [...(contactsRef.current || contacts)];
 
@@ -5028,77 +5022,50 @@ export default function App() {
     }
 
     const delTxSt = String(tx.status || '').toUpperCase();
-    const isClosedRejectedOrCancelled = Boolean(
-      delTxSt === 'REJECTED' ||
-      delTxSt === 'CANCELLED' ||
-      Boolean(tx.canceledBy) ||
-      (Boolean(tx.rejectedBy) && delTxSt !== 'CONFIRMED' && delTxSt !== 'SETTLED')
-    );
+    const isClosedRejectedOrCancelled = isCancelledOrRejectedTransaction(tx);
     const isPendingApproval = delTxSt === 'PENDING_APPROVAL' || delTxSt === 'PENDING';
-    const myDelClean = cleanUsername(authUser?.username || activeAccount?.username || '');
-    const isMirrorDel = Boolean(tx.id?.startsWith('tx_mirror_'));
-    const isSenderOfPendingDel = Boolean(
-      isPendingApproval &&
-      myDelClean &&
-      !isMirrorDel &&
-      ((Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myDelClean) ||
-        (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myDelClean)))
-    );
+    const isReqOrBilateral = isRequestOrBilateralTransaction(tx);
     const isRequestCashflow = Boolean(
       tx.isRequestCashflow ||
       tx.requestCashflowKind ||
-      (!tx.isDirectCashflow &&
-        (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
-        Boolean(
-          tx.targetUsername ||
-          tx.senderUsername ||
-          tx.targetUserId ||
-          tx.senderUserId ||
-          tx.id?.startsWith('tx_mirror_') ||
-          tx.contactId?.startsWith('c-online-friend-')
-        ))
-    );
-    const isConfirmedRequest = Boolean(
-      isRequestCashflow &&
-      !isClosedRejectedOrCancelled &&
-      (!isPendingApproval || !isSenderOfPendingDel)
-    );
-    if (isConfirmedRequest) {
-      showToast(
-        isArabic
-          ? '⛔ لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر ولا حتى بعد سدادها.'
-          : '⛔ Request transactions (income or expense) cannot be deleted after acceptance and approval by the counterparty, not even after settlement.'
-      );
-      return;
-    }
-
-    const isDirect = !isRequestCashflow && Boolean(
-      tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+      (isReqOrBilateral && (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'))
     );
 
-    const isDirectDebtOnly = Boolean(tx.isDirectDebt);
-
-    // Guard 1: Bilateral online debts cannot be deleted unilaterally when unsettled or confirmed
-    if (!isDirect && !isDirectDebtOnly && !tx.settled && !isClosedRejectedOrCancelled && (!isPendingApproval || !isSenderOfPendingDel)) {
-      showToast(
-        isArabic
-          ? '⛔ لا يمكن حذف ديون الأصدقاء المتبادلة في الأونلاين قبل تصفيتها أو إلغاء الطلب.'
-          : '⛔ Cannot delete bilateral online friend debts before settling them or cancelling the request.'
+    if (!isClosedRejectedOrCancelled && isReqOrBilateral) {
+      const blockedByPolicy = isTransactionDeleteDisabled(
+        tx,
+        (activeAccount.mode as string) !== 'LOCAL',
+        authUser?.username || activeAccount?.username
       );
-      return;
+      if (blockedByPolicy) {
+        if (isRequestCashflow) {
+          showToast(
+            isArabic
+              ? '⛔ لا يمكن حذف معاملات الطلب (العوائد أو المصاريف) بعد قبولها واعتمادها من الطرف الآخر ولا حتى بعد سدادها.'
+              : '⛔ Request transactions (income or expense) cannot be deleted after acceptance and approval by the counterparty, not even after settlement.'
+          );
+        } else if (isPendingApproval) {
+          showToast(
+            isArabic
+              ? '⛔ لا يمكن حذف طلبات الطرف الآخر الواردة؛ يرجى قبول الطلب أو رفضه.'
+              : '⛔ Cannot delete incoming peer requests; please accept or reject the request.'
+          );
+        } else {
+          showToast(
+            isArabic
+              ? '⛔ لا يمكن حذف معاملات الطلبات المقبولة أو المنتهية نهائياً لحماية النزاهة المالية والحقوق.'
+              : '⛔ Accepted or settled request transactions cannot be deleted to protect financial integrity and rights.'
+          );
+        }
+        return;
+      }
     }
 
-    // Guard 2: Online bilateral debts cannot be deleted unilaterally once confirmed (or incoming pending)
-    const hasBilateralPeer = Boolean(tx.targetUsername || tx.senderUsername || tx.targetUserId || tx.senderUserId || tx.id?.startsWith('tx_mirror_'));
-    const isBilateralDebt = !isDirect && !tx.isDirectDebt && hasBilateralPeer;
-    if (isBilateralDebt && !isClosedRejectedOrCancelled && (!isPendingApproval || !isSenderOfPendingDel)) {
-      showToast(
-        isArabic
-          ? '⛔ لا يمكن حذف ديون الطرفين في وضع الأونلاين لحماية النزاهة المالية والحقوق.'
-          : '⛔ Bilateral debts in Online mode cannot be deleted to protect financial integrity and rights.'
-      );
-      return;
-    }
+    const isDirect = !isReqOrBilateral && Boolean(
+      !tx.isDirectDebt &&
+      (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
+    );
+    const isDirectDebtOnly = !isReqOrBilateral && !isDirect;
 
     // Guard 3: Online network connectivity check (allow cancelling ONLY unsynced offline-queued direct txs offline)
     const isQueuedOfflineDirect = Boolean(
@@ -5116,7 +5083,7 @@ export default function App() {
     }
 
     // Guard 4: Wallet Sufficiency Invariant (Strict Cash Deficit Prevention)
-    // You cannot delete an income/inflow transaction or a debt on you if that cash was already spent!
+    // You cannot delete a direct inflow transaction or an unsettled borrowing direct debt if that cash was already spent!
     const walletCurr = settings.walletCurrency || 'USD';
     const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
     const delWalletCheck = computeDirectDeletionWalletCash({ tx, currentCash, walletCurrency: walletCurr });
@@ -5130,7 +5097,7 @@ export default function App() {
               ? `⛔ لا يمكن حذف هذه العوائد (${formattedAmt}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ، وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
               : `⛔ Cannot delete this income (${formattedAmt}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`)
           : (isArabic
-              ? `⛔ لا يمكن حذف هذه المعاملة (${formattedAmt}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
+              ? `⛔ لا يمكن حذف هذه المعاملة (${formattedAmt}) لأن رصيد المحفظة المتبقي (${formattedCurrent}) غير كافٍ وسيصبح الرصيد سالباً بعجز قدره (${formattedDeficit}). يرجى تعديل أو حذف المصاريف أولاً.`
               : `⛔ Cannot delete this transaction (${formattedAmt}) because remaining wallet balance (${formattedCurrent}) is insufficient, resulting in a deficit of (${formattedDeficit}). Please adjust or delete expenses first.`)
       );
       return;
@@ -5144,9 +5111,8 @@ export default function App() {
     );
     const isPendingBilateralRequest = Boolean(
       authUser &&
-      tx.status === 'PENDING_APPROVAL' &&
-      !tx.isDirectDebt &&
-      !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
+      isPendingApproval &&
+      isReqOrBilateral &&
       (tx.targetUsername || tx.senderUsername)
     );
 
@@ -5164,7 +5130,7 @@ export default function App() {
     }
 
     // Direct Debt Deletion OR Pending/Rejected/Cancelled Bilateral Transaction Deletion
-    if (!isDirect && (tx.isDirectDebt || tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy) || tx.status === 'PENDING_APPROVAL')) {
+    if (!isDirect && (isDirectDebtOnly || isClosedRejectedOrCancelled || isPendingApproval)) {
       let nextCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       let updatedSettings = settings;
       // Settled debts or Pending/Rejected: No active un-repaid cash in wallet to reverse.
@@ -5185,6 +5151,12 @@ export default function App() {
           (tx.signedAmount || 0) < 0
         )
       );
+      const isDebtSettledForCash = Boolean(
+        tx.settled ||
+        (tx as any).isSettled ||
+        delTxSt === 'SETTLED' ||
+        (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
+      );
       if (isPendingSenderOutflow) {
         const pendingAmt = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
         const refundAmt = tx.originalCurrency && pendingAmt !== undefined
@@ -5199,7 +5171,7 @@ export default function App() {
         settingsRef.current = updatedSettings;
         storageService.saveSettings(updatedSettings, activeAccount.id, activeAccount.mode);
         setSettings(updatedSettings);
-      } else if (tx.isDirectDebt && !tx.settled && tx.status !== 'REJECTED' && tx.status !== 'CANCELLED' && tx.status !== 'PENDING_APPROVAL' && !tx.canceledBy) {
+      } else if (isDirectDebtOnly && !isDebtSettledForCash && !isClosedRejectedOrCancelled && !isPendingApproval) {
         const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
           ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
@@ -5263,7 +5235,7 @@ export default function App() {
         return;
       }
 
-      if (authUser) {
+      if (authUser && (activeAccount.mode === 'ONLINE' || isNetworkOnline)) {
         if (activeAccount.mode === 'ONLINE' && nextCash !== currentCash) {
           apiService.updateSessionUser({ walletCash: nextCash });
           saveRegisteredUser({ ...authUser, walletCash: nextCash });
@@ -5536,7 +5508,7 @@ export default function App() {
       return;
     }
 
-    if (authUser) {
+    if (authUser && (activeAccount.mode === 'ONLINE' || isNetworkOnline)) {
       if (activeAccount.mode === 'ONLINE') {
         apiService.updateSessionUser({ walletCash: updatedWalletCash });
         saveRegisteredUser({ ...authUser, walletCash: updatedWalletCash });

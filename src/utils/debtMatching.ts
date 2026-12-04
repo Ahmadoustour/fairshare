@@ -329,12 +329,66 @@ export function isDebtTransaction(tx: Partial<Transaction> | null | undefined): 
 }
 
 /**
- * Returns true if the transaction has been rejected or cancelled (including CANCELLED status or canceledBy attribution).
+ * Returns true if the transaction has been rejected or cancelled (including CANCELLED status, canceledBy, or rejectedBy when not CONFIRMED/SETTLED).
  */
 export function isCancelledOrRejectedTransaction(tx: Partial<Transaction> | null | undefined): boolean {
   if (!tx || typeof tx !== 'object') return false;
   const st = String(tx.status || '').toUpperCase();
-  return st === 'REJECTED' || st === 'CANCELLED' || Boolean(tx.canceledBy);
+  return Boolean(
+    st === 'REJECTED' ||
+    st === 'CANCELLED' ||
+    Boolean(tx.canceledBy) ||
+    (Boolean(tx.rejectedBy) && st !== 'CONFIRMED' && st !== 'SETTLED')
+  );
+}
+
+/**
+ * Returns true if the transaction is a peer request / bilateral friend debt / settlement transaction
+ * (as opposed to a direct local cashflow or direct personal-contact debt).
+ */
+export function isRequestOrBilateralTransaction(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  if (
+    Boolean(tx.isRequestCashflow) ||
+    Boolean(tx.requestCashflowKind) ||
+    isSettlementTransaction(tx)
+  ) {
+    return true;
+  }
+  const cIdLow = String(tx.contactId || '').trim().toLowerCase();
+  const isExplicitLocalContact =
+    cIdLow.startsWith('c-online-local-') || cIdLow.startsWith('c-local-');
+  const hasExplicitPeerIdentity = Boolean(
+    tx.targetUsername ||
+    tx.senderUsername ||
+    tx.targetUserId ||
+    tx.senderUserId ||
+    String(tx.id || '').startsWith('tx_mirror_') ||
+    String(tx.originalTxId || '').startsWith('tx_mirror_') ||
+    cIdLow.startsWith('c-online-friend-')
+  );
+  if (hasExplicitPeerIdentity) {
+    return true;
+  }
+  if (
+    !tx.isDirectDebt &&
+    !tx.isDirectCashflow &&
+    !isExplicitLocalContact &&
+    String(tx.contactName || '').trim().startsWith('@')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the transaction is a direct transaction (direct cashflow or direct debt)
+ * rather than a peer request, bilateral debt, settlement, or immutable historical snapshot.
+ */
+export function isDirectTransactionEntity(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  if (isTransactionImmutableHistoryRecord(tx as Transaction)) return false;
+  return !isRequestOrBilateralTransaction(tx);
 }
 
 /**
@@ -2481,80 +2535,49 @@ export function isAcceptedFriendTarget(
 
 export function isTransactionDeleteDisabled(
   tx: Transaction,
-  isOnlineMode: boolean = true,
+  _isOnlineMode: boolean = true,
   currentUsername?: string
 ): boolean {
   if (!tx) return false;
   if (isTransactionImmutableHistoryRecord(tx)) return true;
-  const st = String(tx.status || '').toUpperCase();
-  const isClosedRejectedOrCancelled = Boolean(
-    st === 'REJECTED' ||
-    st === 'CANCELLED' ||
-    Boolean(tx.canceledBy) ||
-    (Boolean(tx.rejectedBy) && st !== 'CONFIRMED' && st !== 'SETTLED')
-  );
-  if (isClosedRejectedOrCancelled) {
+  if (isCancelledOrRejectedTransaction(tx)) {
     return false;
   }
-  const cfKind = getTransactionCashflowKind(tx);
-  const isCashflow = Boolean(tx.isDirectCashflow || cfKind !== null);
-  const isReqCashflow = Boolean(
-    tx.isRequestCashflow ||
-    tx.requestCashflowKind ||
-    (!tx.isDirectCashflow &&
-      (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&
-      Boolean(
-        tx.targetUsername ||
-        tx.senderUsername ||
-        tx.targetUserId ||
-        tx.senderUserId ||
-        tx.id?.startsWith('tx_mirror_') ||
-        tx.contactId?.startsWith('c-online-friend-')
-      ))
-  );
-  const isDirectDebt = Boolean(tx.isDirectDebt);
-  const hasBilateralPeer = Boolean(
-    tx.targetUsername ||
-    tx.senderUsername ||
-    tx.targetUserId ||
-    tx.senderUserId ||
-    tx.id?.startsWith('tx_mirror_')
-  );
-  const isPending = st === 'PENDING_APPROVAL' || st === 'PENDING';
-  const myClean = currentUsername ? cleanUsername(currentUsername) : '';
-  const isMirror = Boolean(tx.id?.startsWith('tx_mirror_'));
 
-  if (isReqCashflow) {
-    if (st === 'CONFIRMED' || st === 'SETTLED' || Boolean(tx.isImmutable) || isTransactionSettled(tx)) {
-      return true;
-    }
-    if (isPending) {
-      if (!myClean || isMirror) return true;
-      const isSender =
-        (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
-        (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean));
-      return !isSender;
-    }
-    // Any other non-rejected, non-cancelled request state is locked
+  // Direct transactions (cashflows & direct debts, settled or unsettled, dated or undated)
+  // are ALWAYS deletable regardless of mode or settled state.
+  if (!isRequestOrBilateralTransaction(tx)) {
+    return false;
+  }
+
+  const st = String(tx.status || '').toUpperCase();
+  const isPending = st === 'PENDING_APPROVAL' || st === 'PENDING';
+
+  // Accepted (CONFIRMED), ended/settled (SETTLED / settled / remainingAmount <= 0),
+  // or immutable request transactions can NEVER be deleted.
+  if (
+    st === 'CONFIRMED' ||
+    st === 'SETTLED' ||
+    Boolean(tx.settled) ||
+    Boolean((tx as any).isSettled) ||
+    (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0) ||
+    Boolean(tx.isImmutable) ||
+    Boolean(tx.confirmedBy)
+  ) {
     return true;
   }
 
-  if (isPending && hasBilateralPeer && !isDirectDebt && !tx.isDirectCashflow) {
+  const myClean = currentUsername ? cleanUsername(currentUsername) : '';
+  const isMirror = Boolean(tx.id?.startsWith('tx_mirror_'));
+  if (isPending) {
     if (!myClean || isMirror) return true;
     const isSender =
       (Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
       (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean));
-    if (!isSender) return true;
+    return !isSender;
   }
 
-  const isBilateralOnlineDebt =
-    isOnlineMode && !isCashflow && !isReqCashflow && !isDirectDebt && hasBilateralPeer;
-  const isDebtUnsettled =
-    !isCashflow &&
-    !isReqCashflow &&
-    !isDirectDebt &&
-    !isTransactionSettled(tx);
-  return isDebtUnsettled || isBilateralOnlineDebt;
+  return true;
 }
 
 export function canEditTransactionDirectly(tx: Transaction): boolean {
@@ -2838,12 +2861,16 @@ export function computeDirectDeletionWalletCash(params: {
   blockedAmount: number;
 } {
   const { tx, currentCash, walletCurrency = 'USD' } = params;
-  const isRequestCashflow = Boolean(tx.isRequestCashflow);
-  const isDirect = !isRequestCashflow && Boolean(
-    tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'
+  if (!tx || isCancelledOrRejectedTransaction(tx) || isRequestOrBilateralTransaction(tx)) {
+    return { allowed: true, oldCashDelta: 0, nextCash: currentCash, deficitAmount: 0, blockedAmount: 0 };
+  }
+
+  const isDirectCashflow = Boolean(
+    !tx.isDirectDebt &&
+    (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE')
   );
 
-  if (isDirect) {
+  if (isDirectCashflow) {
     let actualPaidOrCollected = 0;
     if (!tx.dueDate || tx.settled) {
       actualPaidOrCollected = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
@@ -2880,7 +2907,13 @@ export function computeDirectDeletionWalletCash(params: {
     return { allowed: true, oldCashDelta: 0, nextCash: currentCash, deficitAmount: 0, blockedAmount: 0 };
   }
 
-  if (tx.isDirectDebt && !tx.settled) {
+  const isDebtSettled = Boolean(
+    tx.settled ||
+    (tx as any).isSettled ||
+    String(tx.status || '').toUpperCase() === 'SETTLED' ||
+    (typeof tx.remainingAmount === 'number' && tx.remainingAmount <= 0)
+  );
+  if (!isDebtSettled && String(tx.status || '').toUpperCase() !== 'PENDING_APPROVAL') {
     const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
     const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
       ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurrency)
