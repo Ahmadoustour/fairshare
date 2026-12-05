@@ -1116,8 +1116,12 @@ async function main() {
           assert(Boolean(settledTx3?.id), 'S3b: Settled S3_Target_100 found');
           await assertBilateralDeleteLocked(alice, bob, settledTx3.id, 'S3b settled');
           const delLockCard3b = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
-          await delLockCard3b.click();
-          assert(await delLockCard3b.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), 'S3b: UI Delete button disabled on settled mutual tx');
+          const delLockBtn3b = delLockCard3b.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
+          if (!(await delLockBtn3b.isVisible().catch(() => false))) {
+            await delLockCard3b.click();
+          }
+          await delLockBtn3b.waitFor({ state: 'visible', timeout: 10000 });
+          assert(await delLockBtn3b.isDisabled(), 'S3b: UI Delete button disabled on settled mutual tx');
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1506,8 +1510,12 @@ async function main() {
 
           await assertBilateralDeleteLocked(alice, bob, openDebtId, 'S7c waived/settled');
           const lockedCard7c = page.locator('div.rounded-2xl', { hasText: 'S7c_Open_Debt' }).first();
-          await lockedCard7c.click();
-          assert(await lockedCard7c.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), 'S7c: UI Delete button disabled on waived settled mutual tx');
+          const delLockBtn7c = lockedCard7c.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
+          if (!(await delLockBtn7c.isVisible().catch(() => false))) {
+            await lockedCard7c.click();
+          }
+          await delLockBtn7c.waitFor({ state: 'visible', timeout: 10000 });
+          assert(await delLockBtn7c.isDisabled(), 'S7c: UI Delete button disabled on waived settled mutual tx');
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
