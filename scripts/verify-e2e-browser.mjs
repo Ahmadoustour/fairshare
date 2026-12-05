@@ -68,7 +68,13 @@ const RE_TX_MIRROR = new RegExp(`^tx_mirror_${UUID_V4_RE_BODY}$`, 'i');
 const RE_TX_SETTLE = new RegExp(`^tx-settle-${UUID_V4_RE_BODY}$`, 'i');
 const RE_TX_WAIVER = new RegExp(`^tx-waiver-${UUID_V4_RE_BODY}$`, 'i');
 
-const RELOAD_WINDOW_MS = Number(process.env.E2E_RELOAD_WINDOW_MS || 15000);
+const STABILITY_ROUNDS = Math.max(1, Number(process.env.E2E_STABILITY_ROUNDS || 6));
+const STABILITY_INTERVAL_MS = Math.max(0, Number(process.env.E2E_STABILITY_INTERVAL_MS || 2500));
+const RELOAD_WINDOW_MS = Number(process.env.E2E_RELOAD_WINDOW_MS || STABILITY_ROUNDS * STABILITY_INTERVAL_MS);
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
 
 function assert(cond, msg) {
   if (!cond) {
@@ -78,23 +84,168 @@ function assert(cond, msg) {
   console.log(greenText(`✅ [E2E PASS]: ${msg}`));
 }
 
-async function verifyMultiReload15s(page, verifyFn, label, totalMs = RELOAD_WINDOW_MS) {
+async function verifyMultiReload15s(page, verifyFn, label, opts = {}) {
+  const options = typeof opts === 'number' ? { totalMs: opts } : (opts || {});
+  const totalMs = options.totalMs ?? RELOAD_WINDOW_MS;
+  const rounds = STABILITY_ROUNDS;
+  const counterparties = Array.isArray(options.counterparties) ? options.counterparties : [];
+
+  const runStaleBackup = async (targetAuth, staleSpec, targetLabel) => {
+    if (!targetAuth || !staleSpec) return;
+    const staleIso = '2020-01-01T00:00:00.000Z';
+    const preSrv = await restoreLedger(targetAuth);
+    const stalePayload = typeof staleSpec === 'object' ? staleSpec : {};
+    const staleRes = await apiReq(
+      '/api/sync/backup',
+      'POST',
+      {
+        userId: targetAuth.user.id,
+        accountId: targetAuth.user.id,
+        username: targetAuth.user.username,
+        mode: 'ONLINE',
+        walletCash: stalePayload.walletCash ?? 999999,
+        contacts: (stalePayload.contacts || preSrv.body?.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
+        transactions: (stalePayload.transactions || preSrv.body?.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
+        clientUpdatedAt: staleIso,
+      },
+      { token: targetAuth.token }
+    );
+    assert([200, 400, 409, 429].includes(staleRes.status), `${targetLabel}: stale backup attempt status=${staleRes.status}`);
+  };
+
+  if (options.auth && options.staleBackupAttempt) {
+    await runStaleBackup(options.auth, options.staleBackupAttempt, label);
+  }
+  for (const cp of counterparties) {
+    if (cp.auth && cp.staleBackupAttempt) {
+      await runStaleBackup(cp.auth, cp.staleBackupAttempt, `${label} [peer:${cp.auth.user.username}]`);
+    }
+  }
+
   const startedAt = Date.now();
-  const checkpointsMs = [
-    0,
-    Math.round(totalMs / 3),
-    Math.round((totalMs * 2) / 3),
-    totalMs,
-  ];
+  const checkpointsMs = Array.from({ length: rounds }, (_, i) => Math.round((totalMs * (i + 1)) / rounds));
+  let baseline = null;
+  const cpBaselines = new Map();
+
   for (let idx = 0; idx < checkpointsMs.length; idx++) {
+    const round = idx + 1;
     const remaining = checkpointsMs[idx] - (Date.now() - startedAt);
     if (remaining > 0) await page.waitForTimeout(remaining);
+    const restoreWait = options.auth
+      ? page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null)
+      : Promise.resolve(null);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await verifyFn(idx + 1);
+    await restoreWait;
+
+    if (options.auth) {
+      await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+      const [srv, notifs, friendInfo] = await Promise.all([
+        restoreLedger(options.auth),
+        getServerNotifs(options.auth),
+        getServerFriends(options.auth),
+      ]);
+      const txs = srv.body?.transactions || [];
+      const contacts = srv.body?.contacts || [];
+      const txIdSet = new Set();
+      for (const t of txs) {
+        if (t.id) {
+          txIdSet.add(String(t.id));
+          txIdSet.add(String(t.id).replace(/^tx_mirror_/, ''));
+        }
+        if (t.originalTxId) txIdSet.add(String(t.originalTxId));
+      }
+      for (const reqId of options.requiredTxIds || []) {
+        assert(txIdSet.has(String(reqId)), `${label} [round ${round}]: required tx ${reqId} present`);
+      }
+      for (const absId of options.absentTxIds || []) {
+        assert(!txIdSet.has(String(absId)), `${label} [round ${round}]: deleted/cancelled tx ${absId} absent`);
+      }
+      const frSet = new Set(friendInfo.friends);
+      for (const reqFr of options.requiredFriendUsernames || []) {
+        assert(frSet.has(String(reqFr).toLowerCase()), `${label} [round ${round}]: friend @${reqFr} present`);
+      }
+      for (const absFr of options.absentFriendUsernames || []) {
+        assert(!frSet.has(String(absFr).toLowerCase()), `${label} [round ${round}]: unfriended @${absFr} absent`);
+      }
+      const activeContacts = contacts.filter((c) => c && !c.isArchived);
+      const snap = {
+        walletCash: round2(srv.body?.walletCash ?? 0),
+        walletCurrency: String(srv.body?.walletCurrency || 'USD'),
+        owedToMe: round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) > 0 ? Number(c.netBalanceUSD) : 0), 0)),
+        iOwe: round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) < 0 ? Math.abs(Number(c.netBalanceUSD)) : 0), 0)),
+        perPersonNet: activeContacts
+          .map((c) => `${String(c.id)}:${String(c.username || c.name || '').replace(/^@+/, '').toLowerCase()}:${round2(Number(c.netBalanceUSD || 0))}`)
+          .sort(),
+        txCount: txs.length,
+        txStates: txs
+          .map((t) => `${t.id}:${round2(Number(t.remainingAmount ?? Math.abs(t.originalAmount ?? t.signedAmount ?? 0)))}:${Boolean(t.settled)}:${String(t.status || '')}:${String(t.dueDate || '')}:${Boolean(t.isArchived)}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`)
+          .sort(),
+        archivedContactIds: contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+        archivedTxIds: txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+        friendsSnapshot: friendInfo,
+        notifStates: notifs.map((n) => `${String(n.id)}:${Boolean(n.read || n.isRead)}`).sort(),
+        unreadNotifCount: notifs.filter((n) => !n.read && !n.isRead).length,
+      };
+      if (!baseline) {
+        baseline = snap;
+      } else {
+        assert(Math.abs(snap.walletCash - baseline.walletCash) <= 0.01, `${label} [round ${round}]: walletCash no oscillation`);
+        assert(snap.walletCurrency === baseline.walletCurrency, `${label} [round ${round}]: walletCurrency no oscillation`);
+        assert(Math.abs(snap.owedToMe - baseline.owedToMe) <= 0.01, `${label} [round ${round}]: owedToMe no oscillation`);
+        assert(Math.abs(snap.iOwe - baseline.iOwe) <= 0.01, `${label} [round ${round}]: iOwe no oscillation`);
+        assert(JSON.stringify(snap.perPersonNet) === JSON.stringify(baseline.perPersonNet), `${label} [round ${round}]: perPersonNet no oscillation`);
+        assert(snap.txCount === baseline.txCount && JSON.stringify(snap.txStates) === JSON.stringify(baseline.txStates), `${label} [round ${round}]: txStates no oscillation`);
+        assert(JSON.stringify(snap.archivedContactIds) === JSON.stringify(baseline.archivedContactIds), `${label} [round ${round}]: archivedContactIds no oscillation`);
+        assert(JSON.stringify(snap.archivedTxIds) === JSON.stringify(baseline.archivedTxIds), `${label} [round ${round}]: archivedTxIds no oscillation`);
+        assert(JSON.stringify(snap.friendsSnapshot) === JSON.stringify(baseline.friendsSnapshot), `${label} [round ${round}]: friendsSnapshot no oscillation`);
+        assert(JSON.stringify(snap.notifStates) === JSON.stringify(baseline.notifStates), `${label} [round ${round}]: notifStates no oscillation`);
+        assert(snap.unreadNotifCount === baseline.unreadNotifCount, `${label} [round ${round}]: unreadNotifCount no oscillation`);
+      }
+    }
+
+    for (const cp of counterparties) {
+      if (!cp.auth) continue;
+      const [cpSrv, cpNotifs, cpFriendInfo] = await Promise.all([
+        restoreLedger(cp.auth),
+        getServerNotifs(cp.auth),
+        getServerFriends(cp.auth),
+      ]);
+      const cpTxs = cpSrv.body?.transactions || [];
+      const cpContacts = cpSrv.body?.contacts || [];
+      const cpFrSet = new Set(cpFriendInfo.friends);
+      for (const reqFr of cp.requiredFriendUsernames || []) {
+        assert(cpFrSet.has(String(reqFr).toLowerCase()), `${label} [peer:${cp.auth.user.username} round ${round}]: friend @${reqFr} present`);
+      }
+      for (const absFr of cp.absentFriendUsernames || []) {
+        assert(!cpFrSet.has(String(absFr).toLowerCase()), `${label} [peer:${cp.auth.user.username} round ${round}]: unfriended @${absFr} absent`);
+      }
+      const cpActiveContacts = cpContacts.filter((c) => c && !c.isArchived);
+      const cpSnap = {
+        walletCash: round2(cpSrv.body?.walletCash ?? 0),
+        perPersonNet: cpActiveContacts
+          .map((c) => `${String(c.id)}:${String(c.username || c.name || '').replace(/^@+/, '').toLowerCase()}:${round2(Number(c.netBalanceUSD || 0))}`)
+          .sort(),
+        txStates: cpTxs
+          .map((t) => `${t.id}:${round2(Number(t.remainingAmount ?? Math.abs(t.originalAmount ?? t.signedAmount ?? 0)))}:${Boolean(t.settled)}:${String(t.status || '')}:${String(t.dueDate || '')}:${Boolean(t.isArchived)}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`)
+          .sort(),
+        archivedContactIds: cpContacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+        archivedTxIds: cpTxs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+        friendsSnapshot: cpFriendInfo,
+        notifStates: cpNotifs.map((n) => `${String(n.id)}:${Boolean(n.read || n.isRead)}`).sort(),
+      };
+      const cpPrev = cpBaselines.get(cp.auth.user.username);
+      if (!cpPrev) {
+        cpBaselines.set(cp.auth.user.username, cpSnap);
+      } else {
+        assert(JSON.stringify(cpSnap) === JSON.stringify(cpPrev), `${label} [peer:${cp.auth.user.username} round ${round}]: peer state no oscillation`);
+      }
+    }
+
+    await verifyFn(round);
   }
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
-  assert(Date.now() - startedAt >= totalMs - 250, `${label}: elapsed ${elapsedSec}s < ${totalMs / 1000}s`);
-  console.log(greenText(`✅ [E2E PASS]: ${label} [4 reloads across ${elapsedSec}s]`));
+  assert(Date.now() - startedAt >= totalMs - 250, `${label}: elapsed ${elapsedSec}s >= ${(totalMs / 1000).toFixed(1)}s`);
+  console.log(greenText(`✅ [E2E PASS]: ${label} [${rounds} reloads across ${elapsedSec}s]`));
 }
 
 async function apiReq(path, method = 'GET', body = null, opts = {}) {
@@ -357,6 +508,25 @@ async function restoreLedger(auth) {
   );
 }
 
+async function getServerNotifs(auth) {
+  const res = await apiReq(`/api/notifications?username=${encodeURIComponent(auth.user.username)}`, 'GET', null, { token: auth.token });
+  return res.body?.notifications || [];
+}
+
+async function getServerFriends(auth) {
+  const res = await apiReq(
+    `/api/friends/requests?username=${encodeURIComponent(auth.user.username)}&userId=${encodeURIComponent(auth.user.id)}`,
+    'GET',
+    null,
+    { token: auth.token }
+  );
+  return {
+    friends: (res.body?.friends || []).map((f) => String(f || '').replace(/^@+/, '').toLowerCase()).sort(),
+    incoming: (res.body?.incoming || []).filter((r) => r && r.status === 'PENDING').map((r) => String(r.id)).sort(),
+    outgoing: (res.body?.outgoing || []).filter((r) => r && r.status === 'PENDING').map((r) => String(r.id)).sort(),
+  };
+}
+
 async function seedWalletCash(auth, walletCash = 5000, currency = 'USD') {
   const res = await apiReq(
     '/api/test/seed-wallet-cash',
@@ -530,7 +700,10 @@ async function main() {
           await swPage.getByRole('button', { name: /جهات الاتصال/ }).first().click();
           await swPage.getByText(`UniqueData_Mid_${suffix}`).first().waitFor({ state: 'visible', timeout: 10000 });
           assert((await swPage.getByText(`UniqueData_Old_${suffix}`).count()) === 0, 'Spec 6: Switched account accMid isolates & shows only accMid data');
-        }, 'Spec 6: Switched account accMid isolated across 4 reloads / 15s');
+        }, 'Spec 6: Switched account accMid isolated across 6 reloads / 15s', {
+          auth: accMid,
+          staleBackupAttempt: true,
+        });
 
         await clickDesktopTab(swPage, /الحساب والأمان/);
         await swPage.getByRole('button', { name: /الحسابات/ }).first().click();
@@ -1577,7 +1750,12 @@ async function main() {
       await bobPage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
       await clickDesktopTab(bobPage, /الأرشيف/);
       await bobPage.getByText('صديق سابق • مؤرشف ومقفل').first().waitFor({ state: 'visible', timeout: 10000 });
-    }, 'Spec 2: Bob Archive Former Friend persisted across 4 reloads / 15s');
+    }, 'Spec 2: Bob Archive Former Friend persisted across 6 reloads / 15s', {
+      auth: bob,
+      absentFriendUsernames: [alice.user.username],
+      staleBackupAttempt: true,
+      counterparties: [{ auth: alice, absentFriendUsernames: [bob.user.username], staleBackupAttempt: true }],
+    });
     await bobPageObj.context.close();
 
     // -----------------------------------------------------------------------
@@ -1635,7 +1813,12 @@ async function main() {
       await clickDesktopTab(alicePage, /سجل المعاملات/);
       await alicePage.getByText('Historical Newer USD').first().waitFor({ state: 'visible', timeout: 8000 });
       await alicePage.getByText('Historical Older EUR').first().waitFor({ state: 'visible', timeout: 8000 });
-    }, 'Spec 3.1: Direct Restore persisted across 4 reloads / 15s');
+    }, 'Spec 3.1: Direct Restore persisted across 6 reloads / 15s', {
+      auth: alice,
+      requiredTxIds: [eurHistoryTxId, usdNewerTxId],
+      requiredFriendUsernames: [bob.user.username],
+      staleBackupAttempt: true,
+    });
 
     // 3.2 Merge on Restore: Unfriend Bob -> Re-friend Bob -> Create NEW tx on active card BEFORE Restore -> Click Restore!
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
@@ -1727,7 +1910,11 @@ async function main() {
         (await alicePage.getByText('Historical Older EUR').count()) === 1,
         'Spec 3.2: Merged active & restored txs appear together in Transaction Log with ZERO duplicates'
       );
-    }, 'Spec 3.2: Merge on Restore verified across 4 reloads / 15s');
+    }, 'Spec 3.2: Merge on Restore verified across 6 reloads / 15s', {
+      auth: alice,
+      requiredTxIds: [mergeRestoreNewTxId, eurHistoryTxId, usdNewerTxId],
+      staleBackupAttempt: true,
+    });
 
     // 3.3 Merge on Archive WITHOUT clicking Restore
     await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
@@ -1809,7 +1996,11 @@ async function main() {
         Boolean(bobArchText?.includes('Historical Newer USD')),
         'Spec 3.3: Single merged Archive card contains both old & new txs cleanly'
       );
-    }, 'Spec 3.3: Merge on Archive verified across 4 reloads / 15s');
+    }, 'Spec 3.3: Merge on Archive verified across 6 reloads / 15s', {
+      auth: alice,
+      requiredTxIds: [mergeArchNewTxId, mergeRestoreNewTxId, usdNewerTxId],
+      staleBackupAttempt: true,
+    });
     const bobArchToRestore = alicePage.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first();
     await triggerAndWaitApi(alicePage, '/api/sync/backup', () =>
       bobArchToRestore.getByRole('button', { name: 'استعادة' }).click()
@@ -2092,7 +2283,12 @@ async function main() {
       const isolatedDelCard = charliePage.locator('div.rounded-3xl', { hasText: 'الحساب محذوف • مؤرشف ومقفل' }).first();
       await isolatedDelCard.waitFor({ state: 'visible', timeout: 8000 });
       assert((await isolatedDelCard.getByRole('button', { name: 'استعادة' }).count()) === 0, 'Spec 5: Deleted snapshot isolated cleanly from new account with same @username');
-    }, 'Spec 5: Recycled username isolation verified across 4 reloads / 15s');
+    }, 'Spec 5: Recycled username isolation verified across 6 reloads / 15s', {
+      auth: charlie,
+      requiredTxIds: [debtIdAliceCharlieActive, debtIdAliceCharlieArchived],
+      requiredFriendUsernames: [aliceRecycled.user.username],
+      staleBackupAttempt: true,
+    });
     await charliePageObj.context.close();
 
     // -----------------------------------------------------------------------

@@ -984,7 +984,7 @@ async function applyMixIfRequested(page, owner, friend, tag, friend2 = null) {
  * Verifies strict Rule 3 deletion lock (403 API on BOTH sender & receiver mirror + disabled UI delete button)
  * across ALL 8 literal bilateral friend transaction types when +Mix is active.
  */
-async function verifyBilateralMixDeleteLock(page, alice, peers, mixRes, name) {
+async function verifyBilateralMixDeleteLock(browser, page, alice, peers, mixRes, name) {
   const peerList = Array.isArray(peers) ? peers.filter(Boolean) : [peers].filter(Boolean);
   if (!peerList.length || !mixRes?.friendTxIds?.length) return;
 
@@ -1024,7 +1024,7 @@ async function verifyBilateralMixDeleteLock(page, alice, peers, mixRes, name) {
     assert(pRes.status === 403, `${name}: Confirmed bilateral ${peerTx.id} locked (403) on peer ${peerFound.user.username}`);
   }
 
-  // 2) UI disabled Delete button check on Alice's ledger across Debt & Request Cashflow types (dated & undated)
+  // 2) UI disabled Delete button check on Alice's ledger across ALL 8 bilateral types
   await page.reload({ waitUntil: 'domcontentloaded' });
   await waitForAuthenticatedShell(page);
   await clickDesktopTab(page, /سجل المعاملات/);
@@ -1033,7 +1033,36 @@ async function verifyBilateralMixDeleteLock(page, alice, peers, mixRes, name) {
     await card.waitFor({ state: 'visible', timeout: 8000 });
     await ensureTxCardExpanded(card);
     const delBtn = card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
-    assert(await delBtn.isDisabled(), `${name}: UI delete button disabled on confirmed bilateral tx ${uiId}`);
+    assert(await delBtn.isDisabled(), `${name}: UI delete button disabled on alice confirmed bilateral tx ${uiId}`);
+  }
+
+  // 3) UI disabled Delete button check on BOTH peers' mirror ledgers (Bob + Charlie)
+  const peerBuckets = [
+    { peer: peerList[0], txIds: mixRes.f1Ids || [] },
+    ...(peerList[1] ? [{ peer: peerList[1], txIds: mixRes.f2Ids || [] }] : []),
+  ];
+  for (const { peer, txIds } of peerBuckets) {
+    if (!peer || !txIds.length) continue;
+    const { context: peerCtx, page: peerPage } = await openAuthenticatedOfflineCapablePage(
+      browser,
+      peer,
+      `${name}-${peer.user.username}`
+    );
+    try {
+      await clickDesktopTab(peerPage, /سجل المعاملات/);
+      for (const uiId of txIds) {
+        const card = peerPage.locator('div.rounded-2xl', { hasText: uiId }).first();
+        await card.waitFor({ state: 'visible', timeout: 8000 });
+        await ensureTxCardExpanded(card);
+        const delBtn = card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
+        assert(
+          await delBtn.isDisabled(),
+          `${name}: UI delete button disabled on peer ${peer.user.username} mirror tx ${uiId}`
+        );
+      }
+    } finally {
+      await peerCtx.close();
+    }
   }
 }
 
@@ -1471,7 +1500,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     // Optional Expanded Bilateral Friend (ALL 8 literal types across Bob + Charlie) + 3 Online Direct Mix
     const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`, charlie);
     if (bob) {
-      await verifyBilateralMixDeleteLock(page, alice, [bob, charlie], mixRes, name);
+      await verifyBilateralMixDeleteLock(browser, page, alice, [bob, charlie], mixRes, name);
     }
     expectedCash = round2(expectedCash + mixRes.walletDelta);
     expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
@@ -1512,14 +1541,10 @@ async function runPlaywrightDirectScenario(browser, cfg) {
         expectedAbsentTxIds: deletedOfflineTxIds,
         expectedDueDates: mixRes.dueDates,
         ...(bob ? { expectedMinNotifs: mixRes.friendTxIds.length } : {}),
-        ...(actionMode === 'CREATE_ONLY' || actionMode === 'OFFLINE_DELETE'
-          ? {
-              staleBackupAttempt: {
-                walletCash: 25000,
-                transactions: actionMode === 'OFFLINE_DELETE' ? deletedOfflineTxObjs : batch68.slice(0, 3).map((x) => x.transaction),
-              },
-            }
-          : {}),
+        staleBackupAttempt: {
+          walletCash: 25000,
+          transactions: actionMode === 'OFFLINE_DELETE' ? deletedOfflineTxObjs : batch68.slice(0, 3).map((x) => x.transaction),
+        },
       }
     );
 
@@ -1864,7 +1889,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     // Add ALL 8 literal Bilateral Friend types (Bob + Charlie) & +3 Online Direct Mix if configured
     const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`, charlie);
     if (bob) {
-      await verifyBilateralMixDeleteLock(page, alice, [bob, charlie], mixRes, name);
+      await verifyBilateralMixDeleteLock(browser, page, alice, [bob, charlie], mixRes, name);
     }
     expectedCash = round2(expectedCash + mixRes.walletDelta);
     expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
@@ -1900,15 +1925,11 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         expectedAbsentContactIds: offlineContactDeleted ? [c1Ids.contactId] : [],
         expectedDueDates: mixRes.dueDates,
         ...(bob ? { expectedMinNotifs: mixRes.friendTxIds.length } : {}),
-        ...(offlineContactDeleted && c1PreDeleteObjs
-          ? {
-              staleBackupAttempt: {
-                walletCash: 30000,
-                contacts: [c1PreDeleteObjs.contact].filter(Boolean),
-                transactions: [c1PreDeleteObjs.tx].filter(Boolean),
-              },
-            }
-          : {}),
+        staleBackupAttempt: {
+          walletCash: 30000,
+          contacts: offlineContactDeleted ? [c1PreDeleteObjs?.contact].filter(Boolean) : extraContacts.slice(0, 3),
+          transactions: offlineContactDeleted ? [c1PreDeleteObjs?.tx].filter(Boolean) : batch69.slice(0, 3).map((b) => b.transaction),
+        },
       }
     );
 
@@ -1916,12 +1937,14 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       // Edit 3x (>2 edits!) on c1DebtNote if configured (100 -> 115 -> 130 -> 120)
       let settledAmt = 100;
       if (cfg.editBeforeSettle) {
+        const preEdit70Srv = await restoreLedger(alice);
+        const preEdit70Debt = (preEdit70Srv.body?.transactions || []).find((t) => String(t.note || '').includes(c1DebtNote));
         await editDirectTxThreeTimesUI(page, c1DebtNote, '/api/transactions/modify-debt', ['115', '130', '120']);
         expectedCash = round2(expectedCash - 20);
         expectedOwed = round2(expectedOwed + 20);
         settledAmt = 120;
 
-        // Batched Stage 2: 15s (6x2.5s) verification after 3x Edits
+        // Batched Stage 2: 15s (6x2.5s) verification after 3x Edits (+ staleBackupAttempt)
         await verifyBrowserNoOscillation15s(
           page,
           alice,
@@ -1932,7 +1955,14 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
             const srvDebt = (srv.body?.transactions || []).find((t) => String(t.note || '').includes(c1DebtNote));
             assert((srvDebt?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: c1Debt has >=3 edits`);
           },
-          { expectedPresentTxIds: stage1PresentTxIds, expectedPresentContactIds: all70ContactIds }
+          {
+            expectedPresentTxIds: stage1PresentTxIds,
+            expectedPresentContactIds: all70ContactIds,
+            staleBackupAttempt: {
+              walletCash: 30000,
+              transactions: [preEdit70Debt].filter(Boolean),
+            },
+          }
         );
       }
 
@@ -1984,6 +2014,11 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
             expectedAbsentTxIds: all70DebtIds,
             expectedPresentContactIds: all70ContactIds,
             expectedArchivedCount: 0,
+            staleBackupAttempt: {
+              walletCash: 30000,
+              contacts: extraContacts.slice(0, 5),
+              transactions: batch69.slice(0, 5).map((b) => b.transaction),
+            },
           }
         );
       } else {
@@ -2054,6 +2089,11 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
             expectedSettledTxIds: all70DebtIds,
             expectedPresentContactIds: all70ContactIds,
             expectedArchivedCount: 0,
+            staleBackupAttempt: {
+              walletCash: 30000,
+              contacts: extraContacts.slice(0, 5),
+              transactions: batch69.slice(0, 5).map((b) => b.transaction),
+            },
           }
         );
       }
@@ -2119,6 +2159,11 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
               expectedArchivedTxIds: txsAlreadyDeleted ? [] : all70DebtIds,
               expectedSettledTxIds: txsAlreadyDeleted ? [] : all70DebtIds,
               expectedAbsentTxIds: txsAlreadyDeleted ? all70DebtIds : [],
+              staleBackupAttempt: {
+                walletCash: 30000,
+                contacts: extraContacts.slice(0, 5),
+                transactions: txsAlreadyDeleted ? [] : batch69.slice(0, 5).map((b) => b.transaction),
+              },
             }
           );
         }

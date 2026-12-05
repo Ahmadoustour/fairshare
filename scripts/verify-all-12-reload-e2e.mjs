@@ -449,31 +449,44 @@ async function verifyMultiReload15s(page, verifyFn, label, opts = {}) {
   const totalMs = options.totalMs ?? RELOAD_WINDOW_MS;
   const rounds = STABILITY_ROUNDS;
 
-  if (options.auth && options.staleBackupAttempt) {
+  const counterparties = Array.isArray(options.counterparties) ? options.counterparties : [];
+
+  const runStaleBackup = async (targetAuth, staleSpec, targetLabel) => {
+    if (!targetAuth || !staleSpec) return;
     const staleIso = '2020-01-01T00:00:00.000Z';
-    const preSrv = await restoreLedger(options.auth);
-    const stalePayload = typeof options.staleBackupAttempt === 'object' ? options.staleBackupAttempt : {};
+    const preSrv = await restoreLedger(targetAuth);
+    const stalePayload = typeof staleSpec === 'object' ? staleSpec : {};
     const staleRes = await apiReq(
       '/api/sync/backup',
       'POST',
       {
-        userId: options.auth.user.id,
-        accountId: options.auth.user.id,
-        username: options.auth.user.username,
+        userId: targetAuth.user.id,
+        accountId: targetAuth.user.id,
+        username: targetAuth.user.username,
         mode: 'ONLINE',
         walletCash: stalePayload.walletCash ?? 999999,
         contacts: (stalePayload.contacts || preSrv.body?.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
         transactions: (stalePayload.transactions || preSrv.body?.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
         clientUpdatedAt: staleIso,
       },
-      { token: options.auth.token }
+      { token: targetAuth.token }
     );
-    assert([200, 400, 409, 429].includes(staleRes.status), `${label}: stale backup attempt unexpected status=${staleRes.status}`);
+    assert([200, 400, 409, 429].includes(staleRes.status), `${targetLabel}: stale backup attempt unexpected status=${staleRes.status}`);
+  };
+
+  if (options.auth && options.staleBackupAttempt) {
+    await runStaleBackup(options.auth, options.staleBackupAttempt, label);
+  }
+  for (const cp of counterparties) {
+    if (cp.auth && cp.staleBackupAttempt) {
+      await runStaleBackup(cp.auth, cp.staleBackupAttempt, `${label} [peer:${cp.auth.user.username}]`);
+    }
   }
 
   const startedAt = Date.now();
   const checkpointsMs = Array.from({ length: rounds }, (_, i) => Math.round((totalMs * (i + 1)) / rounds));
   let baseline = null;
+  const cpBaselines = new Map();
 
   for (let idx = 0; idx < checkpointsMs.length; idx++) {
     const round = idx + 1;
@@ -573,6 +586,71 @@ async function verifyMultiReload15s(page, verifyFn, label, opts = {}) {
       }
 
       roundCtx = { srv, notifs, friendInfo, snap };
+    }
+
+    for (const cp of counterparties) {
+      if (!cp.auth) continue;
+      if (cp.page) {
+        const cpRestoreWait = cp.page
+          .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 })
+          .catch(() => null);
+        await cp.page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(cp.page);
+        await cpRestoreWait;
+      }
+      const [cpSrv, cpNotifs, cpFriendInfo] = await Promise.all([
+        restoreLedger(cp.auth),
+        getServerNotifs(cp.auth),
+        getServerFriends(cp.auth),
+      ]);
+      const cpTxs = cpSrv.body?.transactions || [];
+      const cpContacts = cpSrv.body?.contacts || [];
+      const cpTxIdSet = new Set();
+      for (const t of cpTxs) {
+        if (t.id) {
+          cpTxIdSet.add(String(t.id));
+          cpTxIdSet.add(String(t.id).replace(/^tx_mirror_/, ''));
+        }
+        if (t.originalTxId) cpTxIdSet.add(String(t.originalTxId));
+      }
+      for (const reqId of cp.requiredTxIds || []) {
+        assert(cpTxIdSet.has(String(reqId)), `${label} [peer:${cp.auth.user.username} round ${round}]: required tx ${reqId} missing`);
+      }
+      for (const absId of cp.absentTxIds || []) {
+        assert(!cpTxIdSet.has(String(absId)), `${label} [peer:${cp.auth.user.username} round ${round}]: deleted/cancelled tx ${absId} resurrected`);
+      }
+      const cpFrSet = new Set(cpFriendInfo.friends);
+      for (const reqFr of cp.requiredFriendUsernames || []) {
+        assert(cpFrSet.has(String(reqFr).toLowerCase()), `${label} [peer:${cp.auth.user.username} round ${round}]: friend @${reqFr} missing`);
+      }
+      for (const absFr of cp.absentFriendUsernames || []) {
+        assert(!cpFrSet.has(String(absFr).toLowerCase()), `${label} [peer:${cp.auth.user.username} round ${round}]: unfriended @${absFr} resurrected`);
+      }
+      const cpActiveContacts = cpContacts.filter((c) => c && !c.isArchived);
+      const cpSnap = {
+        walletCash: round2(cpSrv.body?.walletCash ?? 0),
+        walletCurrency: String(cpSrv.body?.walletCurrency || 'USD'),
+        owedToMe: round2(cpActiveContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) > 0 ? Number(c.netBalanceUSD) : 0), 0)),
+        iOwe: round2(cpActiveContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) < 0 ? Math.abs(Number(c.netBalanceUSD)) : 0), 0)),
+        perPersonNet: cpActiveContacts
+          .map((c) => `${String(c.id)}:${String(c.username || c.name || '').replace(/^@+/, '').toLowerCase()}:${round2(Number(c.netBalanceUSD || 0))}`)
+          .sort(),
+        txCount: cpTxs.length,
+        txStates: cpTxs
+          .map((t) => `${t.id}:${round2(Number(t.remainingAmount ?? Math.abs(t.originalAmount ?? t.signedAmount ?? 0)))}:${Boolean(t.settled)}:${String(t.status || '')}:${String(t.dueDate || '')}:${Boolean(t.isArchived)}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`)
+          .sort(),
+        archivedContactIds: cpContacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+        archivedTxIds: cpTxs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+        friendsSnapshot: cpFriendInfo,
+        notifStates: cpNotifs.map((n) => `${String(n.id)}:${Boolean(n.read || n.isRead)}`).sort(),
+        unreadNotifCount: cpNotifs.filter((n) => !n.read && !n.isRead).length,
+      };
+      const cpPrev = cpBaselines.get(cp.auth.user.username);
+      if (!cpPrev) {
+        cpBaselines.set(cp.auth.user.username, cpSnap);
+      } else {
+        assert(JSON.stringify(cpSnap) === JSON.stringify(cpPrev), `${label} [peer:${cp.auth.user.username} round ${round}]: counterparty 6-domain snapshot oscillated`);
+      }
     }
 
     await verifyFn(round, roundCtx);
@@ -681,7 +759,7 @@ async function main() {
 
   const units = [
     // =========================================================================
-    // UNIT 1A: Add online friend debt -> 4 reloads across 15s
+    // UNIT 1A: Add online friend debt -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 1a: Online friend debt create',
@@ -723,6 +801,7 @@ async function main() {
             auth: alice,
             requiredTxIds: [tx1a.id],
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, requiredTxIds: [tx1a.id], staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -731,7 +810,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 1B: Add local contact direct debt -> 4 reloads across 15s
+    // UNIT 1B: Add local contact direct debt -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 1b: Local contact direct debt create',
@@ -777,7 +856,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 2A: Cancel pending friend tx -> 4 reloads across 15s
+    // UNIT 2A: Cancel pending friend tx -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 2a: Cancel pending friend tx',
@@ -850,6 +929,7 @@ async function main() {
             auth: alice,
             absentTxIds: absent2aIds,
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, absentTxIds: absent2aIds, staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -858,7 +938,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 2B: Cancel pending settlement request -> 4 reloads across 15s
+    // UNIT 2B: Cancel pending settlement request -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 2b: Cancel pending settlement',
@@ -897,6 +977,7 @@ async function main() {
           }, 'Scenario 2b: Cancelled settlement stayed cleared across 6 reloads / 15s', {
             auth: bob,
             staleBackupAttempt: true,
+            counterparties: [{ auth: alice, staleBackupAttempt: true }],
           });
         } finally {
           await bobObj.context.close();
@@ -905,7 +986,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 2C: Propose modification & withdraw -> 4 reloads across 15s
+    // UNIT 2C: Propose modification & withdraw -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 2c: Cancel modification proposal',
@@ -944,6 +1025,7 @@ async function main() {
           }, 'Scenario 2c: Cancelled modification stayed cleared & 100 intact across 6 reloads / 15s', {
             auth: alice,
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -952,7 +1034,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 2D: Extension request + 409 conflict race + reject -> 4 reloads / 15s each
+    // UNIT 2D: Extension request + 409 conflict race + reject -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 2d: Extension request + 409 Conflict race',
@@ -990,6 +1072,7 @@ async function main() {
             assert(tx?.pendingExtension?.status === 'PENDING', `S2d-1 round ${round}: Extension missing`);
           }, 'Scenario 2d-1: Extension request persisted across 6 reloads / 15s', {
             auth: bob,
+            counterparties: [{ auth: alice }],
           });
 
           await bobObj.context.close();
@@ -1039,6 +1122,7 @@ async function main() {
           }, 'Scenario 2d-2: 409 Conflict resolved & CONFIRMED tx intact across 6 reloads / 15s', {
             auth: alice,
             requiredTxIds: [raceTx.id],
+            counterparties: [{ auth: bob, requiredTxIds: [raceTx.id] }],
           });
           await alicePage.waitForTimeout(200);
           aliceObj.errorState.allowExpectedNetworkErrors = false;
@@ -1056,6 +1140,7 @@ async function main() {
           }, 'Scenario 2d-3: Rejected extension stayed cleared across 6 reloads / 15s', {
             auth: alice,
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, staleBackupAttempt: true }],
           });
         } finally {
           await bobObj.context.close().catch(() => {});
@@ -1065,7 +1150,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 3AB: Partial repayment (100->60) & Full repayment (60->0) -> 4 reloads / 15s each
+    // UNIT 3AB: Partial repayment (100->60) & Full repayment (60->0) -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 3a+3b: Partial & full repayment',
@@ -1083,7 +1168,9 @@ async function main() {
           await clickDesktopTab(page, /سجل المعاملات/);
           const card1 = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
           await card1.waitFor({ state: 'visible', timeout: 10000 });
-          await card1.click();
+          if ((await card1.getByRole('button', { name: 'تأكيد السداد' }).count()) === 0) {
+            await card1.locator('> div').first().click();
+          }
           await card1.getByRole('button', { name: 'تأكيد السداد' }).click();
           let modal = page.locator('div.fixed.inset-0').last();
           await modal.locator('input[type="number"], input[inputmode="decimal"]').first().fill('40');
@@ -1098,12 +1185,15 @@ async function main() {
             assert(Math.abs((tx?.remainingAmount ?? 100) - 60) < 0.01 && !tx?.settled, `S3a round ${round}: Partial repayment 60 reverted`);
           }, 'Scenario 3a: Partial repayment (100->60) persisted across 6 reloads / 15s', {
             auth: alice,
+            counterparties: [{ auth: bob }],
           });
 
           await clickDesktopTab(page, /سجل المعاملات/);
           const card2 = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
           await card2.waitFor({ state: 'visible', timeout: 10000 });
-          await card2.click();
+          if ((await card2.getByRole('button', { name: 'تأكيد السداد' }).count()) === 0) {
+            await card2.locator('> div').first().click();
+          }
           await card2.getByRole('button', { name: 'تأكيد السداد' }).click();
           modal = page.locator('div.fixed.inset-0').last();
           await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
@@ -1117,8 +1207,8 @@ async function main() {
           await assertBilateralDeleteLocked(alice, bob, settledTx3.id, 'S3b settled');
           const delLockCard3b = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
           const delLockBtn3b = delLockCard3b.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
-          if (!(await delLockBtn3b.isVisible().catch(() => false))) {
-            await delLockCard3b.click();
+          if ((await delLockBtn3b.count()) === 0 || !(await delLockBtn3b.isVisible().catch(() => false))) {
+            await delLockCard3b.locator('> div').first().click();
           }
           await delLockBtn3b.waitFor({ state: 'visible', timeout: 10000 });
           assert(await delLockBtn3b.isDisabled(), 'S3b: UI Delete button disabled on settled mutual tx');
@@ -1132,6 +1222,7 @@ async function main() {
             auth: alice,
             requiredTxIds: [settledTx3.id],
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, requiredTxIds: [settledTx3.id], staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -1140,7 +1231,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 3C+4: Bilateral netting (70 vs 30 -> 40) & Debt reminder -> 4 reloads / 15s each
+    // UNIT 3C+4: Bilateral netting (70 vs 30 -> 40) & Debt reminder -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 3c+4: Bilateral netting & debt reminder',
@@ -1184,6 +1275,7 @@ async function main() {
             auth: alice,
             requiredTxIds: [tx3c70.id, tx3c30.id],
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, requiredTxIds: [tx3c70.id], staleBackupAttempt: true }],
           });
 
           // Scenario 4: Send reminder on remaining 40 debt
@@ -1204,6 +1296,7 @@ async function main() {
           }, 'Scenario 4: Debt reminder persisted across 6 reloads / 15s', {
             auth: alice,
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -1212,7 +1305,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 5: Delete tx -> 4 reloads across 15s + live cross-device deletedTransactionIds sync
+    // UNIT 5: Delete tx -> 6 reloads across 15s + live cross-device deletedTransactionIds sync
     // =========================================================================
     {
       name: 'Scenario 5: Delete tx & live cross-device sync',
@@ -1278,7 +1371,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 6A: Creditor partial reduction/waiver -> 4 reloads across 15s
+    // UNIT 6A: Creditor partial reduction/waiver -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 6a: Debt partial reduction/waiver',
@@ -1313,6 +1406,7 @@ async function main() {
           }, 'Scenario 6a: Creditor partial reduction (40->25) persisted across 6 reloads / 15s', {
             auth: alice,
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -1321,7 +1415,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 6BC: Edit local direct debt ("لك" & "عليك") -> 4 reloads / 15s each
+    // UNIT 6BC: Edit local direct debt ("لك" & "عليك") -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 6b+6c: Edit direct debts (owed & owing)',
@@ -1410,7 +1504,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 7A: Wallet cash inflow -> 4 reloads across 15s
+    // UNIT 7A: Wallet cash inflow -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 7a: Wallet cash inflow',
@@ -1502,7 +1596,9 @@ async function main() {
           await clickDesktopTab(page, /سجل المعاملات/);
           const waiveCard = page.locator('div.rounded-2xl', { hasText: 'S7c_Open_Debt' }).first();
           await waiveCard.waitFor({ state: 'visible', timeout: 10000 });
-          await waiveCard.click();
+          if ((await waiveCard.getByRole('button', { name: 'تنازل', exact: true }).count()) === 0) {
+            await waiveCard.locator('> div').first().click();
+          }
           await waiveCard.getByRole('button', { name: 'تنازل', exact: true }).click();
           await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
             page.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click()
@@ -1511,8 +1607,8 @@ async function main() {
           await assertBilateralDeleteLocked(alice, bob, openDebtId, 'S7c waived/settled');
           const lockedCard7c = page.locator('div.rounded-2xl', { hasText: 'S7c_Open_Debt' }).first();
           const delLockBtn7c = lockedCard7c.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
-          if (!(await delLockBtn7c.isVisible().catch(() => false))) {
-            await lockedCard7c.click();
+          if ((await delLockBtn7c.count()) === 0 || !(await delLockBtn7c.isVisible().catch(() => false))) {
+            await lockedCard7c.locator('> div').first().click();
           }
           await delLockBtn7c.waitFor({ state: 'visible', timeout: 10000 });
           assert(await delLockBtn7c.isDisabled(), 'S7c: UI Delete button disabled on waived settled mutual tx');
@@ -1528,6 +1624,7 @@ async function main() {
             auth: alice,
             requiredTxIds: [openDebtId],
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, requiredTxIds: [openDebtId], staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -1536,7 +1633,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 8AB: >60KB avatar local contact Archive & Restore -> 4 reloads / 15s each
+    // UNIT 8AB: >60KB avatar local contact Archive & Restore -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 8a+8b: >60KB avatar local contact Archive & Restore',
@@ -1651,6 +1748,7 @@ async function main() {
           }, 'Scenario 8c-1: Friend archived intact across 6 reloads / 15s', {
             auth: alice,
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob }],
           });
 
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -1665,6 +1763,7 @@ async function main() {
           }, 'Scenario 8c-2: Friend restored intact across 6 reloads / 15s', {
             auth: alice,
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob }],
           });
         } finally {
           await aliceObj.context.close();
@@ -1673,7 +1772,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 9A: Delete local contact -> 4 reloads across 15s
+    // UNIT 9A: Delete local contact -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 9a: Delete local contact',
@@ -1768,6 +1867,7 @@ async function main() {
             auth: alice,
             absentFriendUsernames: [bob.user.username],
             staleBackupAttempt: true,
+            counterparties: [{ auth: bob, absentFriendUsernames: [alice.user.username], staleBackupAttempt: true }],
           });
         } finally {
           await aliceObj.context.close();
@@ -1776,7 +1876,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 10A: Edit local contact explicit "" clears (avatar, phone, notes) -> 4 reloads / 15s
+    // UNIT 10A: Edit local contact explicit "" clears (avatar, phone, notes) -> 6 reloads / 15s
     // =========================================================================
     {
       name: 'Scenario 10a: Local contact explicit "" clears',
@@ -1903,7 +2003,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 11: Update account, switch accounts, delete account, logout, fresh login -> 4 reloads / 15s each
+    // UNIT 11: Update account, switch accounts, delete account, logout, fresh login -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 11: Profile, Switcher, Delete account, Logout, Login',
@@ -2036,7 +2136,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 12: Offline/network drop -> PENDING_UNLOAD fallback -> Online recovery -> 4 reloads / 15s
+    // UNIT 12: Offline/network drop -> PENDING_UNLOAD fallback -> Online recovery -> 6 reloads / 15s
     // =========================================================================
     {
       name: 'Scenario 12: Offline fallback -> Online recovery',
@@ -2098,7 +2198,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 13: Bulk 15-contact delete -> immediate same-name re-add -> 4 reloads / 15s
+    // UNIT 13: Bulk 15-contact delete -> immediate same-name re-add -> 6 reloads / 15s
     // (Migrated from verify-delete-recreate-10s-live.mjs Test 1 into real Chromium!)
     // =========================================================================
     {
@@ -2240,7 +2340,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 14: Delete direct debt -> balance zeroed -> immediate identical recreate -> 4 reloads / 15s
+    // UNIT 14: Delete direct debt -> balance zeroed -> immediate identical recreate -> 6 reloads / 15s
     // (Migrated from verify-delete-recreate-10s-live.mjs Test 2 into real Chromium UI!)
     // =========================================================================
     {
@@ -2276,7 +2376,7 @@ async function main() {
             page.getByRole('button', { name: /نعم، احذفها نهائي/ }).click()
           );
 
-          // 3. Immediately recreate identical direct debt in UI -> verify 4 reloads / 15s
+          // 3. Immediately recreate identical direct debt in UI -> verify 6 reloads / 15s
           await openDesktopQuickInput(page);
           form = page.locator('form').last();
           await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
@@ -2309,7 +2409,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 15: Delete archived contact -> re-add same name -> never auto-archived -> 4 reloads / 15s
+    // UNIT 15: Delete archived contact -> re-add same name -> never auto-archived -> 6 reloads / 15s
     // (Migrated from verify-delete-recreate-10s-live.mjs Test 3 into real Chromium UI!)
     // =========================================================================
     {
@@ -2403,7 +2503,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 16: Strict Friends vs Same-Name & @-Prefixed Local Isolation + Reverse Archive -> 4 reloads / 15s
+    // UNIT 16: Strict Friends vs Same-Name & @-Prefixed Local Isolation + Reverse Archive -> 6 reloads / 15s
     // (Migrated from verify-delete-recreate-10s-live.mjs Test 5 into real Chromium UI!)
     // =========================================================================
     {
@@ -2517,6 +2617,202 @@ async function main() {
           });
         } finally {
           await aliceObj.context.close();
+        }
+      },
+    },
+
+    // =========================================================================
+    // UNIT 17: ALL 8 Literal Bilateral Request Types (Cancel+Delete & Confirmed 403/UI Lock on BOTH sides)
+    // =========================================================================
+    {
+      name: 'Scenario 17: All 8 literal bilateral request types (cancel/delete & confirmed lock on both sides)',
+      run: async () => {
+        const uid = createUnitId('s17');
+        const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice 17', `${uid}_d1`);
+        const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob 17', `${uid}_d2`);
+        const charlie = await registerVerifyAndLogin(`${uid}_c`, `${uid}_c@fairshare-test.org`, TEST_PASSWORD, 'Charlie 17', `${uid}_d3`);
+        await makeFriends(alice, bob);
+        await makeFriends(alice, charlie);
+        await makeFriends(bob, charlie);
+        await seedWalletCash(alice, 10000);
+        await seedWalletCash(bob, 10000);
+        await seedWalletCash(charlie, 10000);
+
+        const aliceObj = await openAuthenticatedPage(browser, alice, `${uid}-alice`);
+        const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-bob`);
+        const alicePage = aliceObj.page;
+        const bobPage = bobObj.page;
+
+        const createBilateralViaUI = async (targetPage, spec) => {
+          await openDesktopQuickInput(targetPage);
+          const form = targetPage.locator('form').last();
+          if (spec.kind === 'EXPENSE_REQ' || spec.kind === 'INCOME_REQ') {
+            await form.getByRole('button', { name: 'معاملة عوائد او مصاريف', exact: true }).click();
+            await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? 'عوائد' : 'مصاريف', exact: true }).click();
+            await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? /طلب عائد من صديق/ : /طلب سداد المصروف/ }).click();
+          } else {
+            await form.getByRole('button', { name: 'معاملة دين', exact: true }).click();
+            await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
+            await form.getByRole('button', { name: spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك', exact: true }).click();
+          }
+          if (spec.dated) {
+            await form.getByRole('button', { name: '+أسبوع', exact: true }).click();
+          } else {
+            await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
+          }
+          const friendIn = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
+          await friendIn.click();
+          await friendIn.fill(spec.friendUsername);
+          await form.locator('button', { hasText: `@${spec.friendUsername}` }).first().click();
+          await form.getByPlaceholder('0.00').fill(String(spec.amount));
+          await form.getByPlaceholder(/حساب العشاء/).fill(spec.note);
+          await triggerAndWaitApi(targetPage, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
+          await targetPage.waitForTimeout(120);
+        };
+
+        try {
+          // Part A: Bob creates 4 pending types to Charlie -> cancels all 4 via UI -> deletes on Bob UI & Charlie API -> 15s check
+          const bobCancSpecs = [
+            { kind: 'DEBT', flow: 'LEND', dated: false, note: `${uid}_Canc_LendU` },
+            { kind: 'DEBT', flow: 'BORROW', dated: true, note: `${uid}_Canc_BorD` },
+            { kind: 'EXPENSE_REQ', dated: false, note: `${uid}_Canc_ExpU` },
+            { kind: 'INCOME_REQ', dated: true, note: `${uid}_Canc_IncD` },
+          ];
+          for (const sp of bobCancSpecs) {
+            await createBilateralViaUI(bobPage, { ...sp, friendUsername: charlie.user.username, amount: '12' });
+          }
+          const preBobCanc = await restoreLedger(bob);
+          const bobCancIds = bobCancSpecs.map((sp) => {
+            const tx = (preBobCanc.body?.transactions || []).find((t) => t.note === sp.note);
+            assert(Boolean(tx?.id), `S17A: Found pending tx ${sp.note}`);
+            return tx.id;
+          });
+          await clickDesktopTab(bobPage, /سجل المعاملات/);
+          for (const sp of bobCancSpecs) {
+            const cancBanner = bobPage.locator('section div.rounded-2xl', { hasText: sp.note }).first();
+            await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
+            await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
+            await bobPage.waitForTimeout(100);
+          }
+          for (const sp of bobCancSpecs) {
+            const card = bobPage.locator('div.rounded-2xl', { hasText: sp.note }).first();
+            await card.waitFor({ state: 'visible', timeout: 8000 });
+            if ((await card.getByRole('button', { name: 'حذف المعاملة' }).count()) === 0) {
+              await card.locator('> div').first().click();
+            }
+            const delBtn = card.getByRole('button', { name: 'حذف المعاملة' }).first();
+            assert(!(await delBtn.isDisabled()), `S17A: Cancelled tx ${sp.note} delete button enabled in UI`);
+            await delBtn.click();
+            await triggerAndWaitApi(bobPage, '/api/transactions/delete-direct', () =>
+              bobPage.getByRole('button', { name: /نعم، احذفها نهائي|نعم، احذف المعاملة/ }).first().click()
+            );
+          }
+          const preCharCanc = await restoreLedger(charlie);
+          for (const tid of bobCancIds) {
+            const m = (preCharCanc.body?.transactions || []).find((t) => t.id === tid || t.originalTxId === tid);
+            if (m) {
+              const dr = await apiReq('/api/transactions/delete-direct', 'POST', { userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, transactionId: m.id }, { token: charlie.token });
+              assert(dr.status === 200, `S17A: Charlie deleted cancelled mirror ${m.id}`);
+            }
+          }
+          await verifyMultiReload15s(bobPage, async () => {
+            await waitForAuthenticatedShell(bobPage);
+          }, 'Scenario 17a: Cancelled & deleted bilateral batch stayed absent on both parties across 15s', {
+            auth: bob,
+            absentTxIds: bobCancIds,
+            staleBackupAttempt: true,
+            counterparties: [{ auth: charlie, absentTxIds: bobCancIds, staleBackupAttempt: true }],
+          });
+
+          // Part B: Alice creates ALL 8 literal bilateral types (4 to Bob, 4 to Charlie to stay under 7/peer/24h cap)
+          const all8Specs = [
+            { kind: 'DEBT', flow: 'LEND', dated: false, peer: bob, note: `${uid}_8_LendU`, amt: '41' },
+            { kind: 'DEBT', flow: 'LEND', dated: true, peer: bob, note: `${uid}_8_LendD`, amt: '42' },
+            { kind: 'DEBT', flow: 'BORROW', dated: false, peer: bob, note: `${uid}_8_BorU`, amt: '43' },
+            { kind: 'DEBT', flow: 'BORROW', dated: true, peer: bob, note: `${uid}_8_BorD`, amt: '44' },
+            { kind: 'EXPENSE_REQ', dated: false, peer: charlie, note: `${uid}_8_ExpU`, amt: '15' },
+            { kind: 'EXPENSE_REQ', dated: true, peer: charlie, note: `${uid}_8_ExpD`, amt: '16' },
+            { kind: 'INCOME_REQ', dated: false, peer: charlie, note: `${uid}_8_IncU`, amt: '17' },
+            { kind: 'INCOME_REQ', dated: true, peer: charlie, note: `${uid}_8_IncD`, amt: '18' },
+          ];
+          for (const sp of all8Specs) {
+            await createBilateralViaUI(alicePage, { ...sp, friendUsername: sp.peer.user.username, amount: sp.amt });
+          }
+
+          // Bob confirms Bob's 4 via UI; Charlie confirms Charlie's 4 via API
+          await bobPage.reload({ waitUntil: 'domcontentloaded' });
+          await waitForAuthenticatedShell(bobPage);
+          await clickDesktopTab(bobPage, /سجل المعاملات/);
+          for (const sp of all8Specs.filter((x) => x.peer === bob)) {
+            const card = bobPage.locator('section div.rounded-2xl', { hasText: sp.note }).first();
+            await card.waitFor({ state: 'visible', timeout: 10000 });
+            await card.getByRole('button', { name: 'قبول', exact: true }).click();
+            const modal = bobPage.locator('div.fixed.inset-0').last();
+            await modal.waitFor({ state: 'visible', timeout: 8000 });
+            const cb = modal.locator('input[type="checkbox"]').first();
+            if ((await cb.count()) > 0 && !(await cb.isChecked())) await cb.check();
+            await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
+              modal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click()
+            );
+          }
+
+          const preAlice8 = await restoreLedger(alice);
+          const all8Ids = all8Specs.map((sp) => {
+            const tx = (preAlice8.body?.transactions || []).find((t) => t.note === sp.note);
+            assert(Boolean(tx?.id), `S17B: Located tx id for ${sp.note}`);
+            return { id: tx.id, peer: sp.peer, note: sp.note };
+          });
+          for (const item of all8Ids.filter((x) => x.peer === charlie)) {
+            const cf = await apiReq('/api/transactions/respond-online', 'POST', {
+              transactionId: item.id,
+              senderUsername: alice.user.username,
+              responderUsername: charlie.user.username,
+              actionType: 'CONFIRM',
+            }, { token: charlie.token });
+            assert(cf.status === 200, `S17B: Charlie confirmed ${item.note}`);
+          }
+
+          // Rule 3 check: 403 API on BOTH sides across ALL 8 types + disabled UI delete button on Alice (all 8) & Bob (Bob's 4)
+          for (const item of all8Ids) {
+            await assertBilateralDeleteLocked(alice, item.peer, item.id, `S17B ${item.note}`);
+          }
+          await alicePage.reload({ waitUntil: 'domcontentloaded' });
+          await waitForAuthenticatedShell(alicePage);
+          await clickDesktopTab(alicePage, /سجل المعاملات/);
+          for (const item of all8Ids) {
+            const card = alicePage.locator('div.rounded-2xl', { hasText: item.note }).first();
+            await card.waitFor({ state: 'visible', timeout: 8000 });
+            if ((await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).count()) === 0) {
+              await card.locator('> div').first().click();
+            }
+            assert(await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), `S17B: Alice UI delete disabled on ${item.note}`);
+          }
+          await bobPage.reload({ waitUntil: 'domcontentloaded' });
+          await waitForAuthenticatedShell(bobPage);
+          await clickDesktopTab(bobPage, /سجل المعاملات/);
+          for (const item of all8Ids.filter((x) => x.peer === bob)) {
+            const card = bobPage.locator('div.rounded-2xl', { hasText: item.note }).first();
+            await card.waitFor({ state: 'visible', timeout: 8000 });
+            if ((await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).count()) === 0) {
+              await card.locator('> div').first().click();
+            }
+            assert(await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), `S17B: Bob UI delete disabled on mirror ${item.note}`);
+          }
+
+          await verifyMultiReload15s(alicePage, async () => {
+            await waitForAuthenticatedShell(alicePage);
+          }, 'Scenario 17b: All 8 literal bilateral types confirmed & locked across 6 dual reloads / 15s', {
+            auth: alice,
+            requiredTxIds: all8Ids.map((x) => x.id),
+            staleBackupAttempt: true,
+            counterparties: [
+              { auth: bob, page: bobPage, requiredTxIds: all8Ids.filter((x) => x.peer === bob).map((x) => x.id), staleBackupAttempt: true },
+              { auth: charlie, requiredTxIds: all8Ids.filter((x) => x.peer === charlie).map((x) => x.id), staleBackupAttempt: true },
+            ],
+          });
+        } finally {
+          await aliceObj.context.close().catch(() => {});
+          await bobObj.context.close().catch(() => {});
         }
       },
     },

@@ -1,9 +1,34 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { app, txWriteRateLimitStore } from '../api/index.ts';
 import { storageService, clearVaultCacheForTest } from '../src/services/storageService.ts';
 import { notificationService } from '../src/services/notificationService.ts';
 import { calculateContactDebtMetrics, canArchiveContact, cleanUsername, isTransactionDeleteDisabled } from '../src/utils/debtMatching.ts';
+import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups';
 import { Contact, Transaction } from '../src/types/index.ts';
+
+function expectRenderedDeleteDisabled(tx: any, viewerUsername: string, expectedDisabled: boolean) {
+  const html = renderToStaticMarkup(
+    React.createElement(UnifiedExpensesAndGroups, {
+      transactions: [tx],
+      currencyCode: 'USD',
+      walletCash: 5000,
+      walletCurrency: 'USD',
+      lang: 'ar',
+      onDeleteTransaction: () => {},
+      currentUsername: viewerUsername,
+      activeSyncMode: 'ONLINE',
+      highlightedTxId: tx.id,
+    })
+  );
+  if (expectedDisabled) {
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+  } else {
+    expect(html).toContain('حذف المعاملة');
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+  }
+}
 
 const TEST_TIMEOUT_MS = 600_000;
 const OSCILLATION_ROUNDS = Number(process.env.OSCILLATION_ROUNDS || 6);
@@ -1188,6 +1213,8 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect(f0RejTx).toBeDefined();
         expect(isTransactionDeleteDisabled(ownRejTx, true, owner.username)).toBe(false);
         expect(isTransactionDeleteDisabled(f0RejTx, true, friends[0].username)).toBe(false);
+        expectRenderedDeleteDisabled(ownRejTx, owner.username, false);
+        expectRenderedDeleteDisabled(f0RejTx, friends[0].username, false);
         for (const entry of batchCancelledEntries) {
           const targetCanTx = findSnapTx(entry.target, entry.id);
           const ownerCanTx = findSnapTx(owner, entry.id);
@@ -1195,6 +1222,8 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           expect(ownerCanTx).toBeDefined();
           expect(isTransactionDeleteDisabled(targetCanTx, true, entry.target.username)).toBe(false);
           expect(isTransactionDeleteDisabled(ownerCanTx, true, owner.username)).toBe(false);
+          expectRenderedDeleteDisabled(targetCanTx, entry.target.username, false);
+          expectRenderedDeleteDisabled(ownerCanTx, owner.username, false);
         }
 
         //   a) REJECTED & CANCELLED txs MUST be immediately deletable on the deleting party
@@ -1221,6 +1250,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             const txObj = findSnapTx(actor, confId);
             expect(txObj).toBeDefined();
             expect(isTransactionDeleteDisabled(txObj, true, actor.username)).toBe(true);
+            expectRenderedDeleteDisabled(txObj, actor.username, true);
             const lockConf = await apiReq()
               .post('/api/transactions/delete-direct')
               .set('Authorization', `Bearer ${actor.token}`)
@@ -1235,6 +1265,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             const txObj = findSnapTx(actor, revEntry.id);
             expect(txObj).toBeDefined();
             expect(isTransactionDeleteDisabled(txObj, true, actor.username)).toBe(true);
+            expectRenderedDeleteDisabled(txObj, actor.username, true);
             const lockRev = await apiReq()
               .post('/api/transactions/delete-direct')
               .set('Authorization', `Bearer ${actor.token}`)
@@ -1271,6 +1302,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             const txObj = findUserTx(actorSnap, settledId);
             expect(txObj).toBeDefined();
             expect(isTransactionDeleteDisabled(txObj, true, actor.username)).toBe(true);
+            expectRenderedDeleteDisabled(txObj, actor.username, true);
             const lockSettled = await apiReq()
               .post('/api/transactions/delete-direct')
               .set('Authorization', `Bearer ${actor.token}`)

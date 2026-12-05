@@ -558,6 +558,55 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       }
       expect((r1AfterDel.restore.transactions || []).length).toBe(4);
       expect((r2AfterDel.restore.transactions || []).length).toBe(4);
+
+      // Verify 15s stability after single-sided sender deletion (sender absent, receivers still retain their 4 REJECTED copies)
+      await verifyStability15s([
+        {
+          user: sender,
+          expectedCash: 1500,
+          absentTxIds: allCancelledIds,
+          staleBackupAttempt: { updatedAt: '2020-01-01T00:00:00.000Z', walletCashOverride: 9999 },
+        },
+        { user: receiver1, expectedCash: 0, requiredTxIds: createdByReceiver1.map((x) => x.id), expectedTxStatuses: r1Statuses },
+        { user: receiver2, expectedCash: 0, requiredTxIds: createdByReceiver2.map((x) => x.id), expectedTxStatuses: r2Statuses },
+      ]);
+
+      // Receivers now explicitly delete their mirror REJECTED copies -> 15s (6x2.5s) confirms ALL 8 stay absent on ALL 3 accounts!
+      for (const x of createdByReceiver1) {
+        const delR1 = await request(app)
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${receiver1.token}`)
+          .send({ userId: receiver1.id, accountId: receiver1.id, username: receiver1.username, transactionId: `tx_mirror_${x.id}`, mode: 'ONLINE' });
+        expect(delR1.status).toBe(200);
+      }
+      for (const x of createdByReceiver2) {
+        const delR2 = await request(app)
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${receiver2.token}`)
+          .send({ userId: receiver2.id, accountId: receiver2.id, username: receiver2.username, transactionId: `tx_mirror_${x.id}`, mode: 'ONLINE' });
+        expect(delR2.status).toBe(200);
+      }
+
+      await verifyStability15s([
+        {
+          user: sender,
+          expectedCash: 1500,
+          absentTxIds: allCancelledIds,
+          staleBackupAttempt: { updatedAt: '2020-01-01T00:00:00.000Z', walletCashOverride: 9999 },
+        },
+        {
+          user: receiver1,
+          expectedCash: 0,
+          absentTxIds: createdByReceiver1.map((x) => x.id),
+          staleBackupAttempt: { updatedAt: '2020-01-01T00:00:00.000Z', walletCashOverride: 9999 },
+        },
+        {
+          user: receiver2,
+          expectedCash: 0,
+          absentTxIds: createdByReceiver2.map((x) => x.id),
+          staleBackupAttempt: { updatedAt: '2020-01-01T00:00:00.000Z', walletCashOverride: 9999 },
+        },
+      ]);
     },
     TEST_TIMEOUT_MS
   );

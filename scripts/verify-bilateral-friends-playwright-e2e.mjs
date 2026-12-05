@@ -439,7 +439,7 @@ async function verifyDualBrowsersStability15s(phaseLabel, entries) {
 
   const baselines = new Map();
   for (let round = 1; round <= STABILITY_ROUNDS; round++) {
-    if (round > 1 && STABILITY_INTERVAL_MS > 0) {
+    if (STABILITY_INTERVAL_MS > 0) {
       await new Promise((r) => setTimeout(r, STABILITY_INTERVAL_MS));
     }
     for (const ent of entries) {
@@ -624,6 +624,23 @@ async function ensureFeedCardExpanded(page, noteText) {
   return card;
 }
 
+async function deleteRejectedTxViaUI(page, noteText, label) {
+  await clickDesktopTab(page, /سجل المعاملات/);
+  const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
+  await card.waitFor({ state: 'visible', timeout: 10000 });
+  if ((await card.getByRole('button', { name: 'حذف المعاملة' }).count()) === 0) {
+    await card.locator('> div').first().click();
+  }
+  const delBtn = card.getByRole('button', { name: 'حذف المعاملة' }).first();
+  await delBtn.waitFor({ state: 'visible', timeout: 8000 });
+  assert(!(await delBtn.isDisabled()), `${label}: UI delete button MUST be enabled on cancelled/rejected tx ${noteText}`);
+  await delBtn.click();
+  const confirmBtn = page.getByRole('button', { name: /نعم، احذفها نهائي|نعم، احذف المعاملة/ }).first();
+  await confirmBtn.waitFor({ state: 'visible', timeout: 6000 });
+  await triggerAndWaitApi(page, '/api/transactions/delete-direct', () => confirmBtn.click());
+  await page.waitForTimeout(150);
+}
+
 async function runPlaywrightBilateralFriendsSuite() {
   const { spawnedChild } = await ensureTestEnabledServer();
   const browser = await chromium.launch({
@@ -720,10 +737,18 @@ async function runPlaywrightBilateralFriendsSuite() {
       assert(ownNotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED'), 'Owner received FRIEND_REQUEST_ACCEPTED notification');
       assert(!f1NotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED'), 'F1 did NOT receive acceptance notification meant for Owner');
 
+      const [p1OwnSrv, p1F1Srv] = await Promise.all([restoreLedger(owner), restoreLedger(f1)]);
       await verifyDualBrowsersStability15s('Phase 1 (Friends Network Established)', [
         {
           page: ownPage,
           auth: owner,
+          expectedPresentFriendUsernames: [f1.user.username, f2.user.username, f3.user.username, f4.user.username],
+          absentFriendUsernames: [rejPeer.user.username, cancelFrPeer.user.username],
+          staleBackupAttempt: {
+            walletCash: 11111,
+            contacts: (p1OwnSrv.body?.contacts || []).slice(0, 1),
+            transactions: [],
+          },
           verifyFn: async (_r, bal, srv) => {
             assert(Math.abs(bal.walletCash - 30000) <= 0.05, 'Owner Phase1 wallet=30000');
             const contacts = srv.body?.contacts || [];
@@ -737,6 +762,12 @@ async function runPlaywrightBilateralFriendsSuite() {
         {
           page: f1Page,
           auth: f1,
+          expectedPresentFriendUsernames: [owner.user.username, f3.user.username],
+          staleBackupAttempt: {
+            walletCash: 22222,
+            contacts: (p1F1Srv.body?.contacts || []).slice(0, 1),
+            transactions: [],
+          },
           verifyFn: async (_r, bal, srv) => {
             assert(Math.abs(bal.walletCash - 20000) <= 0.05, 'F1 Phase1 wallet=20000');
             assert((srv.body?.contacts || []).some((c) => String(c.username || c.name).includes(owner.user.username)), 'F1 has Owner');
@@ -796,23 +827,17 @@ async function runPlaywrightBilateralFriendsSuite() {
         await f1Page.waitForTimeout(100);
       }
 
-      // Verify senders ALSO retain their cancelled REJECTED copies with canceledBy until explicitly deleted, then delete BOTH sender and peer copies (200 OK)
+      // Verify senders ALSO retain their cancelled REJECTED copies with canceledBy until explicitly deleted, then delete sender copies via REAL UI clicks & peer mirrors via API (200 OK)
       const [postCancOwnSrv, postCancF1Srv] = await Promise.all([restoreLedger(owner), restoreLedger(f1)]);
       for (const item of ownCancIds) {
         const ownCopy = (postCancOwnSrv.body?.transactions || []).find((t) => t.id === item.id);
         assert(Boolean(ownCopy) && ownCopy.status === 'REJECTED', `Owner kept cancelled copy ${item.note} as REJECTED`);
-        const dOwnRes = await apiReq('/api/transactions/delete-direct', 'POST', {
-          userId: owner.user.id, accountId: owner.user.id, username: owner.user.username, transactionId: item.id,
-        }, { token: owner.token });
-        assert(dOwnRes.status === 200, `Owner deleted cancelled ${item.note} (status=200)`);
+        await deleteRejectedTxViaUI(ownPage, item.note, `Owner Phase2A ${item.note}`);
       }
       for (const item of f1CancIds) {
         const f1Copy = (postCancF1Srv.body?.transactions || []).find((t) => t.id === item.id);
         assert(Boolean(f1Copy) && f1Copy.status === 'REJECTED', `F1 kept cancelled copy ${item.note} as REJECTED`);
-        const dF1Res = await apiReq('/api/transactions/delete-direct', 'POST', {
-          userId: f1.user.id, accountId: f1.user.id, username: f1.user.username, transactionId: item.id,
-        }, { token: f1.token });
-        assert(dF1Res.status === 200, `F1 deleted cancelled ${item.note} (status=200)`);
+        await deleteRejectedTxViaUI(f1Page, item.note, `F1 Phase2A ${item.note}`);
       }
       for (const item of [...ownCancIds, ...f1CancIds]) {
         const peerSrv = await restoreLedger(item.peer);
@@ -831,6 +856,11 @@ async function runPlaywrightBilateralFriendsSuite() {
           page: ownPage,
           auth: owner,
           absentTxIds: ownCancIds.map((x) => x.id),
+          staleBackupAttempt: {
+            walletCash: 29960,
+            contacts: preCancOwnSrv.body?.contacts || [],
+            transactions: preCancOwnSrv.body?.transactions || [],
+          },
           verifyFn: async (round, bal) => {
             assert(Math.abs(bal.walletCash - 30000) <= 0.05, `Owner Phase2A #${round} wallet=30000 after cancels`);
             const f4Srv = await restoreLedger(f4);
@@ -841,6 +871,11 @@ async function runPlaywrightBilateralFriendsSuite() {
           page: f1Page,
           auth: f1,
           absentTxIds: f1CancIds.map((x) => x.id),
+          staleBackupAttempt: {
+            walletCash: 19960,
+            contacts: preCancF1Srv.body?.contacts || [],
+            transactions: preCancF1Srv.body?.transactions || [],
+          },
           verifyFn: async (round, bal) => {
             assert(Math.abs(bal.walletCash - 20000) <= 0.05, `F1 Phase2A #${round} wallet=20000 after cancels`);
             const f3Srv = await restoreLedger(f3);
@@ -879,22 +914,15 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownRejCard.getByRole('button', { name: 'رفض', exact: true }).click();
       await confirmVerificationModal(ownPage, 'REJECT');
 
-      // Delete the REJECTED copy on BOTH Owner and F1 via API (Rule 3) and assert 200!
+      // Delete the REJECTED copy on BOTH Owner and F1 via REAL UI clicks (Rule 3) and assert!
       const [ownAfterRejSrv, f1AfterRejSrv] = await Promise.all([restoreLedger(owner), restoreLedger(f1)]);
       const ownRejRec = (ownAfterRejSrv.body?.transactions || []).find((t) => String(t.note || '').includes(rejTxNote));
       const f1RejRec = (f1AfterRejSrv.body?.transactions || []).find((t) => String(t.note || '').includes(rejTxNote));
-      if (ownRejRec) {
-        const dOwnRej = await apiReq('/api/transactions/delete-direct', 'POST', {
-          userId: owner.user.id, accountId: owner.user.id, username: owner.user.username, transactionId: ownRejRec.id,
-        }, { token: owner.token });
-        assert(dOwnRej.status === 200, `Rejected bilateral tx deleted cleanly on Owner (status=${dOwnRej.status})`);
-      }
-      if (f1RejRec) {
-        const dF1Rej = await apiReq('/api/transactions/delete-direct', 'POST', {
-          userId: f1.user.id, accountId: f1.user.id, username: f1.user.username, transactionId: f1RejRec.id,
-        }, { token: f1.token });
-        assert(dF1Rej.status === 200, `Rejected bilateral tx deleted cleanly on F1 (status=${dF1Rej.status})`);
-      }
+      assert(Boolean(ownRejRec?.id) && Boolean(f1RejRec?.id), 'Located rejected bilateral tx copies on both Owner and F1');
+      await deleteRejectedTxViaUI(ownPage, rejTxNote, 'Owner Phase2B Rejected');
+      await f1Page.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(f1Page);
+      await deleteRejectedTxViaUI(f1Page, rejTxNote, 'F1 Phase2B Rejected');
 
       // Create mainDebtNote and edit pending 3x (>2 edits!) via PendingOnlineBanner on ownPage (100 -> 110 -> 120 -> 125)
       await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'LEND', friendUsername: f1.user.username, amount: '100', note: mainDebtNote });
@@ -994,7 +1022,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       for (const [labelPeer, peerObj] of [['F1', f1], ['F2', f2], ['F3', f3]]) {
         const peerSnap = labelPeer === 'F1' ? p2F1Srv : await restoreLedger(peerObj);
         const confirmedOwnNotes = labelPeer === 'F1'
-          ? [mainDebtNote, datedDebtNote, borNote, expNote, incNote, eurDebtNote, datedExpNote]
+          ? [mainDebtNote, datedDebtNote, borNote, waiveFullNote, expNote, incNote, eurDebtNote, datedExpNote]
           : labelPeer === 'F2'
             ? [f2BorDatedNote]
             : [f3IncDatedNote];
@@ -1010,7 +1038,7 @@ async function runPlaywrightBilateralFriendsSuite() {
 
       // Check UI disabled Delete button across confirmed types on BOTH ownPage and f1Page
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      for (const uiNote of [mainDebtNote, datedDebtNote, borNote, expNote, incNote, f2BorDatedNote, f3IncDatedNote, datedExpNote]) {
+      for (const uiNote of [mainDebtNote, datedDebtNote, borNote, waiveFullNote, eurDebtNote, expNote, incNote, f2BorDatedNote, f3IncDatedNote, datedExpNote]) {
         const card = ownPage.locator('div.rounded-2xl', { hasText: uiNote }).first();
         await card.waitFor({ state: 'visible', timeout: 8000 });
         if ((await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).count()) === 0) {
@@ -1020,7 +1048,7 @@ async function runPlaywrightBilateralFriendsSuite() {
         assert(await delBtn.isDisabled(), `Owner UI delete button disabled on confirmed bilateral tx ${uiNote}`);
       }
       await clickDesktopTab(f1Page, /سجل المعاملات/);
-      for (const uiNote of [mainDebtNote, borNote, expNote, incNote, datedExpNote]) {
+      for (const uiNote of [mainDebtNote, datedDebtNote, borNote, waiveFullNote, eurDebtNote, expNote, incNote, datedExpNote]) {
         const card = f1Page.locator('div.rounded-2xl', { hasText: uiNote }).first();
         await card.waitFor({ state: 'visible', timeout: 8000 });
         if ((await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).count()) === 0) {
@@ -1034,6 +1062,11 @@ async function runPlaywrightBilateralFriendsSuite() {
       for (const dNote of [datedDebtNote, datedExpNote, f2BorDatedNote, f3IncDatedNote]) {
         const dTx = (p2OwnerSrv.body?.transactions || []).find((t) => String(t.note || '') === dNote);
         if (dTx?.id && dTx?.dueDate) datedTxMapOwn[dTx.id] = dTx.dueDate;
+      }
+      const datedTxMapF1 = {};
+      for (const dNote of [datedDebtNote, datedExpNote]) {
+        const dTx = (p2F1Srv.body?.transactions || []).find((t) => String(t.note || '') === dNote);
+        if (dTx?.id && dTx?.dueDate) datedTxMapF1[dTx.id] = dTx.dueDate;
       }
 
       // Expected balances after Phase 2:
@@ -1055,6 +1088,11 @@ async function runPlaywrightBilateralFriendsSuite() {
           auth: owner,
           expectedDueDates: datedTxMapOwn,
           absentTxIds: [...ownCancIds.map((x) => x.id), ...(ownRejRec?.id ? [ownRejRec.id] : [])],
+          staleBackupAttempt: {
+            walletCash: 30000,
+            contacts: p2OwnerSrv.body?.contacts || [],
+            transactions: ownRejRec ? [ownRejRec] : [],
+          },
           verifyFn: async (_r, bal) => {
             assert(Math.abs(bal.walletCash - p2OwnCashExp) <= 0.1, `Owner Phase2B wallet=${bal.walletCash} === ${p2OwnCashExp}`);
             assert(Math.abs(bal.owedToYou - p2OwnOwedExp) <= 0.1, `Owner Phase2B owed=${bal.owedToYou} === ${p2OwnOwedExp}`);
@@ -1064,7 +1102,13 @@ async function runPlaywrightBilateralFriendsSuite() {
         {
           page: f1Page,
           auth: f1,
+          expectedDueDates: datedTxMapF1,
           absentTxIds: [...f1CancIds.map((x) => x.id), ...(f1RejRec?.id ? [f1RejRec.id] : [])],
+          staleBackupAttempt: {
+            walletCash: 20000,
+            contacts: p2F1Srv.body?.contacts || [],
+            transactions: f1RejRec ? [f1RejRec] : [],
+          },
           verifyFn: async (_r, bal) => {
             assert(Math.abs(bal.walletCash - p2F1CashExp) <= 0.1, `F1 Phase2B wallet=${bal.walletCash} === ${p2F1CashExp}`);
             assert(Math.abs(bal.owedToYou - p2F1OwedExp) <= 0.1, `F1 Phase2B owed=${bal.owedToYou} === ${p2F1OwedExp}`);
@@ -1192,6 +1236,15 @@ async function runPlaywrightBilateralFriendsSuite() {
       assert(f1NotifsP3.some((n) => n.type === 'DEBT_REMINDER_RECEIVED'), 'F1 (Debtor) received manual DEBT_REMINDER_RECEIVED');
       assert(!ownNotifsP3.some((n) => n.type === 'DEBT_REMINDER_RECEIVED'), 'Owner (Creditor) did NOT receive manual DEBT_REMINDER_RECEIVED');
 
+      // Refresh expected dueDates after Step 3c (+1 month extension ACCEPTED on datedDebtNote)
+      const [p3OwnSrv, p3F1Srv] = await Promise.all([restoreLedger(owner), restoreLedger(f1)]);
+      const ownExtTx = (p3OwnSrv.body?.transactions || []).find((t) => String(t.note || '') === datedDebtNote);
+      const f1ExtTx = (p3F1Srv.body?.transactions || []).find((t) => String(t.note || '') === datedDebtNote);
+      assert(Boolean(ownExtTx?.dueDate) && ownExtTx.dueDate !== datedTxMapOwn[ownExtTx.id], 'Phase 3: datedDebtNote dueDate advanced after +1 month extension ACCEPT');
+      assert(Boolean(f1ExtTx?.dueDate) && f1ExtTx.dueDate === ownExtTx.dueDate, 'Phase 3: F1 mirror dueDate synced with accepted +1 month extension');
+      datedTxMapOwn[ownExtTx.id] = ownExtTx.dueDate;
+      datedTxMapF1[f1ExtTx.id] = f1ExtTx.dueDate;
+
       // Net change in Phase 3: mainDebtNote became 130 (+5), then 30 waived -> 100! waiveFullNote (25) -> 0!
       const p3OwnCashExp = round2(p2OwnCashExp - 5);
       const p3OwnOwedExp = 412; // 462 + 5 - 30 - 25 = 412 (includes 12 from f3IncDated)
@@ -1205,6 +1258,11 @@ async function runPlaywrightBilateralFriendsSuite() {
           page: ownPage,
           auth: owner,
           expectedDueDates: datedTxMapOwn,
+          staleBackupAttempt: {
+            walletCash: p2OwnCashExp,
+            contacts: p2OwnerSrv.body?.contacts || [],
+            transactions: p2OwnerSrv.body?.transactions?.slice(0, 6) || [],
+          },
           verifyFn: async (_r, bal) => {
             assert(Math.abs(bal.walletCash - p3OwnCashExp) <= 0.1, `Owner Phase3 wallet=${bal.walletCash} === ${p3OwnCashExp}`);
             assert(Math.abs(bal.owedToYou - p3OwnOwedExp) <= 0.1, `Owner Phase3 owed=${bal.owedToYou} === ${p3OwnOwedExp}`);
@@ -1214,6 +1272,12 @@ async function runPlaywrightBilateralFriendsSuite() {
         {
           page: f1Page,
           auth: f1,
+          expectedDueDates: datedTxMapF1,
+          staleBackupAttempt: {
+            walletCash: p2F1CashExp,
+            contacts: p2F1Srv.body?.contacts || [],
+            transactions: p2F1Srv.body?.transactions?.slice(0, 6) || [],
+          },
           verifyFn: async (_r, bal) => {
             assert(Math.abs(bal.walletCash - p3F1CashExp) <= 0.1, `F1 Phase3 wallet=${bal.walletCash} === ${p3F1CashExp}`);
             assert(Math.abs(bal.owedToYou - p3F1OwedExp) <= 0.1, `F1 Phase3 owed=${bal.owedToYou} === ${p3F1OwedExp}`);
@@ -1314,9 +1378,9 @@ async function runPlaywrightBilateralFriendsSuite() {
       }
       assert(settledOwnIds.length >= 4 && settledF1Ids.length >= 4, 'Verified 403 delete lock on >=4 settled mutual txs on both sides');
 
-      // Check disabled UI delete button on settled bilateral txs on BOTH browsers
+      // Check disabled UI delete button on ALL settled Owner<->F1 bilateral txs on BOTH browsers
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      for (const sUiNote of [mainDebtNote, waiveFullNote]) {
+      for (const sUiNote of settledNotesToLockCheck) {
         const card = ownPage.locator('div.rounded-2xl', { hasText: sUiNote }).first();
         await card.waitFor({ state: 'visible', timeout: 8000 });
         if ((await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).count()) === 0) {
@@ -1325,7 +1389,7 @@ async function runPlaywrightBilateralFriendsSuite() {
         assert(await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), `Owner UI delete disabled on settled ${sUiNote}`);
       }
       await clickDesktopTab(f1Page, /سجل المعاملات/);
-      for (const sUiNote of [mainDebtNote, waiveFullNote]) {
+      for (const sUiNote of settledNotesToLockCheck) {
         const card = f1Page.locator('div.rounded-2xl', { hasText: sUiNote }).first();
         await card.waitFor({ state: 'visible', timeout: 8000 });
         if ((await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).count()) === 0) {
@@ -1415,6 +1479,10 @@ async function runPlaywrightBilateralFriendsSuite() {
           auth: owner,
           expectedArchivedContactIds: [f1CardPreArch.id],
           expectedArchivedContactCount: 1,
+          staleBackupAttempt: {
+            walletCash: p4OwnCashExp,
+            contacts: [{ ...f1CardPreArch, isArchived: false }],
+          },
           verifyFn: async (_r) => {
             await clickDesktopTab(ownPage, /الأرشيف/);
             await ownPage.locator('div.rounded-3xl', { hasText: f1.user.username }).first().waitFor({ state: 'visible', timeout: 6000 });
@@ -1472,11 +1540,19 @@ async function runPlaywrightBilateralFriendsSuite() {
           auth: owner,
           absentFriendUsernames: [f1.user.username],
           expectedPresentFriendUsernames: [f2.user.username, f3.user.username, f4.user.username],
+          staleBackupAttempt: {
+            walletCash: p4OwnCashExp,
+            contacts: [f1CardPreArch],
+          },
         },
         {
           page: f1Page,
           auth: f1,
           absentFriendUsernames: [owner.user.username],
+          staleBackupAttempt: {
+            walletCash: p4F1CashExp,
+            contacts: (p4SettleF1Srv.body?.contacts || []).slice(0, 1),
+          },
         },
       ]);
 
@@ -1504,6 +1580,11 @@ async function runPlaywrightBilateralFriendsSuite() {
           expectedSettledTxIds: settledOwnIds,
           absentNotifIds: deletedOwnNotifIds,
           expectedPresentFriendUsernames: [f1.user.username, f2.user.username, f3.user.username, f4.user.username],
+          staleBackupAttempt: {
+            walletCash: p2OwnCashExp,
+            contacts: p2OwnerSrv.body?.contacts || [],
+            transactions: p2OwnerSrv.body?.transactions?.slice(0, 4) || [],
+          },
           verifyFn: async (_r, bal, srv, _n, friendInfo) => {
             assert(Math.abs(bal.walletCash - p4OwnCashExp) <= 0.15, `Owner Final wallet=${bal.walletCash} === ${p4OwnCashExp}`);
             assert(Math.abs(bal.owedToYou - 212) <= 0.05, `Owner Final owed=${bal.owedToYou} === 212 (F2 + F3 preserved)`);
@@ -1521,6 +1602,11 @@ async function runPlaywrightBilateralFriendsSuite() {
           expectedSettledTxIds: settledF1Ids,
           absentNotifIds: deletedF1NotifIds,
           expectedPresentFriendUsernames: [owner.user.username],
+          staleBackupAttempt: {
+            walletCash: p2F1CashExp,
+            contacts: p2F1Srv.body?.contacts || [],
+            transactions: p2F1Srv.body?.transactions?.slice(0, 4) || [],
+          },
           verifyFn: async (_r, bal, _srv, notifs, friendInfo) => {
             assert(Math.abs(bal.walletCash - p4F1CashExp) <= 0.15, `F1 Final wallet=${bal.walletCash} === ${p4F1CashExp}`);
             assert(Math.abs(bal.owedToYou) <= 0.05, `F1 Final owed=0`);

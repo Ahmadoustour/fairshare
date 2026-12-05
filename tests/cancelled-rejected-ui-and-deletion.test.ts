@@ -2354,7 +2354,37 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       }
     }
 
+    const [restU1Set, restU2Set, restU3Set] = await Promise.all([
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok1}`).send({ userId: id1, accountId: id1, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok2}`).send({ userId: id2, accountId: id2, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok3}`).send({ userId: id3, accountId: id3, mode: 'ONLINE' }),
+    ]);
     for (const item of createdIds.filter((c) => c.spec.settleNeed !== 'NONE')) {
+      const sSetTx = (restU1Set.body.transactions || []).find((t: any) => t.id === item.id);
+      const pSetList = item.spec.peerId === id2 ? restU2Set.body.transactions || [] : restU3Set.body.transactions || [];
+      const rSetTx = pSetList.find((t: any) => t.id === item.id || t.originalTxId === item.id || t.id === `tx_mirror_${item.id}`);
+      expect(sSetTx?.settled).toBe(true);
+      expect(rSetTx?.settled).toBe(true);
+      for (const [viewer, vTx] of [
+        [u1, sSetTx],
+        [item.spec.peerUser, rSetTx],
+      ] as Array<[string, any]>) {
+        const html = renderToStaticMarkup(
+          React.createElement(UnifiedExpensesAndGroups, {
+            transactions: [vTx],
+            currencyCode: 'USD',
+            walletCash: 3000,
+            walletCurrency: 'USD',
+            lang: 'ar',
+            onDeleteTransaction: () => {},
+            currentUsername: viewer,
+            activeSyncMode: 'ONLINE',
+            highlightedTxId: vTx.id,
+          })
+        );
+        expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+      }
+
       const [delS, delR, delLegacyS] = await Promise.all([
         request(app)
           .post('/api/transactions/delete-direct')
@@ -2383,9 +2413,10 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
         user: { id: id1, username: u1, token: tok1 },
         requiredTxIds: createdIds.map((c) => c.id),
         absentTxIds: [dirCfId, dirDebtId, dirDebtSettledId],
+        staleBackupAttempt: { walletCashOverride: 9999 },
       },
-      { user: { id: id2, username: u2, token: tok2 }, requiredTxIds: u2LockedIds },
-      { user: { id: id3, username: u3, token: tok3 }, requiredTxIds: u3LockedIds },
+      { user: { id: id2, username: u2, token: tok2 }, requiredTxIds: u2LockedIds, staleBackupAttempt: { walletCashOverride: 9999 } },
+      { user: { id: id3, username: u3, token: tok3 }, requiredTxIds: u3LockedIds, staleBackupAttempt: { walletCashOverride: 9999 } },
     ]);
   }, TEST_TIMEOUT_MS);
 
@@ -2516,29 +2547,32 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       expect(canRes.status).toBe(200);
     }
 
-    // 15s (6x2.5s) stability right after cancelling all 8 (BOTH sender AND receivers retain REJECTED records with canceledBy until explicitly deleted)
+    // 15s (6x2.5s) stability right after cancelling all 8 (+ staleBackupAttempt anti-revert on all 3 sides)
     await verifyDualRestore15s([
       {
         user: { id: id1, username: u1, token: tok1 },
         expectedCash: 2000,
         requiredTxIds: cancelledIds.map((c) => c.id),
         expectedTxStatuses: Object.fromEntries(cancelledIds.map((c) => [c.id, 'REJECTED'])),
+        staleBackupAttempt: { walletCashOverride: 9999 },
       },
       {
         user: { id: id2, username: u2, token: tok2 },
         expectedCash: 2000,
         requiredTxIds: cancelledIds.filter((c) => c.peerId === id2).map((c) => c.id),
         expectedTxStatuses: Object.fromEntries(cancelledIds.filter((c) => c.peerId === id2).map((c) => [c.id, 'REJECTED'])),
+        staleBackupAttempt: { walletCashOverride: 9999 },
       },
       {
         user: { id: id3, username: u3, token: tok3 },
         expectedCash: 2000,
         requiredTxIds: cancelledIds.filter((c) => c.peerId === id3).map((c) => c.id),
         expectedTxStatuses: Object.fromEntries(cancelledIds.filter((c) => c.peerId === id3).map((c) => [c.id, 'REJECTED'])),
+        staleBackupAttempt: { walletCashOverride: 9999 },
       },
     ]);
 
-    // Both sender and receivers delete all 8 REJECTED/cancelled copies (HTTP 200) -> 15s (6x2.5s) stability confirms ALL 8 absent on ALL 3 parties + wallets stay 2000 (no double refund)
+    // Both sender and receivers delete all 8 REJECTED/cancelled copies (HTTP 200) -> 15s (6x2.5s) stability confirms ALL 8 absent on ALL 3 parties + wallets stay 2000 (no double refund) + stale backup blocked
     for (const c of cancelledIds) {
       const delS = await request(app)
         .post('/api/transactions/delete-direct')
@@ -2553,9 +2587,9 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
     }
 
     await verifyDualRestore15s([
-      { user: { id: id1, username: u1, token: tok1 }, expectedCash: 2000, absentTxIds: cancelledIds.map((c) => c.id) },
-      { user: { id: id2, username: u2, token: tok2 }, expectedCash: 2000, absentTxIds: cancelledIds.filter((c) => c.peerId === id2).map((c) => c.id) },
-      { user: { id: id3, username: u3, token: tok3 }, expectedCash: 2000, absentTxIds: cancelledIds.filter((c) => c.peerId === id3).map((c) => c.id) },
+      { user: { id: id1, username: u1, token: tok1 }, expectedCash: 2000, absentTxIds: cancelledIds.map((c) => c.id), staleBackupAttempt: { walletCashOverride: 9999 } },
+      { user: { id: id2, username: u2, token: tok2 }, expectedCash: 2000, absentTxIds: cancelledIds.filter((c) => c.peerId === id2).map((c) => c.id), staleBackupAttempt: { walletCashOverride: 9999 } },
+      { user: { id: id3, username: u3, token: tok3 }, expectedCash: 2000, absentTxIds: cancelledIds.filter((c) => c.peerId === id3).map((c) => c.id), staleBackupAttempt: { walletCashOverride: 9999 } },
     ]);
   }, TEST_TIMEOUT_MS);
 });
