@@ -690,6 +690,29 @@ async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundF
     if (opts.expectedArchivedCount !== undefined) {
       assert(archivedContactIds.length === opts.expectedArchivedCount, `${phaseLabel} #${round}: archived contact count (${archivedContactIds.length}) === ${opts.expectedArchivedCount}`);
     }
+    if (opts.expectedDueDates) {
+      const entries = opts.expectedDueDates instanceof Map ? Array.from(opts.expectedDueDates.entries()) : Object.entries(opts.expectedDueDates);
+      for (const [txKey, expDue] of entries) {
+        const matchedTx = txById.get(txKey) || txs.find((t) => t.id === txKey || t.originalTxId === txKey);
+        assert(Boolean(matchedTx), `${phaseLabel} #${round}: expectedDueDates target tx ${txKey} exists`);
+        assert(String(matchedTx.dueDate || '') === String(expDue || ''), `${phaseLabel} #${round}: tx ${txKey} dueDate === ${expDue}`);
+      }
+    }
+    if (opts.expectedTxStatuses) {
+      const entries = opts.expectedTxStatuses instanceof Map ? Array.from(opts.expectedTxStatuses.entries()) : Object.entries(opts.expectedTxStatuses);
+      for (const [txKey, expStatus] of entries) {
+        const matchedTx = txById.get(txKey) || txs.find((t) => t.id === txKey || t.originalTxId === txKey);
+        assert(Boolean(matchedTx), `${phaseLabel} #${round}: expectedTxStatuses target tx ${txKey} exists`);
+        assert(String(matchedTx.status || 'CONFIRMED') === String(expStatus), `${phaseLabel} #${round}: tx ${txKey} status === ${expStatus}`);
+      }
+    }
+    if (typeof opts.expectedMinNotifs === 'number') {
+      assert(notifs.length >= opts.expectedMinNotifs, `${phaseLabel} #${round}: notifications (${notifs.length}) >= ${opts.expectedMinNotifs}`);
+    }
+    if (typeof opts.expectedUnreadNotifCount === 'number') {
+      const curUnread = notifs.filter((n) => !n.isRead && !n.read).length;
+      assert(curUnread === opts.expectedUnreadNotifCount, `${phaseLabel} #${round}: unread notifications (${curUnread}) === ${opts.expectedUnreadNotifCount}`);
+    }
 
     const perContactNet = contacts
       .map((c) => `${c.id || c.name}:${round2(Number(c.netBalanceUSD ?? 0))}:${Boolean(c.isArchived)}`)
@@ -704,6 +727,13 @@ async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundF
     const friendUsernames = friendsList
       .map((f) => String(typeof f === 'string' ? f : (f.username || f.name || '')).trim().toLowerCase())
       .sort();
+    const friendSet = new Set(friendUsernames);
+    for (const reqFr of opts.expectedPresentFriendUsernames || []) {
+      assert(friendSet.has(String(reqFr).toLowerCase()), `${phaseLabel} #${round}: friend @${reqFr} present`);
+    }
+    for (const absFr of opts.expectedAbsentFriendUsernames || []) {
+      assert(!friendSet.has(String(absFr).toLowerCase()), `${phaseLabel} #${round}: unfriended @${absFr} absent`);
+    }
     const incomingReqIds = incomingList.map((r) => String(r.id || '')).sort();
     const outgoingReqIds = outgoingList.map((r) => String(r.id || '')).sort();
 
@@ -785,22 +815,30 @@ async function enqueueBatchInBrowserVault(page, userId, items, seedContacts, nex
 }
 
 /**
- * Adds 6 diverse accepted bilateral friend transactions (lend/borrow + request expense/income, dated & undated)
- * under the 7/day/friend cap:
- *  1) Owner -> Friend YOU_PAID_THEM undated 30 (-30 cash, +30 owed)
- *  2) Owner -> Friend YOU_PAID_THEM dated 40 (-40 cash, +40 owed)
- *  3) Friend -> Owner YOU_PAID_THEM undated 20 (+20 cash, +20 iOwe)
- *  4) Owner -> Friend THEY_GAVE_YOU dated 15 (+15 cash, +15 iOwe)
- *  5) Owner -> Friend Request EXPENSE undated 10 (-10 cash)
- *  6) Owner -> Friend Request INCOME dated 25 (+25 owed on Header)
- * Total Header impact on Owner: -45 cash, +95 owedToYou, +35 youOwe.
+ * Adds ALL 8 literal bilateral friend types distributed across `friend` (6 txs) and `friend2` (3 txs)
+ * so each friend pair stays under the 7/day/friend cap:
+ *  Friend 1 (`friend`):
+ *   1) Owner -> F1 YOU_PAID_THEM undated 30 (-30 cash, +30 owed)
+ *   2) Owner -> F1 YOU_PAID_THEM dated 40 (-40 cash, +40 owed)
+ *   3) F1 -> Owner YOU_PAID_THEM undated 20 (+20 cash, +20 iOwe)
+ *   4) Owner -> F1 THEY_GAVE_YOU dated 15 (+15 cash, +15 iOwe)
+ *   5) Owner -> F1 Request EXPENSE undated 10 (-10 cash)
+ *   6) Owner -> F1 Request INCOME dated 25 (+25 owed on Header)
+ *  Friend 2 (`friend2`, when present):
+ *   7) Owner -> F2 THEY_GAVE_YOU undated 14 (+14 cash, +14 iOwe)
+ *   8) Owner -> F2 Request EXPENSE dated 12 (+12 iOwe on Header)
+ *   9) Owner -> F2 Request INCOME undated 18 (+18 cash)
+ * Total Header impact on Owner (when both friends): -13 cash, +95 owedToYou, +61 youOwe.
  */
-async function add6BilateralFriendTxs(owner, friend, tag) {
+async function add8LiteralBilateralFriendTxs(owner, friend, friend2, tag) {
   const baseMs = Date.now() - 60_000;
   const futureDue = new Date(Date.now() + 10 * 86_400_000).toISOString();
   const ids = [];
+  const f1Ids = [];
+  const f2Ids = [];
+  const dueDates = {};
 
-  const sendAndConfirm = async (sender, receiver, id, payload, offsetMs) => {
+  const sendAndConfirm = async (sender, receiver, id, payload, offsetMs, bucket) => {
     const cr = await apiReq(
       '/api/transactions/create-online',
       'POST',
@@ -834,28 +872,54 @@ async function add6BilateralFriendTxs(owner, friend, tag) {
     );
     assert(cf.status === 200 && cf.body?.success, `Confirmed bilateral friend tx ${id}`);
     ids.push(id);
+    bucket.push(id);
+    if (payload.dueDate) dueDates[id] = payload.dueDate;
   };
 
   await sendAndConfirm(owner, friend, `pw_fr1_${tag}`, {
     originalAmount: 30, signedAmount: -30, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'Loan & Repayment',
-  }, 0);
+  }, 0, f1Ids);
   await sendAndConfirm(owner, friend, `pw_fr2_${tag}`, {
     originalAmount: 40, remainingAmount: 40, signedAmount: -40, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'Loan & Repayment', dueDate: futureDue,
-  }, 5_000);
+  }, 5_000, f1Ids);
   await sendAndConfirm(friend, owner, `pw_fr3_${tag}`, {
     originalAmount: 20, signedAmount: -20, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'Loan & Repayment',
-  }, 10_000);
+  }, 10_000, f1Ids);
   await sendAndConfirm(owner, friend, `pw_fr4_${tag}`, {
     originalAmount: 15, remainingAmount: 15, signedAmount: 15, originalCurrency: 'USD', flowType: 'THEY_GAVE_YOU', category: 'Loan & Repayment', dueDate: futureDue,
-  }, 15_000);
+  }, 15_000, f1Ids);
   await sendAndConfirm(owner, friend, `pw_fr5_${tag}`, {
     originalAmount: 10, signedAmount: -10, originalCurrency: 'USD', flowType: 'EXPENSE', isDirectCashflow: false, isRequestCashflow: true, requestCashflowKind: 'EXPENSE', category: 'Groceries',
-  }, 20_000);
+  }, 20_000, f1Ids);
   await sendAndConfirm(owner, friend, `pw_fr6_${tag}`, {
     originalAmount: 25, remainingAmount: 25, signedAmount: 25, originalCurrency: 'USD', flowType: 'INCOME', isDirectCashflow: false, isRequestCashflow: true, requestCashflowKind: 'INCOME', category: 'Salary & Bonus', dueDate: futureDue,
-  }, 25_000);
+  }, 25_000, f1Ids);
 
-  return { friendTxIds: ids, walletDelta: -45, owedToOwnerDelta: 95, iOweDelta: 35 };
+  let extraWallet = 0;
+  let extraIOwe = 0;
+  if (friend2) {
+    await sendAndConfirm(owner, friend2, `pw_fr7_${tag}`, {
+      originalAmount: 14, signedAmount: 14, originalCurrency: 'USD', flowType: 'THEY_GAVE_YOU', category: 'Loan & Repayment',
+    }, 28_000, f2Ids);
+    await sendAndConfirm(owner, friend2, `pw_fr8_${tag}`, {
+      originalAmount: 12, remainingAmount: 12, signedAmount: -12, originalCurrency: 'USD', flowType: 'EXPENSE', isDirectCashflow: false, isRequestCashflow: true, requestCashflowKind: 'EXPENSE', category: 'Groceries', dueDate: futureDue,
+    }, 31_000, f2Ids);
+    await sendAndConfirm(owner, friend2, `pw_fr9_${tag}`, {
+      originalAmount: 18, signedAmount: 18, originalCurrency: 'USD', flowType: 'INCOME', isDirectCashflow: false, isRequestCashflow: true, requestCashflowKind: 'INCOME', category: 'Salary & Bonus',
+    }, 34_000, f2Ids);
+    extraWallet = 14 + 18;
+    extraIOwe = 14 + 12;
+  }
+
+  return {
+    friendTxIds: ids,
+    f1Ids,
+    f2Ids,
+    dueDates,
+    walletDelta: -45 + extraWallet,
+    owedToOwnerDelta: 95,
+    iOweDelta: 35 + extraIOwe,
+  };
 }
 
 /**
@@ -897,36 +961,51 @@ async function add3OnlineDirectTxsViaUI(page, tag) {
   };
 }
 
-async function applyMixIfRequested(page, owner, friend, tag) {
+async function applyMixIfRequested(page, owner, friend, tag, friend2 = null) {
   if (!friend) {
-    return { walletDelta: 0, owedToOwnerDelta: 0, iOweDelta: 0, markerText: null, friendTxIds: [] };
+    return { walletDelta: 0, owedToOwnerDelta: 0, iOweDelta: 0, markerText: null, friendTxIds: [], f1Ids: [], f2Ids: [], dueDates: {}, totalAddedCount: 0 };
   }
-  const frRes = await add6BilateralFriendTxs(owner, friend, tag);
+  const frRes = await add8LiteralBilateralFriendTxs(owner, friend, friend2, tag);
   const odRes = await add3OnlineDirectTxsViaUI(page, tag);
   return {
-    walletDelta: round2(frRes.walletDelta + odRes.walletDelta), // -50
-    owedToOwnerDelta: round2(frRes.owedToOwnerDelta + odRes.owedToOwnerDelta), // +113 (30+40+25+18)
-    iOweDelta: round2(frRes.iOweDelta), // +35 (20+15)
+    walletDelta: round2(frRes.walletDelta + odRes.walletDelta),
+    owedToOwnerDelta: round2(frRes.owedToOwnerDelta + odRes.owedToOwnerDelta),
+    iOweDelta: round2(frRes.iOweDelta),
     markerText: odRes.markerText,
     friendTxIds: frRes.friendTxIds,
+    f1Ids: frRes.f1Ids,
+    f2Ids: frRes.f2Ids,
+    dueDates: frRes.dueDates,
+    totalAddedCount: frRes.friendTxIds.length + 3,
   };
 }
 
 /**
  * Verifies strict Rule 3 deletion lock (403 API on BOTH sender & receiver mirror + disabled UI delete button)
- * on accepted bilateral friend transactions when +3/+3 Mix is active.
+ * across ALL 8 literal bilateral friend transaction types when +Mix is active.
  */
-async function verifyBilateralMixDeleteLock(page, alice, bob, mixRes, name) {
-  if (!bob || !mixRes?.friendTxIds?.length) return;
-  const [aliceSrv, bobSrv] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
-  const aliceTxs = aliceSrv.body?.transactions || [];
-  const bobTxs = bobSrv.body?.transactions || [];
+async function verifyBilateralMixDeleteLock(page, alice, peers, mixRes, name) {
+  const peerList = Array.isArray(peers) ? peers.filter(Boolean) : [peers].filter(Boolean);
+  if (!peerList.length || !mixRes?.friendTxIds?.length) return;
 
-  // 1) API 403 check on BOTH alice & bob (real tx.id & mirror tx_mirror-...) across all bilateral Mix tx types
+  const aliceSrv = await restoreLedger(alice);
+  const peerSrvs = await Promise.all(peerList.map((p) => restoreLedger(p)));
+  const aliceTxs = aliceSrv.body?.transactions || [];
+
+  // 1) API 403 check on BOTH alice & receiving peer (tx.id & tx_mirror_...) across ALL 8 literal bilateral types
   for (const fid of mixRes.friendTxIds) {
     const aliceTx = aliceTxs.find((t) => t.id === fid || t.originalTxId === fid);
-    const bobTx = bobTxs.find((t) => t.id === fid || t.originalTxId === fid);
-    assert(Boolean(aliceTx?.id) && Boolean(bobTx?.id), `${name}: Found bilateral tx ${fid} on both alice & bob`);
+    let peerFound = null;
+    let peerTx = null;
+    for (let idx = 0; idx < peerList.length; idx++) {
+      const found = (peerSrvs[idx].body?.transactions || []).find((t) => t.id === fid || t.originalTxId === fid);
+      if (found) {
+        peerFound = peerList[idx];
+        peerTx = found;
+        break;
+      }
+    }
+    assert(Boolean(aliceTx?.id) && Boolean(peerTx?.id) && Boolean(peerFound), `${name}: Found bilateral tx ${fid} on both alice & peer`);
 
     const aRes = await apiReq(
       '/api/transactions/delete-direct',
@@ -936,18 +1015,20 @@ async function verifyBilateralMixDeleteLock(page, alice, bob, mixRes, name) {
     );
     assert(aRes.status === 403, `${name}: Confirmed bilateral ${aliceTx.id} locked (403) on alice`);
 
-    const bRes = await apiReq(
+    const pRes = await apiReq(
       '/api/transactions/delete-direct',
       'POST',
-      { userId: bob.user.id, accountId: bob.user.id, username: bob.user.username, transactionId: bobTx.id },
-      { token: bob.token }
+      { userId: peerFound.user.id, accountId: peerFound.user.id, username: peerFound.user.username, transactionId: peerTx.id },
+      { token: peerFound.token }
     );
-    assert(bRes.status === 403, `${name}: Confirmed bilateral ${bobTx.id} locked (403) on bob`);
+    assert(pRes.status === 403, `${name}: Confirmed bilateral ${peerTx.id} locked (403) on peer ${peerFound.user.username}`);
   }
 
-  // 2) UI disabled button check on Alice's ledger for both Debt (pw_fr1_*) & Request Cashflow (pw_fr5_*)
+  // 2) UI disabled Delete button check on Alice's ledger across Debt & Request Cashflow types (dated & undated)
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitForAuthenticatedShell(page);
   await clickDesktopTab(page, /سجل المعاملات/);
-  for (const uiId of [mixRes.friendTxIds[0], mixRes.friendTxIds[4]].filter(Boolean)) {
+  for (const uiId of mixRes.friendTxIds) {
     const card = page.locator('div.rounded-2xl', { hasText: uiId }).first();
     await card.waitFor({ state: 'visible', timeout: 8000 });
     await ensureTxCardExpanded(card);
@@ -1179,9 +1260,16 @@ async function runPlaywrightDirectScenario(browser, cfg) {
   const bob = withMix
     ? await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, `Bob ${tag}`)
     : null;
+  const charlie = withMix
+    ? await registerVerifyAndLogin(`${u}_c`, `${u}_c@fairshare-test.org`, TEST_PASSWORD, `Charlie ${tag}`)
+    : null;
   if (bob) {
     await makeFriends(alice, bob);
     await seedWalletCash(bob, 10000);
+  }
+  if (charlie) {
+    await makeFriends(alice, charlie);
+    await seedWalletCash(charlie, 10000);
   }
   await seedWalletCash(alice, 25000);
 
@@ -1380,10 +1468,10 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     assert(Math.abs(immediateBal.owedToYou - expectedOwed) <= 0.05, `${name} Immediate Reconnect: owed=${immediateBal.owedToYou} === ${expectedOwed}`);
     assert(Math.abs(immediateBal.youOwe - expectedIOwe) <= 0.05, `${name} Immediate Reconnect: iOwe=${immediateBal.youOwe} === ${expectedIOwe}`);
 
-    // Optional Expanded Bilateral Friend (6 diverse txs) + 3 Online Direct Mix
-    const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
+    // Optional Expanded Bilateral Friend (ALL 8 literal types across Bob + Charlie) + 3 Online Direct Mix
+    const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`, charlie);
     if (bob) {
-      await verifyBilateralMixDeleteLock(page, alice, bob, mixRes, name);
+      await verifyBilateralMixDeleteLock(page, alice, [bob, charlie], mixRes, name);
     }
     expectedCash = round2(expectedCash + mixRes.walletDelta);
     expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
@@ -1391,7 +1479,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     const expectedS1Ids = new Set([...keptTxIds, ...mixRes.friendTxIds]);
 
     // Batched Stage 1: 15s (6x2.5s) verification right after sync (+ Mix when present) + staleBackupAttempt anti-revert check
-    const stage1Count = expectedSyncCount + (bob ? 9 : 0);
+    const stage1Count = expectedSyncCount + (bob ? mixRes.totalAddedCount : 0);
     await verifyBrowserNoOscillation15s(
       page,
       alice,
@@ -1412,12 +1500,18 @@ async function runPlaywrightDirectScenario(browser, cfg) {
         assert((srv.body?.transactions || []).length === stage1Count, `${name} S1 #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${stage1Count}`);
         if (bob) {
           const bobSrv = await restoreLedger(bob);
-          assert((bobSrv.body?.transactions || []).length === mixRes.friendTxIds.length, `${name} S1 #${round}: Friend ledger isolated (${mixRes.friendTxIds.length} txs)`);
+          assert((bobSrv.body?.transactions || []).length === mixRes.f1Ids.length, `${name} S1 #${round}: Bob ledger isolated (${mixRes.f1Ids.length} txs)`);
+        }
+        if (charlie) {
+          const charlieSrv = await restoreLedger(charlie);
+          assert((charlieSrv.body?.transactions || []).length === mixRes.f2Ids.length, `${name} S1 #${round}: Charlie ledger isolated (${mixRes.f2Ids.length} txs)`);
         }
       },
       {
         expectedPresentTxIds: expectedS1Ids,
         expectedAbsentTxIds: deletedOfflineTxIds,
+        expectedDueDates: mixRes.dueDates,
+        ...(bob ? { expectedMinNotifs: mixRes.friendTxIds.length } : {}),
         ...(actionMode === 'CREATE_ONLY' || actionMode === 'OFFLINE_DELETE'
           ? {
               staleBackupAttempt: {
@@ -1541,7 +1635,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       const keptAfterPostDel = new Set(Array.from(expectedS1Ids).filter((id) => !deletedPostIds.has(id)));
       const expectedServerCount =
         expectedSyncCount +
-        (bob ? 9 : 0) -
+        (bob ? mixRes.totalAddedCount : 0) -
         (deletedExp ? 1 : 0) -
         (deletedSettledDebt ? 1 : 0);
 
@@ -1585,9 +1679,16 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
   const bob = withMix
     ? await registerVerifyAndLogin(`${u}_b`, `${u}_b@fairshare-test.org`, TEST_PASSWORD, `Bob ${tag}`)
     : null;
+  const charlie = withMix
+    ? await registerVerifyAndLogin(`${u}_c`, `${u}_c@fairshare-test.org`, TEST_PASSWORD, `Charlie ${tag}`)
+    : null;
   if (bob) {
     await makeFriends(alice, bob);
     await seedWalletCash(bob, 10000);
+  }
+  if (charlie) {
+    await makeFriends(alice, charlie);
+    await seedWalletCash(charlie, 10000);
   }
   await seedWalletCash(alice, 30000);
 
@@ -1760,10 +1861,10 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     assert(Math.abs(immediateContactBal.walletCash - expectedCash) <= 0.05, `${name} Immediate Reconnect: wallet=${immediateContactBal.walletCash} === ${expectedCash}`);
     assert(Math.abs(immediateContactBal.owedToYou - expectedOwed) <= 0.05, `${name} Immediate Reconnect: owed=${immediateContactBal.owedToYou} === ${expectedOwed}`);
 
-    // Add +6 Bilateral Friend & +3 Online Direct Mix if configured
-    const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
+    // Add ALL 8 literal Bilateral Friend types (Bob + Charlie) & +3 Online Direct Mix if configured
+    const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`, charlie);
     if (bob) {
-      await verifyBilateralMixDeleteLock(page, alice, bob, mixRes, name);
+      await verifyBilateralMixDeleteLock(page, alice, [bob, charlie], mixRes, name);
     }
     expectedCash = round2(expectedCash + mixRes.walletDelta);
     expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
@@ -1773,7 +1874,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     const stage1PresentTxIds = new Set([...activeDebtIdsNow, ...mixRes.friendTxIds]);
 
     // Batched Stage 1: 15s (6x2.5s) verification after Contacts sync (+ Mix when present)
-    const stage1Count = expectedSyncCount + (bob ? 9 : 0);
+    const stage1Count = expectedSyncCount + (bob ? mixRes.totalAddedCount : 0);
     await verifyBrowserNoOscillation15s(
       page,
       alice,
@@ -1785,7 +1886,11 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         assert((srv.body?.transactions || []).length === stage1Count, `${name} S1 #${round}: Server tx count=${stage1Count}`);
         if (bob) {
           const bobRest = await restoreLedger(bob);
-          assert((bobRest.body?.transactions || []).length === mixRes.friendTxIds.length, `${name} S1 #${round}: Friend ledger clean (${mixRes.friendTxIds.length} txs)`);
+          assert((bobRest.body?.transactions || []).length === mixRes.f1Ids.length, `${name} S1 #${round}: Bob ledger clean (${mixRes.f1Ids.length} txs)`);
+        }
+        if (charlie) {
+          const charlieRest = await restoreLedger(charlie);
+          assert((charlieRest.body?.transactions || []).length === mixRes.f2Ids.length, `${name} S1 #${round}: Charlie ledger clean (${mixRes.f2Ids.length} txs)`);
         }
       },
       {
@@ -1793,6 +1898,8 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         expectedAbsentTxIds: offlineContactDeleted ? [c1Ids.debtId] : [],
         expectedPresentContactIds: activeContactIdsNow,
         expectedAbsentContactIds: offlineContactDeleted ? [c1Ids.contactId] : [],
+        expectedDueDates: mixRes.dueDates,
+        ...(bob ? { expectedMinNotifs: mixRes.friendTxIds.length } : {}),
         ...(offlineContactDeleted && c1PreDeleteObjs
           ? {
               staleBackupAttempt: {

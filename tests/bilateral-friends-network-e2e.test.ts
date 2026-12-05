@@ -191,6 +191,8 @@ interface ExpectedUserCheck {
   expectedArchivedTxIds?: string[];
   expectedArchivedContactCount?: number;
   expectedAbsentNotifIds?: string[];
+  expectedReadNotifIds?: string[];
+  expectedUnreadNotifCount?: number;
   staleBackupAttempt?: {
     updatedAt?: string;
     txOverrides?: any[];
@@ -314,6 +316,18 @@ async function verifyNetworkStability15s(
         for (const absNid of chk.expectedAbsentNotifIds) {
           expect(notifIdSet.has(absNid)).toBe(false);
         }
+      }
+      if (chk.expectedReadNotifIds) {
+        const notifById = new Map(notifs.map((n) => [String(n.id || ''), n]));
+        for (const readNid of chk.expectedReadNotifIds) {
+          const foundN = notifById.get(readNid);
+          expect(foundN).toBeDefined();
+          expect(Boolean(foundN?.isRead || foundN?.read)).toBe(true);
+        }
+      }
+      if (chk.expectedUnreadNotifCount !== undefined) {
+        const unreadCount = notifs.filter((n) => !n.isRead && !n.read).length;
+        expect(unreadCount).toBe(chk.expectedUnreadNotifCount);
       }
 
       const idSet = new Set<string>();
@@ -1264,7 +1278,17 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         const f4StateAfter = expectedFriendState.get(f4.username)!;
         f4StateAfter.cash = round2(f4StateAfter.cash - (100 + 80 + 40) + (30 + 20 + 25));
 
-        //   d) Final Scenario A 15s stability check: deleted REJECTED/CANCELLED stay absent on all sides, settled/confirmed stay intact, stale backup fails!
+        const expectedDatedDueDatesOwner: Record<string, string | null> = {};
+        for (let fIdx = 0; fIdx < friends.length; fIdx++) {
+          for (const k of ['lend_d', 'bor_d', 'exp_d', 'inc_d']) {
+            expectedDatedDueDatesOwner[`tx_net_f${fIdx + 1}_${baseSeed}_${k}`] = futureDue;
+          }
+        }
+        for (const rsp of reverseSpecs.filter((r) => r.dated)) {
+          expectedDatedDueDatesOwner[`tx_net_rev_${rsp.key}_${baseSeed}`] = futureDue;
+        }
+
+        //   d) Final Scenario A 15s stability check: deleted REJECTED/CANCELLED stay absent on all sides, dated dueDates & settled/confirmed stay intact, stale backup fails!
         await verifyNetworkStability15s([
           {
             user: owner,
@@ -1273,16 +1297,25 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             requiredTxIds: allCreatedIds,
             absentTxIds: [rejTxId, ...batchCancelledIds],
             expectedTxSettled: all8TypesF4,
+            expectedDueDates: expectedDatedDueDatesOwner,
             staleBackupAttempt: { walletCashOverride: owner.initialCash },
           },
-          ...friends.map((f) => {
+          ...friends.map((f, fIdx) => {
             const cancForF = batchCancelledEntries.filter((e) => e.target.username === f.username).map((e) => e.id);
             const absIds = f.username === friends[0].username ? [rejTxId, ...cancForF] : cancForF;
+            const friendDatedDueDates: Record<string, string | null> = {};
+            for (const k of ['lend_d', 'bor_d', 'exp_d', 'inc_d']) {
+              friendDatedDueDates[`tx_net_f${fIdx + 1}_${baseSeed}_${k}`] = futureDue;
+            }
+            for (const rsp of reverseSpecs.filter((r) => r.dated && friends[r.fIdx].username === f.username)) {
+              friendDatedDueDates[`tx_net_rev_${rsp.key}_${baseSeed}`] = futureDue;
+            }
             return {
               user: f,
               expectedCash: f.username === friends[2].username || f.username === friends[3].username ? undefined : expectedFriendState.get(f.username)!.cash,
               requiredTxIds: confirmedIdsByFriend.get(f.username),
               absentTxIds: absIds,
+              expectedDueDates: friendDatedDueDates,
               ...(f.username === f4.username ? { expectedTxSettled: all8TypesF4, staleBackupAttempt: { walletCashOverride: f4.initialCash } } : {}),
             };
           }),
@@ -1767,12 +1800,14 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
 
         // 7. Read & Delete server notifications cleanly + 15s Stability Check across BOTH Creditor and Debtor!
         const preNotifs = (await fetchUserSnapshot(deb)).notifications;
+        let readNotifId: string | undefined;
         let deletedNotifId: string | undefined;
         if (preNotifs.length > 0) {
+          readNotifId = String(preNotifs[0].id);
           const readNotifRes = await apiReq()
             .post('/api/notifications/read')
             .set('Authorization', `Bearer ${deb.token}`)
-            .send({ userId: deb.user.id, username: deb.username, notificationId: preNotifs[0].id });
+            .send({ userId: deb.user.id, username: deb.username, notificationId: readNotifId });
           expect(readNotifRes.status).toBe(200);
           if (preNotifs.length > 1) {
             deletedNotifId = String(preNotifs[1].id);
@@ -1783,6 +1818,8 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expect(delNotifRes.status).toBe(200);
           }
         }
+        const postNotifsSnapshot = (await fetchUserSnapshot(deb)).notifications;
+        const expectedDebUnreadCount = postNotifsSnapshot.filter((n: any) => !n.isRead && !n.read).length;
 
         await verifyNetworkStability15s([
           {
@@ -1809,6 +1846,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedDueDates: { [txId]: due3 },
             expectedMinHistoryLen: { [txId]: 1 },
             expectedCleanPendingTxIds: [txId],
+            ...(readNotifId ? { expectedReadNotifIds: [readNotifId], expectedUnreadNotifCount: expectedDebUnreadCount } : {}),
             ...(deletedNotifId ? { expectedAbsentNotifIds: [deletedNotifId] } : {}),
           },
         ]);

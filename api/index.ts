@@ -17341,6 +17341,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             signedAmount: serverSigned,
             originalAmount: serverMatch.originalAmount ?? serverBase,
             originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
+            dueDate: serverMatch.dueDate,
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
             pendingSettlement: serverMatch.pendingSettlement,
@@ -17358,6 +17359,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
                 ? (serverMatch.updatedAt || clientTx.updatedAt || nowIso)
                 : (clientTx.updatedAt || serverMatch.updatedAt || nowIso),
           };
+          if (serverMatch.dueDate === undefined) delete mergedPeerSafe.dueDate;
           if (serverMatch.pendingSettlement === undefined) delete mergedPeerSafe.pendingSettlement;
           if (serverMatch.pendingExtension === undefined) delete mergedPeerSafe.pendingExtension;
           if (clientMergedFormerFriend) {

@@ -3,9 +3,10 @@
  * - Parallel Independent Units: Each scenario/unit runs with isolated users & contexts so NO test
  *   waits 15s for the previous test to start.
  * - Multi-Reload 15-Second Stability Window (`verifyMultiReload15s`): Every reload verification
- *   performs an IMMEDIATE reload #1 (t=0s), then keeps the page alive through live background
- *   pollLedger (1.5s) & syncFriends (3s) cycles while executing reloads #2 (~5s), #3 (~10s), and #4 (>=15s),
- *   re-verifying BOTH UI & server persistence after EVERY single reload!
+ *   performs 6 real browser reloads spaced every 2.5s (2.5s, 5s, 7.5s, 10s, 12.5s, 15s) while keeping
+ *   the page alive through live background pollLedger & syncFriends cycles, re-verifying ALL 6 domains
+ *   (Wallet, People/Net, Transactions, Archive, Friends/Requests, Notifications) + UI + stale-backup
+ *   anti-revert + retention/disappearance after EVERY single reload (Rounds 1..6)!
  * - ZERO uncaught console.error or pageerror across all parallel contexts.
  */
 
@@ -41,7 +42,9 @@ const CHROMIUM_EXECUTABLE = fs.existsSync('/ms-playwright/chromium_headless_shel
 const DESKTOP_CHROME_UA =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const RELOAD_WINDOW_MS = Number(process.env.E2E_RELOAD_WINDOW_MS || 15000);
+const STABILITY_ROUNDS = Math.max(1, Number(process.env.E2E_STABILITY_ROUNDS || 6));
+const STABILITY_INTERVAL_MS = Math.max(0, Number(process.env.E2E_STABILITY_INTERVAL_MS || 2500));
+const RELOAD_WINDOW_MS = Number(process.env.E2E_RELOAD_WINDOW_MS || STABILITY_ROUNDS * STABILITY_INTERVAL_MS);
 const CONCURRENCY = Math.max(1, Number(process.env.E2E_CONCURRENCY || (process.env.CI ? 3 : 4)));
 
 const collectedErrors = [];
@@ -385,34 +388,199 @@ function buildLargeDataUrl(minBytes = 70000) {
   return `data:image/png;base64,${png.toString('base64')}`;
 }
 
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+async function getServerNotifs(auth) {
+  const res = await apiReq(`/api/notifications?username=${encodeURIComponent(auth.user.username)}`, 'GET', null, { token: auth.token });
+  return res.body?.notifications || [];
+}
+
+async function getServerFriends(auth) {
+  const res = await apiReq(
+    `/api/friends/requests?username=${encodeURIComponent(auth.user.username)}&userId=${encodeURIComponent(auth.user.id)}`,
+    'GET',
+    null,
+    { token: auth.token }
+  );
+  return {
+    friends: (res.body?.friends || []).map((f) => String(f || '').replace(/^@+/, '').toLowerCase()).sort(),
+    incoming: (res.body?.incoming || []).filter((r) => r && r.status === 'PENDING').map((r) => String(r.id)).sort(),
+    outgoing: (res.body?.outgoing || []).filter((r) => r && r.status === 'PENDING').map((r) => String(r.id)).sort(),
+  };
+}
+
+async function assertBilateralDeleteLocked(senderAuth, receiverAuth, senderTxId, label) {
+  const sDel = await apiReq(
+    '/api/transactions/delete-direct',
+    'POST',
+    { userId: senderAuth.user.id, accountId: senderAuth.user.id, username: senderAuth.user.username, transactionId: senderTxId },
+    { token: senderAuth.token }
+  );
+  assert(sDel.status === 403, `${label}: Expected 403 deleting confirmed/settled mutual tx on ${senderAuth.user.username}, got ${sDel.status}`);
+
+  const rRest = await restoreLedger(receiverAuth);
+  const rTx = (rRest.body?.transactions || []).find(
+    (t) => String(t.originalTxId || '') === String(senderTxId) || String(t.id) === `tx_mirror_${senderTxId}` || String(t.id) === String(senderTxId)
+  );
+  assert(Boolean(rTx?.id), `${label}: Mirror tx for ${senderTxId} found on ${receiverAuth.user.username}`);
+  const rDel = await apiReq(
+    '/api/transactions/delete-direct',
+    'POST',
+    { userId: receiverAuth.user.id, accountId: receiverAuth.user.id, username: receiverAuth.user.username, transactionId: rTx.id },
+    { token: receiverAuth.token }
+  );
+  assert(rDel.status === 403, `${label}: Expected 403 deleting mirror mutual tx on ${receiverAuth.user.username}, got ${rDel.status}`);
+}
+
 /**
- * Multi-Reload 15-Second Stability Verifier:
- * 1) Reload #1 IMMEDIATELY at t=0s (stress-tests keepalive/beforeunload/PENDING_UNLOAD_BACKUP_KEY) + verifyFn(1).
- * 2) Keeps page open through real pollLedger (1.5s) & syncFriends (3s) background cycles,
- *    performing Reload #2 (~5s), Reload #3 (~10s), and Reload #4 (>=15s) + running verifyFn after EACH reload!
+ * Multi-Reload 15-Second Stability Verifier (6 real reloads spaced every 2.5s = 15s total):
+ * - Runs 6 real browser reloads at t = 2.5s, 5.0s, 7.5s, 10.0s, 12.5s, 15.0s.
+ * - When `opts.auth` is passed:
+ *   1) Optionally injects a stale (2020-01-01) /api/sync/backup payload before Round 1 to prove Anti-Revert.
+ *   2) Captures ALL 6 domains on Round 1 and asserts ZERO oscillation across Rounds 1..6:
+ *      Wallet + People/Net + Transactions (count/IDs/remaining/settled/status/dueDate/isArchived/pending*)
+ *      + Archive + Friends/Requests + Notifications (IDs + unread count).
+ *   3) Verifies explicit retention/disappearance (requiredTxIds, absentTxIds, absentContactIds, absentFriendUsernames).
  */
-async function verifyMultiReload15s(page, verifyFn, label, totalMs = RELOAD_WINDOW_MS) {
+async function verifyMultiReload15s(page, verifyFn, label, opts = {}) {
+  const options = typeof opts === 'number' ? { totalMs: opts } : (opts || {});
+  const totalMs = options.totalMs ?? RELOAD_WINDOW_MS;
+  const rounds = STABILITY_ROUNDS;
+
+  if (options.auth && options.staleBackupAttempt) {
+    const staleIso = '2020-01-01T00:00:00.000Z';
+    const preSrv = await restoreLedger(options.auth);
+    const stalePayload = typeof options.staleBackupAttempt === 'object' ? options.staleBackupAttempt : {};
+    const staleRes = await apiReq(
+      '/api/sync/backup',
+      'POST',
+      {
+        userId: options.auth.user.id,
+        accountId: options.auth.user.id,
+        username: options.auth.user.username,
+        mode: 'ONLINE',
+        walletCash: stalePayload.walletCash ?? 999999,
+        contacts: (stalePayload.contacts || preSrv.body?.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
+        transactions: (stalePayload.transactions || preSrv.body?.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
+        clientUpdatedAt: staleIso,
+      },
+      { token: options.auth.token }
+    );
+    assert([200, 400, 409, 429].includes(staleRes.status), `${label}: stale backup attempt unexpected status=${staleRes.status}`);
+  }
+
   const startedAt = Date.now();
-  const checkpointsMs = [
-    0,
-    Math.round(totalMs / 3),
-    Math.round((totalMs * 2) / 3),
-    totalMs,
-  ];
+  const checkpointsMs = Array.from({ length: rounds }, (_, i) => Math.round((totalMs * (i + 1)) / rounds));
+  let baseline = null;
 
   for (let idx = 0; idx < checkpointsMs.length; idx++) {
+    const round = idx + 1;
     const targetMs = checkpointsMs[idx];
     const remaining = targetMs - (Date.now() - startedAt);
     if (remaining > 0) {
       await page.waitForTimeout(remaining);
     }
+    const restoreWait = options.auth
+      ? page.waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 }).catch(() => null)
+      : Promise.resolve(null);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await verifyFn(idx + 1);
+    await restoreWait;
+
+    let roundCtx = null;
+    if (options.auth) {
+      await waitForAuthenticatedShell(page);
+      const [srv, notifs, friendInfo] = await Promise.all([
+        restoreLedger(options.auth),
+        getServerNotifs(options.auth),
+        getServerFriends(options.auth),
+      ]);
+      const txs = srv.body?.transactions || [];
+      const contacts = srv.body?.contacts || [];
+
+      const txIdSet = new Set();
+      for (const t of txs) {
+        if (t.id) {
+          txIdSet.add(String(t.id));
+          txIdSet.add(String(t.id).replace(/^tx_mirror_/, ''));
+        }
+        if (t.originalTxId) txIdSet.add(String(t.originalTxId));
+      }
+      for (const reqId of options.requiredTxIds || []) {
+        assert(txIdSet.has(String(reqId)), `${label} [round ${round}]: required tx ${reqId} missing`);
+      }
+      for (const absId of options.absentTxIds || []) {
+        assert(!txIdSet.has(String(absId)), `${label} [round ${round}]: deleted/cancelled tx ${absId} resurrected`);
+      }
+
+      const contactIdSet = new Set(contacts.map((c) => String(c.id)));
+      for (const reqCid of options.requiredContactIds || []) {
+        assert(contactIdSet.has(String(reqCid)), `${label} [round ${round}]: required contact ${reqCid} missing`);
+      }
+      for (const absCid of options.absentContactIds || []) {
+        assert(!contactIdSet.has(String(absCid)), `${label} [round ${round}]: deleted contact ${absCid} resurrected`);
+      }
+
+      const frSet = new Set(friendInfo.friends);
+      for (const reqFr of options.requiredFriendUsernames || []) {
+        assert(frSet.has(String(reqFr).toLowerCase()), `${label} [round ${round}]: friend @${reqFr} missing`);
+      }
+      for (const absFr of options.absentFriendUsernames || []) {
+        assert(!frSet.has(String(absFr).toLowerCase()), `${label} [round ${round}]: unfriended @${absFr} resurrected`);
+      }
+
+      const activeContacts = contacts.filter((c) => c && !c.isArchived);
+      const owedToMe = round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) > 0 ? Number(c.netBalanceUSD) : 0), 0));
+      const iOwe = round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) < 0 ? Math.abs(Number(c.netBalanceUSD)) : 0), 0));
+
+      const snap = {
+        walletCash: round2(srv.body?.walletCash ?? 0),
+        walletCurrency: String(srv.body?.walletCurrency || 'USD'),
+        owedToMe,
+        iOwe,
+        perPersonNet: activeContacts
+          .map((c) => `${String(c.id)}:${String(c.username || c.name || '').replace(/^@+/, '').toLowerCase()}:${round2(Number(c.netBalanceUSD || 0))}`)
+          .sort(),
+        txCount: txs.length,
+        txStates: txs
+          .map(
+            (t) =>
+              `${t.id}:${round2(Number(t.remainingAmount ?? Math.abs(t.originalAmount ?? t.signedAmount ?? 0)))}:${Boolean(t.settled)}:${String(t.status || '')}:${String(t.dueDate || '')}:${Boolean(t.isArchived)}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`
+          )
+          .sort(),
+        archivedContactIds: contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+        archivedTxIds: txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+        friendsSnapshot: friendInfo,
+        notifStates: notifs.map((n) => `${String(n.id)}:${Boolean(n.read || n.isRead)}`).sort(),
+        unreadNotifCount: notifs.filter((n) => !n.read && !n.isRead).length,
+      };
+
+      if (!baseline) {
+        baseline = snap;
+      } else {
+        assert(Math.abs(snap.walletCash - baseline.walletCash) <= 0.01, `${label} [round ${round}]: walletCash oscillated (${snap.walletCash} vs ${baseline.walletCash})`);
+        assert(snap.walletCurrency === baseline.walletCurrency, `${label} [round ${round}]: walletCurrency oscillated (${snap.walletCurrency} vs ${baseline.walletCurrency})`);
+        assert(Math.abs(snap.owedToMe - baseline.owedToMe) <= 0.01, `${label} [round ${round}]: owedToMe oscillated (${snap.owedToMe} vs ${baseline.owedToMe})`);
+        assert(Math.abs(snap.iOwe - baseline.iOwe) <= 0.01, `${label} [round ${round}]: iOwe oscillated (${snap.iOwe} vs ${baseline.iOwe})`);
+        assert(JSON.stringify(snap.perPersonNet) === JSON.stringify(baseline.perPersonNet), `${label} [round ${round}]: perPersonNet oscillated`);
+        assert(snap.txCount === baseline.txCount && JSON.stringify(snap.txStates) === JSON.stringify(baseline.txStates), `${label} [round ${round}]: txStates oscillated`);
+        assert(JSON.stringify(snap.archivedContactIds) === JSON.stringify(baseline.archivedContactIds), `${label} [round ${round}]: archivedContactIds oscillated`);
+        assert(JSON.stringify(snap.archivedTxIds) === JSON.stringify(baseline.archivedTxIds), `${label} [round ${round}]: archivedTxIds oscillated`);
+        assert(JSON.stringify(snap.friendsSnapshot) === JSON.stringify(baseline.friendsSnapshot), `${label} [round ${round}]: friends/requests oscillated`);
+        assert(JSON.stringify(snap.notifStates) === JSON.stringify(baseline.notifStates), `${label} [round ${round}]: notifications oscillated`);
+        assert(snap.unreadNotifCount === baseline.unreadNotifCount, `${label} [round ${round}]: unreadNotifCount oscillated`);
+      }
+
+      roundCtx = { srv, notifs, friendInfo, snap };
+    }
+
+    await verifyFn(round, roundCtx);
   }
 
   const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(2);
   assert(Date.now() - startedAt >= totalMs - 250, `${label}: elapsed ${elapsedSec}s < ${totalMs / 1000}s`);
-  pass(`${label} [4 reloads across ${elapsedSec}s]`);
+  pass(`${label} [${rounds} reloads across ${elapsedSec}s]`);
 }
 
 async function waitForAuthenticatedShell(page) {
@@ -497,7 +665,7 @@ async function runWithConcurrency(tasks, concurrency) {
 
 async function main() {
   console.log('==================================================================');
-  console.log(`🧪 Parallel Multi-Reload (4x over ${RELOAD_WINDOW_MS / 1000}s) E2E Verification`);
+  console.log(`🧪 Parallel Multi-Reload (${STABILITY_ROUNDS}x over ${RELOAD_WINDOW_MS / 1000}s) E2E Verification`);
   console.log(`   Concurrency: ${CONCURRENCY} parallel workers | Target: ${BASE_URL}`);
   console.log('==================================================================');
 
@@ -541,13 +709,21 @@ async function main() {
           );
           await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
+          const pre1a = await restoreLedger(alice);
+          const tx1a = (pre1a.body?.transactions || []).find((t) => t.note === 'S1_Friend_Debt');
+          assert(Boolean(tx1a?.id), 'S1a: Created tx1a found');
+
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /سجل المعاملات/);
             await page.getByText('S1_Friend_Debt').first().waitFor({ state: 'visible', timeout: 15000 });
             const rest = await restoreLedger(alice);
-            assert((rest.body?.transactions || []).some((t) => t.note === 'S1_Friend_Debt'), `S1a round ${round}: Friend debt missing`);
-          }, 'Scenario 1a: Friend debt persisted across 4 reloads / 15s');
+            assert((rest.body?.transactions || []).some((t) => t.id === tx1a.id && t.note === 'S1_Friend_Debt'), `S1a round ${round}: Friend debt missing`);
+          }, 'Scenario 1a: Friend debt persisted across 6 reloads / 15s', {
+            auth: alice,
+            requiredTxIds: [tx1a.id],
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -590,7 +766,10 @@ async function main() {
               (rest.body?.contacts || []).some((c) => c.name === 'LocalS1' && c.isOnlineLocal),
               `S1b round ${round}: Local direct debt missing`
             );
-          }, 'Scenario 1b: Local contact direct debt persisted across 4 reloads / 15s');
+          }, 'Scenario 1b: Local contact direct debt persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -631,15 +810,47 @@ async function main() {
             banner.getByRole('button', { name: /إلغاء وسحب الطلب/ }).first().click()
           );
 
+          // Rule 3 check: Cancelled/Rejected mutual tx permits immediate 200 deletion & stays absent on both parties
+          const pre2aAlice = await restoreLedger(alice);
+          const cancelledTxA = (pre2aAlice.body?.transactions || []).find((t) => t.note === 'S2a_Cancel_Pending');
+          const absent2aIds = [];
+          if (cancelledTxA?.id) {
+            absent2aIds.push(cancelledTxA.id);
+            const delA = await apiReq(
+              '/api/transactions/delete-direct',
+              'POST',
+              { userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, transactionId: cancelledTxA.id },
+              { token: alice.token }
+            );
+            assert(delA.status === 200, `S2a: Expected 200 deleting cancelled mutual tx on Alice, got ${delA.status}`);
+          }
+          const pre2aBob = await restoreLedger(bob);
+          const cancelledTxB = (pre2aBob.body?.transactions || []).find(
+            (t) => t.note === 'S2a_Cancel_Pending' || (cancelledTxA?.id && String(t.originalTxId || '') === cancelledTxA.id)
+          );
+          if (cancelledTxB?.id) {
+            const delB = await apiReq(
+              '/api/transactions/delete-direct',
+              'POST',
+              { userId: bob.user.id, accountId: bob.user.id, username: bob.user.username, transactionId: cancelledTxB.id },
+              { token: bob.token }
+            );
+            assert(delB.status === 200, `S2a: Expected 200 deleting cancelled mirror tx on Bob, got ${delB.status}`);
+          }
+
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /سجل المعاملات/);
             await page.waitForTimeout(300);
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S2a_Cancel_Pending');
-            assert(!tx || tx.status === 'REJECTED' || tx.canceledBy, `S2a round ${round}: Cancelled pending tx resurrected`);
+            assert(!tx, `S2a round ${round}: Cancelled & deleted pending tx resurrected`);
             assert(Math.abs((rest.body?.walletCash ?? 0) - 5000) < 0.01, `S2a round ${round}: Wallet cash double-refunded (${rest.body?.walletCash})`);
-          }, 'Scenario 2a: Cancelled pending tx stayed cancelled & no double refund across 4 reloads / 15s');
+          }, 'Scenario 2a: Cancelled pending tx deleted (200), stayed absent & no double refund across 6 reloads / 15s', {
+            auth: alice,
+            absentTxIds: absent2aIds,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -683,7 +894,10 @@ async function main() {
               (await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء وسحب طلب السداد/ }).count()) === 0,
               `S2b round ${round}: Cancelled settlement reappeared`
             );
-          }, 'Scenario 2b: Cancelled settlement stayed cleared across 4 reloads / 15s');
+          }, 'Scenario 2b: Cancelled settlement stayed cleared across 6 reloads / 15s', {
+            auth: bob,
+            staleBackupAttempt: true,
+          });
         } finally {
           await bobObj.context.close();
         }
@@ -727,7 +941,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S2c_Mod_Debt');
             assert(!tx?.pendingAmountModification && Math.abs((tx?.originalAmount ?? 0) - 100) < 0.01, `S2c round ${round}: Modification not cleanly cleared`);
-          }, 'Scenario 2c: Cancelled modification stayed cleared & 100 intact across 4 reloads / 15s');
+          }, 'Scenario 2c: Cancelled modification stayed cleared & 100 intact across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -771,7 +988,9 @@ async function main() {
             const rest = await restoreLedger(bob);
             const tx = (rest.body?.transactions || []).find((t) => String(t.note || '').includes('S2d_Ext_Debt'));
             assert(tx?.pendingExtension?.status === 'PENDING', `S2d-1 round ${round}: Extension missing`);
-          }, 'Scenario 2d-1: Extension request persisted across 4 reloads / 15s');
+          }, 'Scenario 2d-1: Extension request persisted across 6 reloads / 15s', {
+            auth: bob,
+          });
 
           await bobObj.context.close();
 
@@ -817,7 +1036,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S2_409_Race');
             assert(tx?.status === 'CONFIRMED', `S2d-2 round ${round}: Race tx lost CONFIRMED status`);
-          }, 'Scenario 2d-2: 409 Conflict resolved & CONFIRMED tx intact across 4 reloads / 15s');
+          }, 'Scenario 2d-2: 409 Conflict resolved & CONFIRMED tx intact across 6 reloads / 15s', {
+            auth: alice,
+            requiredTxIds: [raceTx.id],
+          });
           await alicePage.waitForTimeout(200);
           aliceObj.errorState.allowExpectedNetworkErrors = false;
 
@@ -831,7 +1053,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S2d_Ext_Debt');
             assert(!tx?.pendingExtension, `S2d-3 round ${round}: Rejected extension reappeared`);
-          }, 'Scenario 2d-3: Rejected extension stayed cleared across 4 reloads / 15s');
+          }, 'Scenario 2d-3: Rejected extension stayed cleared across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await bobObj.context.close().catch(() => {});
           await aliceObj.context.close().catch(() => {});
@@ -871,7 +1096,9 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S3_Target_100');
             assert(Math.abs((tx?.remainingAmount ?? 100) - 60) < 0.01 && !tx?.settled, `S3a round ${round}: Partial repayment 60 reverted`);
-          }, 'Scenario 3a: Partial repayment (100->60) persisted across 4 reloads / 15s');
+          }, 'Scenario 3a: Partial repayment (100->60) persisted across 6 reloads / 15s', {
+            auth: alice,
+          });
 
           await clickDesktopTab(page, /سجل المعاملات/);
           const card2 = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
@@ -883,12 +1110,25 @@ async function main() {
             modal.getByRole('button', { name: 'تأكيد السداد' }).click()
           );
 
+          // Rule 3 check: Settled bilateral tx locked (403 on BOTH parties + disabled Delete button in UI)
+          const pre3b = await restoreLedger(alice);
+          const settledTx3 = (pre3b.body?.transactions || []).find((t) => t.note === 'S3_Target_100' && t.settled);
+          assert(Boolean(settledTx3?.id), 'S3b: Settled S3_Target_100 found');
+          await assertBilateralDeleteLocked(alice, bob, settledTx3.id, 'S3b settled');
+          const delLockCard3b = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
+          await delLockCard3b.click();
+          assert(await delLockCard3b.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), 'S3b: UI Delete button disabled on settled mutual tx');
+
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S3_Target_100');
             assert(tx?.settled === true && (tx?.remainingAmount ?? 0) === 0, `S3b round ${round}: Full repayment reverted`);
-          }, 'Scenario 3b: Full repayment (60->0) persisted across 4 reloads / 15s');
+          }, 'Scenario 3b: Full repayment (60->0) & 403 delete lock persisted across 6 reloads / 15s', {
+            auth: alice,
+            requiredTxIds: [settledTx3.id],
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -923,19 +1163,31 @@ async function main() {
             page.locator('div.fixed.inset-0').last().getByRole('button', { name: /إجراء المقاصة/ }).click()
           );
 
+          const pre3c = await restoreLedger(alice);
+          const tx3c70 = (pre3c.body?.transactions || []).find((t) => t.note === 'S3_Net_A_70');
+          const tx3c30 = (pre3c.body?.transactions || []).find((t) => String(t.note || '').includes('S3_Net_B_30'));
+          assert(Boolean(tx3c70?.id) && Boolean(tx3c30?.id), 'S3c: Netted txs found');
+          await assertBilateralDeleteLocked(alice, bob, tx3c70.id, 'S3c confirmed remaining 40');
+          await assertBilateralDeleteLocked(bob, alice, String(tx3c30.originalTxId || tx3c30.id).replace(/^tx_mirror_/, ''), 'S3c settled netted 30');
+
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             const rest = await restoreLedger(alice);
             const tx70 = (rest.body?.transactions || []).find((t) => t.note === 'S3_Net_A_70');
             const tx30 = (rest.body?.transactions || []).find((t) => String(t.note || '').includes('S3_Net_B_30'));
             assert(tx30?.settled === true && Math.abs((tx70?.remainingAmount ?? 70) - 40) < 0.01, `S3c round ${round}: Netting reverted`);
-          }, 'Scenario 3c: Bilateral netting (70 vs 30 -> 40) persisted across 4 reloads / 15s');
+          }, 'Scenario 3c: Bilateral netting (70 vs 30 -> 40) persisted across 6 reloads / 15s', {
+            auth: alice,
+            requiredTxIds: [tx3c70.id, tx3c30.id],
+            staleBackupAttempt: true,
+          });
 
           // Scenario 4: Send reminder on remaining 40 debt
           await clickDesktopTab(page, /سجل المعاملات/);
           const remCard = page.locator('div.rounded-2xl', { hasText: 'S3_Net_A_70' }).first();
           await remCard.waitFor({ state: 'visible', timeout: 10000 });
           await remCard.click();
+          assert(await remCard.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), 'S3c/S4: UI Delete button disabled on confirmed mutual tx');
           await triggerAndWaitApi(page, '/api/transactions/send-debt-reminder', () =>
             remCard.getByRole('button', { name: 'تذكير', exact: true }).click()
           );
@@ -945,7 +1197,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S3_Net_A_70');
             assert((tx?.reminderCount || 0) >= 1 && Boolean(tx?.lastReminderSentAt), `S4 round ${round}: Debt reminder lost`);
-          }, 'Scenario 4: Debt reminder persisted across 4 reloads / 15s');
+          }, 'Scenario 4: Debt reminder persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -981,6 +1236,9 @@ async function main() {
           );
 
           await page2.getByText('S5_CrossDevice_Del').first().waitFor({ state: 'visible', timeout: 25000 });
+          const pre5 = await restoreLedger(alice);
+          const delTx5 = (pre5.body?.transactions || []).find((t) => t.note === 'S5_CrossDevice_Del');
+          assert(Boolean(delTx5?.id), 'S5: Created S5_CrossDevice_Del found');
 
           await clickDesktopTab(page1, /سجل المعاملات/);
           const delCard = page1.locator('div.rounded-2xl', { hasText: 'S5_CrossDevice_Del' }).first();
@@ -990,14 +1248,18 @@ async function main() {
             page1.getByRole('button', { name: /نعم، احذفها نهائي/ }).click()
           );
 
-          // Live drop on Device 2 without reload + 4 reloads across 15s on Device 1 simultaneously
+          // Live drop on Device 2 without reload + 6 reloads across 15s on Device 1 simultaneously
           await Promise.all([
             verifyMultiReload15s(page1, async (round) => {
               await waitForAuthenticatedShell(page1);
               await clickDesktopTab(page1, /سجل المعاملات/);
               await page1.waitForTimeout(300);
               assert((await page1.getByText('S5_CrossDevice_Del').count()) === 0, `S5a round ${round}: Deleted tx resurrected on Device 1`);
-            }, 'Scenario 5a: Deleted tx never resurrected across 4 reloads / 15s'),
+            }, 'Scenario 5a: Deleted tx never resurrected across 6 reloads / 15s', {
+              auth: alice,
+              absentTxIds: [delTx5.id],
+              staleBackupAttempt: true,
+            }),
             (async () => {
               await page2.waitForFunction(() => !document.body.textContent?.includes('S5_CrossDevice_Del'), null, { timeout: 25000 });
               assert((await page2.getByText('S5_CrossDevice_Del').count()) === 0, 'S5b: Device 2 still showed deleted tx');
@@ -1044,7 +1306,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => String(t.note || '').includes('S6a_Waiver_Target') && !t.parentDebtId);
             assert(tx && Math.abs((tx.remainingAmount ?? 40) - 25) < 0.01, `S6a round ${round}: Reduction 40->25 reverted`);
-          }, 'Scenario 6a: Creditor partial reduction (40->25) persisted across 4 reloads / 15s');
+          }, 'Scenario 6a: Creditor partial reduction (40->25) persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1095,7 +1360,9 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S6_Edited_Local');
             assert(tx && Math.abs(tx.originalAmount - 45) < 0.01, `S6b round ${round}: Edited lend debt reverted`);
-          }, 'Scenario 6b: Direct lend debt edit persisted across 4 reloads / 15s');
+          }, 'Scenario 6b: Direct lend debt edit persisted across 6 reloads / 15s', {
+            auth: alice,
+          });
 
           // Create & edit "عليك"
           await openDesktopQuickInput(page);
@@ -1128,7 +1395,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const tx = (rest.body?.transactions || []).find((t) => t.note === 'S6_Edited_Owe');
             assert(tx && Math.abs(tx.originalAmount - 35) < 0.01, `S6c round ${round}: Edited owe debt reverted`);
-          }, 'Scenario 6c: Direct owe debt edit persisted across 4 reloads / 15s');
+          }, 'Scenario 6c: Direct owe debt edit persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1162,7 +1432,10 @@ async function main() {
             await waitForAuthenticatedShell(page);
             const cash = (await restoreLedger(alice)).body?.walletCash ?? 0;
             assert(Math.abs(cash - 5250) < 0.01, `S7a round ${round}: Expected 5250 walletCash, got ${cash}`);
-          }, 'Scenario 7a: Wallet cash inflow persisted across 4 reloads / 15s');
+          }, 'Scenario 7a: Wallet cash inflow persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1170,7 +1443,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 7B: Currency switch USD -> EUR -> USD -> 4 reloads / 15s each
+    // UNIT 7B: Currency switch USD -> EUR -> USD -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 7b: Currency preference switch',
@@ -1187,7 +1460,9 @@ async function main() {
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             assert((await page.locator('select[aria-label="اختيار العملة"]').inputValue()) === 'EUR', `S7b-1 round ${round}: EUR reverted`);
-          }, 'Scenario 7b-1: Currency EUR persisted across 4 reloads / 15s');
+          }, 'Scenario 7b-1: Currency EUR persisted across 6 reloads / 15s', {
+            auth: alice,
+          });
 
           await triggerAndWaitApi(page, '/api/sync/wallet-cash', () =>
             page.locator('select[aria-label="اختيار العملة"]').selectOption('USD')
@@ -1195,7 +1470,9 @@ async function main() {
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             assert((await page.locator('select[aria-label="اختيار العملة"]').inputValue()) === 'USD', `S7b-2 round ${round}: USD reverted`);
-          }, 'Scenario 7b-2: Currency restored to USD across 4 reloads / 15s');
+          }, 'Scenario 7b-2: Currency restored to USD across 6 reloads / 15s', {
+            auth: alice,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1203,7 +1480,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 7C: Zero out open debts -> 4 reloads across 15s
+    // UNIT 7C: Zero out open debts -> Rule 3 403/UI lock -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 7c: Zeroing all open debts',
@@ -1213,7 +1490,7 @@ async function main() {
         const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob 7c', `${uid}_d2`);
         await makeFriends(alice, bob);
         await seedWalletCash(alice);
-        await seedAcceptedOnlineDebt(alice, bob, 25, 'S7c_Open_Debt');
+        const openDebtId = await seedAcceptedOnlineDebt(alice, bob, 25, 'S7c_Open_Debt');
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
         const page = aliceObj.page;
@@ -1227,6 +1504,11 @@ async function main() {
             page.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click()
           );
 
+          await assertBilateralDeleteLocked(alice, bob, openDebtId, 'S7c waived/settled');
+          const lockedCard7c = page.locator('div.rounded-2xl', { hasText: 'S7c_Open_Debt' }).first();
+          await lockedCard7c.click();
+          assert(await lockedCard7c.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), 'S7c: UI Delete button disabled on waived settled mutual tx');
+
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1234,7 +1516,11 @@ async function main() {
             const rest = await restoreLedger(alice);
             const openContacts = (rest.body?.contacts || []).filter((c) => Math.abs(c.netBalanceUSD || 0) >= 0.01);
             assert(openContacts.length === 0, `S7c round ${round}: Zeroed debt reopened`);
-          }, 'Scenario 7c: Zeroed debts state persisted across 4 reloads / 15s');
+          }, 'Scenario 7c: Zeroed debts state & 403 delete lock persisted across 6 reloads / 15s', {
+            auth: alice,
+            requiredTxIds: [openDebtId],
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1296,7 +1582,11 @@ async function main() {
             const rest = await restoreLedger(alice);
             const heavy = (rest.body?.contacts || []).find((c) => c.id === heavyCid);
             assert(heavy?.isArchived === true && (heavy?.avatarImage?.length || 0) > 65000, `S8a round ${round}: Heavy archive/avatar corrupted`);
-          }, 'Scenario 8a: >60KB avatar contact archived intact across 4 reloads / 15s');
+          }, 'Scenario 8a: >60KB avatar contact archived intact across 6 reloads / 15s', {
+            auth: alice,
+            requiredContactIds: [heavyCid],
+            staleBackupAttempt: true,
+          });
 
           const archCard = page.locator('div.rounded-3xl', { hasText: 'HeavyAvatarPeer' }).first();
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -1311,7 +1601,11 @@ async function main() {
             const rest = await restoreLedger(alice);
             const heavy = (rest.body?.contacts || []).find((c) => c.id === heavyCid);
             assert(heavy && !heavy.isArchived && (heavy.avatarImage?.length || 0) > 65000, `S8b round ${round}: Heavy restore/avatar corrupted`);
-          }, 'Scenario 8b: >60KB avatar contact restored intact across 4 reloads / 15s');
+          }, 'Scenario 8b: >60KB avatar contact restored intact across 6 reloads / 15s', {
+            auth: alice,
+            requiredContactIds: [heavyCid],
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1319,7 +1613,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 8C: Friend Archive & Restore -> 4 reloads / 15s each
+    // UNIT 8C: Friend Archive & Restore -> 6 reloads / 15s each
     // =========================================================================
     {
       name: 'Scenario 8c: Friend Archive & Restore',
@@ -1346,7 +1640,10 @@ async function main() {
             await clickDesktopTab(page, /الأرشيف/);
             await page.getByRole('button', { name: /الأصدقاء/ }).first().click();
             await page.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 10000 });
-          }, 'Scenario 8c-1: Friend archived intact across 4 reloads / 15s');
+          }, 'Scenario 8c-1: Friend archived intact across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
 
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
             page.locator('div.rounded-3xl', { hasText: `@${bob.user.username}` }).first().getByRole('button', { name: 'استعادة' }).click()
@@ -1357,7 +1654,10 @@ async function main() {
             await clickDesktopTab(page, /الأشخاص والأرصدة/);
             await page.getByRole('button', { name: /الأصدقاء/ }).first().click();
             await page.locator('h4', { hasText: `@${bob.user.username}` }).first().waitFor({ state: 'visible', timeout: 10000 });
-          }, 'Scenario 8c-2: Friend restored intact across 4 reloads / 15s');
+          }, 'Scenario 8c-2: Friend restored intact across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1372,6 +1672,7 @@ async function main() {
       run: async () => {
         const uid = createUnitId('s9a');
         const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice 9a', `${uid}_d1`);
+        const localDelCid = `c-online-local-${crypto.randomUUID()}`;
         await apiReq('/api/sync/backup', 'POST', {
           userId: alice.user.id,
           accountId: alice.user.id,
@@ -1381,7 +1682,7 @@ async function main() {
           hasManualBaseCash: true,
           contacts: [
             {
-              id: `c-online-local-${crypto.randomUUID()}`,
+              id: localDelCid,
               name: 'LocalDelPeer',
               netBalanceUSD: 0,
               totalGivenUSD: 0,
@@ -1414,7 +1715,11 @@ async function main() {
             await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
             await page.waitForTimeout(300);
             assert((await page.locator('h4', { hasText: 'LocalDelPeer' }).count()) === 0, `S9a round ${round}: Deleted local contact resurrected`);
-          }, 'Scenario 9a: Deleted local contact stayed deleted across 4 reloads / 15s');
+          }, 'Scenario 9a: Deleted local contact stayed deleted across 6 reloads / 15s', {
+            auth: alice,
+            absentContactIds: [localDelCid],
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1422,7 +1727,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 9B: Mutual unfriend -> 4 reloads across 15s
+    // UNIT 9B: Mutual unfriend -> 6 reloads across 15s
     // =========================================================================
     {
       name: 'Scenario 9b: Mutual unfriend',
@@ -1451,7 +1756,11 @@ async function main() {
             await page.getByRole('button', { name: /الأصدقاء/ }).first().click();
             await page.waitForTimeout(300);
             assert((await page.locator('h4', { hasText: `@${bob.user.username}` }).count()) === 0, `S9b round ${round}: Unfriended peer resurrected`);
-          }, 'Scenario 9b: Unfriended peer stayed removed across 4 reloads / 15s');
+          }, 'Scenario 9b: Unfriended peer stayed removed across 6 reloads / 15s', {
+            auth: alice,
+            absentFriendUsernames: [bob.user.username],
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1519,7 +1828,10 @@ async function main() {
               cleared && cleared.phone === '' && (cleared.notes ?? '') === '' && (cleared.avatarImage ?? '') === '',
               `S10a round ${round}: Cleared local contact fields reverted`
             );
-          }, 'Scenario 10a: Local contact explicit "" clears persisted across 4 reloads / 15s');
+          }, 'Scenario 10a: Local contact explicit "" clears persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1527,7 +1839,7 @@ async function main() {
     },
 
     // =========================================================================
-    // UNIT 10B: Edit friend explicit "" clears (phone, notes) -> 4 reloads / 15s
+    // UNIT 10B: Edit friend explicit "" clears (phone, notes) -> 6 reloads / 15s
     // =========================================================================
     {
       name: 'Scenario 10b: Friend explicit "" clears',
@@ -1572,7 +1884,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const cleared = (rest.body?.contacts || []).find((c) => c.username === charlie.user.username);
             assert(cleared && cleared.phone === '' && (cleared.notes ?? '') === '', `S10b round ${round}: Friend cleared fields reverted`);
-          }, 'Scenario 10b: Friend explicit "" clears persisted across 4 reloads / 15s');
+          }, 'Scenario 10b: Friend explicit "" clears persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1608,7 +1923,7 @@ async function main() {
             await page.getByText('Alice Updated R12').first().waitFor({ state: 'visible', timeout: 10000 });
             const sess = await page.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
             assert(sess?.user?.id === alice.user.id && !sess?.token, `S11a round ${round}: Session state mismatch or token leaked to localStorage`);
-          }, 'Scenario 11a: Profile update persisted across 4 reloads / 15s');
+          }, 'Scenario 11a: Profile update persisted across 6 reloads / 15s', { auth: alice });
 
           // 11b-1. Add & switch to Charlie
           await page.getByRole('button', { name: /الحسابات/ }).first().click();
@@ -1625,7 +1940,7 @@ async function main() {
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             assert((await page.evaluate(() => localStorage.getItem('fairshare_active_account_id_v1'))) === charlie.user.id, `S11b-1 round ${round}: Active account reverted`);
-          }, 'Scenario 11b-1: Added/switched account persisted across 4 reloads / 15s');
+          }, 'Scenario 11b-1: Added/switched account persisted across 6 reloads / 15s', { auth: charlie });
 
           // 11b-2. Switch back to Alice
           await clickDesktopTab(page, /الحساب والأمان/);
@@ -1635,7 +1950,7 @@ async function main() {
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
             assert((await page.evaluate(() => localStorage.getItem('fairshare_active_account_id_v1'))) === alice.user.id, `S11b-2 round ${round}: Switched back account reverted`);
-          }, 'Scenario 11b-2: Switched back to Alice persisted across 4 reloads / 15s');
+          }, 'Scenario 11b-2: Switched back to Alice persisted across 6 reloads / 15s', { auth: alice });
 
           // 11c. Delete disposable account Charlie
           await clickDesktopTab(page, /الحساب والأمان/);
@@ -1658,7 +1973,7 @@ async function main() {
             const stillPresentInUi = await page.locator('div.rounded-2xl.border', { hasText: `@${charlie.user.username}` }).count();
             const encryptedAccounts = await page.evaluate(() => (localStorage.getItem('fairshare_user_accounts_v1') || '').startsWith('fs_aes_v1:'));
             assert(stillPresentInUi === 0 && encryptedAccounts, `S11c round ${round}: Deleted account reappeared or account list unencrypted`);
-          }, 'Scenario 11c: Deleted account stayed removed across 4 reloads / 15s');
+          }, 'Scenario 11c: Deleted account stayed removed across 6 reloads / 15s', { auth: alice });
 
           // 11d. Logout
           await clickDesktopTab(page, /الحساب والأمان/);
@@ -1672,7 +1987,7 @@ async function main() {
               pending: localStorage.getItem('fairshare_pending_unload_backup_v1'),
             }));
             assert(!st.session && !st.pending, `S11d round ${round}: Session resurrected after logout`);
-          }, 'Scenario 11d: Logout stayed logged out across 4 reloads / 15s');
+          }, 'Scenario 11d: Logout stayed logged out across 6 reloads / 15s');
 
           // 11e. Fresh UI Login
           await page.getByPlaceholder('أدخل اسمك أو بريدك...').fill(alice.user.username);
@@ -1699,7 +2014,10 @@ async function main() {
             await waitForAuthenticatedShell(page);
             const rest = await restoreLedger(alice);
             assert(Math.abs((rest.body?.walletCash ?? 0) - 777) < 0.01, `S11e round ${round}: Fresh login ledger hydration failed`);
-          }, 'Scenario 11e: Fresh UI login persisted across 4 reloads / 15s');
+          }, 'Scenario 11e: Fresh UI login persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1758,7 +2076,10 @@ async function main() {
               Math.abs((rest.body?.walletCash ?? 0) - 5120) < 0.01,
               `S12b round ${round}: Offline recovery reverted`
             );
-          }, 'Scenario 12b: Offline mutation recovered & persisted across 4 reloads / 15s');
+          }, 'Scenario 12b: Offline mutation recovered & persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1896,7 +2217,11 @@ async function main() {
               }
             }
             assert(Math.abs((rest.body?.walletCash ?? 0) - expectedWallet) < 0.01, `S13 round ${round}: Wallet cash mismatch (got ${rest.body?.walletCash})`);
-          }, 'Scenario 13: Bulk 15-contact UI delete & immediate same-name re-add persisted across 4 reloads / 15s');
+          }, 'Scenario 13: Bulk 15-contact UI delete & immediate same-name re-add persisted across 6 reloads / 15s', {
+            auth: alice,
+            absentContactIds: oldContacts.map((c) => c.id),
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -1962,7 +2287,10 @@ async function main() {
             const rest = await restoreLedger(alice);
             const activeTxs = (rest.body?.transactions || []).filter((t) => t.note === 'S14_Direct_Recreate');
             assert(activeTxs.length === 1 && Math.abs((rest.body?.walletCash ?? 0) - 4945) < 0.01, `S14 round ${round}: Recreated direct debt state invalid`);
-          }, 'Scenario 14: Delete direct debt -> immediate recreate persisted across 4 reloads / 15s');
+          }, 'Scenario 14: Delete direct debt -> immediate recreate persisted across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -2052,7 +2380,11 @@ async function main() {
             const rest = await restoreLedger(alice);
             const activeNew = (rest.body?.contacts || []).find((c) => c.name === 'ArchiveSame15' && c.id !== archOldId);
             assert(Boolean(activeNew) && !activeNew.isArchived, `S15 round ${round}: Re-added same-name contact auto-archived or missing`);
-          }, 'Scenario 15: Deleted archived contact re-added with same name never auto-archived across 4 reloads / 15s');
+          }, 'Scenario 15: Deleted archived contact re-added with same name never auto-archived across 6 reloads / 15s', {
+            auth: alice,
+            absentContactIds: [archOldId],
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -2138,7 +2470,10 @@ async function main() {
             const lSame = (rest.body?.contacts || []).find((c) => c.id === sameNameLocalId);
             const lAt = (rest.body?.contacts || []).find((c) => c.id === atLocalId);
             assert(Boolean(f?.isArchived) && !lSame?.isArchived && !lAt?.isArchived && lAt?.isOnlineLocal, `S16a round ${round}: Isolation broken on friend archive`);
-          }, 'Scenario 16a: Archiving Friend leaves same-name & @-prefixed local contacts active across 4 reloads / 15s');
+          }, 'Scenario 16a: Archiving Friend leaves same-name & @-prefixed local contacts active across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
 
           // Restore Friend @bob, then 16B: Reverse archive -> archive local same-name bob -> Friend @bob stays active in FRIENDS!
           await clickDesktopTab(page, /الأرشيف/);
@@ -2165,7 +2500,10 @@ async function main() {
             const f = (rest.body?.contacts || []).find((c) => !c.isOnlineLocal && String(c.username).toLowerCase() === bob.user.username.toLowerCase());
             const lSame = (rest.body?.contacts || []).find((c) => c.id === sameNameLocalId);
             assert(Boolean(f) && !f.isArchived && Boolean(lSame?.isArchived) && lSame?.isOnlineLocal, `S16b round ${round}: Reverse archive isolation broken`);
-          }, 'Scenario 16b: Reverse archive keeps Friend active & local archived strictly isolated across 4 reloads / 15s');
+          }, 'Scenario 16b: Reverse archive keeps Friend active & local archived strictly isolated across 6 reloads / 15s', {
+            auth: alice,
+            staleBackupAttempt: true,
+          });
         } finally {
           await aliceObj.context.close();
         }
@@ -2184,7 +2522,7 @@ async function main() {
 
     const totalSec = ((Date.now() - started) / 1000).toFixed(1);
     console.log('==================================================================');
-    console.log(boldGreenText(`🎉 ALL ${units.length} PARALLEL UNITS (4x RELOADS OVER 15s EACH) PASSED IN ${totalSec}s!`));
+    console.log(boldGreenText(`🎉 ALL ${units.length} PARALLEL UNITS (${STABILITY_ROUNDS}x RELOADS OVER ${RELOAD_WINDOW_MS / 1000}s EACH) PASSED IN ${totalSec}s!`));
     console.log('==================================================================');
   } finally {
     await browser.close();

@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
-import { app } from '../api/index';
+import { app, txWriteRateLimitStore } from '../api/index';
 import { Transaction, Contact } from '../src/types';
 import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups';
 import { ArchiveView } from '../src/components/ArchiveView';
@@ -20,12 +20,187 @@ import {
   isDirectTransactionEntity,
   isRequestOrBilateralTransaction,
   getPendingPeerLimitReachedMessage,
+  calculateContactDebtMetrics,
+  cleanUsername,
 } from '../src/utils/debtMatching';
 import { storageService } from '../src/services/storageService';
 import { normalizeOtpDigits, formatOtpCountdown } from '../src/utils/authValidation';
 import { translateServerMessage } from '../src/utils/translations';
 import { AccountSecurityView } from '../src/components/AccountSecurityView';
 import { CooldownStorage } from '../src/utils/cooldown';
+
+const TEST_TIMEOUT_MS = 180_000;
+const OSCILLATION_ROUNDS = Number(process.env.OSCILLATION_ROUNDS || 6);
+const OSCILLATION_INTERVAL_MS = Number(process.env.OSCILLATION_INTERVAL_MS || 2500);
+
+function round2Del(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+interface DualRestoreUser {
+  id: string;
+  username: string;
+  token: string;
+}
+
+interface DualRestoreCheck {
+  user: DualRestoreUser;
+  expectedCash?: number;
+  requiredTxIds?: string[];
+  absentTxIds?: string[];
+  expectedTxStatuses?: Record<string, string>;
+  expectedSettled?: Record<string, boolean>;
+  staleBackupAttempt?: {
+    txOverrides?: any[];
+    walletCashOverride?: number;
+  };
+}
+
+async function verifyDualRestore15s(
+  checks: DualRestoreCheck[],
+  rounds = OSCILLATION_ROUNDS,
+  intervalMs = OSCILLATION_INTERVAL_MS
+) {
+  for (const chk of checks) {
+    if (!chk.staleBackupAttempt) continue;
+    const preRes = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${chk.user.token}`)
+      .send({ userId: chk.user.id, accountId: chk.user.id, mode: 'ONLINE' });
+    const staleIso = '2020-01-01T00:00:00.000Z';
+    const staleRes = await request(app)
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${chk.user.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: chk.user.id,
+        accountId: chk.user.id,
+        username: chk.user.username,
+        mode: 'ONLINE',
+        walletCash: chk.staleBackupAttempt.walletCashOverride ?? Number(preRes.body?.walletCash ?? 0),
+        contacts: (preRes.body?.contacts || []).map((c: any) => ({ ...c, updatedAt: staleIso })),
+        transactions: (chk.staleBackupAttempt.txOverrides ?? (preRes.body?.transactions || [])).map((t: any) => ({
+          ...t,
+          updatedAt: staleIso,
+        })),
+        clientUpdatedAt: staleIso,
+        updatedAt: staleIso,
+      });
+    expect([200, 400, 409, 429]).toContain(staleRes.status);
+  }
+
+  const baselines = new Map<string, any>();
+  for (let round = 1; round <= rounds; round++) {
+    if (intervalMs > 0) {
+      await new Promise((r) => setTimeout(r, intervalMs));
+    }
+    for (const chk of checks) {
+      const [restRes, reqsRes, notifsRes] = await Promise.all([
+        request(app)
+          .post('/api/sync/restore')
+          .set('Authorization', `Bearer ${chk.user.token}`)
+          .send({ userId: chk.user.id, accountId: chk.user.id, mode: 'ONLINE' }),
+        request(app)
+          .get(`/api/friends/requests?username=${encodeURIComponent(chk.user.username)}&userId=${encodeURIComponent(chk.user.id)}`)
+          .set('Authorization', `Bearer ${chk.user.token}`),
+        request(app)
+          .get(`/api/notifications?username=${encodeURIComponent(chk.user.username)}`)
+          .set('Authorization', `Bearer ${chk.user.token}`),
+      ]);
+      expect(restRes.status).toBe(200);
+      expect(reqsRes.status).toBe(200);
+      expect(notifsRes.status).toBe(200);
+
+      const txs = (restRes.body.transactions || []) as any[];
+      const contacts = (restRes.body.contacts || []) as any[];
+      const friends = (reqsRes.body.friends || []) as any[];
+      const incoming = (reqsRes.body.incoming || []) as any[];
+      const outgoing = (reqsRes.body.outgoing || []) as any[];
+      const notifs = (notifsRes.body.notifications || []) as any[];
+      const walletCash = round2Del(Number(restRes.body.walletCash ?? 0));
+
+      if (chk.expectedCash !== undefined) {
+        expect(Math.abs(walletCash - chk.expectedCash)).toBeLessThanOrEqual(0.05);
+      }
+
+      const idSet = new Set<string>();
+      const txByCanonical = new Map<string, any>();
+      for (const t of txs) {
+        if (t.id) {
+          idSet.add(t.id);
+          txByCanonical.set(t.id, t);
+          const stripped = String(t.id).replace(/^tx_mirror_/, '');
+          idSet.add(stripped);
+          if (!txByCanonical.has(stripped)) txByCanonical.set(stripped, t);
+        }
+        if (t.originalTxId) {
+          idSet.add(t.originalTxId);
+          if (!txByCanonical.has(t.originalTxId)) txByCanonical.set(t.originalTxId, t);
+        }
+      }
+
+      for (const reqId of chk.requiredTxIds || []) {
+        expect(idSet.has(reqId)).toBe(true);
+      }
+      for (const absId of chk.absentTxIds || []) {
+        expect(idSet.has(absId)).toBe(false);
+      }
+      if (chk.expectedTxStatuses) {
+        for (const [tid, st] of Object.entries(chk.expectedTxStatuses)) {
+          expect(txByCanonical.get(tid)?.status).toBe(st);
+        }
+      }
+      if (chk.expectedSettled) {
+        for (const [tid, isSet] of Object.entries(chk.expectedSettled)) {
+          expect(Boolean(txByCanonical.get(tid)?.settled)).toBe(isSet);
+        }
+      }
+
+      const myUser = cleanUsername(chk.user.username);
+      let owedToMe = 0;
+      let iOwe = 0;
+      const perPersonNet: Array<[string, number]> = contacts
+        .map((c: any) => {
+          const m = calculateContactDebtMetrics(c, txs, myUser);
+          const nb = round2Del(Number(m.netBalanceUSD || 0));
+          if (nb < -0.001) owedToMe += Math.abs(nb);
+          else if (nb > 0.001) iOwe += nb;
+          return [String(c.id || c.username || c.name), nb] as [string, number];
+        })
+        .sort((a, b) => a[0].localeCompare(b[0]));
+
+      const snap = {
+        walletCash,
+        owedToMe: round2Del(owedToMe),
+        iOwe: round2Del(iOwe),
+        perPersonNet,
+        txCount: txs.length,
+        txState: txs
+          .map((t: any) => {
+            const pMod = Boolean(t.pendingAmountModification?.status === 'PENDING');
+            const pExt = Boolean(t.pendingExtension?.status === 'PENDING');
+            const pSet = Boolean(t.pendingSettlement?.status === 'PENDING');
+            return `${t.id}:${t.status || ''}:${typeof t.remainingAmount === 'number' ? round2Del(t.remainingAmount) : 'NA'}:${Boolean(t.settled)}:${t.dueDate || ''}:${pMod}:${pExt}:${pSet}:${Boolean(t.isArchived)}`;
+          })
+          .sort(),
+        archivedTxIds: txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+        archivedContactIds: contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+        friendUsernames: friends.map((f) => cleanUsername(typeof f === 'string' ? f : (f.username || f.name || ''))).sort(),
+        incomingReqIds: incoming.map((r) => String(r.id || '')).sort(),
+        outgoingReqIds: outgoing.map((r) => String(r.id || '')).sort(),
+        notifIds: notifs.map((n) => String(n.id || '')).sort(),
+        notifUnreadCount: notifs.filter((n) => !n.isRead && !n.read).length,
+      };
+
+      const prev = baselines.get(chk.user.username);
+      if (!prev) {
+        baselines.set(chk.user.username, snap);
+      } else {
+        expect(snap).toEqual(prev);
+      }
+    }
+  }
+}
 
 describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Deletion', () => {
   const pastDueIso = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
@@ -632,12 +807,38 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       .send({ userId: idR, accountId: idR, username: uReceiver, transactionId: recMirrorCan.id, mode: 'ONLINE' });
     expect(delRecCan.status).toBe(200);
 
-    // Wallets untouched after cancel/reject + bilateral deletion
-    const finalS = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokS}`).send({ userId: idS, accountId: idS, mode: 'ONLINE' });
-    const finalR = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokR}`).send({ userId: idR, accountId: idR, mode: 'ONLINE' });
-    expect(finalS.body.walletCash).toBe(300);
-    expect(finalR.body.walletCash).toBe(150);
-  });
+    // Wallets untouched + deleted rejected/cancelled txs stay absent across 15s (6x2.5s) even under stale backup attempts
+    await verifyDualRestore15s([
+      {
+        user: { id: idS, username: uSender, token: tokS },
+        expectedCash: 300,
+        absentTxIds: [txRejId, txCanId],
+        staleBackupAttempt: {
+          walletCashOverride: 999,
+          txOverrides: [
+            {
+              id: txRejId,
+              contactName: `@${uReceiver}`,
+              targetUsername: uReceiver,
+              senderUsername: uSender,
+              signedAmount: -50,
+              flowType: 'YOU_PAID_THEM',
+              originalAmount: 50,
+              originalCurrency: 'USD',
+              date: nowIso,
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          ],
+        },
+      },
+      {
+        user: { id: idR, username: uReceiver, token: tokR },
+        expectedCash: 150,
+        absentTxIds: [txRejId, txCanId],
+      },
+    ]);
+  }, TEST_TIMEOUT_MS);
 
   test('6. PendingOnlineBanner, ArchiveView, and ContactCardList match updated Arabic UI requirements', () => {
     const incomingDebtDated: Transaction = {
@@ -1226,24 +1427,24 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
     expect(storageService.isTransactionDeleted(reqRejId, idB, 'ONLINE')).toBe(false);
     expect(storageService.getGlobalDeletedTransactionKeys(idB, 'ONLINE')).not.toContain(reqRejId);
 
-    // Server delete by A removes ONLY from A, NOT from B!
+    // Server delete by A removes ONLY from A, NOT from B, and stays stable across 15s (6x2.5s)
     const delABySelf = await request(app)
       .post('/api/transactions/delete-direct')
       .set('Authorization', `Bearer ${tokA}`)
       .send({ userId: idA, accountId: idA, username: uA, transactionId: reqRejId, mode: 'ONLINE' });
     expect(delABySelf.status).toBe(200);
 
-    const restoreAAfter = await request(app)
-      .post('/api/sync/restore')
-      .set('Authorization', `Bearer ${tokA}`)
-      .send({ userId: idA, accountId: idA, mode: 'ONLINE' });
-    expect((restoreAAfter.body.transactions || []).some((t: any) => t.id === reqRejId || t.originalTxId === reqRejId)).toBe(false);
-
-    const restoreBAfter = await request(app)
-      .post('/api/sync/restore')
-      .set('Authorization', `Bearer ${tokB}`)
-      .send({ userId: idB, accountId: idB, mode: 'ONLINE' });
-    expect((restoreBAfter.body.transactions || []).some((t: any) => t.id === reqRejId || t.originalTxId === reqRejId)).toBe(true);
+    await verifyDualRestore15s([
+      {
+        user: { id: idA, username: uA, token: tokA },
+        requiredTxIds: [reqConfirmedId],
+        absentTxIds: [reqRejId],
+      },
+      {
+        user: { id: idB, username: uB, token: tokB },
+        requiredTxIds: [reqConfirmedId, reqRejId],
+      },
+    ]);
 
     // Clear balance-independent test user C to test Arabic-Indic OTP account deletion flow
     const uC = `del_ar_${ts}`;
@@ -1290,7 +1491,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       .send({ userId: idC, password: 'Password123!', otp: arabicIndicOtp, secureDelete: true, lang: 'ar' });
     expect(delSuccess.status).toBe(200);
     expect(delSuccess.body.success).toBe(true);
-  });
+  }, TEST_TIMEOUT_MS);
 
   test('10. Hardened fixes: OTP countdown always visible & disabled, bidi/fullwidth OTP deletion, concise limit msg, complete request delete-lock audit, and single-side-only deletion', async () => {
     // A. Limit message check: no spam, no 24h, no numeric 8
@@ -1673,6 +1874,11 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       .send({ userId: id1, accountId: id1, username: u1, transactionId: reqIdSingleSide, mode: 'ONLINE' });
     expect(delBy1.status).toBe(200);
 
+    await verifyDualRestore15s([
+      { user: { id: id1, username: u1, token: tok1 }, absentTxIds: [reqIdSingleSide] },
+      { user: { id: id2, username: u2, token: tok2 }, absentTxIds: [reqIdSingleSide] },
+    ]);
+
     // 3. Delete account with Arabic-Indic OTP wrapped in invisible Unicode RTL marks and hyphen
     const delUser = `del_bidi_${ts}`;
     const regDelBidi = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
@@ -1711,7 +1917,7 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       .send({ userId: idDelBidi, password: 'Password123!', otp: bidiWrappedOtp, secureDelete: true, lang: 'ar' });
     expect(delBidiRes.status).toBe(200);
     expect(delBidiRes.body.success).toBe(true);
-  });
+  }, TEST_TIMEOUT_MS);
 
   test('11. Enforces universal delete policy: ANY direct tx & rejected/cancelled requests are deletable; accepted & ended/settled requests are strictly locked', async () => {
     const directIncome: Transaction = {
@@ -1867,10 +2073,11 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       expect(lockedHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
     }
 
-    // Real server API verification
+    // Real server API + UI verification across ALL 8 literal bilateral types (CONFIRMED & SETTLED on BOTH sender and receiver tx_mirror_)
     const ts = Date.now() + 99;
     const u1 = `pol_a_${ts}`;
     const u2 = `pol_b_${ts}`;
+    const u3 = `pol_c_${ts}`;
     const r1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
       name: 'Pol A',
       username: u1,
@@ -1883,14 +2090,23 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       email: `${u2}@example.com`,
       password: 'Password123!',
     });
+    const r3 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Pol C',
+      username: u3,
+      email: `${u3}@example.com`,
+      password: 'Password123!',
+    });
     const id1 = r1.body.user.id;
     const tok1 = r1.body.token as string;
     const id2 = r2.body.user.id;
     const tok2 = r2.body.token as string;
+    const id3 = r3.body.user.id;
+    const tok3 = r3.body.token as string;
 
     for (const u of [
       { id: id1, email: `${u1}@example.com`, token: tok1 },
       { id: id2, email: `${u2}@example.com`, token: tok2 },
+      { id: id3, email: `${u3}@example.com`, token: tok3 },
     ]) {
       const otpRes = await request(app)
         .post('/api/auth/send-verification-otp')
@@ -1903,22 +2119,33 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
         .send({ email: u.email, userId: u.id, otp: otpRes.body.code });
     }
 
-    const fr = await request(app)
-      .post('/api/friends/send-request')
-      .set('Authorization', `Bearer ${tok1}`)
-      .send({ senderUserId: id1, senderUsername: u1, senderName: 'Pol A', targetUsername: u2 });
-    await request(app)
-      .post('/api/friends/respond')
-      .set('Authorization', `Bearer ${tok2}`)
-      .send({ requestId: fr.body.request.id, username: u2, action: 'ACCEPT' });
+    for (const peer of [
+      { id: id2, username: u2, token: tok2 },
+      { id: id3, username: u3, token: tok3 },
+    ]) {
+      const fr = await request(app)
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ senderUserId: id1, senderUsername: u1, senderName: 'Pol A', targetUsername: peer.username });
+      await request(app)
+        .post('/api/friends/respond')
+        .set('Authorization', `Bearer ${peer.token}`)
+        .send({ requestId: fr.body.request.id, username: peer.username, action: 'ACCEPT' });
+    }
 
-    await request(app)
-      .post('/api/test/seed-wallet-cash')
-      .set('Authorization', `Bearer ${tok1}`)
-      .set('x-fairshare-test', 'true')
-      .send({ userId: id1, accountId: id1, mode: 'ONLINE', walletCash: 1000, currency: 'USD', walletCurrency: 'USD' });
+    for (const u of [
+      { id: id1, token: tok1 },
+      { id: id2, token: tok2 },
+      { id: id3, token: tok3 },
+    ]) {
+      await request(app)
+        .post('/api/test/seed-wallet-cash')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-fairshare-test', 'true')
+        .send({ userId: u.id, accountId: u.id, mode: 'ONLINE', walletCash: 3000, currency: 'USD', walletCurrency: 'USD' });
+    }
 
-    // Backup direct transactions (cashflow + direct debt without isDirectDebt flag + settled direct debt)
+    // Backup direct transactions -> must restore isImmutable:false and delete 200 OK
     const dirCfId = `tx_srv_dir_cf_${ts}`;
     const dirDebtId = `tx_srv_dir_debt_${ts}`;
     const dirDebtSettledId = `tx_srv_dir_debt_set_${ts}`;
@@ -1989,7 +2216,6 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       });
     expect(bkRes.status).toBe(200);
 
-    // Restored direct transactions must NOT be stamped isImmutable: true
     const restAfterBk = await request(app)
       .post('/api/sync/restore')
       .set('Authorization', `Bearer ${tok1}`)
@@ -1998,10 +2224,6 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       const found = (restAfterBk.body.transactions || []).find((t: any) => t.id === id);
       expect(found).toBeTruthy();
       expect(found.isImmutable).toBe(false);
-    }
-
-    // All direct transactions delete cleanly with 200 OK
-    for (const id of [dirCfId, dirDebtId, dirDebtSettledId]) {
       const delRes = await request(app)
         .post('/api/transactions/delete-direct')
         .set('Authorization', `Bearer ${tok1}`)
@@ -2010,62 +2232,320 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       expect(delRes.body.success).toBe(true);
     }
 
-    // Bilateral debt: create -> confirm -> 403 -> settle -> STILL 403 (never deletable once accepted/ended!)
-    const bilatDebtId = `tx_srv_bilat_debt_${ts}`;
-    const crBilat = await request(app)
-      .post('/api/transactions/create-online')
-      .set('Authorization', `Bearer ${tok1}`)
-      .set('x-bypass-cooldown', 'true')
-      .send({
-        senderUserId: id1,
-        senderUsername: u1,
-        senderName: 'Pol A',
-        targetUsername: u2,
-        transaction: {
-          id: bilatDebtId,
-          contactName: `@${u2}`,
-          targetUsername: u2,
+    // Create & CONFIRM ALL 8 literal bilateral types across u2 (4) and u3 (4)
+    const eightSpecs = [
+      { key: 'lend_u', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'YOU_PAID_THEM', isReq: false, amt: 100, dated: false, settleNeed: 'SETTLE' as const },
+      { key: 'lend_d', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'YOU_PAID_THEM', isReq: false, amt: 110, dated: true, settleNeed: 'SETTLE' as const },
+      { key: 'exp_u', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'EXPENSE', isReq: true, amt: 25, dated: false, settleNeed: 'NONE' as const },
+      { key: 'inc_d', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'INCOME', isReq: true, amt: 35, dated: true, settleNeed: 'NONE' as const },
+      { key: 'bor_u', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'THEY_GAVE_YOU', isReq: false, amt: 80, dated: false, settleNeed: 'SETTLE_REV' as const },
+      { key: 'bor_d', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'THEY_GAVE_YOU', isReq: false, amt: 90, dated: true, settleNeed: 'SETTLE_REV' as const },
+      { key: 'exp_d', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'EXPENSE', isReq: true, amt: 30, dated: true, settleNeed: 'NONE' as const },
+      { key: 'inc_u', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'INCOME', isReq: true, amt: 40, dated: false, settleNeed: 'NONE' as const },
+    ];
+
+    const createdIds: Array<{ id: string; spec: (typeof eightSpecs)[number] }> = [];
+    for (const sp of eightSpecs) {
+      txWriteRateLimitStore.delete(`txw:sub:${id1.toLowerCase()}`);
+      const tid = `tx_pol8_${sp.key}_${ts}`;
+      const signedAmount = sp.flowType === 'YOU_PAID_THEM' || sp.flowType === 'EXPENSE' ? -sp.amt : sp.amt;
+      const cr = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: id1,
           senderUsername: u1,
-          signedAmount: -100,
-          originalAmount: 100,
-          originalCurrency: 'USD',
-          flowType: 'YOU_PAID_THEM',
-          date: nowIso,
-          mode: 'ONLINE',
-          status: 'PENDING_APPROVAL',
-        },
-      });
-    expect(crBilat.status).toBe(200);
+          senderName: 'Pol A',
+          targetUsername: sp.peerUser,
+          transaction: {
+            id: tid,
+            contactName: `@${sp.peerUser}`,
+            targetUsername: sp.peerUser,
+            senderUsername: u1,
+            signedAmount,
+            flowType: sp.flowType,
+            ...(sp.isReq ? { isRequestCashflow: true, requestCashflowKind: sp.flowType } : {}),
+            originalAmount: sp.amt,
+            originalCurrency: 'USD',
+            date: nowIso,
+            ...(sp.dated ? { dueDate: futureDueIso } : {}),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(cr.status).toBe(200);
 
-    const confBilat = await request(app)
-      .post('/api/transactions/respond-online')
-      .set('Authorization', `Bearer ${tok2}`)
-      .send({ responderUsername: u2, senderUsername: u1, actionType: 'CONFIRM', transactionId: bilatDebtId });
-    expect(confBilat.status).toBe(200);
+      const cf = await request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${sp.peerToken}`)
+        .send({ responderUsername: sp.peerUser, senderUsername: u1, actionType: 'CONFIRM', transactionId: tid });
+      expect(cf.status).toBe(200);
+      createdIds.push({ id: tid, spec: sp });
+    }
 
-    const delAcceptedDebt = await request(app)
-      .post('/api/transactions/delete-direct')
-      .set('Authorization', `Bearer ${tok1}`)
-      .send({ userId: id1, accountId: id1, username: u1, transactionId: bilatDebtId, mode: 'ONLINE' });
-    expect(delAcceptedDebt.status).toBe(403);
+    // Verify CONFIRMED 403 + UI disabled lock on BOTH sender (u1) and receiver mirror (u2/u3) across ALL 8 types
+    const [restU1Conf, restU2Conf, restU3Conf] = await Promise.all([
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok1}`).send({ userId: id1, accountId: id1, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok2}`).send({ userId: id2, accountId: id2, mode: 'ONLINE' }),
+      request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tok3}`).send({ userId: id3, accountId: id3, mode: 'ONLINE' }),
+    ]);
 
-    const settleBilat = await request(app)
-      .post('/api/ledger/settle')
-      .set('Authorization', `Bearer ${tok1}`)
-      .send({ transactionId: bilatDebtId, creditorUsername: u1, payerUsername: u2, amount: 100 });
-    expect(settleBilat.status).toBe(200);
+    for (const item of createdIds) {
+      const sTx = (restU1Conf.body.transactions || []).find((t: any) => t.id === item.id);
+      const peerTxs = item.spec.peerId === id2 ? restU2Conf.body.transactions || [] : restU3Conf.body.transactions || [];
+      const rTx = peerTxs.find((t: any) => t.id === item.id || t.originalTxId === item.id || t.id === `tx_mirror_${item.id}`);
+      expect(sTx).toBeDefined();
+      expect(rTx).toBeDefined();
 
-    const delSettledDebt1 = await request(app)
-      .post('/api/transactions/delete-direct')
-      .set('Authorization', `Bearer ${tok1}`)
-      .send({ userId: id1, accountId: id1, username: u1, transactionId: bilatDebtId, mode: 'ONLINE' });
-    expect(delSettledDebt1.status).toBe(403);
-    expect(delSettledDebt1.body.immutableError).toBe(true);
+      expect(isTransactionDeleteDisabled(sTx, true, u1)).toBe(true);
+      expect(isTransactionDeleteDisabled(rTx, true, item.spec.peerUser)).toBe(true);
 
-    const delSettledDebt2 = await request(app)
-      .post('/api/transactions/delete')
-      .set('Authorization', `Bearer ${tok1}`)
-      .send({ userId: id1, accountId: id1, username: u1, transactionId: bilatDebtId, mode: 'ONLINE' });
-    expect(delSettledDebt2.status).toBe(403);
-  });
+      for (const [viewer, vTx] of [
+        [u1, sTx],
+        [item.spec.peerUser, rTx],
+      ] as Array<[string, any]>) {
+        const html = renderToStaticMarkup(
+          React.createElement(UnifiedExpensesAndGroups, {
+            transactions: [vTx],
+            currencyCode: 'USD',
+            walletCash: 3000,
+            walletCurrency: 'USD',
+            lang: 'ar',
+            onDeleteTransaction: () => {},
+            currentUsername: viewer,
+            activeSyncMode: 'ONLINE',
+            highlightedTxId: vTx.id,
+          })
+        );
+        expect(html).toMatch(/<button[^>]*disabled=""[^>]*>.*?حذف المعاملة|<button[^>]*disabled[^>]*>.*?حذف المعاملة/);
+      }
+
+      const [delS, delR] = await Promise.all([
+        request(app)
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${tok1}`)
+          .send({ userId: id1, accountId: id1, username: u1, transactionId: sTx.id, mode: 'ONLINE' }),
+        request(app)
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${item.spec.peerToken}`)
+          .send({ userId: item.spec.peerId, accountId: item.spec.peerId, username: item.spec.peerUser, transactionId: rTx.id, mode: 'ONLINE' }),
+      ]);
+      expect(delS.status).toBe(403);
+      expect(delR.status).toBe(403);
+      expect(delS.body.immutableError).toBe(true);
+      expect(delR.body.immutableError).toBe(true);
+    }
+
+    // Settle the 4 debt transactions -> verify SETTLED state ALSO stays 403 + UI disabled on BOTH sides!
+    for (const item of createdIds) {
+      if (item.spec.settleNeed === 'SETTLE') {
+        const sRes = await request(app)
+          .post('/api/ledger/settle')
+          .set('Authorization', `Bearer ${tok1}`)
+          .send({ transactionId: item.id, creditorUsername: u1, payerUsername: item.spec.peerUser, amount: item.spec.amt });
+        expect(sRes.status).toBe(200);
+      } else if (item.spec.settleNeed === 'SETTLE_REV') {
+        const sRes = await request(app)
+          .post('/api/ledger/settle')
+          .set('Authorization', `Bearer ${item.spec.peerToken}`)
+          .send({ transactionId: item.id, creditorUsername: item.spec.peerUser, payerUsername: u1, amount: item.spec.amt });
+        expect(sRes.status).toBe(200);
+      }
+    }
+
+    for (const item of createdIds.filter((c) => c.spec.settleNeed !== 'NONE')) {
+      const [delS, delR, delLegacyS] = await Promise.all([
+        request(app)
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${tok1}`)
+          .send({ userId: id1, accountId: id1, username: u1, transactionId: item.id, mode: 'ONLINE' }),
+        request(app)
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${item.spec.peerToken}`)
+          .send({ userId: item.spec.peerId, accountId: item.spec.peerId, username: item.spec.peerUser, transactionId: `tx_mirror_${item.id}`, mode: 'ONLINE' }),
+        request(app)
+          .post('/api/transactions/delete')
+          .set('Authorization', `Bearer ${tok1}`)
+          .send({ userId: id1, accountId: id1, username: u1, transactionId: item.id, mode: 'ONLINE' }),
+      ]);
+      expect(delS.status).toBe(403);
+      expect(delR.status).toBe(403);
+      expect(delLegacyS.status).toBe(403);
+      expect(delS.body.immutableError).toBe(true);
+      expect(delR.body.immutableError).toBe(true);
+    }
+
+    const u2LockedIds = createdIds.filter((c) => c.spec.peerId === id2).map((c) => c.id);
+    const u3LockedIds = createdIds.filter((c) => c.spec.peerId === id3).map((c) => c.id);
+    await verifyDualRestore15s([
+      {
+        user: { id: id1, username: u1, token: tok1 },
+        requiredTxIds: createdIds.map((c) => c.id),
+        absentTxIds: [dirCfId, dirDebtId, dirDebtSettledId],
+      },
+      { user: { id: id2, username: u2, token: tok2 }, requiredTxIds: u2LockedIds },
+      { user: { id: id3, username: u3, token: tok3 }, requiredTxIds: u3LockedIds },
+    ]);
+  }, TEST_TIMEOUT_MS);
+
+  test('12. Cancelling ALL 8 literal pending bilateral types + deleting cancelled/rejected copies on BOTH parties stays deleted cleanly across 15s (6x2.5s)', async () => {
+    const ts = Date.now() + 333;
+    const u1 = `can8_a_${ts}`;
+    const u2 = `can8_b_${ts}`;
+    const u3 = `can8_c_${ts}`;
+    const r1 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Can8 A',
+      username: u1,
+      email: `${u1}@example.com`,
+      password: 'Password123!',
+    });
+    const r2 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Can8 B',
+      username: u2,
+      email: `${u2}@example.com`,
+      password: 'Password123!',
+    });
+    const r3 = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Can8 C',
+      username: u3,
+      email: `${u3}@example.com`,
+      password: 'Password123!',
+    });
+    const id1 = r1.body.user.id;
+    const tok1 = r1.body.token as string;
+    const id2 = r2.body.user.id;
+    const tok2 = r2.body.token as string;
+    const id3 = r3.body.user.id;
+    const tok3 = r3.body.token as string;
+
+    for (const u of [
+      { id: id1, email: `${u1}@example.com`, token: tok1 },
+      { id: id2, email: `${u2}@example.com`, token: tok2 },
+      { id: id3, email: `${u3}@example.com`, token: tok3 },
+    ]) {
+      const otpRes = await request(app)
+        .post('/api/auth/send-verification-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ email: u.email, userId: u.id });
+      await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${u.token}`)
+        .send({ email: u.email, userId: u.id, otp: otpRes.body.code });
+    }
+
+    for (const peer of [
+      { id: id2, username: u2, token: tok2 },
+      { id: id3, username: u3, token: tok3 },
+    ]) {
+      const fr = await request(app)
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ senderUserId: id1, senderUsername: u1, senderName: 'Can8 A', targetUsername: peer.username });
+      await request(app)
+        .post('/api/friends/respond')
+        .set('Authorization', `Bearer ${peer.token}`)
+        .send({ requestId: fr.body.request.id, username: peer.username, action: 'ACCEPT' });
+    }
+
+    for (const u of [
+      { id: id1, token: tok1 },
+      { id: id2, token: tok2 },
+      { id: id3, token: tok3 },
+    ]) {
+      await request(app)
+        .post('/api/test/seed-wallet-cash')
+        .set('Authorization', `Bearer ${u.token}`)
+        .set('x-fairshare-test', 'true')
+        .send({ userId: u.id, accountId: u.id, mode: 'ONLINE', walletCash: 2000, currency: 'USD', walletCurrency: 'USD' });
+    }
+
+    // Batch A: 8 pending requests across ALL 8 literal types (4 to u2, 4 to u3) -> Sender cancels all 8 -> Receivers delete all 8 mirror REJECTED copies
+    const specs8 = [
+      { key: 'lend_u', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'YOU_PAID_THEM', isReq: false, amt: 50, dated: false },
+      { key: 'lend_d', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'YOU_PAID_THEM', isReq: false, amt: 60, dated: true },
+      { key: 'exp_u', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'EXPENSE', isReq: true, amt: 20, dated: false },
+      { key: 'inc_d', peerId: id2, peerUser: u2, peerToken: tok2, flowType: 'INCOME', isReq: true, amt: 25, dated: true },
+      { key: 'bor_u', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'THEY_GAVE_YOU', isReq: false, amt: 70, dated: false },
+      { key: 'bor_d', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'THEY_GAVE_YOU', isReq: false, amt: 80, dated: true },
+      { key: 'exp_d', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'EXPENSE', isReq: true, amt: 30, dated: true },
+      { key: 'inc_u', peerId: id3, peerUser: u3, peerToken: tok3, flowType: 'INCOME', isReq: true, amt: 35, dated: false },
+    ];
+
+    const cancelledIds: Array<{ id: string; peerId: string; peerUser: string; peerToken: string }> = [];
+    for (const sp of specs8) {
+      txWriteRateLimitStore.delete(`txw:sub:${id1.toLowerCase()}`);
+      const tid = `tx_can8_${sp.key}_${ts}`;
+      const signedAmount = sp.flowType === 'YOU_PAID_THEM' || sp.flowType === 'EXPENSE' ? -sp.amt : sp.amt;
+      const cr = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: id1,
+          senderUsername: u1,
+          senderName: 'Can8 A',
+          targetUsername: sp.peerUser,
+          transaction: {
+            id: tid,
+            contactName: `@${sp.peerUser}`,
+            targetUsername: sp.peerUser,
+            senderUsername: u1,
+            signedAmount,
+            flowType: sp.flowType,
+            ...(sp.isReq ? { isRequestCashflow: true, requestCashflowKind: sp.flowType } : {}),
+            originalAmount: sp.amt,
+            originalCurrency: 'USD',
+            date: nowIso,
+            ...(sp.dated ? { dueDate: futureDueIso } : {}),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(cr.status).toBe(200);
+      cancelledIds.push({ id: tid, peerId: sp.peerId, peerUser: sp.peerUser, peerToken: sp.peerToken });
+    }
+
+    // Cancel all 8
+    for (const c of cancelledIds) {
+      const canRes = await request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ responderUsername: u1, senderUsername: u1, actionType: 'CANCEL', transactionId: c.id });
+      expect(canRes.status).toBe(200);
+    }
+
+    // 15s (6x2.5s) stability right after cancelling all 8 (sender absent, receivers see REJECTED)
+    await verifyDualRestore15s([
+      { user: { id: id1, username: u1, token: tok1 }, expectedCash: 2000, absentTxIds: cancelledIds.map((c) => c.id) },
+      {
+        user: { id: id2, username: u2, token: tok2 },
+        expectedCash: 2000,
+        requiredTxIds: cancelledIds.filter((c) => c.peerId === id2).map((c) => c.id),
+        expectedTxStatuses: Object.fromEntries(cancelledIds.filter((c) => c.peerId === id2).map((c) => [c.id, 'REJECTED'])),
+      },
+      {
+        user: { id: id3, username: u3, token: tok3 },
+        expectedCash: 2000,
+        requiredTxIds: cancelledIds.filter((c) => c.peerId === id3).map((c) => c.id),
+        expectedTxStatuses: Object.fromEntries(cancelledIds.filter((c) => c.peerId === id3).map((c) => [c.id, 'REJECTED'])),
+      },
+    ]);
+
+    // Receivers delete all 8 REJECTED mirror copies (HTTP 200) -> 15s (6x2.5s) stability confirms ALL 8 absent on ALL 3 parties + wallets 2000
+    for (const c of cancelledIds) {
+      const delM = await request(app)
+        .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${c.peerToken}`)
+        .send({ userId: c.peerId, accountId: c.peerId, username: c.peerUser, transactionId: `tx_mirror_${c.id}`, mode: 'ONLINE' });
+      expect(delM.status).toBe(200);
+    }
+
+    await verifyDualRestore15s([
+      { user: { id: id1, username: u1, token: tok1 }, expectedCash: 2000, absentTxIds: cancelledIds.map((c) => c.id) },
+      { user: { id: id2, username: u2, token: tok2 }, expectedCash: 2000, absentTxIds: cancelledIds.filter((c) => c.peerId === id2).map((c) => c.id) },
+      { user: { id: id3, username: u3, token: tok3 }, expectedCash: 2000, absentTxIds: cancelledIds.filter((c) => c.peerId === id3).map((c) => c.id) },
+    ]);
+  }, TEST_TIMEOUT_MS);
 });
