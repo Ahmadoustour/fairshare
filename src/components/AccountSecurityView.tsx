@@ -2148,9 +2148,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           <span>
                             {verifyLoading
                               ? (isArabic ? 'جارٍ إرسال الرمز...' : 'Sending code...')
-                              : verifyResendCooldown > 0
-                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(verifyResendCooldown)})`
-                              : (isArabic ? 'إرسال رمز التحقق إلى البريد' : 'Send Verification Code to Email')}
+                              : `${isArabic ? 'إرسال رمز التحقق إلى البريد' : 'Send Verification Code to Email'}${verifyResendCooldown > 0 ? ` (${formatOtpCountdown(verifyResendCooldown)})` : ''}`}
                           </span>
                         </button>
                       </div>
@@ -2203,9 +2201,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             >
                               <RotateCcw className={`w-3.5 h-3.5 ${verifyLoading ? 'animate-spin' : ''}`} />
                               <span>
-                                {verifyResendCooldown > 0
-                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(verifyResendCooldown)})`
-                                  : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                                {isArabic ? 'إعادة إرسال الرمز' : 'Resend Code'}
+                                {verifyResendCooldown > 0 ? ` (${formatOtpCountdown(verifyResendCooldown)})` : ''}
                               </span>
                             </button>
                           </div>
@@ -2316,12 +2313,13 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 <span>{isArabic ? 'جارٍ الإرسال...' : 'Sending...'}</span>
                               </>
-                            ) : emailResendCooldown > 0 ? (
-                              <span>{`${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(emailResendCooldown)})`}</span>
-                            ) : authUser.emailVerified ? (
-                              <span>{isArabic ? 'إرسال رمز التحقق للبريد الحالي' : 'Send Verification Code to Current Email'}</span>
                             ) : (
-                              <span>{isArabic ? 'إرسال رمز التحقق للبريد الجديد' : 'Send Verification Code to New Email'}</span>
+                              <span>
+                                {authUser.emailVerified
+                                  ? (isArabic ? 'إرسال رمز التحقق للبريد الحالي' : 'Send Verification Code to Current Email')
+                                  : (isArabic ? 'إرسال رمز التحقق للبريد الجديد' : 'Send Verification Code to New Email')}
+                                {emailResendCooldown > 0 ? ` (${formatOtpCountdown(emailResendCooldown)})` : ''}
+                              </span>
                             )}
                           </button>
                           <button
@@ -2392,9 +2390,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             >
                               <RotateCcw className={`w-3.5 h-3.5 ${emailLoading ? 'animate-spin' : ''}`} />
                               <span>
-                                {emailResendCooldown > 0
-                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(emailResendCooldown)})`
-                                  : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                                {isArabic ? 'إعادة إرسال الرمز' : 'Resend Code'}
+                                {emailResendCooldown > 0 ? ` (${formatOtpCountdown(emailResendCooldown)})` : ''}
                               </span>
                             </button>
                           </div>
@@ -2746,9 +2743,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               <span>
                                 {passwordLoading
                                   ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
-                                  : resetOtpCooldown > 0
-                                  ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(resetOtpCooldown)})`
-                                  : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email')}
+                                  : `${isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email'}${resetOtpCooldown > 0 ? ` (${formatOtpCountdown(resetOtpCooldown)})` : ''}`}
                               </span>
                             </button>
                           </div>
@@ -2788,9 +2783,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               >
                                 <RefreshCw className={`w-3.5 h-3.5 ${passwordLoading ? 'animate-spin' : ''}`} />
                                 <span>
-                                  {resetOtpCooldown > 0
-                                    ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(resetOtpCooldown)})`
-                                    : (isArabic ? 'إعادة إرسال الرمز الآن' : 'Resend Code Now')}
+                                  {isArabic ? 'إعادة إرسال الرمز' : 'Resend Code'}
+                                  {resetOtpCooldown > 0 ? ` (${formatOtpCountdown(resetOtpCooldown)})` : ''}
                                 </span>
                               </button>
                             </div>
@@ -3192,11 +3186,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           >
                             {delOtpLoading
                               ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
-                              : delOtpCooldown > 0
-                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(delOtpCooldown)})`
                               : delOtpSent
-                              ? (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')
-                              : (isArabic ? 'إرسال رمز التحقق' : 'Send Code')}
+                              ? `${isArabic ? 'إعادة إرسال الرمز' : 'Resend Code'}${delOtpCooldown > 0 ? ` (${formatOtpCountdown(delOtpCooldown)})` : ''}`
+                              : `${isArabic ? 'إرسال رمز التحقق' : 'Send Code'}${delOtpCooldown > 0 ? ` (${formatOtpCountdown(delOtpCooldown)})` : ''}`}
                           </button>
                         </div>
                       </div>

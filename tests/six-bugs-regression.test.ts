@@ -185,19 +185,24 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
     expect(enHtml).not.toContain('Sent Pending Requests');
   });
 
-  it('Bug 3: Resend OTP UI never renders duplicate countdown timers (keeps only one timer on button)', () => {
+  it('Bug 3: Resend OTP UI never renders duplicate countdown timers and keeps Resend Code disabled with adjacent timer', () => {
     (global as any).localStorage.clear();
     const authSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AuthScreen.tsx'), 'utf-8');
     const secSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AccountSecurityView.tsx'), 'utf-8');
 
-    // Duplicate labels removed from both source files
+    // Old / duplicate labels removed from both source files
     expect(authSrc).not.toContain('إعادة الإرسال متاحة بعد');
     expect(authSrc).not.toContain('Resend available in');
+    expect(authSrc).not.toContain('إعادة الإرسال بعد');
+    expect(authSrc).not.toContain('Resend in');
     expect(secSrc).not.toContain('إعادة الإرسال متاحة بعد');
     expect(secSrc).not.toContain('Resend available in');
-    expect(secSrc).not.toContain('إعادة الإرسال بعد ${');
+    expect(secSrc).not.toContain('إعادة الإرسال بعد');
+    expect(secSrc).not.toContain('Resend in');
+    expect(secSrc).not.toContain('إعادة إرسال الرمز الآن');
+    expect(secSrc).not.toContain('Resend Code Now');
 
-    // Rendered check in VERIFY_OTP mode with active cooldown shows at most 1 countdown (00:XX)
+    // Rendered check in VERIFY_OTP mode keeps prompt text and Resend Code label with at most 1 countdown
     CooldownStorage.set('auth_resend_otp', 'otp@example.com', 45);
     const verifyOtpHtml = renderToStaticMarkup(
       React.createElement(AuthScreen, {
@@ -206,12 +211,16 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
         initialMode: 'VERIFY_OTP',
       })
     );
+    expect(verifyOtpHtml).toContain('لم يصلك رمز التحقق؟');
+    expect(verifyOtpHtml).toContain('إعادة إرسال الرمز');
     expect(verifyOtpHtml).not.toContain('إعادة الإرسال متاحة بعد');
+    expect(verifyOtpHtml).not.toContain('إعادة الإرسال بعد');
     const countdownMatches = verifyOtpHtml.match(/\(\d{2}:\d{2}\)/g) || [];
     expect(countdownMatches.length).toBeLessThanOrEqual(1);
 
-    // AccountSecurityView rendered check
-    const secHtml = renderToStaticMarkup(
+    // AccountSecurityView rendered check with active email_verify cooldown shows disabled Resend Code (00:45) beside prompt
+    CooldownStorage.set('email_verify_usr_sec', 45);
+    const secHtmlAr = renderToStaticMarkup(
       React.createElement(AccountSecurityView, {
         authUser: { id: 'usr_sec', username: 'secuser', email: 'sec@example.com', name: 'Sec User', emailVerified: false } as any,
         accounts: [{ id: 'usr_sec', name: 'Sec User', username: 'secuser', currency: 'USD', mode: 'ONLINE', avatarColor: 'bg-blue-600' }],
@@ -231,7 +240,34 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
         initialSection: 'PROFILE',
       })
     );
-    expect(secHtml).not.toContain('إعادة الإرسال متاحة بعد');
+    expect(secHtmlAr).toContain('لم يصلك رمز التحقق؟');
+    expect(secHtmlAr).toContain('إعادة إرسال الرمز (00:45)');
+    expect(secHtmlAr).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*إعادة إرسال الرمز \(00:45\)/);
+    expect((secHtmlAr.match(/\(\d{2}:\d{2}\)/g) || []).length).toBe(1);
+
+    const secHtmlEn = renderToStaticMarkup(
+      React.createElement(AccountSecurityView, {
+        authUser: { id: 'usr_sec', username: 'secuser', email: 'sec@example.com', name: 'Sec User', emailVerified: false } as any,
+        accounts: [{ id: 'usr_sec', name: 'Sec User', username: 'secuser', currency: 'USD', mode: 'ONLINE', avatarColor: 'bg-blue-600' }],
+        activeAccount: { id: 'usr_sec', name: 'Sec User', username: 'secuser', currency: 'USD', mode: 'ONLINE', avatarColor: 'bg-blue-600' },
+        onUpdateAccount: () => {},
+        onSwitchAccount: () => {},
+        onDeleteAccount: async () => ({ success: true }),
+        security: { isEnabled: false, method: 'pin', pinCode: '', patternPath: [], biometricsEnabled: false, hideBalances: false },
+        onSaveSecurity: () => {},
+        onLogout: () => {},
+        contacts: [],
+        transactions: [],
+        walletCash: 0,
+        onShowToast: () => {},
+        lang: 'en',
+        autoOpenVerifyEmail: true,
+        initialSection: 'PROFILE',
+      })
+    );
+    expect(secHtmlEn).toContain('receive the code?');
+    expect(secHtmlEn).toContain('Resend Code (00:45)');
+    expect((secHtmlEn.match(/\(\d{2}:\d{2}\)/g) || []).length).toBe(1);
   });
 
   it('Bug 4: Account deletion prevents zombie login/restored transactions across Cloudflare/worker cache & keeps availability/registration synced', async () => {

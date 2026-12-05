@@ -1214,9 +1214,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <span>
                       {loading
                         ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
-                        : forgotCooldown > 0
-                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(forgotCooldown)})`
-                        : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email')}
+                        : `${isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email'}${forgotCooldown > 0 ? ` (${formatOtpCountdown(forgotCooldown)})` : ''}`}
                     </span>
                   </button>
 
@@ -1270,9 +1268,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       >
                         <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                         <span>
-                          {forgotCooldown > 0
-                            ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(forgotCooldown)})`
-                            : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                          {isArabic ? 'إعادة إرسال الرمز' : 'Resend Code'}
+                          {forgotCooldown > 0 ? ` (${formatOtpCountdown(forgotCooldown)})` : ''}
                         </span>
                       </button>
                     </div>
@@ -1790,9 +1787,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   >
                     <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                     <span>
-                      {resendCooldown > 0
-                        ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(resendCooldown)})`
-                        : (isArabic ? 'إعادة إرسال الرمز' : 'Resend Code')}
+                      {isArabic ? 'إعادة إرسال الرمز' : 'Resend Code'}
+                      {resendCooldown > 0 ? ` (${formatOtpCountdown(resendCooldown)})` : ''}
                     </span>
                   </button>
                 </div>

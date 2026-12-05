@@ -1959,7 +1959,10 @@ async function main() {
           await page.getByText('✓ الحساب مصفّى بالكامل').waitFor({ state: 'visible', timeout: 8000 });
           await page.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill(TEST_PASSWORD);
           await page.getByRole('button', { name: 'إرسال رمز التحقق' }).click();
-          await page.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
+          const delResendBtn = page.getByRole('button', { name: /إعادة إرسال الرمز\s*\(\d{2}:\d{2}\)/ });
+          await delResendBtn.waitFor({ state: 'visible', timeout: 8000 });
+          assert(await delResendBtn.isDisabled(), 'S11c: Resend Code button must remain disabled while countdown is active');
+          await page.getByText('لم يصلك رمز التحقق؟').waitFor({ state: 'visible', timeout: 3000 });
           const delOtp = await getOtpFor(charlie.user.email, charlie.user.id);
           await page.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(delOtp);
           await triggerAndWaitApi(page, '/api/auth/delete-account', () =>

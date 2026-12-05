@@ -541,7 +541,10 @@ async function main() {
           await swPage.getByText('✓ الحساب مصفّى بالكامل (0.00 بكل العملات و0 طلبات معلقة)').waitFor({ state: 'visible', timeout: 8000 });
           await swPage.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill('Pass123!@#');
           await swPage.getByRole('button', { name: 'إرسال رمز التحقق' }).click();
-          await swPage.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
+          const resendBtn = swPage.getByRole('button', { name: /إعادة إرسال الرمز\s*\(\d{2}:\d{2}\)/ });
+          await resendBtn.waitFor({ state: 'visible', timeout: 8000 });
+          assert(await resendBtn.isDisabled(), 'Resend Code button must remain disabled while countdown is active');
+          await swPage.getByText('لم يصلك رمز التحقق؟').waitFor({ state: 'visible', timeout: 3000 });
           const otpCode = await getOtpFor(targetAcc.user.email, targetAcc.user.id);
           assert(Boolean(otpCode && otpCode.length === 6), `Got OTP for ${targetAcc.user.username}`);
           await swPage.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(otpCode);
@@ -2019,7 +2022,10 @@ async function main() {
 
     await alicePage.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill('Pass123!@#');
     await alicePage.getByRole('button', { name: 'إرسال رمز التحقق' }).click();
-    await alicePage.getByRole('button', { name: 'إعادة إرسال الرمز' }).waitFor({ state: 'visible', timeout: 8000 });
+    const aliceResendBtn = alicePage.getByRole('button', { name: /إعادة إرسال الرمز\s*\(\d{2}:\d{2}\)/ });
+    await aliceResendBtn.waitFor({ state: 'visible', timeout: 8000 });
+    assert(await aliceResendBtn.isDisabled(), 'Resend Code button must remain disabled while countdown is active');
+    await alicePage.getByText('لم يصلك رمز التحقق؟').waitFor({ state: 'visible', timeout: 3000 });
 
     await alicePage.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill('000000');
     await alicePage.getByRole('button', { name: 'حذف الحساب نهائياً' }).click();
