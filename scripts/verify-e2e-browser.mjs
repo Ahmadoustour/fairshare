@@ -263,7 +263,7 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
         localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
         localStorage.setItem('fairshare_active_account_id_v1', acc.id);
         localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
-        localStorage.setItem('fairshare_contacts_view_category_v1', 'FRIENDS');
+        localStorage.setItem('fairshare_contacts_view_tab_v3', 'FRIENDS');
         if (extraLocalStorage) {
           for (const [k, v] of Object.entries(extraLocalStorage)) {
             localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
@@ -1438,9 +1438,9 @@ async function main() {
     // SPEC 2: Mutual Unfriend -> Synced Auto-Archive on BOTH Browsers (NO RELOAD ON BOB!)
     // -----------------------------------------------------------------------
     await unfriendBtn.click();
-    await alicePage.getByText('تأكيد إلغاء الصداقة المتبادل').waitFor({ state: 'visible', timeout: 5000 });
+    await alicePage.getByText('إلغاء الصداقة المتبادل').waitFor({ state: 'visible', timeout: 5000 });
     await alicePage.getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click();
-    await alicePage.getByText('تأكيد إلغاء الصداقة المتبادل').waitFor({ state: 'hidden', timeout: 10000 });
+    await alicePage.getByText('إلغاء الصداقة المتبادل').waitFor({ state: 'hidden', timeout: 10000 });
 
     assert(
       (await alicePage.locator('h3, h4, span').filter({ hasText: new RegExp(`^@${bob.user.username}$`) }).count()) === 0,
@@ -1556,7 +1556,7 @@ async function main() {
     await clickDesktopTab(bobPage, /الأرشيف/);
     await bobPage.getByText('صديق سابق • مؤرشف ومقفل').first().waitFor({ state: 'visible', timeout: 10000 });
     const bobArchBeforeReload = bobPage.locator('div.rounded-3xl', { hasText: `@${alice.user.username}` }).first();
-    await bobArchBeforeReload.click();
+    await bobArchBeforeReload.locator('button').last().click();
     await bobPage.waitForTimeout(250);
     assert(
       Boolean((await bobArchBeforeReload.textContent())?.includes('صديق سابق • مؤرشف ومقفل')) &&
@@ -1634,7 +1634,7 @@ async function main() {
     await alicePage.getByText(`@${bob.user.username}`).first().click();
     await alicePage.getByRole('button', { name: 'إلغاء الصداقة' }).first().click();
     await alicePage.getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click();
-    await alicePage.getByText('تأكيد إلغاء الصداقة المتبادل').waitFor({ state: 'hidden', timeout: 10000 });
+    await alicePage.getByText('إلغاء الصداقة المتبادل').waitFor({ state: 'hidden', timeout: 10000 });
 
     await makeFriends(alice, bob);
     const restAfterRefriend2 = await restoreLedger(alice);
@@ -1726,7 +1726,7 @@ async function main() {
     await alicePage.locator('h4', { hasText: `@${bob.user.username}` }).first().click();
     await alicePage.getByRole('button', { name: 'إلغاء الصداقة' }).first().click();
     await alicePage.getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click();
-    await alicePage.getByText('تأكيد إلغاء الصداقة المتبادل').waitFor({ state: 'hidden', timeout: 10000 });
+    await alicePage.getByText('إلغاء الصداقة المتبادل').waitFor({ state: 'hidden', timeout: 10000 });
 
     await makeFriends(alice, bob);
     const restAfterRefriend3 = await restoreLedger(alice);
@@ -2063,6 +2063,7 @@ async function main() {
     await verifyMultiReload15s(charliePage, async () => {
       await charliePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
       await clickDesktopTab(charliePage, /الأشخاص والأرصدة/);
+      await charliePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
       const charlieRecycledCard = charliePage.locator('div.rounded-2xl').filter({
         has: charliePage.locator('h4', { hasText: `@${alice.user.username}` }),
       }).first();

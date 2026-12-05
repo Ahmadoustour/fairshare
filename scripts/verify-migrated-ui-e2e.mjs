@@ -393,7 +393,7 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
         localStorage.setItem('fairshare_user_accounts_v1', JSON.stringify([acc]));
         localStorage.setItem('fairshare_active_account_id_v1', acc.id);
         localStorage.setItem('fairshare_active_tab_v1', 'CONTACTS');
-        localStorage.setItem('fairshare_contacts_view_category_v1', 'FRIENDS');
+        localStorage.setItem('fairshare_contacts_view_tab_v3', 'FRIENDS');
         if (extraLocalStorage) {
           for (const [k, v] of Object.entries(extraLocalStorage)) {
             localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
