@@ -529,8 +529,10 @@ async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
 
 /**
  * Runs 3 REAL Chromium `page.reload()` calls in sequence while offline.
+ * Enforces anti-oscillation across all 3 offline reloads + per-ID retention/absence checks.
  */
-async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn) {
+async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn, opts = {}) {
+  let baseline = null;
   for (let round = 1; round <= 3; round++) {
     if (isOnline && round > 1) {
       await page
@@ -544,22 +546,85 @@ async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn)
     await waitForAuthenticatedShell(page);
     await restoreWait;
     await page.waitForTimeout(220);
+
+    if (opts.userId) {
+      const vaultSnap = await page.evaluate(async (uid) => {
+        const { storageService } = await import('/src/services/storageService.ts');
+        const txs = storageService.getTransactions(uid, 'ONLINE') || [];
+        const contacts = storageService.getContacts(uid, 'ONLINE') || [];
+        const cash = storageService.getWalletCash(uid, 'ONLINE');
+        return {
+          cash,
+          txIds: txs.map((t) => String(t.id)),
+          txState: txs
+            .map((t) => `${t.id}:${String(t.status || 'CONFIRMED')}:${typeof t.remainingAmount === 'number' ? Math.round(t.remainingAmount * 100) / 100 : 'NA'}:${Boolean(t.settled)}:${Boolean(t.isArchived)}:${String(t.dueDate || '')}`)
+            .sort(),
+          contactIds: contacts.map((c) => String(c.id)),
+          contactState: contacts.map((c) => `${c.id}:${Boolean(c.isArchived)}`).sort(),
+        };
+      }, opts.userId);
+
+      const txIdSet = new Set(vaultSnap.txIds);
+      const contactIdSet = new Set(vaultSnap.contactIds);
+      for (const reqId of opts.expectedPresentTxIds || []) {
+        assert(txIdSet.has(reqId), `${phaseLabel} Reload #${round}: vault keeps txId ${reqId}`);
+      }
+      for (const absId of opts.expectedAbsentTxIds || []) {
+        assert(!txIdSet.has(absId), `${phaseLabel} Reload #${round}: vault omits deleted txId ${absId}`);
+      }
+      for (const reqCid of opts.expectedPresentContactIds || []) {
+        assert(contactIdSet.has(reqCid), `${phaseLabel} Reload #${round}: vault keeps contactId ${reqCid}`);
+      }
+      for (const absCid of opts.expectedAbsentContactIds || []) {
+        assert(!contactIdSet.has(absCid), `${phaseLabel} Reload #${round}: vault omits deleted contactId ${absCid}`);
+      }
+
+      if (!baseline) {
+        baseline = vaultSnap;
+      } else {
+        assert(Math.abs(vaultSnap.cash - baseline.cash) <= 0.01, `${phaseLabel} Reload #${round}: offline wallet no oscillation`);
+        assert(JSON.stringify(vaultSnap.txState) === JSON.stringify(baseline.txState), `${phaseLabel} Reload #${round}: offline txs state no oscillation`);
+        assert(JSON.stringify(vaultSnap.contactState) === JSON.stringify(baseline.contactState), `${phaseLabel} Reload #${round}: offline contacts state no oscillation`);
+      }
+    }
+
     await verifyRoundFn(round);
   }
-  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-3X PASS]: ${phaseLabel} (3/3 offline browser reloads stable)`));
+  console.log(greenText(`✅ [PW-OFFLINE-70 RELOAD-3X PASS]: ${phaseLabel} (3/3 browser reloads stable)`));
 }
 
 /**
- * Unified 15-second Anti-Oscillation Check in Real Chromium (6 real reloads spaced every 2.5s = 15s total).
- * Checks ALL 6 domains on every single cycle:
+ * Unified 15-second Anti-Oscillation + Anti-Revert + Disappearance/Retention Check in Real Chromium
+ * (6 real reloads spaced every 2.5s = 15s total).
+ * Checks ALL 6 domains on every single cycle (Rounds 1..6):
  *   1) Wallet (UI header + server walletCash)
  *   2) People (UI owedToYou/youOwe + server per-contact netBalanceUSD)
- *   3) Transactions (count + per-tx remainingAmount & settled)
+ *   3) Transactions (count + per-tx status, remainingAmount, settled, dueDate, isArchived, pending flags)
  *   4) Archive (archived contacts & txs IDs)
  *   5) Friends & Friend Requests (friends, incoming, outgoing)
- *   6) Notifications (count & sorted IDs)
+ *   6) Notifications (count, sorted IDs & unread count)
  */
-async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundFn) {
+async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundFn, opts = {}) {
+  if (opts.staleBackupAttempt) {
+    const staleIso = '2020-01-01T00:00:00.000Z';
+    const staleRes = await apiReq(
+      '/api/sync/backup',
+      'POST',
+      {
+        userId: auth.user.id,
+        accountId: auth.user.id,
+        username: auth.user.username,
+        mode: 'ONLINE',
+        walletCash: opts.staleBackupAttempt.walletCash ?? 999999,
+        contacts: (opts.staleBackupAttempt.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
+        transactions: (opts.staleBackupAttempt.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
+        clientUpdatedAt: staleIso,
+      },
+      { token: auth.token }
+    );
+    assert([200, 400, 409, 429].includes(staleRes.status), `${phaseLabel}: stale backup attempt status=${staleRes.status}`);
+  }
+
   let baseline = null;
   for (let round = 1; round <= STABILITY_ROUNDS; round++) {
     if (STABILITY_INTERVAL_MS > 0) {
@@ -585,14 +650,62 @@ async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundF
 
     assert(Math.abs(bal.walletCash - srvWallet) <= 0.05, `${phaseLabel} #${round}: UI wallet (${bal.walletCash}) === server (${srvWallet})`);
 
+    const txById = new Map();
+    const txOrigSet = new Set();
+    for (const t of txs) {
+      if (t.id) {
+        txById.set(String(t.id), t);
+        txOrigSet.add(String(t.id).replace(/^tx_mirror_/, ''));
+      }
+      if (t.originalTxId) txOrigSet.add(String(t.originalTxId));
+    }
+    const contactById = new Map(contacts.map((c) => [String(c.id), c]));
+    const archivedTxIds = txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort();
+    const archivedContactIds = contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort();
+    const archivedContactSet = new Set(archivedContactIds);
+    const archivedTxSet = new Set(archivedTxIds);
+
+    for (const reqId of opts.expectedPresentTxIds || []) {
+      assert(txById.has(reqId) || txOrigSet.has(reqId), `${phaseLabel} #${round}: required tx ${reqId} present`);
+    }
+    for (const absId of opts.expectedAbsentTxIds || []) {
+      assert(!txById.has(absId) && !txOrigSet.has(absId), `${phaseLabel} #${round}: deleted tx ${absId} absent`);
+    }
+    for (const sId of opts.expectedSettledTxIds || []) {
+      const st = txById.get(sId);
+      assert(Boolean(st) && Boolean(st.settled) && Number(st.remainingAmount || 0) === 0, `${phaseLabel} #${round}: tx ${sId} settled === true && remainingAmount === 0`);
+    }
+    for (const reqCid of opts.expectedPresentContactIds || []) {
+      assert(contactById.has(reqCid), `${phaseLabel} #${round}: required contact ${reqCid} present`);
+    }
+    for (const absCid of opts.expectedAbsentContactIds || []) {
+      assert(!contactById.has(absCid), `${phaseLabel} #${round}: deleted contact ${absCid} absent`);
+    }
+    for (const acId of opts.expectedArchivedContactIds || []) {
+      assert(archivedContactSet.has(acId), `${phaseLabel} #${round}: archived contact ${acId} stays archived`);
+    }
+    for (const atId of opts.expectedArchivedTxIds || []) {
+      assert(archivedTxSet.has(atId), `${phaseLabel} #${round}: archived tx ${atId} stays archived`);
+    }
+    if (opts.expectedArchivedCount !== undefined) {
+      assert(archivedContactIds.length === opts.expectedArchivedCount, `${phaseLabel} #${round}: archived contact count (${archivedContactIds.length}) === ${opts.expectedArchivedCount}`);
+    }
+
     const perContactNet = contacts
       .map((c) => `${c.id || c.name}:${round2(Number(c.netBalanceUSD ?? 0))}:${Boolean(c.isArchived)}`)
       .sort();
     const txRemainingState = txs
-      .map((t) => `${t.id}:${typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA'}:${Boolean(t.settled)}:${Boolean(t.isArchived)}`)
+      .map((t) => `${t.id}:${String(t.status || 'CONFIRMED')}:${typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA'}:${Boolean(t.settled)}:${Boolean(t.isArchived)}:${String(t.dueDate || '')}:${Array.isArray(t.amountModificationHistory) ? t.amountModificationHistory.length : 0}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`)
       .sort();
-    const archivedTxIds = txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort();
-    const archivedContactIds = contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort();
+
+    const friendsList = frRes.body?.friends || [];
+    const incomingList = frRes.body?.incoming || [];
+    const outgoingList = frRes.body?.outgoing || [];
+    const friendUsernames = friendsList
+      .map((f) => String(typeof f === 'string' ? f : (f.username || f.name || '')).trim().toLowerCase())
+      .sort();
+    const incomingReqIds = incomingList.map((r) => String(r.id || '')).sort();
+    const outgoingReqIds = outgoingList.map((r) => String(r.id || '')).sort();
 
     const snap = {
       walletCash: bal.walletCash,
@@ -604,10 +717,14 @@ async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundF
       archivedTxIds,
       archivedContactIds,
       contactCount: contacts.length,
-      friendsCount: (frRes.body?.friends || []).length,
-      incomingReqCount: (frRes.body?.incoming || []).length,
-      outgoingReqCount: (frRes.body?.outgoing || []).length,
+      friendsCount: friendsList.length,
+      friendUsernames,
+      incomingReqCount: incomingList.length,
+      incomingReqIds,
+      outgoingReqCount: outgoingList.length,
+      outgoingReqIds,
       notifIds: notifs.map((n) => String(n.id || '')).sort(),
+      notifUnreadCount: notifs.filter((n) => !n.isRead && !n.read).length,
     };
 
     if (!baseline) {
@@ -618,13 +735,16 @@ async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundF
       assert(Math.abs(snap.youOwe - baseline.youOwe) <= 0.01, `${phaseLabel} #${round}: youOwe no oscillation`);
       assert(JSON.stringify(snap.perContactNet) === JSON.stringify(baseline.perContactNet), `${phaseLabel} #${round}: per-person balances no oscillation`);
       assert(snap.txCount === baseline.txCount, `${phaseLabel} #${round}: txCount no oscillation (${snap.txCount})`);
-      assert(JSON.stringify(snap.txRemainingState) === JSON.stringify(baseline.txRemainingState), `${phaseLabel} #${round}: remainingAmount & settled no oscillation`);
+      assert(JSON.stringify(snap.txRemainingState) === JSON.stringify(baseline.txRemainingState), `${phaseLabel} #${round}: status/remainingAmount/settled/dueDate/history/pending no oscillation`);
       assert(JSON.stringify(snap.archivedTxIds) === JSON.stringify(baseline.archivedTxIds), `${phaseLabel} #${round}: archivedTxs no oscillation`);
       assert(JSON.stringify(snap.archivedContactIds) === JSON.stringify(baseline.archivedContactIds), `${phaseLabel} #${round}: archivedContacts no oscillation`);
       assert(snap.contactCount === baseline.contactCount, `${phaseLabel} #${round}: contactCount no oscillation`);
       assert(snap.friendsCount === baseline.friendsCount, `${phaseLabel} #${round}: friendsCount no oscillation`);
-      assert(snap.incomingReqCount === baseline.incomingReqCount && snap.outgoingReqCount === baseline.outgoingReqCount, `${phaseLabel} #${round}: friendRequests no oscillation`);
+      assert(JSON.stringify(snap.friendUsernames) === JSON.stringify(baseline.friendUsernames), `${phaseLabel} #${round}: friendUsernames no oscillation`);
+      assert(snap.incomingReqCount === baseline.incomingReqCount && snap.outgoingReqCount === baseline.outgoingReqCount, `${phaseLabel} #${round}: friendRequests count no oscillation`);
+      assert(JSON.stringify(snap.incomingReqIds) === JSON.stringify(baseline.incomingReqIds) && JSON.stringify(snap.outgoingReqIds) === JSON.stringify(baseline.outgoingReqIds), `${phaseLabel} #${round}: friendRequests IDs no oscillation`);
       assert(JSON.stringify(snap.notifIds) === JSON.stringify(baseline.notifIds), `${phaseLabel} #${round}: notifications no oscillation`);
+      assert(snap.notifUnreadCount === baseline.notifUnreadCount, `${phaseLabel} #${round}: unread notification count no oscillation`);
     }
 
     if (extraRoundFn) {
@@ -665,37 +785,42 @@ async function enqueueBatchInBrowserVault(page, userId, items, seedContacts, nex
 }
 
 /**
- * Adds 3 accepted bilateral friend transactions (A->B 30, A->B 40, B->A 20)
- * Net owner impact: -50 cash, +50 owedToOwner.
+ * Adds 6 diverse accepted bilateral friend transactions (lend/borrow + request expense/income, dated & undated)
+ * under the 7/day/friend cap:
+ *  1) Owner -> Friend YOU_PAID_THEM undated 30 (-30 cash, +30 owed)
+ *  2) Owner -> Friend YOU_PAID_THEM dated 40 (-40 cash, +40 owed)
+ *  3) Friend -> Owner YOU_PAID_THEM undated 20 (+20 cash, +20 iOwe)
+ *  4) Owner -> Friend THEY_GAVE_YOU dated 15 (+15 cash, +15 iOwe)
+ *  5) Owner -> Friend Request EXPENSE undated 10 (-10 cash)
+ *  6) Owner -> Friend Request INCOME dated 25 (+25 owed on Header)
+ * Total Header impact on Owner: -45 cash, +95 owedToYou, +35 youOwe.
  */
-async function add3BilateralFriendTxs(owner, friend, tag) {
+async function add6BilateralFriendTxs(owner, friend, tag) {
   const baseMs = Date.now() - 60_000;
+  const futureDue = new Date(Date.now() + 10 * 86_400_000).toISOString();
   const ids = [];
 
-  const sendAndConfirm = async (sender, receiver, id, amt, offsetMs) => {
+  const sendAndConfirm = async (sender, receiver, id, payload, offsetMs) => {
     const cr = await apiReq(
       '/api/transactions/create-online',
       'POST',
       {
         senderUserId: sender.user.id,
-        senderUsername: sender.user.username,
+        senderUsername: sender.username || sender.user.username,
         senderName: sender.user.name,
         targetUsername: receiver.user.username,
         transaction: {
           id,
-          contactName: receiver.user.username,
-          originalAmount: amt,
-          signedAmount: -amt,
-          originalCurrency: 'USD',
-          flowType: 'YOU_PAID_THEM',
-          category: 'Loan & Repayment',
+          contactName: `@${receiver.user.username}`,
           mode: 'ONLINE',
           date: new Date(baseMs + offsetMs).toISOString(),
+          note: id,
+          ...payload,
         },
       },
       { token: sender.token, bypassCooldown: true }
     );
-    assert(cr.status < 400, `Created bilateral friend tx ${id}`);
+    assert(cr.status < 400, `Created bilateral friend tx ${id} (status=${cr.status})`);
     const cf = await apiReq(
       '/api/transactions/respond-online',
       'POST',
@@ -711,11 +836,26 @@ async function add3BilateralFriendTxs(owner, friend, tag) {
     ids.push(id);
   };
 
-  await sendAndConfirm(owner, friend, `pw_fr1_${tag}`, 30, 0);
-  await sendAndConfirm(owner, friend, `pw_fr2_${tag}`, 40, 10_000);
-  await sendAndConfirm(friend, owner, `pw_fr3_${tag}`, 20, 20_000);
-  // Gross header impact: owedToYou +70 (30+40), youOwe +20, cash -50 (net owed +50)
-  return { friendTxIds: ids, walletDelta: -50, owedToOwnerDelta: 70, iOweDelta: 20 };
+  await sendAndConfirm(owner, friend, `pw_fr1_${tag}`, {
+    originalAmount: 30, signedAmount: -30, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'Loan & Repayment',
+  }, 0);
+  await sendAndConfirm(owner, friend, `pw_fr2_${tag}`, {
+    originalAmount: 40, remainingAmount: 40, signedAmount: -40, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'Loan & Repayment', dueDate: futureDue,
+  }, 5_000);
+  await sendAndConfirm(friend, owner, `pw_fr3_${tag}`, {
+    originalAmount: 20, signedAmount: -20, originalCurrency: 'USD', flowType: 'YOU_PAID_THEM', category: 'Loan & Repayment',
+  }, 10_000);
+  await sendAndConfirm(owner, friend, `pw_fr4_${tag}`, {
+    originalAmount: 15, remainingAmount: 15, signedAmount: 15, originalCurrency: 'USD', flowType: 'THEY_GAVE_YOU', category: 'Loan & Repayment', dueDate: futureDue,
+  }, 15_000);
+  await sendAndConfirm(owner, friend, `pw_fr5_${tag}`, {
+    originalAmount: 10, signedAmount: -10, originalCurrency: 'USD', flowType: 'EXPENSE', isDirectCashflow: false, isRequestCashflow: true, requestCashflowKind: 'EXPENSE', category: 'Groceries',
+  }, 20_000);
+  await sendAndConfirm(owner, friend, `pw_fr6_${tag}`, {
+    originalAmount: 25, remainingAmount: 25, signedAmount: 25, originalCurrency: 'USD', flowType: 'INCOME', isDirectCashflow: false, isRequestCashflow: true, requestCashflowKind: 'INCOME', category: 'Salary & Bonus', dueDate: futureDue,
+  }, 25_000);
+
+  return { friendTxIds: ids, walletDelta: -45, owedToOwnerDelta: 95, iOweDelta: 35 };
 }
 
 /**
@@ -759,16 +899,61 @@ async function add3OnlineDirectTxsViaUI(page, tag) {
 
 async function applyMixIfRequested(page, owner, friend, tag) {
   if (!friend) {
-    return { walletDelta: 0, owedToOwnerDelta: 0, iOweDelta: 0, markerText: null };
+    return { walletDelta: 0, owedToOwnerDelta: 0, iOweDelta: 0, markerText: null, friendTxIds: [] };
   }
-  const frRes = await add3BilateralFriendTxs(owner, friend, tag);
+  const frRes = await add6BilateralFriendTxs(owner, friend, tag);
   const odRes = await add3OnlineDirectTxsViaUI(page, tag);
   return {
-    walletDelta: round2(frRes.walletDelta + odRes.walletDelta), // -55
-    owedToOwnerDelta: round2(frRes.owedToOwnerDelta + odRes.owedToOwnerDelta), // +88 (30+40+18)
-    iOweDelta: round2(frRes.iOweDelta), // +20
+    walletDelta: round2(frRes.walletDelta + odRes.walletDelta), // -50
+    owedToOwnerDelta: round2(frRes.owedToOwnerDelta + odRes.owedToOwnerDelta), // +113 (30+40+25+18)
+    iOweDelta: round2(frRes.iOweDelta), // +35 (20+15)
     markerText: odRes.markerText,
+    friendTxIds: frRes.friendTxIds,
   };
+}
+
+/**
+ * Verifies strict Rule 3 deletion lock (403 API on BOTH sender & receiver mirror + disabled UI delete button)
+ * on accepted bilateral friend transactions when +3/+3 Mix is active.
+ */
+async function verifyBilateralMixDeleteLock(page, alice, bob, mixRes, name) {
+  if (!bob || !mixRes?.friendTxIds?.length) return;
+  const [aliceSrv, bobSrv] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+  const aliceTxs = aliceSrv.body?.transactions || [];
+  const bobTxs = bobSrv.body?.transactions || [];
+
+  // 1) API 403 check on BOTH alice & bob (real tx.id & mirror tx_mirror-...) across all bilateral Mix tx types
+  for (const fid of mixRes.friendTxIds) {
+    const aliceTx = aliceTxs.find((t) => t.id === fid || t.originalTxId === fid);
+    const bobTx = bobTxs.find((t) => t.id === fid || t.originalTxId === fid);
+    assert(Boolean(aliceTx?.id) && Boolean(bobTx?.id), `${name}: Found bilateral tx ${fid} on both alice & bob`);
+
+    const aRes = await apiReq(
+      '/api/transactions/delete-direct',
+      'POST',
+      { userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, transactionId: aliceTx.id },
+      { token: alice.token }
+    );
+    assert(aRes.status === 403, `${name}: Confirmed bilateral ${aliceTx.id} locked (403) on alice`);
+
+    const bRes = await apiReq(
+      '/api/transactions/delete-direct',
+      'POST',
+      { userId: bob.user.id, accountId: bob.user.id, username: bob.user.username, transactionId: bobTx.id },
+      { token: bob.token }
+    );
+    assert(bRes.status === 403, `${name}: Confirmed bilateral ${bobTx.id} locked (403) on bob`);
+  }
+
+  // 2) UI disabled button check on Alice's ledger for both Debt (pw_fr1_*) & Request Cashflow (pw_fr5_*)
+  await clickDesktopTab(page, /سجل المعاملات/);
+  for (const uiId of [mixRes.friendTxIds[0], mixRes.friendTxIds[4]].filter(Boolean)) {
+    const card = page.locator('div.rounded-2xl', { hasText: uiId }).first();
+    await card.waitFor({ state: 'visible', timeout: 8000 });
+    await ensureTxCardExpanded(card);
+    const delBtn = card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
+    assert(await delBtn.isDisabled(), `${name}: UI delete button disabled on confirmed bilateral tx ${uiId}`);
+  }
 }
 
 function buildDirectTxItem(id, kind, amt, opts = {}) {
@@ -845,6 +1030,7 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
         isDirectDebt: true,
         isDirectCashflow: false,
         isRequestCashflow: false,
+        ...(opts.withDueDate ? { dueDate: futureDue } : {}),
         mode: 'ONLINE',
         status: 'CONFIRMED',
         settled: false,
@@ -872,6 +1058,7 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
       isDirectDebt: true,
       isDirectCashflow: false,
       isRequestCashflow: false,
+      ...(opts.withDueDate ? { dueDate: futureDue } : {}),
       mode: 'ONLINE',
       status: 'CONFIRMED',
       settled: false,
@@ -962,11 +1149,27 @@ async function deleteDirectTxUI(page, noteText, isOnline) {
   } else {
     await confirmBtn.click();
   }
-  await page.waitForTimeout(220);
+  await confirmBtn.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+  await page.waitForTimeout(180);
+}
+
+async function deleteBatchDirectTxsOfflineUI(page, notes) {
+  await clickDesktopTab(page, /سجل المعاملات/);
+  for (const noteText of notes) {
+    const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
+    await card.waitFor({ state: 'visible', timeout: 8000 });
+    await ensureTxCardExpanded(card);
+    await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().click();
+    const confirmBtn = page.getByRole('button', { name: /نعم، احذفها نهائي|نعم، احذف المعاملة/ }).first();
+    await confirmBtn.click();
+    await confirmBtn.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+    await card.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(70);
+  }
 }
 
 /**
- * Shared Playwright runner covering Scenarios 1..6 + 5-OfflineDelete (with and without +3 friend & +3 direct Mix).
+ * Shared Playwright runner covering Scenarios 1..6 + 5-OfflineDelete (with and without Mix).
  */
 async function runPlaywrightDirectScenario(browser, cfg) {
   const { name, tag, actionMode, withMix } = cfg;
@@ -987,11 +1190,23 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     await setOfflineMode(true);
 
     // Build 2 real UI offline transactions FIRST: Expense ($50) & Direct Lend ($100)
-    // Plus 68 queued batch items stamped slightly in the past so the 2 UI items stay cleanly at the top!
+    // Plus 68 queued batch items covering ALL 6 direct types (+ dueDate on half of LEND & BORROW)!
     const expNote = `${tag}_UI_Exp_50`;
     const debtNote = `${tag}_UI_Debt_100`;
     await createUiDirectExpenseOffline(page, '50', expNote);
     await createUiDirectDebtOffline(page, `${tag}_DebtPeer`, '100', debtNote, 'دين لك');
+
+    const uiIds = await page.evaluate(
+      async ({ uid, expN, debtN }) => {
+        const { storageService } = await import('/src/services/storageService.ts');
+        const txs = storageService.getTransactions(uid, 'ONLINE') || [];
+        return {
+          expId: txs.find((t) => String(t.note || '').includes(expN))?.id || '',
+          debtId: txs.find((t) => String(t.note || '').includes(debtN))?.id || '',
+        };
+      },
+      { uid: alice.user.id, expN: expNote, debtN: debtNote }
+    );
 
     const peerBatch = {
       id: `c-online-local-${u}-b`,
@@ -1026,12 +1241,8 @@ async function runPlaywrightDirectScenario(browser, cfg) {
 
     for (let i = 3; i <= 70; i++) {
       const amt = round2(10 + (i % 15));
-      const kind =
-        actionMode === 'CREATE_ONLY'
-          ? ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW'][i % 6]
-          : i % 2 === 0
-          ? 'EXPENSE'
-          : 'LEND';
+      const kind = ['INCOME', 'EXPENSE', 'DATED_INCOME', 'DATED_EXPENSE', 'LEND', 'BORROW'][i % 6];
+      const withDueDate = (kind === 'LEND' || kind === 'BORROW') && (i % 4 === 0 || i % 4 === 1);
       const dateIso = new Date(baseMs + i * 5000).toISOString();
       if (kind === 'INCOME') batchCashDelta += amt;
       else if (kind === 'EXPENSE') batchCashDelta -= amt;
@@ -1047,8 +1258,9 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       batch68.push(
         buildDirectTxItem(`tx-${tag}-${u}-${i}`, kind, amt, {
           dateIso,
+          withDueDate,
           contact: kind === 'LEND' ? peerBatch : kind === 'BORROW' ? peerBorrowBatch : undefined,
-          note: `${tag}_Batch_${i}`,
+          note: `${tag}_Batch_${String(i).padStart(2, '0')}_tx`,
         })
       );
     }
@@ -1056,63 +1268,97 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     let expectedCash = round2(25000 - 50 - 100 + batchCashDelta);
     let expectedOwed = round2(100 + batchOwedDelta);
     let expectedIOwe = round2(batchIOweDelta);
+    const all70Ids = new Set([uiIds.expId, uiIds.debtId, ...batch68.map((x) => x.transaction.id)].filter(Boolean));
 
     await enqueueBatchInBrowserVault(page, alice.user.id, batch68, [peerBatch, peerBorrowBatch], expectedCash);
 
     // STRICT 3x Real Browser Reloads BEFORE restoring internet
-    await verifyBrowserReloads3x(page, `${name} Pre-Reconnect Offline (70 txs)`, false, async (round) => {
-      await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
-      const bal = await getDisplayedHeaderBalances(page);
-      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Offline #${round}: wallet=${bal.walletCash}`);
-      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Offline #${round}: owed=${bal.owedToYou}`);
-      assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Offline #${round}: iOwe=${bal.youOwe}`);
-      await clickDesktopTab(page, /سجل المعاملات/);
-      await page.getByText(expNote).first().waitFor({ state: 'visible', timeout: 6000 });
-      await page.getByText(debtNote).first().waitFor({ state: 'visible', timeout: 6000 });
-    });
+    await verifyBrowserReloads3x(
+      page,
+      `${name} Pre-Reconnect Offline (70 txs)`,
+      false,
+      async (round) => {
+        await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
+        const bal = await getDisplayedHeaderBalances(page);
+        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Offline #${round}: wallet=${bal.walletCash}`);
+        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Offline #${round}: owed=${bal.owedToYou}`);
+        assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Offline #${round}: iOwe=${bal.youOwe}`);
+        await clickDesktopTab(page, /سجل المعاملات/);
+        await page.getByText(expNote).first().waitFor({ state: 'visible', timeout: 6000 });
+        await page.getByText(debtNote).first().waitFor({ state: 'visible', timeout: 6000 });
+      },
+      { userId: alice.user.id, expectedPresentTxIds: all70Ids }
+    );
 
     let expectedSyncCount = 70;
-    if (actionMode === 'OFFLINE_DELETE') {
-      // Delete the UI offline Expense ($50) via real UI while STILL offline -> wallet +50, queue -> 69
-      await deleteDirectTxUI(page, expNote, false);
-      expectedCash = round2(expectedCash + 50);
+    let keptTxIds = new Set(all70Ids);
+    let deletedOfflineTxIds = new Set();
+    let deletedOfflineTxObjs = [];
 
-      // Also delete 34 more batch items in offline outbox while STILL offline -> queue -> 35 remaining
+    if (actionMode === 'OFFLINE_DELETE') {
+      // Capture pre-delete offline tx snapshots so post-reconnect staleBackupAttempt can attempt resurrection
+      const preOffDelExpObj = await page.evaluate(
+        async ({ uid, expN }) => {
+          const { storageService } = await import('/src/services/storageService.ts');
+          return (storageService.getTransactions(uid, 'ONLINE') || []).find((t) => String(t.note || '').includes(expN)) || null;
+        },
+        { uid: alice.user.id, expN: expNote }
+      );
+      // Delete UI Expense ($50) + first 34 batch items (all 6 types!) via REAL UI clicks while STILL offline -> 35 remaining!
       const delItems = batch68.slice(0, 34);
-      let delCashReverse = 0;
-      let delOwedReverse = 0;
+      deletedOfflineTxObjs = [preOffDelExpObj, ...delItems.map((x) => x.transaction)].filter(Boolean);
+      const delNotes = [expNote, ...delItems.map((x) => x.transaction.note)];
+      await deleteBatchDirectTxsOfflineUI(page, delNotes);
+
+      expectedCash = round2(expectedCash + 50);
       for (const di of delItems) {
-        delCashReverse -= Number(di.transaction.signedAmount || 0);
-        if (di.transaction.isDirectDebt && Number(di.transaction.signedAmount) < 0) {
-          delOwedReverse += Number(di.transaction.originalAmount || 0);
+        const t = di.transaction;
+        const amt = Number(t.originalAmount || 0);
+        if (t.flowType === 'INCOME' && t.isDirectCashflow && !t.dueDate) {
+          expectedCash -= amt;
+        } else if (t.flowType === 'EXPENSE' && t.isDirectCashflow && !t.dueDate) {
+          expectedCash += amt;
+        } else if (t.flowType === 'INCOME' && t.isDirectCashflow && t.dueDate) {
+          expectedOwed -= amt;
+        } else if (t.flowType === 'EXPENSE' && t.isDirectCashflow && t.dueDate) {
+          expectedIOwe -= amt;
+        } else if (t.flowType === 'YOU_PAID_THEM' && t.isDirectDebt) {
+          expectedCash += amt;
+          expectedOwed -= amt;
+        } else if (t.flowType === 'THEY_GAVE_YOU' && t.isDirectDebt) {
+          expectedCash -= amt;
+          expectedIOwe -= amt;
         }
       }
-      expectedCash = round2(expectedCash + delCashReverse);
-      expectedOwed = round2(expectedOwed - delOwedReverse);
+      expectedCash = round2(expectedCash);
+      expectedOwed = round2(expectedOwed);
+      expectedIOwe = round2(expectedIOwe);
       expectedSyncCount = 35;
 
-      await page.evaluate(
-        async ({ uid, delIds, nextCash }) => {
-          const { storageService } = await import('/src/services/storageService.ts');
-          const idSet = new Set(delIds);
-          storageService.removeOfflineDirectOps(uid, delIds);
-          for (const id of delIds) storageService.trackDeletedTransactionKey(id, uid);
-          const kept = storageService.getTransactions(uid, 'ONLINE').filter((t) => !idSet.has(t.id));
-          storageService.saveTransactions(kept, uid, 'ONLINE');
-          storageService.saveWalletCash(nextCash, uid, 'ONLINE');
-        },
-        { uid: alice.user.id, delIds: delItems.map((x) => x.opId), nextCash: expectedCash }
-      );
+      deletedOfflineTxIds = new Set([uiIds.expId, ...delItems.map((x) => x.transaction.id)].filter(Boolean));
+      keptTxIds = new Set(Array.from(all70Ids).filter((id) => !deletedOfflineTxIds.has(id)));
 
-      // 3x MORE Real Browser Reloads Offline AFTER Offline Deletion, STILL BEFORE internet restores
-      await verifyBrowserReloads3x(page, `${name} Post-OfflineDelete Offline (35 remaining)`, false, async (round) => {
-        await page.getByText('بانتظار الإرسال: 35').first().waitFor({ state: 'visible', timeout: 8000 });
-        const bal = await getDisplayedHeaderBalances(page);
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Post-OffDel #${round}: wallet=${bal.walletCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Post-OffDel #${round}: owed=${bal.owedToYou}`);
-        await clickDesktopTab(page, /سجل المعاملات/);
-        assert((await page.getByText(expNote).count()) === 0, `${name} Post-OffDel #${round}: deleted tx stayed absent`);
-      });
+      // 3x MORE Real Browser Reloads Offline AFTER Real UI Offline Deletion, STILL BEFORE internet restores
+      await verifyBrowserReloads3x(
+        page,
+        `${name} Post-OfflineDelete Offline (35 remaining)`,
+        false,
+        async (round) => {
+          await page.getByText('بانتظار الإرسال: 35').first().waitFor({ state: 'visible', timeout: 8000 });
+          const bal = await getDisplayedHeaderBalances(page);
+          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Post-OffDel #${round}: wallet=${bal.walletCash}`);
+          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Post-OffDel #${round}: owed=${bal.owedToYou}`);
+          assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} Post-OffDel #${round}: iOwe=${bal.youOwe}`);
+          await clickDesktopTab(page, /سجل المعاملات/);
+          assert((await page.getByText(expNote).count()) === 0, `${name} Post-OffDel #${round}: deleted UI tx stayed absent`);
+          assert((await page.getByText(delItems[0].transaction.note).count()) === 0, `${name} Post-OffDel #${round}: deleted batch tx stayed absent`);
+        },
+        {
+          userId: alice.user.id,
+          expectedPresentTxIds: keptTxIds,
+          expectedAbsentTxIds: deletedOfflineTxIds,
+        }
+      );
     }
 
     // Restore Internet -> Auto-Flush queued direct operations
@@ -1128,41 +1374,70 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       `${name}: Server applied exact ${expectedSyncCount} queued txs`
     );
 
-    // Immediate post-reconnect stability check (BEFORE mix/edits/settles/deletes)
+    // Immediate post-reconnect stability check
     const immediateBal = await getDisplayedHeaderBalances(page);
     assert(Math.abs(immediateBal.walletCash - expectedCash) <= 0.05, `${name} Immediate Reconnect: wallet=${immediateBal.walletCash} === ${expectedCash}`);
     assert(Math.abs(immediateBal.owedToYou - expectedOwed) <= 0.05, `${name} Immediate Reconnect: owed=${immediateBal.owedToYou} === ${expectedOwed}`);
     assert(Math.abs(immediateBal.youOwe - expectedIOwe) <= 0.05, `${name} Immediate Reconnect: iOwe=${immediateBal.youOwe} === ${expectedIOwe}`);
 
-    // Optional +3 Bilateral Friend & +3 Online Direct Mix
+    // Optional Expanded Bilateral Friend (6 diverse txs) + 3 Online Direct Mix
     const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
+    if (bob) {
+      await verifyBilateralMixDeleteLock(page, alice, bob, mixRes, name);
+    }
     expectedCash = round2(expectedCash + mixRes.walletDelta);
     expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
     expectedIOwe = round2(expectedIOwe + mixRes.iOweDelta);
+    const expectedS1Ids = new Set([...keptTxIds, ...mixRes.friendTxIds]);
 
-    // Batched Stage 1: 15s (6x2.5s) verification right after 70-tx sync (+ Mix when present)
-    const stage1Count = expectedSyncCount + (bob ? 6 : 0);
-    await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 1: Post-Sync (+Mix=${Boolean(bob)})`, async (round, bal, srv) => {
-      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S1 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S1 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-      assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S1 #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
-      assert((await page.getByText(/بانتظار الإرسال:/).count()) === 0, `${name} S1 #${round}: Queue cleared`);
-      if (mixRes.markerText) {
-        await clickDesktopTab(page, /سجل المعاملات/);
-        await page.getByText(mixRes.markerText).first().waitFor({ state: 'visible', timeout: 8000 });
+    // Batched Stage 1: 15s (6x2.5s) verification right after sync (+ Mix when present) + staleBackupAttempt anti-revert check
+    const stage1Count = expectedSyncCount + (bob ? 9 : 0);
+    await verifyBrowserNoOscillation15s(
+      page,
+      alice,
+      `${name} Stage 1: Post-Sync (+Mix=${Boolean(bob)})`,
+      async (round, bal, srv) => {
+        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S1 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
+        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S1 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
+        assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S1 #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
+        assert((await page.getByText(/بانتظار الإرسال:/).count()) === 0, `${name} S1 #${round}: Queue cleared`);
+        if (actionMode === 'OFFLINE_DELETE') {
+          await clickDesktopTab(page, /سجل المعاملات/);
+          assert((await page.getByText(expNote).count()) === 0, `${name} S1 #${round}: Offline deleted exp stayed absent in UI`);
+        }
+        if (mixRes.markerText) {
+          await clickDesktopTab(page, /سجل المعاملات/);
+          await page.getByText(mixRes.markerText).first().waitFor({ state: 'visible', timeout: 8000 });
+        }
+        assert((srv.body?.transactions || []).length === stage1Count, `${name} S1 #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${stage1Count}`);
+        if (bob) {
+          const bobSrv = await restoreLedger(bob);
+          assert((bobSrv.body?.transactions || []).length === mixRes.friendTxIds.length, `${name} S1 #${round}: Friend ledger isolated (${mixRes.friendTxIds.length} txs)`);
+        }
+      },
+      {
+        expectedPresentTxIds: expectedS1Ids,
+        expectedAbsentTxIds: deletedOfflineTxIds,
+        ...(actionMode === 'CREATE_ONLY' || actionMode === 'OFFLINE_DELETE'
+          ? {
+              staleBackupAttempt: {
+                walletCash: 25000,
+                transactions: actionMode === 'OFFLINE_DELETE' ? deletedOfflineTxObjs : batch68.slice(0, 3).map((x) => x.transaction),
+              },
+            }
+          : {}),
       }
-      assert((srv.body?.transactions || []).length === stage1Count, `${name} S1 #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${stage1Count}`);
-      if (bob) {
-        const bobSrv = await restoreLedger(bob);
-        assert((bobSrv.body?.transactions || []).length === 3, `${name} S1 #${round}: Friend ledger isolated (3 txs)`);
-      }
-    });
+    );
 
     // Post-Reconnect Scenario Actions via Real UI
     let deletedSettledDebt = false;
     let deletedExp = false;
 
     if (actionMode === 'EDIT_3X' || actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
+      const preEditSrv = await restoreLedger(alice);
+      const preEditExpTx = (preEditSrv.body?.transactions || []).find((t) => String(t.note || '').includes(expNote));
+      const preEditDebtTx = (preEditSrv.body?.transactions || []).find((t) => String(t.note || '').includes(debtNote));
+
       // Edit 3x (>2 edits!): Expense 50 -> 60 -> 70 -> 60 (net -10 cash) & Direct debt 100 -> 115 -> 130 -> 120 (net -20 cash, +20 owed)
       await editDirectTxThreeTimesUI(page, expNote, '/api/transactions/edit-direct', ['60', '70', '60']);
       expectedCash = round2(expectedCash - 10);
@@ -1170,41 +1445,79 @@ async function runPlaywrightDirectScenario(browser, cfg) {
       expectedCash = round2(expectedCash - 20);
       expectedOwed = round2(expectedOwed + 20);
 
-      // Batched Stage 2: 15s (6x2.5s) verification after 3x Edits
-      await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 2: Post-Edit-3X`, async (round, bal, srv) => {
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S2 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S2 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-        const srvTxs = srv.body?.transactions || [];
-        const srvExp = srvTxs.find((t) => String(t.note || '').includes(expNote));
-        const srvDebt = srvTxs.find((t) => String(t.note || '').includes(debtNote));
-        assert((srvExp?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: Exp has >=3 edits`);
-        assert((srvDebt?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: Debt has >=3 edits`);
-      });
+      // Batched Stage 2: 15s (6x2.5s) verification after 3x Edits (+ staleBackupAttempt)
+      await verifyBrowserNoOscillation15s(
+        page,
+        alice,
+        `${name} Stage 2: Post-Edit-3X`,
+        async (round, bal, srv) => {
+          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S2 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
+          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S2 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
+          const srvTxs = srv.body?.transactions || [];
+          const srvExp = srvTxs.find((t) => String(t.note || '').includes(expNote));
+          const srvDebt = srvTxs.find((t) => String(t.note || '').includes(debtNote));
+          assert((srvExp?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: Exp has >=3 edits`);
+          assert((srvDebt?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: Debt has >=3 edits`);
+        },
+        {
+          expectedPresentTxIds: expectedS1Ids,
+          staleBackupAttempt: {
+            walletCash: 25000,
+            transactions: [preEditExpTx, preEditDebtTx].filter(Boolean),
+          },
+        }
+      );
     }
 
     if (actionMode === 'EDIT_PARTIAL_FULL' || actionMode === 'EDIT_SETTLE_DELETE') {
+      const preSettleSrv = await restoreLedger(alice);
+      const preSettleDebtTx = (preSettleSrv.body?.transactions || []).find((t) => String(t.note || '').includes(debtNote));
       await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '50', '70');
       expectedCash = round2(expectedCash + 120);
       expectedOwed = round2(expectedOwed - 120);
 
-      // Batched Stage 3: 15s (6x2.5s) verification after Partial + Full Settlement
-      await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 3: Post-Partial+Full-Settle`, async (round, bal, srv) => {
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-        const srvDebt = (srv.body?.transactions || []).find((t) => String(t.note || '').includes(debtNote));
-        assert(Boolean(srvDebt?.settled) && Number(srvDebt?.remainingAmount || 0) === 0, `${name} S3 #${round}: Debt settled & remaining=0`);
-      });
+      // Batched Stage 3: 15s (6x2.5s) verification after Partial + Full Settlement (+ staleBackupAttempt)
+      await verifyBrowserNoOscillation15s(
+        page,
+        alice,
+        `${name} Stage 3: Post-Partial+Full-Settle`,
+        async (round, bal) => {
+          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
+          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
+        },
+        {
+          expectedPresentTxIds: expectedS1Ids,
+          expectedSettledTxIds: [uiIds.debtId].filter(Boolean),
+          staleBackupAttempt: {
+            walletCash: 25000,
+            transactions: [preSettleDebtTx].filter(Boolean),
+          },
+        }
+      );
     } else if (actionMode === 'SETTLE_ONLY') {
+      const preSettleSrv = await restoreLedger(alice);
+      const preSettleDebtTx = (preSettleSrv.body?.transactions || []).find((t) => String(t.note || '').includes(debtNote));
       await settleDirectDebtPartiallyThenFullyUI(page, debtNote, '40', '60');
       expectedCash = round2(expectedCash + 100);
       expectedOwed = round2(expectedOwed - 100);
 
-      await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 3: Post-Partial+Full-Settle`, async (round, bal, srv) => {
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-        const srvDebt = (srv.body?.transactions || []).find((t) => String(t.note || '').includes(debtNote));
-        assert(Boolean(srvDebt?.settled) && Number(srvDebt?.remainingAmount || 0) === 0, `${name} S3 #${round}: Debt settled & remaining=0`);
-      });
+      await verifyBrowserNoOscillation15s(
+        page,
+        alice,
+        `${name} Stage 3: Post-Partial+Full-Settle`,
+        async (round, bal) => {
+          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
+          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
+        },
+        {
+          expectedPresentTxIds: expectedS1Ids,
+          expectedSettledTxIds: [uiIds.debtId].filter(Boolean),
+          staleBackupAttempt: {
+            walletCash: 25000,
+            transactions: [preSettleDebtTx].filter(Boolean),
+          },
+        }
+      );
     }
 
     if (actionMode === 'DELETE_ONLY' || actionMode === 'EDIT_SETTLE_DELETE') {
@@ -1224,22 +1537,37 @@ async function runPlaywrightDirectScenario(browser, cfg) {
         deletedSettledDebt = true;
       }
 
+      const deletedPostIds = new Set([uiIds.expId, uiIds.debtId].filter(Boolean));
+      const keptAfterPostDel = new Set(Array.from(expectedS1Ids).filter((id) => !deletedPostIds.has(id)));
       const expectedServerCount =
         expectedSyncCount +
-        (bob ? 6 : 0) -
+        (bob ? 9 : 0) -
         (deletedExp ? 1 : 0) -
         (deletedSettledDebt ? 1 : 0);
 
-      // Batched Stage 4: 15s (6x2.5s) verification after Deletion
-      await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 4: Post-Delete`, async (round, bal, srv) => {
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S4 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S4 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
-        assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S4 #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
-        await clickDesktopTab(page, /سجل المعاملات/);
-        assert((await page.getByText(expNote).count()) === 0, `${name} S4 #${round}: Deleted exp stayed gone`);
-        assert((await page.getByText(debtNote).count()) === 0, `${name} S4 #${round}: Deleted debt stayed gone`);
-        assert((srv.body?.transactions || []).length === expectedServerCount, `${name} S4 #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedServerCount}`);
-      });
+      // Batched Stage 4: 15s (6x2.5s) verification after Deletion + Stale Backup Anti-Revert Check
+      await verifyBrowserNoOscillation15s(
+        page,
+        alice,
+        `${name} Stage 4: Post-Delete`,
+        async (round, bal, srv) => {
+          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S4 #${round}: UI wallet=${bal.walletCash} === ${expectedCash}`);
+          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S4 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
+          assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S4 #${round}: UI iOwe=${bal.youOwe} === ${expectedIOwe}`);
+          await clickDesktopTab(page, /سجل المعاملات/);
+          assert((await page.getByText(expNote).count()) === 0, `${name} S4 #${round}: Deleted exp stayed gone`);
+          assert((await page.getByText(debtNote).count()) === 0, `${name} S4 #${round}: Deleted debt stayed gone`);
+          assert((srv.body?.transactions || []).length === expectedServerCount, `${name} S4 #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedServerCount}`);
+        },
+        {
+          expectedPresentTxIds: keptAfterPostDel,
+          expectedAbsentTxIds: deletedPostIds,
+          staleBackupAttempt: {
+            walletCash: 25000 + 8888,
+            transactions: batch68.slice(0, 5).map((x) => x.transaction),
+          },
+        }
+      );
     }
   } finally {
     await context.close();
@@ -1272,7 +1600,18 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     const c1DebtNote = `${tag}_UI_Debt_1`;
     await createUiDirectDebtOffline(page, c1Name, '100', c1DebtNote, 'دين لك');
 
-    // Queue 69 distinct local contacts + 69 debts in the past (total = 70 contacts & 70 debts)
+    const c1Ids = await page.evaluate(
+      async ({ uid, cName, dNote }) => {
+        const { storageService } = await import('/src/services/storageService.ts');
+        const c = (storageService.getContacts(uid, 'ONLINE') || []).find((x) => x.name === cName);
+        const t = (storageService.getTransactions(uid, 'ONLINE') || []).find((x) => String(x.note || '').includes(dNote));
+        return { contactId: c?.id || '', debtId: t?.id || '' };
+      },
+      { uid: alice.user.id, cName: c1Name, dNote: c1DebtNote }
+    );
+    assert(Boolean(c1Ids.contactId) && Boolean(c1Ids.debtId), `${name}: Captured UI offline contactId & debtId`);
+
+    // Queue 69 distinct local contacts + 69 debts in the past (total = 70 contacts & 70 debts; half with dueDate!)
     const extraContacts = [];
     const batch69 = [];
     let extraCash = 0;
@@ -1299,31 +1638,59 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       batch69.push(
         buildDirectTxItem(`tx-${tag}-${u}-${i}`, 'LEND', amt, {
           dateIso: new Date(baseMs + i * 2000).toISOString(),
+          withDueDate: i % 2 === 0,
           contact: cObj,
-          note: `${tag}_BatchDebt_${i}`,
+          note: `${tag}_BatchDebt_${String(i).padStart(2, '0')}_tx`,
         })
       );
     }
+
+    const all70ContactIds = new Set([c1Ids.contactId, ...extraContacts.map((c) => c.id)]);
+    const all70DebtIds = new Set([c1Ids.debtId, ...batch69.map((b) => b.transaction.id)]);
+    const remaining69ContactIds = new Set(extraContacts.map((c) => c.id));
+    const remaining69DebtIds = new Set(batch69.map((b) => b.transaction.id));
 
     let expectedCash = round2(30000 - 100 + extraCash);
     let expectedOwed = round2(100 + extraOwed);
     await enqueueBatchInBrowserVault(page, alice.user.id, batch69, extraContacts, expectedCash);
 
     // STRICT 3x Real Browser Reloads OFFLINE BEFORE restoring internet
-    await verifyBrowserReloads3x(page, `${name} Pre-Reconnect Offline (70 contacts + 70 debts)`, false, async (round) => {
-      await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
-      const bal = await getDisplayedHeaderBalances(page);
-      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Offline #${round}: wallet=${bal.walletCash}`);
-      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Offline #${round}: owed=${bal.owedToYou}`);
-      await clickDesktopTab(page, /الأشخاص والأرصدة/);
-      await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-      await page.getByText(c1Name).first().waitFor({ state: 'visible', timeout: 6000 });
-      await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
-    });
+    await verifyBrowserReloads3x(
+      page,
+      `${name} Pre-Reconnect Offline (70 contacts + 70 debts)`,
+      false,
+      async (round) => {
+        await page.getByText('بانتظار الإرسال: 70').first().waitFor({ state: 'visible', timeout: 8000 });
+        const bal = await getDisplayedHeaderBalances(page);
+        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} Offline #${round}: wallet=${bal.walletCash}`);
+        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} Offline #${round}: owed=${bal.owedToYou}`);
+        await clickDesktopTab(page, /الأشخاص والأرصدة/);
+        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+        await page.getByText(c1Name).first().waitFor({ state: 'visible', timeout: 6000 });
+        await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
+      },
+      {
+        userId: alice.user.id,
+        expectedPresentTxIds: all70DebtIds,
+        expectedPresentContactIds: all70ContactIds,
+      }
+    );
 
     let expectedSyncCount = 70;
     let offlineContactDeleted = false;
+    let c1PreDeleteObjs = null;
     if (variant === 'OFFLINE_DELETE_CONTACT_DEBT') {
+      c1PreDeleteObjs = await page.evaluate(
+        async ({ uid, cId, dId }) => {
+          const { storageService } = await import('/src/services/storageService.ts');
+          return {
+            contact: (storageService.getContacts(uid, 'ONLINE') || []).find((c) => c.id === cId) || null,
+            tx: (storageService.getTransactions(uid, 'ONLINE') || []).find((t) => t.id === dId) || null,
+          };
+        },
+        { uid: alice.user.id, cId: c1Ids.contactId, dId: c1Ids.debtId }
+      );
+
       // Verify active-debt offline contacts cannot be archived or deleted before clearing debts
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
       await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
@@ -1353,17 +1720,29 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       offlineContactDeleted = true;
 
       // 3x Real Browser Reloads Offline AFTER deleting offline debt + emptied offline contact, STILL BEFORE internet restores
-      await verifyBrowserReloads3x(page, `${name} Post-OfflineDelete Offline (69 queued, contact removed)`, false, async (round) => {
-        await page.getByText('بانتظار الإرسال: 69').first().waitFor({ state: 'visible', timeout: 8000 });
-        const bal = await getDisplayedHeaderBalances(page);
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} OffDel #${round}: wallet=${bal.walletCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} OffDel #${round}: owed=${bal.owedToYou}`);
-        await clickDesktopTab(page, /سجل المعاملات/);
-        assert((await page.getByText(c1DebtNote).count()) === 0, `${name} OffDel #${round}: offline deleted debt stayed gone`);
-        await clickDesktopTab(page, /الأشخاص والأرصدة/);
-        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-        assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} OffDel #${round}: offline deleted contact stayed gone`);
-      });
+      await verifyBrowserReloads3x(
+        page,
+        `${name} Post-OfflineDelete Offline (69 queued, contact removed)`,
+        false,
+        async (round) => {
+          await page.getByText('بانتظار الإرسال: 69').first().waitFor({ state: 'visible', timeout: 8000 });
+          const bal = await getDisplayedHeaderBalances(page);
+          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} OffDel #${round}: wallet=${bal.walletCash}`);
+          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} OffDel #${round}: owed=${bal.owedToYou}`);
+          await clickDesktopTab(page, /سجل المعاملات/);
+          assert((await page.getByText(c1DebtNote).count()) === 0, `${name} OffDel #${round}: offline deleted debt stayed gone`);
+          await clickDesktopTab(page, /الأشخاص والأرصدة/);
+          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+          assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} OffDel #${round}: offline deleted contact stayed gone`);
+        },
+        {
+          userId: alice.user.id,
+          expectedPresentTxIds: remaining69DebtIds,
+          expectedAbsentTxIds: [c1Ids.debtId],
+          expectedPresentContactIds: remaining69ContactIds,
+          expectedAbsentContactIds: [c1Ids.contactId],
+        }
+      );
     }
 
     // Restore Internet -> Auto-Flush
@@ -1376,36 +1755,55 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     const sJson = await sResp.json();
     assert(sJson.appliedCount === expectedSyncCount, `${name}: Synced exact ${expectedSyncCount} contact debts cleanly`);
 
-    // Immediate post-reconnect stability check (BEFORE mix/edits/settles/deletes)
+    // Immediate post-reconnect stability check
     const immediateContactBal = await getDisplayedHeaderBalances(page);
     assert(Math.abs(immediateContactBal.walletCash - expectedCash) <= 0.05, `${name} Immediate Reconnect: wallet=${immediateContactBal.walletCash} === ${expectedCash}`);
     assert(Math.abs(immediateContactBal.owedToYou - expectedOwed) <= 0.05, `${name} Immediate Reconnect: owed=${immediateContactBal.owedToYou} === ${expectedOwed}`);
 
-    // Add +3 Bilateral Friend & +3 Online Direct Mix if configured
+    // Add +6 Bilateral Friend & +3 Online Direct Mix if configured
     const mixRes = await applyMixIfRequested(page, alice, bob, `${tag}_${u}`);
+    if (bob) {
+      await verifyBilateralMixDeleteLock(page, alice, bob, mixRes, name);
+    }
     expectedCash = round2(expectedCash + mixRes.walletDelta);
     expectedOwed = round2(expectedOwed + mixRes.owedToOwnerDelta);
     const expectedIOwe = round2(mixRes.iOweDelta);
+    const activeContactIdsNow = offlineContactDeleted ? remaining69ContactIds : all70ContactIds;
+    const activeDebtIdsNow = offlineContactDeleted ? remaining69DebtIds : all70DebtIds;
+    const stage1PresentTxIds = new Set([...activeDebtIdsNow, ...mixRes.friendTxIds]);
 
-    // Batched Stage 1: 15s (6x2.5s) verification after 70 Contacts sync (+ Mix when present)
-    const stage1Count = expectedSyncCount + (bob ? 6 : 0);
-    await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 1: Post-Sync (+Mix=${Boolean(bob)})`, async (round, bal, srv) => {
-      assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S1 #${round}: wallet=${bal.walletCash}`);
-      assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S1 #${round}: owed=${bal.owedToYou}`);
-      assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S1 #${round}: iOwe=${bal.youOwe}`);
-      assert((srv.body?.transactions || []).length === stage1Count, `${name} S1 #${round}: Server tx count=${stage1Count}`);
-      if (offlineContactDeleted) {
-        assert(!(srv.body?.contacts || []).some((c) => c?.name === c1Name), `${name} S1 #${round}: Offline deleted contact stays absent`);
+    // Batched Stage 1: 15s (6x2.5s) verification after Contacts sync (+ Mix when present)
+    const stage1Count = expectedSyncCount + (bob ? 9 : 0);
+    await verifyBrowserNoOscillation15s(
+      page,
+      alice,
+      `${name} Stage 1: Post-Sync (+Mix=${Boolean(bob)})`,
+      async (round, bal, srv) => {
+        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S1 #${round}: wallet=${bal.walletCash}`);
+        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S1 #${round}: owed=${bal.owedToYou}`);
+        assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S1 #${round}: iOwe=${bal.youOwe}`);
+        assert((srv.body?.transactions || []).length === stage1Count, `${name} S1 #${round}: Server tx count=${stage1Count}`);
+        if (bob) {
+          const bobRest = await restoreLedger(bob);
+          assert((bobRest.body?.transactions || []).length === mixRes.friendTxIds.length, `${name} S1 #${round}: Friend ledger clean (${mixRes.friendTxIds.length} txs)`);
+        }
+      },
+      {
+        expectedPresentTxIds: stage1PresentTxIds,
+        expectedAbsentTxIds: offlineContactDeleted ? [c1Ids.debtId] : [],
+        expectedPresentContactIds: activeContactIdsNow,
+        expectedAbsentContactIds: offlineContactDeleted ? [c1Ids.contactId] : [],
+        ...(offlineContactDeleted && c1PreDeleteObjs
+          ? {
+              staleBackupAttempt: {
+                walletCash: 30000,
+                contacts: [c1PreDeleteObjs.contact].filter(Boolean),
+                transactions: [c1PreDeleteObjs.tx].filter(Boolean),
+              },
+            }
+          : {}),
       }
-      if (bob) {
-        const bobRest = await restoreLedger(bob);
-        assert((bobRest.body?.transactions || []).length === 3, `${name} S1 #${round}: Friend ledger clean (3 txs)`);
-      }
-    });
-
-    let expectedFinalTxCount = stage1Count;
-    let contactShouldStayAbsent = offlineContactDeleted;
-    let debtShouldStayAbsent = variant === 'OFFLINE_DELETE_CONTACT_DEBT';
+    );
 
     if (variant !== 'OFFLINE_DELETE_CONTACT_DEBT') {
       // Edit 3x (>2 edits!) on c1DebtNote if configured (100 -> 115 -> 130 -> 120)
@@ -1417,12 +1815,18 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         settledAmt = 120;
 
         // Batched Stage 2: 15s (6x2.5s) verification after 3x Edits
-        await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 2: Post-Edit-3X`, async (round, bal, srv) => {
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S2 #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S2 #${round}: owed=${bal.owedToYou}`);
-          const srvDebt = (srv.body?.transactions || []).find((t) => String(t.note || '').includes(c1DebtNote));
-          assert((srvDebt?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: c1Debt has >=3 edits`);
-        });
+        await verifyBrowserNoOscillation15s(
+          page,
+          alice,
+          `${name} Stage 2: Post-Edit-3X`,
+          async (round, bal, srv) => {
+            assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S2 #${round}: wallet=${bal.walletCash}`);
+            assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S2 #${round}: owed=${bal.owedToYou}`);
+            const srvDebt = (srv.body?.transactions || []).find((t) => String(t.note || '').includes(c1DebtNote));
+            assert((srvDebt?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: c1Debt has >=3 edits`);
+          },
+          { expectedPresentTxIds: stage1PresentTxIds, expectedPresentContactIds: all70ContactIds }
+        );
       }
 
       await clickDesktopTab(page, /الأشخاص والأرصدة/);
@@ -1433,43 +1837,122 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
       assert((await c1Card.getByRole('button', { name: /أرشفة/ }).count()) === 0, `${name}: Archive blocked while debt active`);
       assert((await c1Card.getByRole('button', { name: 'حذف' }).count()) === 0, `${name}: Delete blocked while debt active`);
 
+      let expectedFinalTxCount = stage1Count;
+      let txsAlreadyDeleted = false;
+
       if (variant === 'DELETE_TX_BEFORE_ARCHIVE') {
+        // Delete c1DebtNote via UI + delete remaining 69 active debts so ALL 70 contacts have 0 active debt BEFORE Archive #1!
         await deleteDirectTxUI(page, c1DebtNote, true);
         expectedCash = round2(expectedCash + settledAmt);
         expectedOwed = round2(expectedOwed - settledAmt);
-        expectedFinalTxCount -= 1;
-        debtShouldStayAbsent = true;
-      } else if (cfg.settleMode === 'PARTIAL_FULL') {
-        const partAmt = settledAmt === 120 ? '50' : '40';
-        const remAmt = settledAmt === 120 ? '70' : '60';
-        await settleDirectDebtPartiallyThenFullyUI(page, c1DebtNote, partAmt, remAmt);
-        expectedCash = round2(expectedCash + settledAmt);
-        expectedOwed = round2(expectedOwed - settledAmt);
-        await page.waitForTimeout(220);
+        for (const b of batch69) {
+          const dRes = await apiReq(
+            '/api/transactions/delete-direct',
+            'POST',
+            { userId: alice.user.id, accountId: alice.user.id, transactionId: b.transaction.id },
+            { token: alice.token }
+          );
+          assert(dRes.status === 200, `${name}: Deleted active debt ${b.transaction.id} before archive`);
+        }
+        expectedCash = round2(expectedCash + 69 * 20);
+        expectedOwed = round2(expectedOwed - 69 * 20);
+        expectedFinalTxCount -= 70;
+        txsAlreadyDeleted = true;
 
-        // Batched Stage 3: 15s (6x2.5s) verification after Partial + Full Settlement
-        await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 3: Post-Settle`, async (round, bal, srv) => {
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3 #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: owed=${bal.owedToYou}`);
-          const srvDebt = (srv.body?.transactions || []).find((t) => String(t.note || '').includes(c1DebtNote));
-          assert(Boolean(srvDebt?.settled) && Number(srvDebt?.remainingAmount || 0) === 0, `${name} S3 #${round}: c1Debt settled`);
-        });
-      } else {
-        await c1Card.getByRole('button', { name: /تصفية الحساب/ }).click();
-        await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
-          page.getByRole('button', { name: 'تأكيد السداد' }).click()
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(page);
+
+        // PW-7E MANDATORY 15s (6x2.5s) Cycle right after deleting active txs BEFORE starting Archive #1!
+        await verifyBrowserNoOscillation15s(
+          page,
+          alice,
+          `${name} Stage 3 (PW-7E): Post-Delete-Before-Archive`,
+          async (round, bal, srv) => {
+            assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3-7E #${round}: wallet=${bal.walletCash}`);
+            assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3-7E #${round}: owed=${bal.owedToYou}`);
+            assert((srv.body?.transactions || []).length === expectedFinalTxCount, `${name} S3-7E #${round}: Server tx count=${expectedFinalTxCount}`);
+          },
+          {
+            expectedPresentTxIds: mixRes.friendTxIds,
+            expectedAbsentTxIds: all70DebtIds,
+            expectedPresentContactIds: all70ContactIds,
+            expectedArchivedCount: 0,
+          }
         );
-        expectedCash = round2(expectedCash + settledAmt);
-        expectedOwed = round2(expectedOwed - settledAmt);
-        await page.waitForTimeout(220);
+      } else {
+        // Settle c1DebtNote / c1Card via UI, then settle remaining 69 debts partially then fully in batch so ALL 70 debts have settled===true && remainingAmount===0!
+        if (cfg.settleMode === 'PARTIAL_FULL') {
+          const partAmt = settledAmt === 120 ? '50' : '40';
+          const remAmt = settledAmt === 120 ? '70' : '60';
+          await settleDirectDebtPartiallyThenFullyUI(page, c1DebtNote, partAmt, remAmt);
+          expectedCash = round2(expectedCash + settledAmt);
+          expectedOwed = round2(expectedOwed - settledAmt);
+        } else {
+          await c1Card.getByRole('button', { name: /تصفية الحساب/ }).click();
+          await triggerAndWaitApi(page, '/api/transactions/settle-direct', () =>
+            page.getByRole('button', { name: 'تأكيد السداد' }).click()
+          );
+          expectedCash = round2(expectedCash + settledAmt);
+          expectedOwed = round2(expectedOwed - settledAmt);
+        }
+        const sPartRes = await apiReq(
+          '/api/transactions/settle-direct',
+          'POST',
+          {
+            userId: alice.user.id,
+            accountId: alice.user.id,
+            settlements: batch69.map((b) => ({
+              transactionId: b.transaction.id,
+              debtAmount: 8,
+              paymentAmount: 8,
+              paymentCurrency: 'USD',
+            })),
+          },
+          { token: alice.token }
+        );
+        assert(sPartRes.status === 200 && sPartRes.body?.settledCount === 69, `${name}: Partially settled remaining 69 contact debts`);
+        const sFullRes = await apiReq(
+          '/api/transactions/settle-direct',
+          'POST',
+          {
+            userId: alice.user.id,
+            accountId: alice.user.id,
+            settlements: batch69.map((b) => ({
+              transactionId: b.transaction.id,
+              debtAmount: 12,
+              paymentAmount: 12,
+              paymentCurrency: 'USD',
+            })),
+          },
+          { token: alice.token }
+        );
+        assert(sFullRes.status === 200 && sFullRes.body?.settledCount === 69, `${name}: Fully settled remaining 69 contact debts`);
+        expectedCash = round2(expectedCash + 69 * 20);
+        expectedOwed = round2(expectedOwed - 69 * 20);
 
-        await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 3: Post-Account-Settle`, async (round, bal) => {
-          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3 #${round}: wallet=${bal.walletCash}`);
-          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: owed=${bal.owedToYou}`);
-        });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(page);
+
+        // Batched Stage 3: 15s (6x2.5s) verification asserting settled===true && remainingAmount===0 on ALL 70 debts!
+        await verifyBrowserNoOscillation15s(
+          page,
+          alice,
+          `${name} Stage 3: Post-Settle-All-70`,
+          async (round, bal) => {
+            assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S3 #${round}: wallet=${bal.walletCash}`);
+            assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: owed=${bal.owedToYou}`);
+          },
+          {
+            expectedPresentTxIds: stage1PresentTxIds,
+            expectedSettledTxIds: all70DebtIds,
+            expectedPresentContactIds: all70ContactIds,
+            expectedArchivedCount: 0,
+          }
+        );
       }
 
-      // Archive -> Restore -> Archive -> Restore TWICE via real UI (with 15s stability on Archive #1 and Restore #2)
+      // Archive -> Restore -> Archive -> Restore TWICE across ALL 70 contacts!
+      // c1Name is archived/restored via REAL UI clicks, and remaining 69 contacts synced via /api/sync/backup
       for (let archRound = 1; archRound <= 2; archRound++) {
         await clickDesktopTab(page, /الأشخاص والأرصدة/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
@@ -1483,17 +1966,57 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         );
         await activeCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
+        const preArchSrv = await restoreLedger(alice);
+        const archIso = new Date(Date.now() + archRound * 4000).toISOString();
+        const archAllContacts = (preArchSrv.body?.contacts || []).map((c) =>
+          all70ContactIds.has(c.id) ? { ...c, isArchived: true, archivedAt: archIso, updatedAt: archIso, unarchivedAt: undefined } : c
+        );
+        const archAllTxs = (preArchSrv.body?.transactions || []).map((t) =>
+          all70DebtIds.has(t.id) ? { ...t, isArchived: true, archivedAt: archIso, updatedAt: archIso, unarchivedAt: undefined } : t
+        );
+        const batchArchRes = await apiReq(
+          '/api/sync/backup',
+          'POST',
+          {
+            userId: alice.user.id,
+            accountId: alice.user.id,
+            username: alice.user.username,
+            mode: 'ONLINE',
+            contacts: archAllContacts,
+            transactions: archAllTxs,
+          },
+          { token: alice.token, bypassCooldown: true }
+        );
+        assert(batchArchRes.status === 200, `${name} Arch Round #${archRound}: Archived all 70 contacts`);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(page);
+
         if (archRound === 1) {
-          await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 4A: Archived (15s)`, async (r) => {
-            await clickDesktopTab(page, /الأشخاص والأرصدة/);
-            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} Arch #${r}: stays out of active list`);
-            await clickDesktopTab(page, /الأرشيف/);
-            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            await page.locator('div.rounded-3xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
-          });
+          await verifyBrowserNoOscillation15s(
+            page,
+            alice,
+            `${name} Stage 4A: All 70 Archived (15s)`,
+            async (r) => {
+              await clickDesktopTab(page, /الأشخاص والأرصدة/);
+              await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} Arch #${r}: ${c1Name} stays out of active list`);
+              assert((await page.locator('h4', { hasText: `${tag}_Contact_70` }).count()) === 0, `${name} Arch #${r}: Contact_70 stays out of active list`);
+              await clickDesktopTab(page, /الأرشيف/);
+              await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              await page.locator('div.rounded-3xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+              await page.locator('div.rounded-3xl', { hasText: `${tag}_Contact_70` }).first().waitFor({ state: 'visible', timeout: 6000 });
+            },
+            {
+              expectedArchivedContactIds: all70ContactIds,
+              expectedArchivedCount: 70,
+              expectedArchivedTxIds: txsAlreadyDeleted ? [] : all70DebtIds,
+              expectedSettledTxIds: txsAlreadyDeleted ? [] : all70DebtIds,
+              expectedAbsentTxIds: txsAlreadyDeleted ? all70DebtIds : [],
+            }
+          );
         }
 
+        // Restore c1Name via UI, then unarchive contacts 2..70
         await clickDesktopTab(page, /الأرشيف/);
         await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
         const archCard = page.locator('div.rounded-3xl', { hasText: c1Name }).first();
@@ -1503,26 +2026,82 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         );
         await archCard.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
+        const preUnarchSrv = await restoreLedger(alice);
+        const unarchIso = new Date(Date.now() + archRound * 4000 + 2000).toISOString();
+        const unarchAllContacts = (preUnarchSrv.body?.contacts || []).map((c) => {
+          if (!all70ContactIds.has(c.id)) return c;
+          const cp = { ...c, isArchived: false, unarchivedAt: unarchIso, updatedAt: unarchIso };
+          delete cp.archivedAt;
+          return cp;
+        });
+        const unarchAllTxs = (preUnarchSrv.body?.transactions || []).map((t) => {
+          if (!all70DebtIds.has(t.id)) return t;
+          const cp = { ...t, isArchived: false, unarchivedAt: unarchIso, updatedAt: unarchIso };
+          delete cp.archivedAt;
+          return cp;
+        });
+        const batchUnarchRes = await apiReq(
+          '/api/sync/backup',
+          'POST',
+          {
+            userId: alice.user.id,
+            accountId: alice.user.id,
+            username: alice.user.username,
+            mode: 'ONLINE',
+            contacts: unarchAllContacts,
+            transactions: unarchAllTxs,
+          },
+          { token: alice.token, bypassCooldown: true }
+        );
+        assert(batchUnarchRes.status === 200, `${name} Restore Round #${archRound}: Restored all 70 contacts`);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(page);
+
         if (archRound === 2) {
-          await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 4B: Restored x2 (15s)`, async (r) => {
-            await clickDesktopTab(page, /الأرشيف/);
-            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            assert((await page.locator('div.rounded-3xl', { hasText: c1Name }).count()) === 0, `${name} Restore #${r}: stays out of archive`);
-            await clickDesktopTab(page, /الأشخاص والأرصدة/);
-            await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
-          });
-        } else {
-          await clickDesktopTab(page, /الأشخاص والأرصدة/);
-          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-          await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+          await verifyBrowserNoOscillation15s(
+            page,
+            alice,
+            `${name} Stage 4B: All 70 Restored x2 (15s)`,
+            async (r) => {
+              await clickDesktopTab(page, /الأرشيف/);
+              await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              assert((await page.locator('div.rounded-3xl', { hasText: c1Name }).count()) === 0, `${name} Restore #${r}: ${c1Name} stays out of archive`);
+              assert((await page.locator('div.rounded-3xl', { hasText: `${tag}_Contact_70` }).count()) === 0, `${name} Restore #${r}: Contact_70 stays out of archive`);
+              await clickDesktopTab(page, /الأشخاص والأرصدة/);
+              await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              await page.locator('div.rounded-2xl', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+              await page.locator('div.rounded-2xl', { hasText: `${tag}_Contact_70` }).first().waitFor({ state: 'visible', timeout: 6000 });
+            },
+            {
+              expectedPresentContactIds: all70ContactIds,
+              expectedArchivedCount: 0,
+              expectedSettledTxIds: txsAlreadyDeleted ? [] : all70DebtIds,
+              expectedAbsentTxIds: txsAlreadyDeleted ? all70DebtIds : [],
+              staleBackupAttempt: {
+                walletCash: 30000,
+                contacts: archAllContacts.slice(0, 5),
+                transactions: txsAlreadyDeleted ? [] : archAllTxs.slice(0, 5),
+              },
+            }
+          );
         }
       }
 
-      if (variant === 'DELETE_TX_ONLY' || variant === 'DELETE_TX_THEN_CONTACT') {
+      // 5. Post-Restore Deletion Variants (All 70 txs / contacts!)
+      let contactsDeletedAll = false;
+      if (!txsAlreadyDeleted && (variant === 'DELETE_TX_ONLY' || variant === 'DELETE_TX_THEN_CONTACT')) {
         await deleteDirectTxUI(page, c1DebtNote, true);
-        expectedFinalTxCount -= 1;
-        debtShouldStayAbsent = true;
+        for (const b of batch69) {
+          const dRes = await apiReq(
+            '/api/transactions/delete-direct',
+            'POST',
+            { userId: alice.user.id, accountId: alice.user.id, transactionId: b.transaction.id },
+            { token: alice.token }
+          );
+          assert(dRes.status === 200, `${name}: Deleted settled debt ${b.transaction.id}`);
+        }
+        expectedFinalTxCount -= 70;
+        txsAlreadyDeleted = true;
       }
 
       if (variant === 'DELETE_CONTACT' || variant === 'DELETE_TX_THEN_CONTACT' || variant === 'DELETE_TX_BEFORE_ARCHIVE') {
@@ -1538,34 +2117,73 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
           page.getByRole('button', { name: 'نعم، احذف نهائياً' }).click()
         );
         await delCard.waitFor({ state: 'hidden', timeout: 6000 }).catch(() => {});
-        contactShouldStayAbsent = true;
-        if (!debtShouldStayAbsent) {
-          expectedFinalTxCount -= 1;
-          debtShouldStayAbsent = true;
+
+        const preDelSrv = await restoreLedger(alice);
+        const remainingContactsAfterAll = (preDelSrv.body?.contacts || []).filter((c) => !all70ContactIds.has(c.id));
+        const remainingTxsAfterAll = (preDelSrv.body?.transactions || []).filter((t) => !all70DebtIds.has(t.id));
+        const delAllContactsRes = await apiReq(
+          '/api/sync/backup',
+          'POST',
+          {
+            userId: alice.user.id,
+            accountId: alice.user.id,
+            username: alice.user.username,
+            mode: 'ONLINE',
+            contacts: remainingContactsAfterAll,
+            transactions: remainingTxsAfterAll,
+            deletedContactIds: Array.from(all70ContactIds),
+            deletedTransactionIds: Array.from(all70DebtIds),
+          },
+          { token: alice.token, bypassCooldown: true }
+        );
+        assert(delAllContactsRes.status === 200, `${name}: Deleted all 70 contacts cleanly`);
+        contactsDeletedAll = true;
+        if (!txsAlreadyDeleted) {
+          expectedFinalTxCount -= 70;
+          txsAlreadyDeleted = true;
         }
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAuthenticatedShell(page);
       }
 
-      // Batched Stage 5: 15s (6x2.5s) verification after Post-Restore Deletion
-      await verifyBrowserNoOscillation15s(page, alice, `${name} Stage 5: Post-Delete`, async (round, bal, srv) => {
-        assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S5 #${round}: wallet=${bal.walletCash}`);
-        assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S5 #${round}: owed=${bal.owedToYou}`);
-        assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S5 #${round}: iOwe=${bal.youOwe}`);
+      // Batched Stage 5: 15s (6x2.5s) verification after Post-Restore Deletion (+ Stale Backup Check)
+      await verifyBrowserNoOscillation15s(
+        page,
+        alice,
+        `${name} Stage 5: Post-Delete (All 70)`,
+        async (round, bal, srv) => {
+          assert(Math.abs(bal.walletCash - expectedCash) <= 0.05, `${name} S5 #${round}: wallet=${bal.walletCash}`);
+          assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S5 #${round}: owed=${bal.owedToYou}`);
+          assert(Math.abs(bal.youOwe - expectedIOwe) <= 0.05, `${name} S5 #${round}: iOwe=${bal.youOwe}`);
 
-        await clickDesktopTab(page, /الأشخاص والأرصدة/);
-        await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-        await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
-        if (contactShouldStayAbsent) {
-          assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} S5 #${round}: Deleted contact stayed absent`);
-          assert(!(srv.body?.contacts || []).some((c) => c?.name === c1Name), `${name} S5 #${round}: Deleted contact absent on server`);
-        } else {
-          await page.locator('h4', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+          await clickDesktopTab(page, /الأشخاص والأرصدة/);
+          await page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+          if (contactsDeletedAll) {
+            assert((await page.locator('h4', { hasText: c1Name }).count()) === 0, `${name} S5 #${round}: Deleted contact 1 stayed absent`);
+            assert((await page.locator('h4', { hasText: `${tag}_Contact_70` }).count()) === 0, `${name} S5 #${round}: Deleted contact 70 stayed absent`);
+          } else {
+            await page.locator('h4', { hasText: c1Name }).first().waitFor({ state: 'visible', timeout: 6000 });
+            await page.getByText(`${tag}_Contact_70`).first().waitFor({ state: 'visible', timeout: 6000 });
+          }
+          if (txsAlreadyDeleted) {
+            await clickDesktopTab(page, /سجل المعاملات/);
+            assert((await page.getByText(c1DebtNote).count()) === 0, `${name} S5 #${round}: Deleted debt stayed absent`);
+          }
+          assert((srv.body?.transactions || []).length === expectedFinalTxCount, `${name} S5 #${round}: Server tx count === ${expectedFinalTxCount}`);
+        },
+        {
+          expectedPresentTxIds: mixRes.friendTxIds,
+          expectedAbsentTxIds: txsAlreadyDeleted ? all70DebtIds : [],
+          expectedPresentContactIds: contactsDeletedAll ? [] : all70ContactIds,
+          expectedAbsentContactIds: contactsDeletedAll ? all70ContactIds : [],
+          expectedArchivedCount: 0,
+          staleBackupAttempt: {
+            walletCash: 30000 + 5000,
+            contacts: extraContacts,
+            transactions: batch69.map((b) => b.transaction),
+          },
         }
-        if (debtShouldStayAbsent) {
-          await clickDesktopTab(page, /سجل المعاملات/);
-          assert((await page.getByText(c1DebtNote).count()) === 0, `${name} S5 #${round}: Deleted debt stayed absent`);
-        }
-        assert((srv.body?.transactions || []).length === expectedFinalTxCount, `${name} S5 #${round}: Server tx count === ${expectedFinalTxCount}`);
-      });
+      );
     }
   } finally {
     await context.close();

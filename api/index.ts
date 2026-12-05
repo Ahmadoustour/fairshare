@@ -17221,11 +17221,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         .flatMap((id) => expandServerTxAliases(id))
         .filter((id) => id && !immutableTxIdsForPreFilter.has(id))
     );
+    const reqClientUpdatedMs = parseIsoMsServer(req.body?.clientUpdatedAt || req.body?.updatedAt);
+    const serverLedgerUpdatedMs = Math.max(0, ...sameModeKeys.map((k) => parseIsoMsServer(ledgers[k]?.updatedAt)));
+    const isStaleClientBackup = Boolean(reqClientUpdatedMs > 0 && serverLedgerUpdatedMs > 0 && reqClientUpdatedMs < serverLedgerUpdatedMs);
+    const serverDeletedContactIdsSet = new Set<string>(
+      (Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : [])
+        .map((k: any) => String(k || '').trim().toLowerCase().replace(/^@+/, ''))
+        .filter(Boolean)
+    );
     const preMergeDeletedTxSet = new Set<string>([...rawReqDeletedTxSet, ...serverDeletedTxSet]);
     const isClientTxPreMergeDeleted = (tx: any): boolean => {
       if (!tx) return false;
-      const isDirectNonSettlement = isDirectTxServer(tx) && !isServerSettlementTx(tx);
-      return isTxDeletedBySetServer(tx, isDirectNonSettlement ? rawReqDeletedTxSet : preMergeDeletedTxSet);
+      return isTxDeletedBySetServer(tx, preMergeDeletedTxSet);
     };
     const explicitReaddedDirectIds = new Set<string>();
 
@@ -17235,14 +17242,6 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     for (const clientTx of sanitizedTransactions) {
       if (isClientTxPreMergeDeleted(clientTx)) {
         continue;
-      }
-      if (isDirectTxServer(clientTx) && !isServerSettlementTx(clientTx)) {
-        if (clientTx.id) {
-          for (const a of expandServerTxAliases(clientTx.id)) explicitReaddedDirectIds.add(a);
-        }
-        if (clientTx.originalTxId) {
-          for (const a of expandServerTxAliases(clientTx.originalTxId)) explicitReaddedDirectIds.add(a);
-        }
       }
       const serverMatch = findSameServerTxInIndex(serverExistingIndex, clientTx);
       if (serverMatch) {
@@ -17646,10 +17645,14 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     // Silent daily limit on newly created local contacts (75 / 24h rolling window)
     const contactQuotaKey = resolveContactQuotaKey(userId, user?.username);
     const verifiedBackupFriends = getAcceptedFriendUsernamesSet(user?.username || req.body?.username);
+    const effectiveDeletedContactFilterSet = new Set<string>([
+      ...deletedContactSet,
+      ...Array.from(serverDeletedContactIdsSet),
+    ]);
     const newlyCreatedLocalContacts = collectNewlyCreatedServerLocalContacts(
       Array.isArray(contacts) ? contacts : [],
       serverExistingContacts,
-      deletedContactSet,
+      effectiveDeletedContactFilterSet,
       verifiedBackupFriends
     );
     if (newlyCreatedLocalContacts.length > 0) {
@@ -17806,8 +17809,11 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         const cId = String(c.id || '').trim().toLowerCase();
         const cName = String(c.name || '').trim().toLowerCase().replace(/^@+/, '');
         const cUser = sanitizeUsername(c.username || extractLegacyOnlineFriendUsernameServer(c.id) || c.name);
-        if (cId && deletedContactSet.has(cId)) return false;
+        const cUpdMs = parseIsoMsServer(c.updatedAt);
+        const isStaleContactItem = isStaleClientBackup || (cUpdMs > 0 && serverLedgerUpdatedMs > 0 && cUpdMs < serverLedgerUpdatedMs);
+        if (cId && (deletedContactSet.has(cId) || serverDeletedContactIdsSet.has(cId))) return false;
         if (!cId && cName && deletedContactSet.has(cName)) return false;
+        if (isStaleContactItem && cName && serverDeletedContactIdsSet.has(cName)) return false;
         if (!isServerLocalContact(c) && cUser && unfriendedPeerSet.has(cUser)) return false;
         return isContactOnlineServer(c);
       });

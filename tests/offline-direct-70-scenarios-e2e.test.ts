@@ -141,6 +141,11 @@ async function restoreLedger(u: TestUser) {
   return res.body;
 }
 
+interface OfflineReloadOpts {
+  expectedPresentContactIds?: Set<string>;
+  expectedAbsentContactIds?: Set<string>;
+}
+
 /**
  * Verifies ZERO oscillation and ZERO missing transactions/contacts across 3 consecutive
  * offline cold reloads (wiping in-memory cache each reload) BEFORE internet is restored.
@@ -155,8 +160,10 @@ function verifyOfflineReloads(
   expectedTxIdsPresent: Set<string>,
   expectedTxIdsAbsent: Set<string> = new Set(),
   expectedMinContactsCount = 0,
-  reloadCount = 3
+  reloadCount = 3,
+  opts: OfflineReloadOpts = {}
 ) {
+  let baselineSig: string | null = null;
   for (let round = 1; round <= reloadCount; round++) {
     clearVaultCacheForTest();
     const txs = storageService.getTransactions(owner.user.id, 'ONLINE');
@@ -177,9 +184,37 @@ function verifyOfflineReloads(
       expect(idSet.has(absId)).toBe(false);
     }
 
+    const contactIdSet = new Set(contacts.map((c) => String(c.id)));
+    for (const reqCid of opts.expectedPresentContactIds || []) {
+      expect(contactIdSet.has(reqCid)).toBe(true);
+    }
+    for (const absCid of opts.expectedAbsentContactIds || []) {
+      expect(contactIdSet.has(absCid)).toBe(false);
+    }
+
     const people = recalculateAndSummarizeContacts(contacts, txs, owner.username);
     expect(Math.abs(people.owedToMe - expectedOwed)).toBeLessThanOrEqual(0.05);
     expect(Math.abs(people.iOwe - expectedIOwe)).toBeLessThanOrEqual(0.05);
+
+    const perPersonNet = contacts
+      .map((c) => {
+        const m = calculateContactDebtMetrics(c, txs, owner.username);
+        return [String(c.id || c.username || c.name), round2(Number(m.netBalanceUSD || 0))];
+      })
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+
+    const sig = JSON.stringify({
+      cash: round2(Number(cash)),
+      owed: round2(people.owedToMe),
+      iOwe: round2(people.iOwe),
+      perPersonNet,
+      txStates: txs
+        .map((t) => `${t.id}:${t.status || ''}:${Boolean(t.settled)}:${typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA'}:${t.dueDate || ''}`)
+        .sort(),
+      contactIds: contacts.map((c) => `${c.id}:${Boolean(c.isArchived)}`).sort(),
+    });
+    if (!baselineSig) baselineSig = sig;
+    else expect(sig).toBe(baselineSig);
   }
 }
 
@@ -208,12 +243,27 @@ async function fetchFullDomainSnapshot(u: TestUser) {
   };
 }
 
+interface StabilityVerifyOpts {
+  expectedPresentContactIds?: Set<string>;
+  expectedAbsentContactIds?: Set<string>;
+  expectedArchivedContactIds?: Set<string>;
+  expectedArchivedCount?: number;
+  expectedArchivedTxIds?: Set<string>;
+  expectedSettledTxIds?: Set<string>;
+  expectedMinHistoryTxIds?: Map<string, number>;
+  staleBackupAttempt?: {
+    contacts?: Contact[];
+    transactions?: Transaction[];
+    walletCash?: number;
+  };
+}
+
 /**
  * Unified 15-second Anti-Oscillation Check (6 real reloads spaced every 2.5s = 15s total).
- * Verifies ALL 6 domains simultaneously in every cycle:
+ * Verifies ALL 6 domains simultaneously in every cycle (rounds 1..6):
  *   1) Wallet (walletCash)
  *   2) People (owedToMe, iOwe, AND per-person net balances)
- *   3) Transactions (count, IDs, remainingAmount, settled)
+ *   3) Transactions (count, IDs, status, remainingAmount, settled, dueDate, pending*)
  *   4) Archive (archived txs & contacts counts/IDs)
  *   5) Friends & Friend Requests (friends, incoming, outgoing)
  *   6) Notifications (count, IDs, unread count)
@@ -227,8 +277,27 @@ async function restoreAndVerifyNoOscillation(
   expectedAbsentIds: Set<string> = new Set(),
   extraRequiredIds: string[] = [],
   reloadCount = OSCILLATION_ROUNDS,
-  intervalMs = OSCILLATION_INTERVAL_MS
+  intervalMs = OSCILLATION_INTERVAL_MS,
+  opts: StabilityVerifyOpts = {}
 ) {
+  if (opts.staleBackupAttempt) {
+    const staleIso = '2020-01-01T00:00:00.000Z';
+    const staleRes = await apiReq()
+      .post('/api/sync/backup')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({
+        userId: owner.user.id,
+        accountId: owner.user.id,
+        username: owner.username,
+        mode: 'ONLINE',
+        walletCash: opts.staleBackupAttempt.walletCash ?? 999_999,
+        contacts: (opts.staleBackupAttempt.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
+        transactions: (opts.staleBackupAttempt.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
+        clientUpdatedAt: staleIso,
+      });
+    expect([200, 400, 409, 429]).toContain(staleRes.status);
+  }
+
   const restores: any[] = [];
   const snapshots: Array<{
     walletCash: number;
@@ -244,6 +313,7 @@ async function restoreAndVerifyNoOscillation(
     incomingReqCount: number;
     outgoingReqCount: number;
     notifIds: string[];
+    notifUnreadCount: number;
   }> = [];
 
   for (let round = 1; round <= reloadCount; round++) {
@@ -260,14 +330,19 @@ async function restoreAndVerifyNoOscillation(
     const txs = (r.transactions || []) as Transaction[];
     const contacts = (r.contacts || []) as Contact[];
 
+    const txById = new Map<string, Transaction>();
     const idSet = new Set<string>();
     for (const t of txs) {
       if (t.id) {
         idSet.add(t.id);
-        idSet.add(String(t.id).replace(/^tx_mirror_/, ''));
+        txById.set(t.id, t);
+        const stripped = String(t.id).replace(/^tx_mirror_/, '');
+        idSet.add(stripped);
+        if (!txById.has(stripped)) txById.set(stripped, t);
       }
       if (t.originalTxId) {
         idSet.add(t.originalTxId);
+        if (!txById.has(t.originalTxId)) txById.set(t.originalTxId, t);
       }
     }
     for (const reqId of expectedTxIdsPresent) {
@@ -278,6 +353,38 @@ async function restoreAndVerifyNoOscillation(
     }
     for (const extId of extraRequiredIds) {
       expect(idSet.has(extId)).toBe(true);
+    }
+    for (const settledId of opts.expectedSettledTxIds || []) {
+      const stTx = txById.get(settledId);
+      expect(stTx).toBeDefined();
+      expect(Boolean(stTx?.settled)).toBe(true);
+      expect(Number(stTx?.remainingAmount ?? 0)).toBe(0);
+    }
+    if (opts.expectedMinHistoryTxIds) {
+      for (const [txId, minLen] of opts.expectedMinHistoryTxIds.entries()) {
+        const hTx = txById.get(txId);
+        expect(hTx).toBeDefined();
+        expect(Array.isArray(hTx?.amountModificationHistory)).toBe(true);
+        expect((hTx?.amountModificationHistory || []).length).toBeGreaterThanOrEqual(minLen);
+      }
+    }
+
+    const contactById = new Map(contacts.map((c) => [String(c.id), c]));
+    for (const reqCid of opts.expectedPresentContactIds || []) {
+      expect(contactById.has(reqCid)).toBe(true);
+    }
+    for (const absCid of opts.expectedAbsentContactIds || []) {
+      expect(contactById.has(absCid)).toBe(false);
+    }
+    if (opts.expectedArchivedContactIds) {
+      for (const archCid of opts.expectedArchivedContactIds) {
+        expect(Boolean(contactById.get(archCid)?.isArchived)).toBe(true);
+      }
+    }
+    if (opts.expectedArchivedTxIds) {
+      for (const archTid of opts.expectedArchivedTxIds) {
+        expect(Boolean(txById.get(archTid)?.isArchived)).toBe(true);
+      }
     }
 
     const people = recalculateAndSummarizeContacts(contacts, txs, owner.username);
@@ -294,16 +401,26 @@ async function restoreAndVerifyNoOscillation(
     const txRemainingState = txs
       .map((t) => {
         const rem = typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA';
-        return `${t.id}:${rem}:${Boolean(t.settled)}`;
+        return `${t.id}:${t.status || ''}:${rem}:${Boolean(t.settled)}:${t.dueDate || ''}:${Boolean(t.isArchived)}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`;
       })
       .sort();
 
     const archivedTxIds = txs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort();
     const archivedContactIds = contacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort();
-    const friendsCount = (full.requests.friends || []).length;
-    const incomingReqCount = (full.requests.incoming || []).length;
-    const outgoingReqCount = (full.requests.outgoing || []).length;
+    if (typeof opts.expectedArchivedCount === 'number') {
+      expect(archivedContactIds.length).toBe(opts.expectedArchivedCount);
+    }
+    const friendUsernames = (full.requests.friends || [])
+      .map((f: any) => cleanUsername(typeof f === 'string' ? f : (f?.username || f?.name || f?.id)))
+      .filter(Boolean)
+      .sort();
+    const incomingReqIds = (full.requests.incoming || []).map((r: any) => String(r?.id || '')).sort();
+    const outgoingReqIds = (full.requests.outgoing || []).map((r: any) => String(r?.id || '')).sort();
+    const friendsCount = friendUsernames.length;
+    const incomingReqCount = incomingReqIds.length;
+    const outgoingReqCount = outgoingReqIds.length;
     const notifIds = full.notifications.map((n: any) => String(n.id || '')).sort();
+    const notifUnreadCount = full.notifications.filter((n: any) => !n.read && !n.isRead).length;
 
     // Mirror browser local vault save & cold reload parity on every online reload
     storageService.saveTransactions(txs, owner.user.id, 'ONLINE');
@@ -326,7 +443,11 @@ async function restoreAndVerifyNoOscillation(
       friendsCount,
       incomingReqCount,
       outgoingReqCount,
+      friendUsernames,
+      incomingReqIds,
+      outgoingReqIds,
       notifIds,
+      notifUnreadCount,
     };
     snapshots.push(snap);
 
@@ -344,7 +465,11 @@ async function restoreAndVerifyNoOscillation(
       expect(snap.friendsCount).toBe(base.friendsCount);
       expect(snap.incomingReqCount).toBe(base.incomingReqCount);
       expect(snap.outgoingReqCount).toBe(base.outgoingReqCount);
+      expect(snap.friendUsernames).toEqual(base.friendUsernames);
+      expect(snap.incomingReqIds).toEqual(base.incomingReqIds);
+      expect(snap.outgoingReqIds).toEqual(base.outgoingReqIds);
       expect(snap.notifIds).toEqual(base.notifIds);
+      expect(snap.notifUnreadCount).toBe(base.notifUnreadCount);
     }
   }
 
@@ -480,6 +605,7 @@ function build70OfflineDirectBatch(
       attachedContact = targetC;
       expectedWalletDelta -= amt;
       expectedOwedToMe += amt;
+      const isDatedDebt = i % 4 === 0 || i % 4 === 1;
       txObj = {
         id: txId,
         contactId: targetC.id,
@@ -492,6 +618,7 @@ function build70OfflineDirectBatch(
         isDirectDebt: true,
         isDirectCashflow: false,
         isRequestCashflow: false,
+        ...(isDatedDebt ? { dueDate: futureDueIso } : {}),
         mode: 'ONLINE',
         status: 'CONFIRMED',
         settled: false,
@@ -500,7 +627,7 @@ function build70OfflineDirectBatch(
         createdAt: txIso,
         updatedAt: txIso,
         offlinePendingSync: true,
-        note: `دين لك أوفلاين ${i}`,
+        note: isDatedDebt ? `دين لك بأجل أوفلاين ${i}` : `دين لك أوفلاين ${i}`,
       };
     } else {
       // Dedicated shared debtor contacts s4..s5
@@ -509,6 +636,7 @@ function build70OfflineDirectBatch(
       attachedContact = targetC;
       expectedWalletDelta += amt;
       expectedIOwe += amt;
+      const isDatedDebt = i % 4 === 0 || i % 4 === 1;
       txObj = {
         id: txId,
         contactId: targetC.id,
@@ -521,6 +649,7 @@ function build70OfflineDirectBatch(
         isDirectDebt: true,
         isDirectCashflow: false,
         isRequestCashflow: false,
+        ...(isDatedDebt ? { dueDate: futureDueIso } : {}),
         mode: 'ONLINE',
         status: 'CONFIRMED',
         settled: false,
@@ -529,7 +658,7 @@ function build70OfflineDirectBatch(
         createdAt: txIso,
         updatedAt: txIso,
         offlinePendingSync: true,
-        note: `دين عليك أوفلاين ${i}`,
+        note: isDatedDebt ? `دين عليك بأجل أوفلاين ${i}` : `دين عليك أوفلاين ${i}`,
       };
     }
 
@@ -593,8 +722,8 @@ async function syncOfflineBatchOnline(owner: TestUser, built: BuiltOfflineBatch)
 }
 
 /**
- * Adds 3 bilateral friend debts (A->B lend 30, B->A lend 20 confirmed by A, A->B lend 15) +
- * 3 online direct transactions (direct expense 12, direct income 25, direct debt lend 18)
+ * Adds 6 diverse bilateral friend transactions (lend undated/dated, borrow undated/dated,
+ * request expense undated, request income dated) + 3 online direct transactions
  * returning exact deltas to assert zero conflict and zero wallet drift.
  */
 async function add3FriendAnd3OnlineDirectTxs(
@@ -611,101 +740,104 @@ async function add3FriendAnd3OnlineDirectTxs(
   friendContact: Contact;
 }> {
   const baseMs = Date.now() - 60_000;
+  const futureDueIso = new Date(Date.now() + 10 * 86_400_000).toISOString();
   const friendTxIds: string[] = [];
   const onlineDirectTxIds: string[] = [];
 
-  // 3 bilateral friend transactions
-  // F1: owner lends friend 30 USD -> owner wallet -30, friend owes owner +30
-  clearRateLimitFor(owner.user.id);
-  clearRateLimitFor(friend.user.id);
-  const f1Id = `tx-fr1-${tag}`;
-  const f1Create = await apiReq()
-    .post('/api/transactions/create-online')
-    .set('Authorization', `Bearer ${owner.token}`)
-    .send({
-      senderUserId: owner.user.id,
-      senderUsername: owner.username,
-      senderName: owner.user.name,
-      targetUsername: friend.username,
-      transaction: {
-        id: f1Id,
-        contactName: friend.username,
-        originalAmount: 30,
-        signedAmount: -30,
-        originalCurrency: 'USD',
-        flowType: 'YOU_PAID_THEM',
-        category: 'Loan & Repayment',
-        mode: 'ONLINE',
-        date: new Date(baseMs).toISOString(),
-      },
-    });
-  expect(f1Create.status).toBe(200);
-  const f1Conf = await apiReq()
-    .post('/api/transactions/respond-online')
-    .set('Authorization', `Bearer ${friend.token}`)
-    .send({ responderUsername: friend.username, senderUsername: owner.username, actionType: 'CONFIRM', transactionId: f1Id });
-  expect(f1Conf.status).toBe(200);
-  friendTxIds.push(f1Id);
+  const sendAndConfirm = async (
+    sender: TestUser,
+    receiver: TestUser,
+    id: string,
+    offsetMs: number,
+    txBody: Record<string, any>
+  ) => {
+    clearRateLimitFor(sender.user.id);
+    clearRateLimitFor(receiver.user.id);
+    const cr = await apiReq()
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${sender.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: sender.user.id,
+        senderUsername: sender.username,
+        senderName: sender.user.name,
+        targetUsername: receiver.username,
+        transaction: {
+          id,
+          contactName: `@${receiver.username}`,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          date: new Date(baseMs + offsetMs).toISOString(),
+          ...txBody,
+        },
+      });
+    expect(cr.status).toBe(200);
+    const cf = await apiReq()
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${receiver.token}`)
+      .send({ responderUsername: receiver.username, senderUsername: sender.username, actionType: 'CONFIRM', transactionId: id });
+    expect(cf.status).toBe(200);
+    friendTxIds.push(id);
+  };
 
-  // F2: owner lends friend 40 USD -> owner wallet -40, friend owes owner +40
-  const f2Id = `tx-fr2-${tag}`;
-  const f2Create = await apiReq()
-    .post('/api/transactions/create-online')
-    .set('Authorization', `Bearer ${owner.token}`)
-    .send({
-      senderUserId: owner.user.id,
-      senderUsername: owner.username,
-      senderName: owner.user.name,
-      targetUsername: friend.username,
-      transaction: {
-        id: f2Id,
-        contactName: friend.username,
-        originalAmount: 40,
-        signedAmount: -40,
-        originalCurrency: 'USD',
-        flowType: 'YOU_PAID_THEM',
-        category: 'Loan & Repayment',
-        mode: 'ONLINE',
-        date: new Date(baseMs + 20_000).toISOString(),
-      },
-    });
-  expect(f2Create.status).toBe(200);
-  const f2Conf = await apiReq()
-    .post('/api/transactions/respond-online')
-    .set('Authorization', `Bearer ${friend.token}`)
-    .send({ responderUsername: friend.username, senderUsername: owner.username, actionType: 'CONFIRM', transactionId: f2Id });
-  expect(f2Conf.status).toBe(200);
-  friendTxIds.push(f2Id);
+  // 1) Owner -> Friend: YOU_PAID_THEM undated (30 USD) => owner cash -30, owed +30
+  await sendAndConfirm(owner, friend, `tx-fr1-${tag}`, 0, {
+    originalAmount: 30,
+    signedAmount: -30,
+    flowType: 'YOU_PAID_THEM',
+    category: 'Loan & Repayment',
+  });
 
-  // F3: friend lends owner 20 USD -> owner confirms -> owner wallet +20, owner owes friend +20 (net with friend: +50 owed to owner)
-  const f3Id = `tx-fr3-${tag}`;
-  const f3Create = await apiReq()
-    .post('/api/transactions/create-online')
-    .set('Authorization', `Bearer ${friend.token}`)
-    .send({
-      senderUserId: friend.user.id,
-      senderUsername: friend.username,
-      senderName: friend.user.name,
-      targetUsername: owner.username,
-      transaction: {
-        id: f3Id,
-        contactName: owner.username,
-        originalAmount: 20,
-        signedAmount: -20,
-        originalCurrency: 'USD',
-        flowType: 'YOU_PAID_THEM',
-        category: 'Loan & Repayment',
-        mode: 'ONLINE',
-        date: new Date(baseMs + 40_000).toISOString(),
-      },
-    });
-  expect(f3Create.status).toBe(200);
-  const f3Conf = await apiReq()
-    .post('/api/transactions/respond-online')
-    .set('Authorization', `Bearer ${owner.token}`)
-    .send({ responderUsername: owner.username, senderUsername: friend.username, actionType: 'CONFIRM', transactionId: f3Id });
-  expect(f3Conf.status).toBe(200);
-  friendTxIds.push(f3Id);
+  // 2) Owner -> Friend: YOU_PAID_THEM dated (40 USD) => owner cash -40, owed +40
+  await sendAndConfirm(owner, friend, `tx-fr2-${tag}`, 10_000, {
+    originalAmount: 40,
+    signedAmount: -40,
+    remainingAmount: 40,
+    dueDate: futureDueIso,
+    flowType: 'YOU_PAID_THEM',
+    category: 'Loan & Repayment',
+  });
+
+  // 3) Friend -> Owner: YOU_PAID_THEM undated (20 USD) => owner cash +20, iOwe +20
+  await sendAndConfirm(friend, owner, `tx-fr3-${tag}`, 20_000, {
+    originalAmount: 20,
+    signedAmount: -20,
+    flowType: 'YOU_PAID_THEM',
+    category: 'Loan & Repayment',
+  });
+
+  // 4) Owner -> Friend: THEY_GAVE_YOU dated (15 USD) => owner cash +15, iOwe +15
+  await sendAndConfirm(owner, friend, `tx-fr4-${tag}`, 30_000, {
+    originalAmount: 15,
+    signedAmount: 15,
+    remainingAmount: 15,
+    dueDate: futureDueIso,
+    flowType: 'THEY_GAVE_YOU',
+    category: 'Loan & Repayment',
+  });
+
+  // 5) Owner -> Friend: Request EXPENSE undated (10 USD) => owner cash -10, friend cash +10
+  await sendAndConfirm(owner, friend, `tx-fr5-${tag}`, 40_000, {
+    originalAmount: 10,
+    signedAmount: -10,
+    flowType: 'EXPENSE',
+    isRequestCashflow: true,
+    requestCashflowKind: 'EXPENSE',
+    category: 'Groceries',
+  });
+
+  // 6) Owner -> Friend: Request INCOME dated (25 USD) => owner owed +25, friend iOwe +25
+  await sendAndConfirm(owner, friend, `tx-fr6-${tag}`, 50_000, {
+    originalAmount: 25,
+    signedAmount: 25,
+    remainingAmount: 25,
+    dueDate: futureDueIso,
+    flowType: 'INCOME',
+    isRequestCashflow: true,
+    requestCashflowKind: 'INCOME',
+    category: 'Salary & Bonus',
+  });
 
   // 3 online direct transactions via /api/transactions/create-direct
   const d1Id = `tx-od1-${tag}`;
@@ -808,10 +940,10 @@ async function add3FriendAnd3OnlineDirectTxs(
   return {
     friendTxIds,
     onlineDirectTxIds,
-    // Wallet delta: -30 -40 +20 (friend) -12 +25 -18 (direct online) = -55
-    ownerWalletDelta: -55,
-    // Net friend balance: -30 -40 +20 = -50 -> owner is owed 50 by friend
-    friendOwedDelta: 50,
+    // Wallet delta: -30 -40 +20 +15 -10 (bilateral) -12 +25 -18 (direct online) = -50
+    ownerWalletDelta: -50,
+    // Net friend balance: (30 + 40 + 25) - (20 + 15) = +60 owed to owner
+    friendOwedDelta: 60,
     friendIOweDelta: 0,
     // Direct online debt d3 lends 18
     localDirectOwedDelta: 18,
@@ -1097,7 +1229,18 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedIOwe,
         offlineIds,
         new Set(),
-        extraMixIds
+        extraMixIds,
+        OSCILLATION_ROUNDS,
+        OSCILLATION_INTERVAL_MS,
+        modeCfg.scenario === 'CREATE_ONLY'
+          ? {
+              staleBackupAttempt: {
+                walletCash: owner.initialCash + 3333,
+                contacts: built.localContacts,
+                transactions: offlineTxs.slice(0, 5),
+              },
+            }
+          : {}
       );
       let people = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
       const target70FromServer = () =>
@@ -1110,6 +1253,8 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedOwed = round2(expectedOwed + editDelta.owedToMeDelta);
         expectedIOwe = round2(expectedIOwe + editDelta.iOweDelta);
 
+        const minHistMap = new Map<string, number>();
+        for (const id of offlineIds) minHistMap.set(id, 3);
         restored = await restoreAndVerifyNoOscillation(
           owner,
           expectedCash,
@@ -1117,13 +1262,19 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           expectedIOwe,
           offlineIds,
           new Set(),
-          extraMixIds
+          extraMixIds,
+          OSCILLATION_ROUNDS,
+          OSCILLATION_INTERVAL_MS,
+          {
+            expectedMinHistoryTxIds: minHistMap,
+            staleBackupAttempt: {
+              walletCash: owner.initialCash,
+              contacts: restored.contacts || [],
+              transactions: offlineTxs,
+            },
+          }
         );
         people = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
-        for (const t of target70FromServer()) {
-          expect(Array.isArray(t.amountModificationHistory)).toBe(true);
-          expect(t.amountModificationHistory!.length).toBeGreaterThanOrEqual(3);
-        }
       }
 
       if (modeCfg.scenario === 'EDIT_PARTIAL_FULL' || modeCfg.scenario === 'SETTLE_ONLY' || modeCfg.scenario === 'EDIT_SETTLE_DELETE') {
@@ -1145,7 +1296,17 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           expectedIOwe,
           offlineIds,
           new Set(),
-          extraMixIds
+          extraMixIds,
+          OSCILLATION_ROUNDS,
+          OSCILLATION_INTERVAL_MS,
+          {
+            expectedSettledTxIds: new Set(settleable.map((t) => t.id)),
+            staleBackupAttempt: {
+              walletCash: owner.initialCash,
+              contacts: restored.contacts || [],
+              transactions: offlineTxs,
+            },
+          }
         );
       }
 
@@ -1164,18 +1325,44 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           expectedIOwe,
           new Set(),
           offlineIds,
-          extraMixIds
+          extraMixIds,
+          OSCILLATION_ROUNDS,
+          OSCILLATION_INTERVAL_MS,
+          {
+            staleBackupAttempt: {
+              walletCash: owner.initialCash + 5000,
+              contacts: restored.contacts || [],
+              transactions: offlineTxs,
+            },
+          }
         );
         expect(target70FromServer()).toHaveLength(0);
         people = recalculateAndSummarizeContacts(restored.contacts || [], restored.transactions || [], owner.username);
       }
 
       // 5. If friend exists, verify friend's ledger was NEVER polluted by the 70 local direct txs
+      //    AND enforce Rule 3 strict 403 delete-lock on confirmed bilateral friend txs on BOTH sides!
       if (friend && mixInfo) {
         const friendRest = await restoreLedger(friend);
         const fTxs = (friendRest.transactions || []) as Transaction[];
         expect(fTxs.some((t) => offlineIds.has(t.id))).toBe(false);
-        expect(fTxs.length).toBe(3);
+        expect(fTxs.length).toBe(mixInfo.friendTxIds.length);
+        for (const fTxId of mixInfo.friendTxIds) {
+          const ownCopy = (restored.transactions || []).find((t: any) => t.id === fTxId || t.originalTxId === fTxId);
+          const friendCopy = fTxs.find((t: any) => t.id === fTxId || t.originalTxId === fTxId);
+          expect(ownCopy).toBeDefined();
+          expect(friendCopy).toBeDefined();
+          for (const [actor, tid] of [
+            [owner, ownCopy.id],
+            [friend, friendCopy!.id],
+          ] as const) {
+            const lockRes = await apiReq()
+              .post('/api/transactions/delete-direct')
+              .set('Authorization', `Bearer ${actor.token}`)
+              .send({ userId: actor.user.id, accountId: actor.user.id, username: actor.username, transactionId: tid });
+            expect(lockRes.status).toBe(403);
+          }
+        }
       }
     } finally {
       ls.restore();
@@ -1303,9 +1490,14 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedIOwe,
         localTxIds,
         new Set(),
-        extraMixIds
+        extraMixIds,
+        OSCILLATION_ROUNDS,
+        OSCILLATION_INTERVAL_MS,
+        {
+          expectedPresentContactIds: localContactIds,
+          expectedArchivedCount: 0,
+        }
       );
-      expect((restored.contacts || []).filter((c: any) => localContactIds.has(c.id))).toHaveLength(70);
 
       // Guard check: archiving MUST be blocked while debts are still active/unsettled (even if opposing debts net to 0.00)
       const sampleActiveContact = (restored.contacts || []).find((c: any) => localContactIds.has(c.id));
@@ -1361,6 +1553,8 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedOwed = round2(expectedOwed + editDelta.owedToMeDelta);
         expectedIOwe = round2(expectedIOwe + editDelta.iOweDelta);
 
+        const minHistMap = new Map<string, number>();
+        for (const id of localTxIds) minHistMap.set(id, 3);
         restored = await restoreAndVerifyNoOscillation(
           owner,
           expectedCash,
@@ -1368,12 +1562,19 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           expectedIOwe,
           localTxIds,
           new Set(),
-          extraMixIds
+          extraMixIds,
+          OSCILLATION_ROUNDS,
+          OSCILLATION_INTERVAL_MS,
+          {
+            expectedPresentContactIds: localContactIds,
+            expectedMinHistoryTxIds: minHistMap,
+            staleBackupAttempt: {
+              walletCash: owner.initialCash,
+              contacts: restored.contacts || [],
+              transactions: offlineTxs,
+            },
+          }
         );
-        for (const t of (restored.transactions || []).filter((x: any) => localTxIds.has(x.id))) {
-          expect(Array.isArray(t.amountModificationHistory)).toBe(true);
-          expect(t.amountModificationHistory!.length).toBeGreaterThanOrEqual(3);
-        }
       }
 
       if (lifecycleMode === 'EDIT_SETTLE_ARCHIVE' || lifecycleMode === 'SETTLE_ONLY_ARCHIVE') {
@@ -1403,7 +1604,14 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         postSettleIOwe,
         txsAlreadyDeleted ? new Set() : localTxIds,
         txsAlreadyDeleted ? localTxIds : new Set(),
-        extraMixIds
+        extraMixIds,
+        OSCILLATION_ROUNDS,
+        OSCILLATION_INTERVAL_MS,
+        {
+          expectedPresentContactIds: localContactIds,
+          expectedSettledTxIds: txsAlreadyDeleted ? undefined : localTxIds,
+          expectedArchivedCount: 0,
+        }
       );
 
       const sampleZeroContact = (restored.contacts || []).find((c: any) => localContactIds.has(c.id));
@@ -1444,7 +1652,20 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
             postSettleIOwe,
             txsAlreadyDeleted ? new Set() : localTxIds,
             txsAlreadyDeleted ? localTxIds : new Set(),
-            extraMixIds
+            extraMixIds,
+            OSCILLATION_ROUNDS,
+            OSCILLATION_INTERVAL_MS,
+            {
+              expectedArchivedContactIds: localContactIds,
+              expectedArchivedCount: 70,
+              expectedArchivedTxIds: txsAlreadyDeleted ? undefined : localTxIds,
+              expectedSettledTxIds: txsAlreadyDeleted ? undefined : localTxIds,
+              staleBackupAttempt: {
+                walletCash: owner.initialCash + 4000,
+                contacts: built.localContacts,
+                transactions: txsAlreadyDeleted ? [] : offlineTxs,
+              },
+            }
           );
         } else {
           restored = await restoreLedger(owner);
@@ -1485,7 +1706,19 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
             postSettleIOwe,
             txsAlreadyDeleted ? new Set() : localTxIds,
             txsAlreadyDeleted ? localTxIds : new Set(),
-            extraMixIds
+            extraMixIds,
+            OSCILLATION_ROUNDS,
+            OSCILLATION_INTERVAL_MS,
+            {
+              expectedPresentContactIds: localContactIds,
+              expectedArchivedCount: 0,
+              expectedSettledTxIds: txsAlreadyDeleted ? undefined : localTxIds,
+              staleBackupAttempt: {
+                walletCash: owner.initialCash + 4000,
+                contacts: archivedContacts,
+                transactions: txsAlreadyDeleted ? [] : archivedTxs,
+              },
+            }
           );
         } else {
           restored = await restoreLedger(owner);
@@ -1509,9 +1742,19 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           expectedEndIOwe,
           new Set(),
           localTxIds,
-          extraMixIds
+          extraMixIds,
+          OSCILLATION_ROUNDS,
+          OSCILLATION_INTERVAL_MS,
+          {
+            expectedPresentContactIds: localContactIds,
+            expectedArchivedCount: 0,
+            staleBackupAttempt: {
+              walletCash: owner.initialCash + 4500,
+              contacts: restored.contacts || [],
+              transactions: offlineTxs,
+            },
+          }
         );
-        expect((restored.contacts || []).filter((c: any) => localContactIds.has(c.id))).toHaveLength(70);
       }
 
       if (deletionMode === 'DELETE_CONTACTS_AFTER_RESTORE' || deletionMode === 'DELETE_TXS_THEN_CONTACTS') {
@@ -1562,9 +1805,19 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           expectedEndIOwe,
           new Set(),
           localTxIds,
-          extraMixIds
+          extraMixIds,
+          OSCILLATION_ROUNDS,
+          OSCILLATION_INTERVAL_MS,
+          {
+            expectedAbsentContactIds: localContactIds,
+            expectedArchivedCount: 0,
+            staleBackupAttempt: {
+              walletCash: owner.initialCash + 5000,
+              contacts: built.localContacts,
+              transactions: offlineTxs,
+            },
+          }
         );
-        expect((restored.contacts || []).filter((c: any) => localContactIds.has(c.id))).toHaveLength(0);
       }
 
       // Final Wallet & People Balances Conservation Check
@@ -1573,9 +1826,26 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       expect(Math.abs(finalPeople.owedToMe - expectedEndOwed)).toBeLessThanOrEqual(0.05);
       expect(Math.abs(finalPeople.iOwe - expectedEndIOwe)).toBeLessThanOrEqual(0.05);
 
-      if (friend) {
+      if (friend && mixInfo) {
         const friendRest = await restoreLedger(friend);
-        expect((friendRest.transactions || []).length).toBe(3);
+        const fTxs = (friendRest.transactions || []) as any[];
+        expect(fTxs.length).toBe(mixInfo.friendTxIds.length);
+        for (const fTxId of mixInfo.friendTxIds) {
+          const ownCopy = (restored.transactions || []).find((t: any) => t.id === fTxId || t.originalTxId === fTxId);
+          const friendCopy = fTxs.find((t: any) => t.id === fTxId || t.originalTxId === fTxId);
+          expect(ownCopy).toBeDefined();
+          expect(friendCopy).toBeDefined();
+          for (const [actor, tid] of [
+            [owner, ownCopy.id],
+            [friend, friendCopy.id],
+          ] as const) {
+            const lockRes = await apiReq()
+              .post('/api/transactions/delete-direct')
+              .set('Authorization', `Bearer ${actor.token}`)
+              .send({ userId: actor.user.id, accountId: actor.user.id, username: actor.username, transactionId: tid });
+            expect(lockRes.status).toBe(403);
+          }
+        }
       }
     } finally {
       ls.restore();
@@ -1661,10 +1931,11 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       let expectedCash = postOfflineDelSnapshot.walletCash;
       let expectedOwed = postOfflineDelSnapshot.owedToMe;
       let expectedIOwe = postOfflineDelSnapshot.iOwe;
+      let mixInfo: Awaited<ReturnType<typeof add3FriendAnd3OnlineDirectTxs>> | null = null;
       let extraMixIds: string[] = [];
 
       if (friend) {
-        const mixInfo = await add3FriendAnd3OnlineDirectTxs(owner, friend, `od_${tag}_${baseSeed}`);
+        mixInfo = await add3FriendAnd3OnlineDirectTxs(owner, friend, `od_${tag}_${baseSeed}`);
         extraMixIds = [...mixInfo.friendTxIds, ...mixInfo.onlineDirectTxIds];
         expectedCash = round2(expectedCash + mixInfo.ownerWalletDelta);
         expectedOwed = round2(expectedOwed + mixInfo.friendOwedDelta + mixInfo.localDirectOwedDelta);
@@ -1678,8 +1949,23 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedIOwe,
         keptIdsOffline,
         deletedIdsOffline,
-        extraMixIds
+        extraMixIds,
+        OSCILLATION_ROUNDS,
+        OSCILLATION_INTERVAL_MS,
+        {
+          expectedPresentContactIds: new Set(built.localContacts.map((c) => c.id)),
+          staleBackupAttempt: {
+            walletCash: owner.initialCash + 7777,
+            contacts: built.localContacts,
+            transactions: offlineTxs,
+          },
+        }
       );
+
+      if (friend && mixInfo) {
+        const friendRest = await restoreLedger(friend);
+        expect((friendRest.transactions || []).length).toBe(mixInfo.friendTxIds.length);
+      }
     } finally {
       ls.restore();
     }
@@ -1811,14 +2097,14 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         keptTxIds,
         deletedTxIds,
         35,
-        3
+        3,
+        {
+          expectedPresentContactIds: keptContactIds,
+          expectedAbsentContactIds: deletedContactIds,
+        }
       );
-      clearVaultCacheForTest();
-      const postDelLocalContacts = storageService.getContacts(owner.user.id, 'ONLINE');
-      expect(postDelLocalContacts.filter((c) => keptContactIds.has(c.id))).toHaveLength(35);
-      expect(postDelLocalContacts.some((c) => deletedContactIds.has(c.id))).toBe(false);
 
-      // 3. Restore internet -> flush only remaining 35 queued contact-debts -> (Mix +3/+3) -> 3x online reloads
+      // 3. Restore internet -> flush only remaining 35 queued contact-debts -> (Mix +6/+3) -> 15s online reloads
       const outbox = storageService.getOfflineDirectOutbox(owner.user.id);
       expect(outbox).toHaveLength(35);
       const syncRes = await apiReq()
@@ -1845,30 +2131,36 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       let expectedOwed = postOfflineDel.owedToMe;
       let expectedIOwe = postOfflineDel.iOwe;
       let extraMixIds: string[] = [];
+      let mixFriendTxCount = 0;
 
       if (friend) {
         const mixInfo = await add3FriendAnd3OnlineDirectTxs(owner, friend, `c70od_${tag}_${baseSeed}`);
         extraMixIds = [...mixInfo.friendTxIds, ...mixInfo.onlineDirectTxIds];
+        mixFriendTxCount = mixInfo.friendTxIds.length;
         expectedCash = round2(expectedCash + mixInfo.ownerWalletDelta);
         expectedOwed = round2(expectedOwed + mixInfo.friendOwedDelta + mixInfo.localDirectOwedDelta);
         expectedIOwe = round2(expectedIOwe + mixInfo.friendIOweDelta);
       }
 
-      const restored = await restoreAndVerifyNoOscillation(
+      await restoreAndVerifyNoOscillation(
         owner,
         expectedCash,
         expectedOwed,
         expectedIOwe,
         keptTxIds,
         deletedTxIds,
-        extraMixIds
+        extraMixIds,
+        OSCILLATION_ROUNDS,
+        OSCILLATION_INTERVAL_MS,
+        {
+          expectedPresentContactIds: keptContactIds,
+          expectedAbsentContactIds: deletedContactIds,
+        }
       );
-      expect((restored.contacts || []).filter((c: any) => keptContactIds.has(c.id))).toHaveLength(35);
-      expect((restored.contacts || []).some((c: any) => deletedContactIds.has(c.id))).toBe(false);
 
       if (friend) {
         const friendRest = await restoreLedger(friend);
-        expect((friendRest.transactions || []).length).toBe(3);
+        expect((friendRest.transactions || []).length).toBe(mixFriendTxCount);
       }
     } finally {
       ls.restore();
