@@ -139,6 +139,15 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
       'utf-8'
     );
 
+    // /api/friends/respond error with lang='ar' in body (even with English Accept-Language header) must respond in Arabic
+    const respondMissingAr = await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', `Bearer ${u1.token}`)
+      .set('Accept-Language', 'en-US')
+      .send({ requestId: 'nonexistent_req_id', username: u1.user.username, action: 'ACCEPT', lang: 'ar' });
+    expect(respondMissingAr.status).toBe(404);
+    expect(respondMissingAr.body.error).toContain('طلب الصداقة غير موجود');
+
     // Re-send friend request after unfriend -> MUST succeed cleanly (no alreadyFriends error!)
     const resendRes = await request(app)
       .post('/api/friends/send-request')
@@ -227,9 +236,9 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
 
   it('Bug 4: Account deletion prevents zombie login/restored transactions across Cloudflare/worker cache & keeps availability/registration synced', async () => {
     const ts = Date.now();
-    const sameUsername = `zomb_user_${ts}`;
+    const sameUsername = `zb_${ts}`;
     const sameEmail = `zomb.user.${ts}@example.com`;
-    const otherUsername = `keep_user_${ts}`;
+    const otherUsername = `kp_${ts}`;
     const otherEmail = `keep.user.${ts}@example.com`;
     const pass = 'Pass123!@#';
 
@@ -341,10 +350,25 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
     };
     const origFetch = global.fetch;
     const kvStore = new Map<string, string>();
-    // Seed ONLY revocation key & kept user in Cloudflare KV (oldAcc is absent + revoked remotely)
-    kvStore.set(`fairshare_revoked_user:${encodeURIComponent(String(oldAcc.user.id).toLowerCase())}`, JSON.stringify({ revokedAt: Date.now() }));
-    kvStore.set(`fairshare_user:${encodeURIComponent(String(kept.user.id).toLowerCase())}`, JSON.stringify(kept.user));
-    kvStore.set(`fairshare_user_idx_name:${encodeURIComponent(otherUsername)}`, String(kept.user.id).toLowerCase());
+    const seedZombieKvAndDisk = () => {
+      kvStore.set(`fairshare_revoked_user:${encodeURIComponent(String(oldAcc.user.id).toLowerCase())}`, JSON.stringify({ revokedAt: Date.now() }));
+      kvStore.set(`fairshare_user:${encodeURIComponent(String(kept.user.id).toLowerCase())}`, JSON.stringify(kept.user));
+      kvStore.set(`fairshare_user_idx_name:${encodeURIComponent(otherUsername)}`, String(kept.user.id).toLowerCase());
+      kvStore.set(`fairshare_user:${encodeURIComponent(String(oldAcc.user.id).toLowerCase())}`, JSON.stringify({ ...oldAcc.user, walletCash: 750 }));
+      kvStore.set(`fairshare_user_idx_name:${encodeURIComponent(sameUsername)}`, String(oldAcc.user.id).toLowerCase());
+      kvStore.set(`fairshare_user_idx_email:${encodeURIComponent(sameEmail)}`, String(oldAcc.user.id).toLowerCase());
+      kvStore.set('fairshare_users', JSON.stringify([{ ...oldAcc.user, walletCash: 750 }, kept.user]));
+      kvStore.set('fairshare_ledgers', JSON.stringify({
+        [`${oldAcc.user.id}_${oldAcc.user.id}_ONLINE`]: {
+          userId: oldAcc.user.id,
+          username: sameUsername,
+          walletCash: 750,
+          contacts: [],
+          transactions: [{ id: `tx_old_zombie_${ts}`, signedAmount: -250 }],
+        },
+      }));
+    };
+    seedZombieKvAndDisk();
 
     // Plant stale zombie user & ledger on disk as if an un-synced Vercel instance had cached them
     const staleUserFile = path.join(USERS_SPLIT_DIR, `${encodeURIComponent(String(oldAcc.user.id).toLowerCase())}.json`);
@@ -390,6 +414,47 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
         .set('x-bypass-cooldown', 'true')
         .send({ identifier: sameUsername, password: pass });
       expect(cfZombieLogin.status).toBe(401);
+
+      // Re-seed zombie KV & disk right before register-init to simulate a fresh stale worker handling signup directly
+      seedZombieKvAndDisk();
+      fs.writeFileSync(staleUserFile, JSON.stringify({ ...oldAcc.user, walletCash: 750 }), 'utf-8');
+
+      // Re-register-init with the SAME username & email in presence of stale revoked disk/KV zombie MUST succeed (never 409!)
+      const cfReReg = await request(app)
+        .post('/api/auth/register-init')
+        .set('x-fairshare-test', 'true')
+        .send({ username: sameUsername, email: sameEmail, password: 'NewPass123!@#', name: 'Fresh User' });
+      expect(cfReReg.status).toBe(201);
+      expect(cfReReg.body.user?.id).toBeTruthy();
+      expect(cfReReg.body.user.id).not.toBe(oldAcc.user.id);
+
+      const cfOtpRes = await request(app)
+        .post('/api/auth/send-verify-email-otp')
+        .set('Authorization', `Bearer ${cfReReg.body.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: cfReReg.body.user.id, email: sameEmail, username: sameUsername });
+      expect(cfOtpRes.status).toBe(200);
+
+      const cfConfirmRes = await request(app)
+        .post('/api/auth/confirm-verify-email-otp')
+        .set('Authorization', `Bearer ${cfReReg.body.token}`)
+        .send({ userId: cfReReg.body.user.id, email: sameEmail, otp: cfOtpRes.body.code });
+      expect(cfConfirmRes.status).toBe(200);
+
+      const cfNewLogin = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: sameUsername, password: 'NewPass123!@#' });
+      expect(cfNewLogin.status).toBe(200);
+      expect(cfNewLogin.body.user.id).toBe(cfReReg.body.user.id);
+
+      const cfFreshRestore = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${cfNewLogin.body.token}`)
+        .send({ userId: cfNewLogin.body.user.id, accountId: cfNewLogin.body.user.id, mode: 'ONLINE' });
+      expect(cfFreshRestore.status).toBe(200);
+      expect(cfFreshRestore.body.transactions || []).toHaveLength(0);
+      expect(Number(cfFreshRestore.body.walletCash || 0)).toBe(0);
     } finally {
       global.fetch = origFetch;
       for (const [k, v] of Object.entries(prevEnv)) {
@@ -400,17 +465,12 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
       try { if (fs.existsSync(staleLedgerFile)) fs.unlinkSync(staleLedgerFile); } catch {}
     }
 
-    // 4. Re-registering with the SAME username & email succeeds cleanly with a NEW userId & ZERO old transactions!
-    const reRegAcc = await registerVerifiedUser(sameUsername, sameEmail, 'NewPass123!@#', 'Fresh User');
-    expect(reRegAcc.user.id).not.toBe(oldAcc.user.id);
-
-    const freshRestore = await request(app)
-      .post('/api/sync/restore')
-      .set('Authorization', `Bearer ${reRegAcc.token}`)
-      .send({ userId: reRegAcc.user.id, accountId: reRegAcc.user.id, mode: 'ONLINE' });
-    expect(freshRestore.status).toBe(200);
-    expect(freshRestore.body.transactions || []).toHaveLength(0);
-    expect(Number(freshRestore.body.walletCash || 0)).toBe(0);
+    // 4. Local-worker re-registration & login with old password still rejected (new account has NewPass123!@#)
+    const staleOldPassAttempt = await request(app)
+      .post('/api/auth/login')
+      .set('x-bypass-cooldown', 'true')
+      .send({ identifier: sameUsername, password: pass });
+    expect(staleOldPassAttempt.status).toBe(401);
   });
 
   it('Bug 5 & Bug 6: Outgoing pending uses Hourglass + Edit/Cancel only, cancellation uses "إلغاء", "مرفوضة من الطرف الآخر" removed, and Notification header shows only "الإشعارات"', async () => {
@@ -516,17 +576,37 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
 
     const pendingFeedHtml = renderToStaticMarkup(
       React.createElement(UnifiedExpensesAndGroups, {
-        transactions: [outgoingPendingTx],
+        transactions: [
+          outgoingPendingTx,
+          {
+            ...outgoingPendingTx,
+            id: 'tx_out_ext_1',
+            status: 'CONFIRMED',
+            pendingExtension: {
+              requestedBy: 'alice',
+              requestedByRole: 'DEBTOR',
+              newDueDate: futureDue,
+              status: 'PENDING',
+              requestedAt: nowIso,
+            },
+          },
+        ],
         currencyCode: 'USD',
         lang: 'ar',
         onDeleteTransaction: () => {},
+        onEditPendingTransaction: () => {},
+        onCancelExtension: () => {},
         currentUsername: 'alice',
         activeSyncMode: 'ONLINE',
         highlightedTxId: outgoingPendingTx.id,
       })
     );
     expect(pendingFeedHtml).toContain('animate-hourglass-flip');
+    expect(pendingFeedHtml).toContain('تعديل');
+    expect(pendingFeedHtml).toContain('إلغاء الطلب');
     expect(pendingFeedHtml).not.toContain('إلغاء وسحب الطلب');
+    expect(pendingFeedHtml).not.toContain('قبول');
+    expect(pendingFeedHtml).not.toContain('مفاوضة');
 
     const feedHtml = renderToStaticMarkup(
       React.createElement(UnifiedExpensesAndGroups, {
@@ -607,6 +687,22 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
           isCancellation: true,
         },
       },
+      {
+        id: 'n_ext_canc_1',
+        type: 'DEBT_EXTENSION_REJECTED',
+        title: 'تم إلغاء طلب التمديد',
+        message: 'قام @alice بسحب وإلغاء طلب تمديد المهلة.',
+        createdAt: nowIso,
+        read: false,
+        transactionId: 'tx_out_pend_1',
+        meta: {
+          amount: 150,
+          currency: 'USD',
+          counterUsername: 'alice',
+          requestKind: 'EXTENSION',
+          isCancellation: true,
+        },
+      },
     ];
 
     const notifArHtml = renderToStaticMarkup(
@@ -623,8 +719,10 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
     expect(notifArHtml).not.toContain('جديد');
     expect(notifArHtml).not.toContain('متابعة مواعيد الديون، التمديد، وأمان الحساب وتسجيل الدخول');
     expect(notifArHtml).toContain('تم إلغاء المعاملة');
+    expect(notifArHtml).toContain('تم إلغاء طلب التمديد');
     expect(notifArHtml).toContain('تم إلغاء طلب التعديل');
     expect(notifArHtml).not.toContain('تم رفض المعاملة');
+    expect(notifArHtml).not.toContain('تم رفض طلب تمديد');
     expect(notifArHtml).not.toContain('رفض طلب تعديل');
 
     const notifEnHtml = renderToStaticMarkup(
@@ -704,5 +802,51 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
     expect(cancelNotif).toBeTruthy();
     expect(cancelNotif.meta?.isCancellation).toBe(true);
     expect(cancelNotif.title).toContain('إلغاء');
+
+    // End-to-end backend respond-online REJECT without reason NEVER emits 'مرفوضة من الطرف الآخر'
+    const rejTxId = `tx_rej_noreason_${ts}`;
+    const createRejTx = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${sUser.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: sUser.user.id,
+        senderUsername: sUser.user.username,
+        senderName: sUser.user.name,
+        targetUsername: rUser.user.username,
+        transaction: {
+          id: rejTxId,
+          contactName: `@${rUser.user.username}`,
+          senderUsername: sUser.user.username,
+          targetUsername: rUser.user.username,
+          signedAmount: 25,
+          originalAmount: 25,
+          originalCurrency: 'USD',
+          flowType: 'THEY_GAVE_YOU',
+          category: 'Loan & Repayment',
+          date: nowIso,
+          dueDate: futureDue,
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          note: 'Reject No Reason Test',
+        },
+      });
+    expect(createRejTx.status).toBe(200);
+
+    const rejectResp = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${rUser.token}`)
+      .send({
+        responderUsername: rUser.user.username,
+        senderUsername: sUser.user.username,
+        actionType: 'REJECT',
+        transactionId: rejTxId,
+      });
+    expect(rejectResp.status).toBe(200);
+    expect(rejectResp.body.transaction?.rejectionReason).not.toBe('مرفوضة من الطرف الآخر');
+
+    // Source invariant: App.tsx polling explicitly handles extensionHistory latest.status === 'CANCELLED' before falling back to DEBT_EXTENDED
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+    expect(appSrc).toContain("latest.status === 'CANCELLED'");
   });
 });

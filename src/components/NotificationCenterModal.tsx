@@ -388,6 +388,18 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'DEBT_EXTENSION_REJECTED': {
+        const isExtCancel = Boolean(
+          item.meta?.isCancellation ||
+          /إلغاء|الغاء|ملغا|ملغى|سحب|cancel/i.test(
+            `${item.title || ''} ${item.message || ''} ${item.meta?.reason || ''}`
+          )
+        );
+        if (isExtCancel) {
+          return {
+            title: arabicMode ? '✕ تم إلغاء طلب التمديد' : '✕ Extension Request Cancelled',
+            message: item.message || (arabicMode ? 'تم إلغاء طلب تمديد المهلة.' : 'Deadline extension request cancelled.'),
+          };
+        }
         const actor = item.meta?.counterUsername || item.meta?.contactName;
         if (actor || item.meta?.amount !== undefined) {
           return buildUnifiedRequestNotification({

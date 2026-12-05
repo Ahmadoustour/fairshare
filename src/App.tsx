@@ -3642,22 +3642,31 @@ export default function App() {
 
                   if (!wasActionByMe && !isDirectOnlyTransaction(ntx)) {
                     if (isCancellation) {
+                      const actorClean = (ntx.canceledBy || ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '');
+                      const cancAmt = Math.abs(ntx.originalAmount || ntx.signedAmount || 0);
+                      const cancCurr = ntx.originalCurrency || 'USD';
+                      const cancKind = inferTransactionRequestKind(ntx);
                       notificationService.addNotification({
                         id: `txresp_${canonicalTxKey}_CANCELLED`,
                         type: 'TRANSACTION_REJECTED',
                         title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Pending Transaction Cancelled',
                         message: isArabic
-                          ? `قام @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} بإلغاء المعاملة المالية المعلقة.`
-                          : `@${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} cancelled the pending financial transaction.`,
+                          ? `قام @${actorClean} بإلغاء المعاملة المالية المعلقة.`
+                          : `@${actorClean} cancelled the pending financial transaction.`,
                         transactionId: ntx.id,
                         meta: {
+                          amount: cancAmt,
+                          currency: cancCurr,
                           contactName: ntx.contactName,
+                          counterUsername: actorClean,
+                          requestKind: cancKind,
+                          isCancellation: true,
                         },
                       }, activeAccount.id);
                       showToast(
                         settings.language === 'ar'
-                          ? `✕ قام @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} بإلغاء المعاملة المعلقة`
-                          : `✕ @${(ntx.senderUsername || ntx.contactName || '').replace(/^@+/, '')} cancelled the pending transaction`
+                          ? `✕ قام @${actorClean} بإلغاء المعاملة المعلقة`
+                          : `✕ @${actorClean} cancelled the pending transaction`
                       );
                     } else {
                       const reqKind = inferTransactionRequestKind(ntx);
@@ -3686,10 +3695,16 @@ export default function App() {
                           requestKind: reqKind,
                         },
                       }, activeAccount.id);
+                      const cleanToastReason =
+                        ntx.rejectionReason &&
+                        ntx.rejectionReason.trim() !== 'مرفوضة من الطرف الآخر' &&
+                        ntx.rejectionReason.trim().toLowerCase() !== 'rejected by counterparty'
+                          ? `: "${ntx.rejectionReason}"`
+                          : '';
                       showToast(
                         settings.language === 'ar'
-                          ? `✕ قام الطرف الآخر برفض المعاملة المالية${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
-                          : `✕ Counterparty rejected the financial transaction${ntx.rejectionReason ? `: "${ntx.rejectionReason}"` : ''}`
+                          ? `✕ قام الطرف الآخر برفض المعاملة المالية${cleanToastReason}`
+                          : `✕ Counterparty rejected the financial transaction${cleanToastReason}`
                       );
                     }
                   }
@@ -3793,7 +3808,29 @@ export default function App() {
                   const extAmt = Math.abs(Number(ntx.remainingAmount ?? ntx.originalAmount ?? ntx.signedAmount ?? 0));
                   const extCurr = ntx.originalCurrency || 'USD';
                   const actorU = latest.extendedBy || ntx.contactName;
-                  if (latest.status === 'REJECTED') {
+                  const isLatestExtCancel =
+                    latest.status === 'CANCELLED' ||
+                    Boolean(latest.reason && /ملغاة|ملغى|إلغاء|سحب|cancel/i.test(latest.reason));
+                  if (isLatestExtCancel) {
+                    const actorClean = String(actorU || '').replace(/^@+/, '');
+                    notificationService.addNotification({
+                      type: 'DEBT_EXTENSION_REJECTED',
+                      title: isArabic ? '✕ تم إلغاء طلب التمديد' : '✕ Extension Request Cancelled',
+                      message: isArabic
+                        ? `قام @${actorClean} بسحب وإلغاء طلب تمديد المهلة.`
+                        : `@${actorClean} cancelled the deadline extension request.`,
+                      transactionId: ntx.id,
+                      meta: {
+                        amount: extAmt,
+                        currency: extCurr,
+                        contactName: ntx.contactName,
+                        counterUsername: actorClean,
+                        requestKind: 'EXTENSION',
+                        isCancellation: true,
+                        reason: latest.reason,
+                      },
+                    }, activeAccount.id);
+                  } else if (latest.status === 'REJECTED') {
                     const { title: extRejTitle, message: extRejMsg } = buildUnifiedRequestNotification({
                       kind: 'EXTENSION',
                       phase: 'REJECTED',
@@ -10485,14 +10522,24 @@ export default function App() {
 
         const counterAccount = accounts.find((a) => a.name.toLowerCase() === senderClean || a.id.toLowerCase() === senderClean);
         if (counterAccount && counterAccount.id !== activeAccount.id) {
+          const cancActor = (authUser?.username || activeAccount.name || '').replace(/^@+/, '');
+          const cancAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
+          const cancCurr = targetTx?.originalCurrency || currencyCode;
           notificationService.addNotification({
             type: 'TRANSACTION_REJECTED',
-            title: isArabic ? '✕ تم إلغاء المعاملة من صاحبها' : '✕ Transaction Cancelled by Its Owner',
+            title: isArabic ? '✕ تم إلغاء المعاملة المعلقة' : '✕ Pending Transaction Cancelled',
             message: isArabic
-              ? `قام @${activeAccount.name} بإلغاء المعاملة المالية المعلقة.`
-              : `@${activeAccount.name} cancelled the pending financial transaction.`,
+              ? `قام @${cancActor} بإلغاء المعاملة المالية المعلقة.`
+              : `@${cancActor} cancelled the pending financial transaction.`,
             transactionId: txId,
-            meta: { contactName: activeAccount.name },
+            meta: {
+              amount: cancAmt,
+              currency: cancCurr,
+              contactName: activeAccount.name,
+              counterUsername: cancActor,
+              requestKind: inferTransactionRequestKind(targetTx),
+              isCancellation: true,
+            },
           }, counterAccount.id);
         }
       } else {
@@ -12948,6 +12995,7 @@ export default function App() {
                 onOpenDebtReductionModal={(tx) => setDebtReductionModalTx(tx)}
                 onAcceptExtension={handleAcceptDebtExtension}
                 onRejectExtension={handleRejectDebtExtension}
+                onCancelExtension={handleCancelDebtExtension}
                 activeSyncMode={activeAccount.mode}
                 highlightedTxId={deepLinkedTxId}
                 onEditPendingTransaction={handleEditPendingTransaction}

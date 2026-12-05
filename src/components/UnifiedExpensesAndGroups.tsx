@@ -111,6 +111,7 @@ interface UnifiedExpensesAndGroupsProps {
   onOpenDebtReductionModal?: (tx: Transaction) => void;
   onAcceptExtension?: (txId: string) => void;
   onRejectExtension?: (txId: string) => void;
+  onCancelExtension?: (txId: string) => void;
   activeSyncMode?: AppSyncMode;
   highlightedTxId?: string | null;
   onEditPendingTransaction?: (
@@ -152,6 +153,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   onOpenDebtReductionModal,
   onAcceptExtension,
   onRejectExtension,
+  onCancelExtension,
   activeSyncMode = 'ONLINE',
   highlightedTxId,
   onEditPendingTransaction,
@@ -1690,13 +1692,28 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         }
 
                         return (
-                          <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 animate-in fade-in duration-150">
-                            <Clock className="w-3.5 h-3.5 text-amber-500 animate-pulse flex-shrink-0" />
-                            <span className="text-xs text-amber-800 dark:text-amber-200 font-medium">
-                              {isArabic
-                                ? `تم إرسال طلب تمديد الأجل حتى ${requestedDateFormatted} وبانتظار موافقة الدائن`
-                                : `Deadline extension request sent until ${requestedDateFormatted} and awaiting creditor approval`}
-                            </span>
+                          <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Hourglass className="w-3.5 h-3.5 text-amber-500 animate-hourglass-flip flex-shrink-0" />
+                              <span className="text-xs text-amber-800 dark:text-amber-200 font-medium break-words">
+                                {isArabic
+                                  ? `تم إرسال طلب تمديد الأجل حتى ${requestedDateFormatted} وبانتظار موافقة الدائن`
+                                  : `Deadline extension request sent until ${requestedDateFormatted} and awaiting creditor approval`}
+                              </span>
+                            </div>
+                            {onCancelExtension && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onCancelExtension(tx.id);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer flex items-center gap-1 flex-shrink-0"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
+                              </button>
+                            )}
                           </div>
                         );
                       })()}
@@ -1713,7 +1730,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                           return (
                             <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
                               <div className="flex items-center gap-1.5 text-xs text-amber-800 dark:text-amber-200 font-semibold min-w-0">
-                                <Clock className="w-3.5 h-3.5 text-amber-500 animate-pulse flex-shrink-0" />
+                                <Hourglass className="w-3.5 h-3.5 text-amber-500 animate-hourglass-flip flex-shrink-0" />
                                 <span className="break-words">
                                   {isArabic
                                     ? `طلب تعديل المبلغ (${pm.previousAmount} ← ${pm.newAmount} ${pm.currency}) قيد انتظار موافقة الطرف الآخر`
@@ -2540,10 +2557,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               tx.contactId?.startsWith('c-online-local-')
                             );
 
-                            const isPendingRequestCashflow = Boolean(tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL');
+                            const isPendingReqOrBilateral = Boolean(
+                              (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') &&
+                              (tx.isRequestCashflow || isRequestOrBilateralTransaction(tx))
+                            );
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
                             const isMirrorCard = Boolean(tx.id?.startsWith('tx_mirror_'));
-                            const isSenderOfPending = isPendingRequestCashflow && !isMirrorCard && ((Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) || !tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
+                            const isSenderOfPending = Boolean(
+                              isPendingReqOrBilateral &&
+                              !isMirrorCard &&
+                              ((Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) ||
+                                (!tx.senderUsername && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean)))
+                            );
                             const isUnsettledDatedRequest = Boolean(
                               tx.isRequestCashflow &&
                               tx.dueDate &&
