@@ -25,6 +25,7 @@ import {
   Scale,
   Plus,
   AlertCircle,
+  Hourglass,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode, AppSyncMode } from '../types';
 import { getRemainingTimeText } from '../services/notificationService';
@@ -133,6 +134,7 @@ interface UnifiedExpensesAndGroupsProps {
   onClearExternalEditingTx?: () => void;
   walletCash?: number;
   walletCurrency?: CurrencyCode;
+  initialTxStatusFilter?: 'ALL' | 'PENDING' | 'CONFIRMED' | 'REJECTED';
 }
 
 export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> = ({
@@ -159,6 +161,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   onClearExternalEditingTx,
   walletCash = 0,
   walletCurrency,
+  initialTxStatusFilter,
 }) => {
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
@@ -191,7 +194,18 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   type DebtSettlementStatus = 'ALL' | 'UNSETTLED' | 'SETTLED';
   const [debtSettlementFilter, setDebtSettlementFilter] = useState<DebtSettlementStatus>('ALL');
   type TxStatusFilter = 'ALL' | 'PENDING' | 'CONFIRMED' | 'REJECTED';
-  const [txStatusFilter, setTxStatusFilter] = useState<TxStatusFilter>('ALL');
+  const [txStatusFilter, setTxStatusFilter] = useState<TxStatusFilter>(() => {
+    if (initialTxStatusFilter) return initialTxStatusFilter;
+    if (highlightedTxId) {
+      const matchedTx = (transactions || []).find(
+        (t) => t && (t.id === highlightedTxId || t.originalTxId === highlightedTxId)
+      );
+      if (matchedTx && isPendingTransactionRecord(matchedTx)) {
+        return 'PENDING';
+      }
+    }
+    return 'ALL';
+  });
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'DIRECT' | 'REQUEST'>('ALL');
   const [timingFilter, setTimingFilter] = useState<'ALL' | 'UNDATED' | 'DATED'>('ALL');
   const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
@@ -277,6 +291,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       const matchedTx = (transactions || []).find(
         (t) => t && (t.id === highlightedTxId || t.originalTxId === highlightedTxId)
       );
+      if (matchedTx && isPendingTransactionRecord(matchedTx)) {
+        setTxStatusFilter('PENDING');
+      }
       const resolvedId = matchedTx?.id || highlightedTxId;
       setExpandedTxId(resolvedId);
       setPulsingTxId(resolvedId);
@@ -1515,7 +1532,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <>
                               {tx.status === 'PENDING_APPROVAL' && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
-                                  <Clock className="w-2.5 h-2.5 animate-pulse" />
+                                  <Hourglass className="w-2.5 h-2.5 animate-hourglass-flip" />
                                   <span>{isArabic ? 'بانتظار التأكيد' : 'Awaiting Confirmation'}</span>
                                 </span>
                               )}
@@ -1553,21 +1570,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
                             );
                             const wasCancelledByMe = isCancellation && (canceledClean === myClean || (!canceledClean && senderClean === myClean));
-                            const wasRejectedByMe = !isCancellation && rejectedClean === myClean;
-                            const wasCancelledBySender = isCancellation && !wasCancelledByMe;
+                            const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
 
-                            if (wasCancelledBySender) {
+                            if (!wasCancelledByMe && !wasRejectedByMe) {
                               return null;
                             }
 
-                            let badgeText = isArabic ? 'مرفوضة' : 'Rejected';
-                            if (wasCancelledByMe) {
-                              badgeText = isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you';
-                            } else if (wasRejectedByMe) {
-                              badgeText = isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you';
-                            } else {
-                              badgeText = isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty';
-                            }
+                            const badgeText = wasCancelledByMe
+                              ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you')
+                              : (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you');
 
                             return (
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
@@ -2161,11 +2172,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                                     if (item.kind === 'EXTENSION') {
                                       const h = item.ext;
-                                      const isRej = h.status === 'REJECTED' || Boolean(h.reason?.includes('مرفوض'));
+                                      const isCancelExt =
+                                        h.status === 'CANCELLED' ||
+                                        Boolean(h.reason && /ملغاة|ملغى|إلغاء|cancel/i.test(h.reason));
+                                      const isRej =
+                                        isCancelExt ||
+                                        h.status === 'REJECTED' ||
+                                        Boolean(h.reason?.includes('مرفوض'));
                                       const isDirectExt = h.status === 'DIRECT';
                                       const showExtStatus = !isDirectTxForLog && !isDirectExt;
                                       const cleanExtActor = String(h.extendedBy || '').replace(/^@+/, '');
-                                      const statusWord = isRej
+                                      const statusWord = isCancelExt
+                                        ? (isArabic ? 'ملغاة' : 'Cancelled')
+                                        : isRej
                                         ? (isArabic ? 'مرفوضة' : 'Rejected')
                                         : (isArabic ? 'مقبولة' : 'Accepted');
                                       const extRowClasses = isRej
@@ -2232,7 +2251,16 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     const isPendingEditForTx = m.editKind === 'PENDING_REQUEST_EDIT';
                                     const isUnresolvedPendingEdit =
                                       isPendingEditForTx && tx.status === 'PENDING_APPROVAL';
+                                    const isCancelMod =
+                                      m.status === 'CANCELLED' ||
+                                      Boolean(m.reason && /ملغاة|ملغى|إلغاء|سحب|cancel/i.test(m.reason)) ||
+                                      (isPendingEditForTx && (
+                                        Boolean(tx.canceledBy) ||
+                                        tx.status === 'CANCELLED' ||
+                                        Boolean(tx.rejectionReason && /ملغاة|ملغى|إلغاء|cancel/i.test(tx.rejectionReason))
+                                      ));
                                     const isRej =
+                                      isCancelMod ||
                                       m.status === 'REJECTED' ||
                                       (isPendingEditForTx && tx.status === 'REJECTED');
                                     const isDirectEditItem = isDirectTxForLog || m.editKind === 'DIRECT_EDIT';
@@ -2266,7 +2294,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       Array.isArray(m.newReasons) &&
                                       JSON.stringify(m.previousReasons) !== JSON.stringify(m.newReasons);
 
-                                    const statusWord = isRej
+                                    const statusWord = isCancelMod
+                                      ? (isArabic ? 'ملغاة' : 'Cancelled')
+                                      : isRej
                                       ? (isArabic ? 'مرفوضة' : 'Rejected')
                                       : (isArabic ? 'مقبولة' : 'Accepted');
 
@@ -2512,7 +2542,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                             const isPendingRequestCashflow = Boolean(tx.isRequestCashflow && tx.status === 'PENDING_APPROVAL');
                             const myClean = String(currentUsername || '').toLowerCase().replace(/^@+/, '');
-                            const isSenderOfPending = isPendingRequestCashflow && (!tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
+                            const isMirrorCard = Boolean(tx.id?.startsWith('tx_mirror_'));
+                            const isSenderOfPending = isPendingRequestCashflow && !isMirrorCard && ((Boolean(tx.senderUsername) && cleanUsername(tx.senderUsername) === myClean) || !tx.targetUsername || cleanUsername(tx.targetUsername) !== myClean);
                             const isUnsettledDatedRequest = Boolean(
                               tx.isRequestCashflow &&
                               tx.dueDate &&
@@ -2672,7 +2703,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               : isClosedRejectedOrCancelled
                               ? (isArabic ? 'حذف المعاملة نهائياً' : 'Permanently delete transaction')
                               : isPending
-                              ? (isArabic ? 'إلغاء وسحب طلب المعاملة المعلق' : 'Cancel and withdraw pending request')
+                              ? (isArabic ? 'إلغاء الطلب' : 'Cancel Request')
                               : (!tx.settled && isDirectDebtOnly)
                               ? (isArabic ? 'إلغاء وحذف الدين وتعديل الكاش والرصيد' : 'Cancel & delete debt and adjust cash and balance')
                               : (isArabic ? 'حذف المعاملة' : 'Delete Transaction');
@@ -2734,7 +2765,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   title={deleteTooltip}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? (isPending || (!isClosedRejectedOrCancelled && !tx.settled && isDirectDebtOnly) ? 'إلغاء وحذف' : 'حذف المعاملة') : (isPending || (!isClosedRejectedOrCancelled && !tx.settled && isDirectDebtOnly) ? 'Cancel & Delete' : 'Delete Transaction')}</span>
+                                  <span>{isArabic ? (isPending ? 'إلغاء الطلب' : (!isClosedRejectedOrCancelled && !tx.settled && isDirectDebtOnly) ? 'إلغاء وحذف' : 'حذف المعاملة') : (isPending ? 'Cancel Request' : (!isClosedRejectedOrCancelled && !tx.settled && isDirectDebtOnly) ? 'Cancel & Delete' : 'Delete Transaction')}</span>
                                 </button>
                               </div>
                             );
@@ -2792,14 +2823,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           // 2. PENDING REQUEST TRANSACTIONS
           : txToDelete?.status === 'PENDING_APPROVAL'
             ? (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
-              ? (isArabic ? 'تأكيد إلغاء وسحب طلب العوائد' : 'Confirm Cancel Income Request')
+              ? (isArabic ? 'تأكيد إلغاء طلب العوائد' : 'Confirm Cancel Income Request')
               : (txToDelete?.flowType === 'EXPENSE' || txToDelete?.requestCashflowKind === 'EXPENSE' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.type === 'EXPENSE')))
-              ? (isArabic ? 'تأكيد إلغاء وسحب طلب المصاريف' : 'Confirm Cancel Expense Request')
+              ? (isArabic ? 'تأكيد إلغاء طلب المصاريف' : 'Confirm Cancel Expense Request')
               : txToDelete?.subType === 'SETTLEMENT'
-              ? (isArabic ? 'تأكيد إلغاء وسحب طلب السداد' : 'Confirm Cancel Settlement Request')
+              ? (isArabic ? 'تأكيد إلغاء طلب السداد' : 'Confirm Cancel Settlement Request')
               : ((txToDelete?.signedAmount || 0) < 0 || txToDelete?.flowType === 'YOU_PAID_THEM')
-              ? (isArabic ? 'تأكيد إلغاء وسحب طلب الدين لك' : 'Confirm Cancel Debt Request (Owed to You)')
-              : (isArabic ? 'تأكيد إلغاء وسحب طلب الدين عليك' : 'Confirm Cancel Debt Request (You Owe)')
+              ? (isArabic ? 'تأكيد إلغاء طلب الدين لك' : 'Confirm Cancel Debt Request (Owed to You)')
+              : (isArabic ? 'تأكيد إلغاء طلب الدين عليك' : 'Confirm Cancel Debt Request (You Owe)')
 
           // 3. DIRECT / CONFIRMED TRANSACTIONS
           : (txToDelete?.flowType === 'INCOME' || txToDelete?.requestCashflowKind === 'INCOME' || (txToDelete?.isDirectCashflow && ((txToDelete?.signedAmount || 0) > 0 || txToDelete?.type === 'INCOME')))
@@ -2820,14 +2851,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         }
         customMessage={
           txToDelete?.status === 'PENDING_APPROVAL'
-            ? (isArabic ? 'هل انت متأكد من إلغاء وسحب هذا الطلب نهائيا ؟' : 'Are you sure you want to cancel and withdraw this request permanently?')
+            ? (isArabic ? 'هل أنت متأكد من إلغاء هذا الطلب نهائياً؟' : 'Are you sure you want to cancel this request permanently?')
             : (isArabic
                 ? 'هل انت متأكد من حذف هذه المعاملة نهائيا ؟'
                 : 'Are you sure you want to permanently delete this transaction?')
         }
         confirmBtnText={
           txToDelete?.status === 'PENDING_APPROVAL'
-            ? (isArabic ? 'نعم، إلغاء وسحب الطلب' : 'Yes, Cancel & Withdraw Request')
+            ? (isArabic ? 'نعم، إلغاء الطلب' : 'Yes, Cancel Request')
             : (isArabic ? 'نعم، احذفها نهائيا' : 'Yes, Delete Permanently')
         }
         isBlocked={isDeleteBlocked}

@@ -2888,15 +2888,25 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
     return existing;
   }
 
+  const keySet = new Set(cleanKeys);
+  const recordMatchesQueryKeys = (r: FriendRequestRecord): boolean => {
+    if (!r) return false;
+    const owners = getFriendRequestOwnerKeys(r);
+    return owners.some((o) => keySet.has(o));
+  };
+
   const mergedMap = new Map<string, FriendRequestRecord>();
   for (const r of existing) {
     if (r && r.id) mergedMap.set(r.id, r);
   }
 
   let fetchedRemoteCount = 0;
+  let remoteQuerySucceeded = false;
+  const remoteIds = new Set<string>();
   const mergeRemoteRecord = (r: FriendRequestRecord) => {
     if (!r || !r.id) return;
     fetchedRemoteCount++;
+    remoteIds.add(r.id);
     const prev = mergedMap.get(r.id);
     if (!prev) {
       mergedMap.set(r.id, r);
@@ -2918,6 +2928,7 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
           [...cleanKeys, ...cleanKeys, ...cleanKeys, ...cleanKeys]
         );
         if (Array.isArray(rows)) {
+          remoteQuerySucceeded = true;
           for (const row of rows) {
             try {
               const parsed = row?.data ? JSON.parse(row.data) : null;
@@ -2929,6 +2940,7 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
         const idLists = await Promise.all(
           cleanKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_freq_idx:${encodeURIComponent(uk)}`))
         );
+        remoteQuerySucceeded = true;
         const reqIds = Array.from(new Set(idLists.flat().filter((id): id is string => typeof id === 'string' && id.length > 0)));
         if (reqIds.length > 0) {
           const fetched = await Promise.all(
@@ -2946,7 +2958,22 @@ async function getUserFriendRequests(userKeys: string[]): Promise<FriendRequestR
       const migrated = await lazyMigrateFriendRequestsFromLegacyKV();
       if (migrated > 0) {
         for (const r of memoryFriendRequests || []) {
-          if (r && r.id) mergedMap.set(r.id, r);
+          if (r && r.id) {
+            mergedMap.set(r.id, r);
+            if (recordMatchesQueryKeys(r)) remoteIds.add(r.id);
+          }
+        }
+      }
+    }
+
+    // Reconcile cross-worker deletions: prune any local cached record belonging to queried keys
+    // that no longer exists in Cloudflare D1/KV (e.g., deleted by unfriend or account deletion on another worker)
+    if (remoteQuerySucceeded) {
+      for (const [recId, rec] of Array.from(mergedMap.entries())) {
+        if (recordMatchesQueryKeys(rec) && !remoteIds.has(recId)) {
+          mergedMap.delete(recId);
+          persistedFriendRequestHashes.delete(recId);
+          deleteSplitJsonFile(FRIEND_REQUESTS_SPLIT_DIR, recId);
         }
       }
     }
@@ -2967,6 +2994,15 @@ async function saveFriendRequestRecords(records: FriendRequestRecord[], deletedI
     if (r && r.id && !delSet.has(r.id)) map.set(r.id, r);
   }
   const newKvIndexOwners = new Map<string, Set<string>>();
+  const deletedKvIndexOwners = new Set<string>();
+
+  for (const r of current) {
+    if (r && r.id && delSet.has(r.id)) {
+      for (const owner of getFriendRequestOwnerKeys(r)) {
+        deletedKvIndexOwners.add(owner);
+      }
+    }
+  }
 
   for (const rec of records) {
     if (!rec || !rec.id || delSet.has(rec.id)) continue;
@@ -3034,6 +3070,22 @@ async function saveFriendRequestRecords(records: FriendRequestRecord[], deletedI
             const existingIds = (await getCloudflareKV<string[]>(kvIdxKey)) || [];
             const nextIds = Array.from(new Set([...(Array.isArray(existingIds) ? existingIds : []), ...addedIds]));
             await putCloudflareKV(kvIdxKey, nextIds);
+          })().catch(() => {})
+        );
+      }
+      for (const owner of deletedKvIndexOwners) {
+        if (delSet.size === 0) continue;
+        const kvIdxKey = `fairshare_freq_idx:${encodeURIComponent(owner)}`;
+        ops.push(
+          (async () => {
+            const existingIds = await getCloudflareKV<string[]>(kvIdxKey);
+            if (!Array.isArray(existingIds)) return;
+            const remaining = existingIds.filter((id) => !delSet.has(id));
+            if (remaining.length === 0) {
+              await deleteCloudflareKV(kvIdxKey);
+            } else if (remaining.length !== existingIds.length) {
+              await putCloudflareKV(kvIdxKey, remaining);
+            }
           })().catch(() => {})
         );
       }
@@ -3597,6 +3649,120 @@ function saveRevokedDeletions() {
   }
 }
 
+async function markUserIdsRevokedInCloud(userIds: string[]): Promise<void> {
+  ensureRevokedDeletionsLoaded();
+  const cleanIds = Array.from(new Set((userIds || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)));
+  if (cleanIds.length === 0) return;
+  for (const id of cleanIds) {
+    revokedDeletedUserIds.add(id);
+    purgedUserIds.add(id);
+  }
+  saveRevokedDeletions();
+
+  if (!isCloudflareConfigured()) return;
+  const cfg = getCloudflareConfig();
+  const now = Date.now();
+  const payload = { revokedAt: now };
+  const ops: Promise<any>[] = [];
+  if (cfg.d1DatabaseId) {
+    await ensureD1Table();
+    for (const id of cleanIds) {
+      const kvKey = `fairshare_revoked_user:${encodeURIComponent(id)}`;
+      ops.push(
+        queryCloudflareD1(
+          'INSERT OR REPLACE INTO fairshare_kv (key, value, updated_at) VALUES (?, ?, ?);',
+          [kvKey, JSON.stringify(payload), now]
+        ).catch(() => {})
+      );
+    }
+  }
+  if (cfg.kvNamespaceId) {
+    for (const id of cleanIds) {
+      const kvKey = `fairshare_revoked_user:${encodeURIComponent(id)}`;
+      ops.push(putCloudflareKV(kvKey, payload).catch(() => {}));
+    }
+  }
+  await Promise.all(ops);
+}
+
+async function isUserIdRevokedInCloud(userId: string): Promise<boolean> {
+  ensureRevokedDeletionsLoaded();
+  const cleanId = String(userId || '').trim().toLowerCase();
+  if (!cleanId) return false;
+  if (revokedDeletedUserIds.has(cleanId) || purgedUserIds.has(cleanId)) {
+    return true;
+  }
+  if (!isCloudflareConfigured()) return false;
+  const kvKey = `fairshare_revoked_user:${encodeURIComponent(cleanId)}`;
+  try {
+    const cfg = getCloudflareConfig();
+    if (cfg.d1DatabaseId) {
+      await ensureD1Table();
+      const rows = await queryCloudflareD1('SELECT value FROM fairshare_kv WHERE key = ? LIMIT 1;', [kvKey]);
+      if (Array.isArray(rows) && rows[0]?.value) {
+        revokedDeletedUserIds.add(cleanId);
+        saveRevokedDeletions();
+        return true;
+      }
+    }
+    if (cfg.kvNamespaceId) {
+      const kvVal = await getCloudflareKV<{ revokedAt?: number }>(kvKey);
+      if (kvVal && (kvVal.revokedAt || typeof kvVal === 'object')) {
+        revokedDeletedUserIds.add(cleanId);
+        saveRevokedDeletions();
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function purgeLocalUserCache(userIds: string[], usernames: string[] = [], emails: string[] = []): void {
+  const idSet = new Set((userIds || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean));
+  const uSet = new Set((usernames || []).map((v) => String(v || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean));
+  const eSet = new Set((emails || []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean));
+  if (idSet.size === 0 && uSet.size === 0 && eSet.size === 0) return;
+
+  const users = ensureUsersLoadedFromSplitDisk();
+  const kept: ServerUser[] = [];
+  for (const u of users) {
+    if (!u) continue;
+    const uId = String(u.id || '').trim().toLowerCase();
+    const uName = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    const isMatch =
+      (uId && idSet.has(uId)) ||
+      (uName && uSet.has(uName)) ||
+      (uEmail && Array.from(eSet).some((em) => areEmailsEqual(uEmail, em)));
+    if (isMatch) {
+      if (uId) {
+        persistedUserHashes.delete(uId);
+        deleteSplitJsonFile(USERS_SPLIT_DIR, uId);
+      }
+    } else {
+      kept.push(u);
+    }
+  }
+  memoryUsers = deduplicateUsersList(kept);
+  for (const id of idSet) {
+    persistedUserHashes.delete(id);
+    deleteSplitJsonFile(USERS_SPLIT_DIR, id);
+  }
+}
+
+function purgeLocalLedgerCacheForKeys(ownerKeys: string[]): void {
+  const keySet = new Set((ownerKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean));
+  if (keySet.size === 0) return;
+  const store = ensureLedgersLoadedFromSplitDisk();
+  for (const [k, v] of Object.entries(store)) {
+    if (doesLedgerKeyBelongToKeys(k, v, keySet, { includeSubAccounts: true })) {
+      delete store[k];
+      persistedLedgerHashes.delete(k);
+      deleteSplitJsonFile(LEDGERS_SPLIT_DIR, k);
+    }
+  }
+}
+
 export interface PendingAccountDeletion {
   userId: string;
   username: string;
@@ -4099,11 +4265,16 @@ async function requireAuth(
   if (
     revokedSessionTokens.has(tokenHash) ||
     revokedSessionTokens.has(token) ||
-    (cleanUid && revokedDeletedUserIds.has(cleanUid))
+    (cleanUid && (revokedDeletedUserIds.has(cleanUid) || await isUserIdRevokedInCloud(cleanUid)))
   ) {
+    if (cleanUid) {
+      purgeLocalUserCache([cleanUid]);
+      purgeLocalLedgerCacheForKeys([cleanUid]);
+    }
     res.status(401).json({
       success: false,
       sessionRevoked: true,
+      accountDeleted: true,
       forceLogout: true,
       error: isAr ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted',
     });
@@ -4123,11 +4294,15 @@ async function requireAuth(
   await getUsersByKeys([session.sub]);
   let authUser = getUsers().find((u) => u && String(u.id || '').trim().toLowerCase() === cleanUid);
   if (!authUser) {
-    const cfUser = await getUserRecord(session.sub).catch(() => null);
+    const cfUser = await getUserRecord(session.sub, { forceCloud: true }).catch(() => null);
     if (cfUser) authUser = cfUser;
   }
 
   if (!authUser) {
+    if (cleanUid) {
+      purgeLocalUserCache([cleanUid]);
+      purgeLocalLedgerCacheForKeys([cleanUid]);
+    }
     res.status(401).json({
       success: false,
       sessionRevoked: true,
@@ -5233,9 +5408,16 @@ async function lazyMigrateUsersFromLegacyKV(force = false): Promise<number> {
   if (!force && legacyUsersKvMigratedForCfg === sig) return 0;
   legacyUsersKvMigratedForCfg = sig;
   try {
+    ensureRevokedDeletionsLoaded();
     const legacyUsers = await getCloudflareKV<ServerUser[]>('fairshare_users');
     if (!Array.isArray(legacyUsers) || legacyUsers.length === 0) return 0;
-    const unique = deduplicateUsersList(legacyUsers.filter((u) => Boolean(u && u.id)));
+    const unique = deduplicateUsersList(
+      legacyUsers.filter((u) => {
+        if (!u || !u.id) return false;
+        const uid = String(u.id).trim().toLowerCase();
+        return !revokedDeletedUserIds.has(uid) && !purgedUserIds.has(uid);
+      })
+    );
     for (const u of unique) {
       await saveUserRecord(u);
     }
@@ -5245,18 +5427,33 @@ async function lazyMigrateUsersFromLegacyKV(force = false): Promise<number> {
   }
 }
 
-async function getUserRecord(identifier: string): Promise<ServerUser | undefined> {
+async function getUserRecord(identifier: string, options?: { forceCloud?: boolean }): Promise<ServerUser | undefined> {
   const raw = String(identifier || '').trim();
   if (!raw) return undefined;
+  ensureRevokedDeletionsLoaded();
   const clean = raw.toLowerCase();
   const cleanNoAt = clean.replace(/^@+/, '');
   const isEmail = clean.includes('@') && !clean.startsWith('@');
   const canonEmail = isEmail ? canonicalizeEmail(clean) : '';
 
-  const localMatch = findUserInMemory(clean, cleanNoAt, isEmail ? clean : undefined);
-  if (localMatch || !isCloudflareConfigured()) {
+  let localMatch = findUserInMemory(clean, cleanNoAt, isEmail ? clean : undefined);
+  if (localMatch && localMatch.id) {
+    const localId = String(localMatch.id).trim().toLowerCase();
+    if (revokedDeletedUserIds.has(localId) || purgedUserIds.has(localId)) {
+      purgeLocalUserCache([localId]);
+      purgeLocalLedgerCacheForKeys([localId]);
+      localMatch = undefined;
+    }
+  }
+  if (!isCloudflareConfigured()) {
     return localMatch;
   }
+  if (localMatch && !options?.forceCloud) {
+    return localMatch;
+  }
+
+  let remoteQuerySucceeded = false;
+  let remoteUser: ServerUser | undefined;
 
   try {
     const cfg = getCloudflareConfig();
@@ -5269,15 +5466,17 @@ async function getUserRecord(identifier: string): Promise<ServerUser | undefined
         'SELECT raw_data FROM users WHERE LOWER(id) = ? OR LOWER(username) = ? OR LOWER(email) = ? OR LOWER(email) = ? LIMIT 1;',
         params
       );
-      if (Array.isArray(rows) && rows[0]?.raw_data) {
-        const parsed = JSON.parse(rows[0].raw_data) as ServerUser;
-        if (parsed && parsed.id) {
-          mergeUserIntoMemoryCache(parsed);
-          return parsed;
+      if (Array.isArray(rows)) {
+        remoteQuerySucceeded = true;
+        if (rows[0]?.raw_data) {
+          const parsed = JSON.parse(rows[0].raw_data) as ServerUser;
+          if (parsed && parsed.id) {
+            remoteUser = parsed;
+          }
         }
       }
     }
-    if (cfg.kvNamespaceId) {
+    if (!remoteUser && cfg.kvNamespaceId) {
       const lookupSplitKVUser = async (): Promise<ServerUser | null> => {
         let kvUser = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(clean)}`);
         if (!kvUser && cleanNoAt) {
@@ -5296,37 +5495,70 @@ async function getUserRecord(identifier: string): Promise<ServerUser | undefined
       };
 
       let kvUser = await lookupSplitKVUser();
-      if (!kvUser) {
+      remoteQuerySucceeded = true;
+      if (!kvUser && !options?.forceCloud) {
         const migrated = await lazyMigrateUsersFromLegacyKV();
         if (migrated > 0) {
           const memAfter = findUserInMemory(clean, cleanNoAt, isEmail ? clean : undefined);
-          if (memAfter) return memAfter;
-          kvUser = await lookupSplitKVUser();
+          if (memAfter) kvUser = memAfter;
+          else kvUser = await lookupSplitKVUser();
         }
       }
       if (kvUser && kvUser.id) {
-        mergeUserIntoMemoryCache(kvUser);
-        return kvUser;
+        remoteUser = kvUser;
       }
+    }
+
+    if (remoteUser && remoteUser.id) {
+      const rId = String(remoteUser.id).trim().toLowerCase();
+      if (await isUserIdRevokedInCloud(rId)) {
+        purgeLocalUserCache([rId]);
+        purgeLocalLedgerCacheForKeys([rId]);
+        await deleteUserRecord(remoteUser);
+        return undefined;
+      }
+      mergeUserIntoMemoryCache(remoteUser);
+      return remoteUser;
+    }
+
+    if (remoteQuerySucceeded && localMatch && options?.forceCloud) {
+      // Authoritative remote store has NO record for this identifier — evict stale local zombie
+      const staleId = String(localMatch.id || '').trim().toLowerCase();
+      purgeLocalUserCache([staleId], [localMatch.username], [localMatch.email]);
+      purgeLocalLedgerCacheForKeys([staleId]);
+      return undefined;
     }
   } catch (err) {
     console.warn('[Cloudflare Storage] Error querying single user:', err);
   }
-  return undefined;
+  return localMatch;
 }
 
 async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
+  ensureRevokedDeletionsLoaded();
   const cleanKeys = Array.from(
     new Set((keys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
   );
   if (cleanKeys.length === 0) return [];
   const results = new Map<string, ServerUser>();
+  const localMatchedIds = new Set<string>();
   for (const k of cleanKeys) {
     const local = findUserInMemory(k, k, k.includes('@') ? k : undefined);
-    if (local && local.id) results.set(String(local.id).toLowerCase(), local);
+    if (local && local.id) {
+      const localId = String(local.id).toLowerCase();
+      if (revokedDeletedUserIds.has(localId) || purgedUserIds.has(localId)) {
+        purgeLocalUserCache([localId]);
+        purgeLocalLedgerCacheForKeys([localId]);
+        continue;
+      }
+      results.set(localId, local);
+      localMatchedIds.add(localId);
+    }
   }
 
   if (isCloudflareConfigured()) {
+    let remoteQuerySucceeded = false;
+    const remoteFoundIds = new Set<string>();
     try {
       const cfg = getCloudflareConfig();
       if (cfg.d1DatabaseId) {
@@ -5341,24 +5573,50 @@ async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
           [...expanded, ...expanded, ...expanded]
         );
         if (Array.isArray(rows)) {
+          remoteQuerySucceeded = true;
           for (const row of rows) {
             if (!row?.raw_data) continue;
             try {
               const parsed = JSON.parse(row.raw_data) as ServerUser;
               if (parsed && parsed.id) {
+                const pid = String(parsed.id).toLowerCase();
+                if (await isUserIdRevokedInCloud(pid)) {
+                  purgeLocalUserCache([pid]);
+                  purgeLocalLedgerCacheForKeys([pid]);
+                  await deleteUserRecord(parsed);
+                  continue;
+                }
+                remoteFoundIds.add(pid);
                 mergeUserIntoMemoryCache(parsed);
-                results.set(String(parsed.id).toLowerCase(), parsed);
+                results.set(pid, parsed);
               }
             } catch {}
           }
         }
       } else if (cfg.kvNamespaceId) {
+        remoteQuerySucceeded = true;
         await Promise.all(
           cleanKeys.map(async (k) => {
-            const u = await getUserRecord(k);
-            if (u && u.id) results.set(String(u.id).toLowerCase(), u);
+            const u = await getUserRecord(k, { forceCloud: true });
+            if (u && u.id) {
+              const uid = String(u.id).toLowerCase();
+              remoteFoundIds.add(uid);
+              results.set(uid, u);
+            }
           })
         );
+      }
+
+      // Evict stale local zombie users that were deleted in Cloudflare on another serverless worker
+      if (remoteQuerySucceeded) {
+        for (const localId of localMatchedIds) {
+          if (!remoteFoundIds.has(localId)) {
+            const stale = results.get(localId);
+            results.delete(localId);
+            purgeLocalUserCache([localId], stale?.username ? [stale.username] : [], stale?.email ? [stale.email] : []);
+            purgeLocalLedgerCacheForKeys([localId]);
+          }
+        }
       }
     } catch (err) {
       console.warn('[Cloudflare Storage] Error querying users by keys:', err);
@@ -5371,7 +5629,9 @@ async function getUsersByKeys(keys: string[]): Promise<ServerUser[]> {
 async function saveUserRecord(user: ServerUser): Promise<void> {
   if (!user || !user.id) return;
   localStorageMutatedUntil = Date.now() + 2500;
+  serverPurgedAt = 0;
   const cleanId = String(user.id).trim().toLowerCase();
+  purgedUserIds.delete(cleanId);
   const cleanUsername = String(user.username || '').trim().toLowerCase().replace(/^@+/, '');
   const cleanEmail = String(user.email || '').trim().toLowerCase();
   const canonEmail = cleanEmail ? canonicalizeEmail(cleanEmail) : '';
@@ -5454,31 +5714,65 @@ async function deleteUserRecord(userOrId: ServerUser | string): Promise<void> {
 
   const users = ensureUsersLoadedFromSplitDisk();
   memoryUsers = users.filter((u) => String(u?.id || '').trim().toLowerCase() !== cleanId);
-  if (memoryUsers.length === 0) {
-    serverPurgedAt = Date.now();
-  }
   persistedUserHashes.delete(cleanId);
   deleteSplitJsonFile(USERS_SPLIT_DIR, cleanId);
 
   if (isCloudflareConfigured()) {
     const cfg = getCloudflareConfig();
-    const ops: Promise<any>[] = [];
+    let knownUsername = existing?.username ? String(existing.username).trim().toLowerCase().replace(/^@+/, '') : '';
+    let knownEmail = existing?.email ? String(existing.email).trim().toLowerCase() : '';
+
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
+      if (!knownUsername || !knownEmail) {
+        try {
+          const rows = await queryCloudflareD1('SELECT username, email FROM users WHERE LOWER(id) = ? LIMIT 1;', [cleanId]);
+          if (Array.isArray(rows) && rows[0]) {
+            if (!knownUsername && rows[0].username) knownUsername = String(rows[0].username).trim().toLowerCase().replace(/^@+/, '');
+            if (!knownEmail && rows[0].email) knownEmail = String(rows[0].email).trim().toLowerCase();
+          }
+        } catch {}
+      }
+    }
+    if (cfg.kvNamespaceId && (!knownUsername || !knownEmail)) {
+      try {
+        const kvRec = await getCloudflareKV<ServerUser>(`fairshare_user:${encodeURIComponent(cleanId)}`);
+        if (kvRec) {
+          if (!knownUsername && kvRec.username) knownUsername = String(kvRec.username).trim().toLowerCase().replace(/^@+/, '');
+          if (!knownEmail && kvRec.email) knownEmail = String(kvRec.email).trim().toLowerCase();
+        }
+      } catch {}
+    }
+
+    const ops: Promise<any>[] = [];
+    if (cfg.d1DatabaseId) {
       ops.push(queryCloudflareD1('DELETE FROM users WHERE LOWER(id) = ?;', [cleanId]).catch(() => {}));
     }
     if (cfg.kvNamespaceId) {
       ops.push(deleteCloudflareKV(`fairshare_user:${encodeURIComponent(cleanId)}`).catch(() => {}));
       ops.push(deleteCloudflareKV(`fairshare_user_${encodeURIComponent(cleanId)}`).catch(() => {}));
-      if (existing?.username) {
-        const cleanU = String(existing.username).trim().toLowerCase().replace(/^@+/, '');
-        if (cleanU) ops.push(deleteCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(cleanU)}`).catch(() => {}));
+      if (knownUsername) {
+        ops.push(
+          (async () => {
+            const idxVal = await getCloudflareKV<string>(`fairshare_user_idx_name:${encodeURIComponent(knownUsername)}`);
+            if (!idxVal || String(idxVal).trim().toLowerCase() === cleanId) {
+              await deleteCloudflareKV(`fairshare_user_idx_name:${encodeURIComponent(knownUsername)}`);
+            }
+          })().catch(() => {})
+        );
       }
-      if (existing?.email) {
-        const cleanE = String(existing.email).trim().toLowerCase();
-        const canonE = canonicalizeEmail(cleanE);
-        if (cleanE) ops.push(deleteCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(cleanE)}`).catch(() => {}));
-        if (canonE && canonE !== cleanE) ops.push(deleteCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(canonE)}`).catch(() => {}));
+      if (knownEmail) {
+        const canonE = canonicalizeEmail(knownEmail);
+        for (const emKey of Array.from(new Set([knownEmail, canonE].filter(Boolean)))) {
+          ops.push(
+            (async () => {
+              const idxVal = await getCloudflareKV<string>(`fairshare_user_idx_email:${encodeURIComponent(emKey)}`);
+              if (!idxVal || String(idxVal).trim().toLowerCase() === cleanId) {
+                await deleteCloudflareKV(`fairshare_user_idx_email:${encodeURIComponent(emKey)}`);
+              }
+            })().catch(() => {})
+          );
+        }
       }
     }
     await Promise.all(ops);
@@ -6365,11 +6659,14 @@ async function lazyMigrateLedgersFromLegacyKV(force = false): Promise<number> {
   if (!force && legacyLedgersKvMigratedForCfg === sig) return 0;
   legacyLedgersKvMigratedForCfg = sig;
   try {
+    ensureRevokedDeletionsLoaded();
     const legacy = await getCloudflareKV<Record<string, ServerLedgerEntry>>('fairshare_ledgers');
     if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) return 0;
     const validEntries: Record<string, ServerLedgerEntry> = {};
     for (const [lk, val] of Object.entries(legacy)) {
       if (lk && val && typeof val === 'object') {
+        const uid = String((val as any).userId || lk.split('_')[0] || '').trim().toLowerCase();
+        if (uid && (revokedDeletedUserIds.has(uid) || purgedUserIds.has(uid))) continue;
         validEntries[lk] = val as ServerLedgerEntry;
       }
     }
@@ -6491,28 +6788,59 @@ export async function migrateAllLegacyStorageToSplit(): Promise<{
 }
 
 async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boolean }): Promise<Record<string, ServerLedgerEntry>> {
+  ensureRevokedDeletionsLoaded();
   const baseLedgers = ensureLedgersLoadedFromSplitDisk();
   const cleanKeys = Array.from(
     new Set((userKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
   );
   if (cleanKeys.length === 0) return {};
 
-  const keySet = new Set(cleanKeys);
+  const revokedKeysSet = new Set<string>();
+  for (const uk of cleanKeys) {
+    if (revokedDeletedUserIds.has(uk) || purgedUserIds.has(uk)) {
+      revokedKeysSet.add(uk);
+    } else if (isCloudflareConfigured() && isOpaqueLedgerIdPrefix(uk)) {
+      if (await isUserIdRevokedInCloud(uk)) {
+        revokedKeysSet.add(uk);
+      }
+    }
+  }
+  const activeQueryKeys = cleanKeys.filter((k) => !revokedKeysSet.has(k));
+  if (revokedKeysSet.size > 0) {
+    purgeLocalLedgerCacheForKeys(Array.from(revokedKeysSet));
+  }
+  if (activeQueryKeys.length === 0) return {};
+
+  const keySet = new Set(activeQueryKeys);
   const result: Record<string, ServerLedgerEntry> = {};
 
   for (const [k, v] of Object.entries(baseLedgers)) {
+    const vUid = String(v?.userId || '').trim().toLowerCase();
+    const prefixUid = String(k.split('_')[0] || '').trim().toLowerCase();
+    if (
+      (vUid && (revokedDeletedUserIds.has(vUid) || purgedUserIds.has(vUid))) ||
+      (prefixUid && (revokedDeletedUserIds.has(prefixUid) || purgedUserIds.has(prefixUid)))
+    ) {
+      delete baseLedgers[k];
+      persistedLedgerHashes.delete(k);
+      deleteSplitJsonFile(LEDGERS_SPLIT_DIR, k);
+      continue;
+    }
     if (doesLedgerKeyBelongToKeys(k, v, keySet, { includeSubAccounts: true })) {
       result[k] = v;
     }
   }
 
   if (isCloudflareConfigured() && (options?.forceRefresh !== false)) {
+    let remoteQuerySucceeded = false;
+    const remoteLedgerKeys = new Set<string>();
     try {
       const cfg = getCloudflareConfig();
       const loadKVUserLedgers = async () => {
         const indexLists = await Promise.all(
-          cleanKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_user_ledger_keys:${encodeURIComponent(uk)}`))
+          activeQueryKeys.map((uk) => getCloudflareKV<string[]>(`fairshare_user_ledger_keys:${encodeURIComponent(uk)}`))
         );
+        remoteQuerySucceeded = true;
         const candidateKeys = new Set<string>(Object.keys(result));
         for (const list of indexLists) {
           if (Array.isArray(list)) {
@@ -6521,8 +6849,7 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
             }
           }
         }
-        // Also probe standard direct key patterns in KV
-        for (const uk of cleanKeys) {
+        for (const uk of activeQueryKeys) {
           candidateKeys.add(`${uk}_acc_default_ONLINE`);
           candidateKeys.add(`${uk}_acc_main_ONLINE`);
           candidateKeys.add(`${uk}_accounts_list`);
@@ -6536,6 +6863,11 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
         );
         for (const { key: lk, entry: remoteEntry } of fetched) {
           if (!remoteEntry || typeof remoteEntry !== 'object') continue;
+          const rUid = String(remoteEntry.userId || '').trim().toLowerCase();
+          if (rUid && (revokedDeletedUserIds.has(rUid) || purgedUserIds.has(rUid) || await isUserIdRevokedInCloud(rUid))) {
+            continue;
+          }
+          remoteLedgerKeys.add(lk);
           const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
           baseLedgers[lk] = merged;
           result[lk] = merged;
@@ -6546,10 +6878,10 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
 
       if (cfg.d1DatabaseId) {
         await ensureD1Table();
-        const safePrefixKeys = cleanKeys.filter((k) => isOpaqueLedgerIdPrefix(k) && !RESERVED_SYSTEM_USERNAMES.has(k));
+        const safePrefixKeys = activeQueryKeys.filter((k) => isOpaqueLedgerIdPrefix(k) && !RESERVED_SYSTEM_USERNAMES.has(k));
         const canonicalUsernameKeys = Array.from(
           new Set(
-            cleanKeys.flatMap((k) =>
+            activeQueryKeys.flatMap((k) =>
               k && !isOpaqueLedgerIdPrefix(k) && !RESERVED_SYSTEM_USERNAMES.has(k)
                 ? [
                     k,
@@ -6569,7 +6901,7 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
             )
           )
         );
-        const ph = cleanKeys.map(() => '?').join(', ');
+        const ph = activeQueryKeys.map(() => '?').join(', ');
         const lkPh = canonicalUsernameKeys.map(() => '?').join(', ');
         const likeClauses = safePrefixKeys.map(() => "LOWER(ledger_key) LIKE ? ESCAPE '\\'").join(' OR ');
         const escapeSqlLikeVal = (val: string) => val.replace(/[\\%_]/g, '\\$&');
@@ -6579,14 +6911,20 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
           : `SELECT ledger_key, data FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph}) OR LOWER(ledger_key) IN (${lkPh});`;
         const rows = await queryCloudflareD1(
           sql,
-          [...cleanKeys, ...cleanKeys, ...canonicalUsernameKeys, ...likeParams]
+          [...activeQueryKeys, ...activeQueryKeys, ...canonicalUsernameKeys, ...likeParams]
         );
         if (Array.isArray(rows)) {
+          remoteQuerySucceeded = true;
           for (const row of rows) {
             const lk = String(row?.ledger_key || '');
             if (!lk || !row?.data) continue;
             try {
               const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
+              const rUid = String(remoteEntry?.userId || '').trim().toLowerCase();
+              if (rUid && (revokedDeletedUserIds.has(rUid) || purgedUserIds.has(rUid) || await isUserIdRevokedInCloud(rUid))) {
+                continue;
+              }
+              remoteLedgerKeys.add(lk);
               const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
               baseLedgers[lk] = merged;
               result[lk] = merged;
@@ -6607,6 +6945,25 @@ async function getUserLedgers(userKeys: string[], options?: { forceRefresh?: boo
             }
             if (Object.keys(result).length === 0) {
               await loadKVUserLedgers();
+            }
+          }
+        }
+      }
+
+      // Evict stale local cached ledgers belonging to opaque userIds that were deleted remotely on another worker
+      if (remoteQuerySucceeded) {
+        const opaqueKeys = activeQueryKeys.filter((k) => isOpaqueLedgerIdPrefix(k));
+        if (opaqueKeys.length > 0) {
+          const opaqueSet = new Set(opaqueKeys);
+          for (const [lk, lEntry] of Object.entries(result)) {
+            if (remoteLedgerKeys.has(lk)) continue;
+            const entryUid = String(lEntry?.userId || '').trim().toLowerCase();
+            const prefix = String(lk.split('_')[0] || '').trim().toLowerCase();
+            if ((entryUid && opaqueSet.has(entryUid)) || (prefix && opaqueSet.has(prefix))) {
+              delete result[lk];
+              delete baseLedgers[lk];
+              persistedLedgerHashes.delete(lk);
+              deleteSplitJsonFile(LEDGERS_SPLIT_DIR, lk);
             }
           }
         }
@@ -10891,12 +11248,14 @@ function isEmailTakenOnServer(
     }
   }
 
+  ensureRevokedDeletionsLoaded();
   for (const u of users) {
     const uEmail = String(u.email || '').trim().toLowerCase();
     if (!uEmail || !areEmailsEqual(uEmail, cleanTarget)) continue;
 
     // Strict account isolation: is this the EXACT same account by ID, username, own email, or local placeholder?
     const uId = String(u.id || '').toLowerCase();
+    if (uId && (revokedDeletedUserIds.has(uId) || purgedUserIds.has(uId))) continue;
     const uUser = String(u.username || '').toLowerCase().replace(/^@+/, '');
     const allowSubAccountMatching = !cleanExEmail || areEmailsEqual(cleanExEmail, cleanTarget);
     const isSameId = Boolean(
@@ -11487,11 +11846,13 @@ function isUsernameTakenOnServer(
     }
   }
 
+  ensureRevokedDeletionsLoaded();
   for (const u of users) {
     const uName = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
     if (!uName || uName !== cleanTarget) continue;
 
     const uId = String(u.id || '').toLowerCase();
+    if (uId && (revokedDeletedUserIds.has(uId) || purgedUserIds.has(uId))) continue;
     const isSameId = Boolean(
       cleanExId && (
         uId === cleanExId ||
@@ -11618,7 +11979,7 @@ async function checkCloudUserExists(
     if (lu.username) localByUsername.set(String(lu.username).trim().toLowerCase().replace(/^@+/, ''), lu);
   }
 
-  // 1. Check split Cloudflare user storage per queried username/email (no global fairshare_users scan)
+  // 1. Reconcile split Cloudflare user storage per queried username/email FIRST so stale local caches are pruned
   if (isCloudflareConfigured()) {
     try {
       const probeKeys = [cleanUser, cleanEmail].filter(Boolean);
@@ -11626,6 +11987,7 @@ async function checkCloudUserExists(
       for (const u of cfUsers) {
         if (isUserIgnored(u)) continue;
         const uId = String(u.id || '').trim().toLowerCase();
+        if (uId && (revokedDeletedUserIds.has(uId) || purgedUserIds.has(uId) || await isUserIdRevokedInCloud(uId))) continue;
         const rawCfUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
         const localMatch = (uId ? localById.get(uId) : undefined) || (rawCfUser ? localByUsername.get(rawCfUser) : undefined);
 
@@ -11649,9 +12011,12 @@ async function checkCloudUserExists(
     } catch {}
   }
 
-  // 2. Check local memoryUsers
-  for (const u of localUsers) {
+  // 2. Check reconciled local memoryUsers
+  const reconciledLocalUsers = getUsers();
+  for (const u of reconciledLocalUsers) {
     if (isUserIgnored(u)) continue;
+    const uId = String(u.id || '').trim().toLowerCase();
+    if (uId && (revokedDeletedUserIds.has(uId) || purgedUserIds.has(uId))) continue;
     const uEmail = String(u.email || '').trim().toLowerCase();
     const uUser = String(u.username || '').trim().toLowerCase().replace(/^@+/, '');
 
@@ -12019,25 +12384,19 @@ const handleCheckAvailability = async (req: express.Request, res: express.Respon
     if (!rawExcludeUsername && req.query?.currentUsername !== undefined) rawExcludeUsername = String(req.query.currentUsername);
     const cleanExcludeUsername = rawExcludeUsername.trim().toLowerCase().replace(/^@+/, '');
 
+    // Reconcile against authoritative Cloudflare state FIRST so deleted accounts are evicted from stale worker caches
+    const fbCheck = await checkFirestoreUserExists(cleanUsername, cleanEmail, cleanUserId, cleanExcludeEmail, cleanExcludeUsername);
     const usernameCheck = cleanUsername ? isUsernameTakenOnServer(cleanUsername, cleanUserId, cleanExcludeUsername) : { taken: false };
     const emailCheck = cleanEmail ? isEmailTakenOnServer(cleanEmail, cleanUserId, cleanExcludeEmail, cleanExcludeUsername) : { taken: false };
-
-    let fbUserTaken = false;
-    let fbEmailTaken = false;
-    if (!usernameCheck.taken || !emailCheck.taken) {
-      const fbCheck = await checkFirestoreUserExists(cleanUsername, cleanEmail, cleanUserId, cleanExcludeEmail, cleanExcludeUsername);
-      if (fbCheck.usernameTaken) fbUserTaken = true;
-      if (fbCheck.emailTaken) fbEmailTaken = true;
-    }
 
     return res.json({
       success: true,
       username: cleanUsername,
       usernameChecked: Boolean(cleanUsername),
-      usernameTaken: Boolean(usernameCheck.taken || fbUserTaken),
+      usernameTaken: Boolean(usernameCheck.taken || fbCheck.usernameTaken),
       email: cleanEmail,
       emailChecked: Boolean(cleanEmail),
-      emailTaken: Boolean(emailCheck.taken || fbEmailTaken),
+      emailTaken: Boolean(emailCheck.taken || fbCheck.emailTaken),
       serverVerified: true,
     });
   } catch (err: any) {
@@ -13212,16 +13571,34 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
       );
     });
 
-    // If not found in local memory instance, query split Cloudflare user storage
-    if (!matchedUser && isCloudflareConfigured()) {
+    // Authoritatively verify user against Cloudflare so deleted accounts cannot log in via stale worker cache
+    if (isCloudflareConfigured()) {
       try {
-        matchedUser = await getUserRecord(isEmailInput ? cleanId : cleanIdNoAt);
+        const cfAuthoritative = await getUserRecord(isEmailInput ? cleanId : cleanIdNoAt, { forceCloud: true });
+        matchedUser = cfAuthoritative;
       } catch (err) {
         console.warn('[Cloudflare Split User Lookup Warning]', err);
       }
     }
 
     if (matchedUser) {
+      ensureRevokedDeletionsLoaded();
+      const matchedUidLow = String(matchedUser.id || '').trim().toLowerCase();
+      if (
+        (matchedUidLow && (revokedDeletedUserIds.has(matchedUidLow) || purgedUserIds.has(matchedUidLow) || await isUserIdRevokedInCloud(matchedUidLow))) ||
+        (matchedUser.email && purgedUserIds.has(matchedUser.email.toLowerCase()))
+      ) {
+        purgeLocalUserCache([matchedUidLow]);
+        purgeLocalLedgerCacheForKeys([matchedUidLow]);
+        return res.status(401).json({
+          success: false,
+          accountDeleted: true,
+          error: isAr
+            ? 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة'
+            : 'Invalid username, email, or password',
+        });
+      }
+
       const userLoginThreatKey = `user_login_${String(matchedUser.id || cleanIdNoAt).toLowerCase()}`;
       const userLoginRec = threatStore.get(userLoginThreatKey);
       if (!bypassThreat && userLoginRec) {
@@ -13265,16 +13642,6 @@ app.post(['/api/auth/login', '/auth/login'], async (req, res) => {
               : 'Invalid username, email, or password',
           });
         }
-      }
-
-      if (purgedUserIds.has(matchedUser.id.toLowerCase()) || (matchedUser.email && purgedUserIds.has(matchedUser.email.toLowerCase()))) {
-        return res.status(401).json({
-          success: false,
-          accountDeleted: true,
-          error: isAr
-            ? 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة'
-            : 'Invalid username, email, or password',
-        });
       }
 
       // If this email was in retired_emails, purge it because an active user is now its rightful owner
@@ -16056,7 +16423,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     }
     if (targetUid) revokedDeletedUserIds.add(targetUid);
     if (cleanId) revokedDeletedUserIds.add(cleanId);
-    saveRevokedDeletions();
+    await markUserIdsRevokedInCloud([...ownerInfo.ownerIds, targetUid, cleanId]);
 
     // Clear OTP pending records for deletion
     if (targetUid) {
@@ -16302,6 +16669,34 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       await saveLedgerKeys(dirtyLedgers, deletedLedgerKeys);
     }
 
+    // Explicitly purge any remaining ledgers in Cloudflare D1/KV belonging to the deleted user IDs
+    const allDeletedOwnerIds = Array.from(new Set([...ownerInfo.ownerIds, cleanId, targetUid].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)));
+    const allDeletedLedgerKeys = Array.from(new Set([...ownerInfo.ledgerKeys, ...deletedLedgerKeys].filter(Boolean)));
+    purgeLocalLedgerCacheForKeys([...allDeletedOwnerIds, ...ownerInfo.ownerUsernames]);
+    if (isCloudflareConfigured()) {
+      const cfg = getCloudflareConfig();
+      const cloudPurgeOps: Promise<any>[] = [];
+      if (cfg.d1DatabaseId && allDeletedOwnerIds.length > 0) {
+        await ensureD1Table();
+        const ph = allDeletedOwnerIds.map(() => '?').join(', ');
+        cloudPurgeOps.push(
+          queryCloudflareD1(
+            `DELETE FROM ledgers WHERE LOWER(user_id) IN (${ph}) OR LOWER(account_id) IN (${ph});`,
+            [...allDeletedOwnerIds, ...allDeletedOwnerIds]
+          ).catch(() => {})
+        );
+      }
+      if (cfg.kvNamespaceId) {
+        for (const ow of [...allDeletedOwnerIds, ...ownerInfo.ownerUsernames]) {
+          cloudPurgeOps.push(deleteCloudflareKV(`fairshare_user_ledger_keys:${encodeURIComponent(ow)}`).catch(() => {}));
+        }
+        for (const lk of allDeletedLedgerKeys) {
+          cloudPurgeOps.push(deleteCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`).catch(() => {}));
+        }
+      }
+      await Promise.all(cloudPurgeOps);
+    }
+
     // STEP 3: Remove deleted user (and their sub-users) from split users, friend_requests, notifications, pending caches, locks
     const deletedUsersToPurge: ServerUser[] = [];
     const remainingUsers = users.filter((u) => {
@@ -16320,10 +16715,14 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       return true;
     });
     await Promise.all(deletedUsersToPurge.map((u) => deleteUserRecord(u)));
-    for (const oid of [...ownerInfo.ownerIds, cleanId, targetUid].filter(Boolean)) {
+    for (const oid of allDeletedOwnerIds) {
       if (!deletedUsersToPurge.some((du) => String(du.id || '').toLowerCase() === oid)) {
         await deleteUserRecord(oid);
       }
+    }
+    purgeLocalUserCache(allDeletedOwnerIds, [...ownerInfo.ownerUsernames, cleanUser, targetUname], [cleanEmail, targetUemail]);
+    if (memoryUsers && memoryUsers.length === remainingUsers.length) {
+      memoryUsers = remainingUsers;
     }
 
     // Purge friend_requests & friend_quotas involving the deleted account
@@ -20316,8 +20715,8 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       });
     }
 
-    // Check if already friends
-    const alreadyAccepted = requests.some(
+    // Check if already friends (and auto-heal stale ACCEPTED records left over after unfriend)
+    const alreadyAcceptedReqs = requests.filter(
       (r) =>
         r.status === 'ACCEPTED' &&
         ((r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanSender &&
@@ -20325,14 +20724,40 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
          (r.senderUsername.toLowerCase().replace(/^@+/, '') === cleanTarget &&
           r.targetUsername.toLowerCase().replace(/^@+/, '') === cleanSender))
     );
-    if (alreadyAccepted) {
-      return res.status(400).json({
-        success: false,
-        alreadyFriends: true,
-        error: isAr
-          ? `@${cleanTarget} موجود بالفعل في قائمة أصدقائك.`
-          : `@${cleanTarget} is already in your friends list.`,
-      });
+    if (alreadyAcceptedReqs.length > 0) {
+      let pairIsUnfriended = false;
+      try {
+        const pairLedgers = await getUserLedgers(freqLookupKeys);
+        const senderKeySet = new Set([cleanSender, String(senderObj?.id || senderUserId || '').toLowerCase()].filter(Boolean));
+        const targetKeySet = new Set([cleanTarget, String(targetUser?.id || '').toLowerCase()].filter(Boolean));
+        for (const [lk, le] of Object.entries(pairLedgers)) {
+          if (!le || lk.endsWith('_accounts_list')) continue;
+          const unf = Array.isArray(le.unfriendedPeers) ? le.unfriendedPeers.map((p: any) => sanitizeUsername(p)).filter(Boolean) : [];
+          if (doesLedgerKeyBelongToKeys(lk, le, senderKeySet) && unf.includes(cleanTarget)) {
+            pairIsUnfriended = true;
+            break;
+          }
+          if (doesLedgerKeyBelongToKeys(lk, le, targetKeySet) && unf.includes(cleanSender)) {
+            pairIsUnfriended = true;
+            break;
+          }
+        }
+      } catch {}
+
+      if (pairIsUnfriended) {
+        const staleAcceptedIds = alreadyAcceptedReqs.map((r) => r.id).filter(Boolean);
+        if (staleAcceptedIds.length > 0) {
+          await saveFriendRequestRecords([], staleAcceptedIds);
+        }
+      } else {
+        return res.status(400).json({
+          success: false,
+          alreadyFriends: true,
+          error: isAr
+            ? `@${cleanTarget} موجود بالفعل في قائمة أصدقائك.`
+            : `@${cleanTarget} is already in your friends list.`,
+        });
+      }
     }
 
     // Check if reverse pending request exists (target sent to sender) -> auto accept!
@@ -21155,6 +21580,18 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     }
     if (removedReqIds.length > 0) {
       await saveFriendRequestRecords([], removedReqIds);
+    }
+    if (isCloudflareConfigured() && effActorUser && effPeerUser) {
+      try {
+        const cfg = getCloudflareConfig();
+        if (cfg.d1DatabaseId) {
+          await ensureD1Table();
+          await queryCloudflareD1(
+            'DELETE FROM friend_requests WHERE (LOWER(sender_username) = ? AND LOWER(target_username) = ?) OR (LOWER(sender_username) = ? AND LOWER(target_username) = ?);',
+            [effActorUser, effPeerUser, effPeerUser, effActorUser]
+          );
+        }
+      } catch {}
     }
 
     // 2. Mutual card removal & permanent historical locking (keep walletCash untouched!)
@@ -24456,6 +24893,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             counterUsername: cleanResponder,
             requestKind: reqKind,
             reason: safeReason,
+            ...(isCancelledBySender ? { isCancellation: true } : {}),
           },
         });
       }
@@ -34875,7 +35313,15 @@ app.post('/api/auth/validate-session', async (req, res) => {
     const tokenHash = hashSessionToken(token);
 
     ensureRevokedDeletionsLoaded();
-    if (revokedSessionTokens.has(tokenHash) || revokedSessionTokens.has(token) || (cleanUid && revokedDeletedUserIds.has(cleanUid))) {
+    if (
+      revokedSessionTokens.has(tokenHash) ||
+      revokedSessionTokens.has(token) ||
+      (cleanUid && (revokedDeletedUserIds.has(cleanUid) || await isUserIdRevokedInCloud(cleanUid)))
+    ) {
+      if (cleanUid) {
+        purgeLocalUserCache([cleanUid]);
+        purgeLocalLedgerCacheForKeys([cleanUid]);
+      }
       return res.status(401).json({
         success: false,
         sessionRevoked: true,
@@ -34900,7 +35346,7 @@ app.post('/api/auth/validate-session', async (req, res) => {
 
     if (isCloudflareConfigured() && cleanUid) {
       try {
-        const cfMatch = await getUserRecord(userId || cleanUid);
+        const cfMatch = await getUserRecord(userId || cleanUid, { forceCloud: true });
         if (cfMatch) {
           if (user) {
             if (cfMatch.passwordChangedAt !== undefined) user.passwordChangedAt = cfMatch.passwordChangedAt;
@@ -34911,6 +35357,8 @@ app.post('/api/auth/validate-session', async (req, res) => {
           } else {
             user = cfMatch;
           }
+        } else {
+          user = undefined;
         }
       } catch (err) {
         console.warn('[Cloudflare Split User Retrieval in Middleware Warning]', err);
@@ -34918,6 +35366,10 @@ app.post('/api/auth/validate-session', async (req, res) => {
     }
 
     if (!user) {
+      if (cleanUid) {
+        purgeLocalUserCache([cleanUid]);
+        purgeLocalLedgerCacheForKeys([cleanUid]);
+      }
       return res.status(401).json({
         success: false,
         sessionRevoked: true,

@@ -132,11 +132,31 @@ function setInMemoryTokenForUser(userId?: string | null, token?: string | null):
   }
 }
 
+function getActiveAppLanguage(): 'ar' | 'en' {
+  try {
+    if (typeof document !== 'undefined') {
+      const docLang = String(document.documentElement?.lang || '').trim().toLowerCase();
+      if (docLang.startsWith('en')) return 'en';
+      if (docLang.startsWith('ar')) return 'ar';
+    }
+    if (typeof localStorage !== 'undefined') {
+      const rawSettings = localStorage.getItem('fairshare_clean_settings_v1');
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings);
+        if (parsed?.language === 'en') return 'en';
+        if (parsed?.language === 'ar') return 'ar';
+      }
+    }
+  } catch {}
+  return 'ar';
+}
+
 function getAuthHeadersSnapshot(extra?: Record<string, string>, targetUserId?: string): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     'x-device-id': getOrCreateDeviceId(),
+    'x-lang': getActiveAppLanguage(),
     ...(extra || {}),
   };
   try {
@@ -3995,6 +4015,7 @@ export const apiService = {
     senderName?: string;
     senderAvatar?: string;
     targetUsername: string;
+    lang?: 'ar' | 'en';
   }): Promise<{
     success: boolean;
     message?: string;
@@ -4009,10 +4030,11 @@ export const apiService = {
     request?: any;
   }> {
     try {
-      const bodyStr = JSON.stringify(params);
+      const resolvedLang = params.lang || getActiveAppLanguage();
+      const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
       const res = await fetch('/api/friends/send-request', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: getAuthHeadersSnapshot({ 'x-lang': resolvedLang }),
         credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),
@@ -4080,6 +4102,7 @@ export const apiService = {
     action: 'ACCEPT' | 'REJECT' | 'CANCEL';
     username: string;
     userId?: string;
+    lang?: 'ar' | 'en';
   }): Promise<{
     success: boolean;
     action?: 'ACCEPT' | 'REJECT' | 'CANCEL' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
@@ -4088,10 +4111,11 @@ export const apiService = {
     error?: string;
   }> {
     try {
-      const bodyStr = JSON.stringify(params);
+      const resolvedLang = params.lang || getActiveAppLanguage();
+      const bodyStr = JSON.stringify({ ...params, lang: resolvedLang });
       const res = await fetch('/api/friends/respond', {
         method: 'POST',
-        headers: getAuthHeadersSnapshot(),
+        headers: getAuthHeadersSnapshot({ 'x-lang': resolvedLang }),
         credentials: 'include',
         body: bodyStr,
         ...(utf8ByteLength(bodyStr) <= 60 * 1024 ? { keepalive: true } : {}),

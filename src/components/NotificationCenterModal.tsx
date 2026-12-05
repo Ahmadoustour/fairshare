@@ -265,10 +265,10 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
           ? (arabicMode ? 'حساب محذوف' : 'Deleted Account')
           : rawCName;
         const isCancel = Boolean(
-          item.title?.includes('إلغاء') ||
-          item.title?.toLowerCase().includes('cancel') ||
-          item.message?.includes('ملغاة') ||
-          item.message?.toLowerCase().includes('cancel')
+          item.meta?.isCancellation ||
+          /إلغاء|الغاء|ملغا|ملغى|سحب الطلب|cancel/i.test(
+            `${item.title || ''} ${item.message || ''} ${item.meta?.reason || ''}`
+          )
         );
         if (isCancel) {
           return {
@@ -525,6 +525,18 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
         };
       }
       case 'DEBT_MODIFICATION_REJECTED': {
+        const isModCancel = Boolean(
+          item.meta?.isCancellation ||
+          /إلغاء|الغاء|ملغا|ملغى|سحب|cancel/i.test(
+            `${item.title || ''} ${item.message || ''} ${item.meta?.reason || ''}`
+          )
+        );
+        if (isModCancel) {
+          return {
+            title: arabicMode ? '✕ تم إلغاء طلب التعديل' : '✕ Modification Request Cancelled',
+            message: item.message || (arabicMode ? 'تم إلغاء طلب تعديل مبلغ الدين.' : 'Debt amount modification request cancelled.'),
+          };
+        }
         const actor = item.meta?.counterUsername || item.meta?.contactName;
         if (actor || item.meta?.amount !== undefined) {
           return buildUnifiedRequestNotification({
@@ -567,21 +579,9 @@ export const NotificationCenterModal: React.FC<NotificationCenterModalProps> = (
               )}
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  {isArabic ? 'مركز الإشعارات والتنبيهات' : 'Notifications & Alerts Center'}
-                </h3>
-                {unreadCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
-                    {unreadCount} {isArabic ? 'جديد' : 'new'}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isArabic
-                  ? 'متابعة مواعيد الديون، التمديد، وأمان الحساب وتسجيل الدخول'
-                  : 'Track debt deadlines, extensions, and account & sign-in security'}
-              </p>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {isArabic ? 'الإشعارات' : 'Notifications'}
+              </h3>
             </div>
           </div>
           <button

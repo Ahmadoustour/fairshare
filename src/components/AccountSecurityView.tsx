@@ -2153,11 +2153,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                               : (isArabic ? 'إرسال رمز التحقق إلى البريد' : 'Send Verification Code to Email')}
                           </span>
                         </button>
-                        {verifyResendCooldown > 0 && (
-                          <div className="flex items-center justify-center text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30 text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                            {`${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(verifyResendCooldown)})`}
-                          </div>
-                        )}
                       </div>
                     ) : (
                       <form onSubmit={handleConfirmVerifyEmailOtp} className="space-y-2.5">
@@ -2194,9 +2189,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           />
                           <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                             <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                              {verifyResendCooldown > 0
-                                ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(verifyResendCooldown)})`
-                                : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
+                              {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
                             </span>
                             <button
                               type="button"
@@ -2345,11 +2338,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           </button>
                         </div>
 
-                        {emailResendCooldown > 0 && (
-                          <div className="flex items-center justify-center text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30 text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                            {`${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(emailResendCooldown)})`}
-                          </div>
-                        )}
                       </form>
                     ) : (
                       <form onSubmit={handleVerifyEmailChange} className="space-y-3 animate-in fade-in">
@@ -2390,9 +2378,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                           />
                           <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                             <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                              {emailResendCooldown > 0
-                                ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(emailResendCooldown)})`
-                                : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
+                              {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
                             </span>
                             <button
                               type="button"
@@ -2765,12 +2751,6 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                                   : (isArabic ? 'إرسال رمز التحقق للايميل' : 'Send Verification Code to Email')}
                               </span>
                             </button>
-
-                            {resetOtpCooldown > 0 && (
-                              <div className="flex items-center justify-center text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30 text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                                {`${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(resetOtpCooldown)})`}
-                              </div>
-                            )}
                           </div>
                         ) : (
                           <form onSubmit={handleResetPasswordWithOtp} className="space-y-2.5 animate-in fade-in">
@@ -2794,9 +2774,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                             {/* Resend OTP Section */}
                             <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                               <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                                {resetOtpCooldown > 0
-                                  ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(resetOtpCooldown)})`
-                                  : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
+                                {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
                               </span>
                               <button
                                 type="button"
@@ -3151,9 +3129,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                         />
                         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
                           <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                            {delOtpCooldown > 0
-                              ? `${isArabic ? 'إعادة الإرسال بعد' : 'Resend in'} (${formatOtpCountdown(delOtpCooldown)})`
-                              : delOtpSent
+                            {delOtpSent
                               ? (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")
                               : (isArabic ? 'اطلب رمز التحقق أولاً:' : 'Request code first:')}
                           </span>

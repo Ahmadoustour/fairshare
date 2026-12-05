@@ -618,6 +618,7 @@ const CLOUDFLARE_SPLIT_KV_PREFIXES = [
   'fairshare_pverif:',
   'fairshare_preset:',
   'fairshare_retired:',
+  'fairshare_revoked_user:',
   'fairshare_otp_',
   'fairshare_resolved_lock_',
   'fairshare_batch_meta:',

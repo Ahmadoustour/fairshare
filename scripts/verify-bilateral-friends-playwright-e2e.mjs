@@ -785,14 +785,14 @@ async function runPlaywrightBilateralFriendsSuite() {
       for (const cs of ownCancSpecs) {
         const cancBanner = ownPage.locator('section div.rounded-2xl', { hasText: cs.note }).first();
         await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
-        await triggerAndWaitApi(ownPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء وسحب الطلب' }).click());
+        await triggerAndWaitApi(ownPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
         await ownPage.waitForTimeout(100);
       }
       await clickDesktopTab(f1Page, /سجل المعاملات/);
       for (const cs of f1CancSpecs) {
         const cancBanner = f1Page.locator('section div.rounded-2xl', { hasText: cs.note }).first();
         await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
-        await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء وسحب الطلب' }).click());
+        await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
         await f1Page.waitForTimeout(100);
       }
 
@@ -1216,9 +1216,9 @@ async function runPlaywrightBilateralFriendsSuite() {
       let f1SettleModal = f1Page.locator('div.fixed.inset-0').last();
       await f1SettleModal.locator('input[type="number"]').fill('25');
       await triggerAndWaitApi(f1Page, '/api/transactions/create-online', () => f1SettleModal.getByRole('button', { name: 'طلب تأكيد السداد' }).click());
-      const f1SettleOutBanner = f1Page.locator('section div.rounded-2xl', { has: f1Page.getByRole('button', { name: 'إلغاء وسحب طلب السداد' }) }).first();
+      const f1SettleOutBanner = f1Page.locator('section div.rounded-2xl', { has: f1Page.getByRole('button', { name: 'إلغاء الطلب' }) }).first();
       await f1SettleOutBanner.waitFor({ state: 'visible', timeout: 8000 });
-      await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => f1SettleOutBanner.getByRole('button', { name: 'إلغاء وسحب طلب السداد' }).click());
+      await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => f1SettleOutBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
 
       // 4b. Debtor F1 sends confirmed partial settlement claim (40 USD) on mainDebtNote (100 -> 60) via UI
       const f1SettleCard = await ensureFeedCardExpanded(f1Page, mainDebtNote);

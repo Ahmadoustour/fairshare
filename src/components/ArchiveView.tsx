@@ -486,15 +486,13 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                     (tx.rejectionReason && (tx.rejectionReason.includes('ملغاة') || tx.rejectionReason.toLowerCase().includes('cancel')))
                 );
                 const wasCancelledByMe = isCancellation && ((Boolean(canceledClean) && canceledClean === myClean) || (Boolean(senderClean) && senderClean === myClean));
-                if (isCancellation && !wasCancelledByMe) {
+                const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
+                if (!wasCancelledByMe && !wasRejectedByMe) {
                   return null;
                 }
-                const wasRejectedByMe = !isCancellation && Boolean(rejectedClean) && rejectedClean === myClean;
-                const statusBadgeLabel = isCancellation
+                const statusBadgeLabel = wasCancelledByMe
                   ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you')
-                  : (wasRejectedByMe
-                      ? (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you')
-                      : (isArabic ? 'مرفوضة من الطرف الآخر' : 'Rejected by counterparty'));
+                  : (isArabic ? 'مرفوضة من قِبلك' : 'Rejected by you');
                 return (
                   <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/15 border border-rose-500/30 px-2 py-0.5 rounded-md">
                     <XCircle className="w-2.5 h-2.5" />
@@ -655,7 +653,8 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
                     if (item.kind === 'EXTENSION') {
                       const h = item.ext;
-                      const isRej = h.status === 'REJECTED' || Boolean(h.reason?.includes('مرفوض'));
+                      const isCancelExt = h.status === 'CANCELLED' || Boolean(h.reason && /ملغاة|ملغى|إلغاء|cancel/i.test(h.reason));
+                      const isRej = isCancelExt || h.status === 'REJECTED' || Boolean(h.reason?.includes('مرفوض'));
                       const showStatus = !isDirectTxForLog && h.status !== 'DIRECT';
                       const newDueFormatted = h.newDueDate ? formatLocalDateTime(h.newDueDate, isArabic) : '';
                       return (
@@ -683,7 +682,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                                   }`}
                                 >
                                   {isRej ? '✕ ' : '✓ '}
-                                  {isRej ? (isArabic ? 'مرفوضة' : 'Rejected') : isArabic ? 'مقبولة' : 'Accepted'}
+                                  {isCancelExt ? (isArabic ? 'ملغاة' : 'Cancelled') : isRej ? (isArabic ? 'مرفوضة' : 'Rejected') : isArabic ? 'مقبولة' : 'Accepted'}
                                 </span>
                               )}
                             </div>
@@ -707,7 +706,15 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
 
                     const m = item.mod;
                     const isPendingEditForTx = m.editKind === 'PENDING_REQUEST_EDIT';
-                    const isRej = m.status === 'REJECTED' || (isPendingEditForTx && tx.status === 'REJECTED');
+                    const isCancelMod =
+                      m.status === 'CANCELLED' ||
+                      Boolean(m.reason && /ملغاة|ملغى|إلغاء|سحب|cancel/i.test(m.reason)) ||
+                      (isPendingEditForTx && (
+                        Boolean(tx.canceledBy) ||
+                        tx.status === 'CANCELLED' ||
+                        Boolean(tx.rejectionReason && /ملغاة|ملغى|إلغاء|cancel/i.test(tx.rejectionReason))
+                      ));
+                    const isRej = isCancelMod || m.status === 'REJECTED' || (isPendingEditForTx && tx.status === 'REJECTED');
                     const showModStatus = !(isDirectTxForLog || m.editKind === 'DIRECT_EDIT');
                     const prevNum = Number(m.previousAmount ?? 0);
                     const newNum = Number(m.newAmount ?? 0);
@@ -773,7 +780,7 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                                 }`}
                               >
                                 {isRej ? '✕ ' : '✓ '}
-                                {isRej ? (isArabic ? 'مرفوضة' : 'Rejected') : isArabic ? 'مقبولة' : 'Accepted'}
+                                {isCancelMod ? (isArabic ? 'ملغاة' : 'Cancelled') : isRej ? (isArabic ? 'مرفوضة' : 'Rejected') : isArabic ? 'مقبولة' : 'Accepted'}
                               </span>
                             )}
                           </div>

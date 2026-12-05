@@ -1208,6 +1208,11 @@ export function translateServerMessage(msg: any, lang: Language): string {
   } else {
     if (toArMap[trimmed]) return toArMap[trimmed];
     const lower = trimmed.toLowerCase();
+    const alreadyFriendsEnMatch = trimmed.match(/^@?(\S+) is already in your friends list\.?$/i);
+    if (alreadyFriendsEnMatch) {
+      const cleanHandle = alreadyFriendsEnMatch[1].replace(/^@+/, '');
+      return `@${cleanHandle} موجود بالفعل في قائمة أصدقائك.`;
+    }
     if (lower.includes('pending friend request already exists')) {
       return 'يوجد طلب صداقة معلق بالفعل لهذا المستخدم بانتظار موافقته.';
     }

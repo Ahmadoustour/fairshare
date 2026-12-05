@@ -1220,12 +1220,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </span>
                   </button>
 
-                  {forgotCooldown > 0 && (
-                    <div className="flex items-center justify-center text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30 text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                      {`${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(forgotCooldown)})`}
-                    </div>
-                  )}
-
                   <div className="text-center pt-1">
                     <button
                       type="button"
@@ -1262,9 +1256,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     </div>
                     <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                       <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                        {forgotCooldown > 0
-                          ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(forgotCooldown)})`
-                          : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
+                        {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
                       </span>
                       <button
                         type="button"
@@ -1784,9 +1776,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
                 <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-emerald-500/10 dark:bg-emerald-500/15 rounded-xl border border-emerald-500/30">
                   <span className="text-slate-700 dark:text-slate-200 font-medium text-[11px]">
-                    {resendCooldown > 0
-                      ? `${isArabic ? 'إعادة الإرسال متاحة بعد' : 'Resend available in'} (${formatOtpCountdown(resendCooldown)})`
-                      : (isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?")}
+                    {isArabic ? 'لم يصلك رمز التحقق؟' : "Didn't receive the code?"}
                   </span>
                   <button
                     type="button"

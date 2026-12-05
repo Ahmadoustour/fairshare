@@ -807,7 +807,7 @@ async function main() {
           const banner = page.locator('section[aria-label="طلبات المعاملات المعلقة"]');
           await banner.getByText('S2a_Cancel_Pending').first().waitFor({ state: 'visible', timeout: 10000 });
           await triggerAndWaitApi(page, '/api/transactions/respond-online', () =>
-            banner.getByRole('button', { name: /إلغاء وسحب الطلب/ }).first().click()
+            banner.getByRole('button', { name: /إلغاء الطلب/ }).first().click()
           );
 
           // Rule 3 check: Cancelled/Rejected mutual tx permits immediate 200 deletion & stays absent on both parties
@@ -881,9 +881,9 @@ async function main() {
             bobPage.getByRole('button', { name: 'طلب تأكيد السداد' }).click()
           );
           await clickDesktopTab(bobPage, /سجل المعاملات/);
-          await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء وسحب طلب السداد/ }).first().waitFor({ state: 'visible', timeout: 8000 });
+          await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء الطلب/ }).first().waitFor({ state: 'visible', timeout: 8000 });
           await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
-            bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء وسحب طلب السداد/ }).first().click()
+            bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء الطلب/ }).first().click()
           );
 
           await verifyMultiReload15s(bobPage, async (round) => {
@@ -891,7 +891,7 @@ async function main() {
             await clickDesktopTab(bobPage, /سجل المعاملات/);
             await bobPage.waitForTimeout(300);
             assert(
-              (await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء وسحب طلب السداد/ }).count()) === 0,
+              (await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء الطلب/ }).count()) === 0,
               `S2b round ${round}: Cancelled settlement reappeared`
             );
           }, 'Scenario 2b: Cancelled settlement stayed cleared across 6 reloads / 15s', {
@@ -1026,7 +1026,7 @@ async function main() {
           const raceCancelRes = await triggerAndWaitApi(
             alicePage,
             '/api/transactions/respond-online',
-            () => pendingRaceCard.getByRole('button', { name: /إلغاء وسحب الطلب/ }).click(),
+            () => pendingRaceCard.getByRole('button', { name: /إلغاء الطلب/ }).click(),
             { anyStatus: true }
           );
           assert(raceCancelRes.status() === 409, `S2d-2: Expected 409 Conflict when withdrawing already accepted tx, got ${raceCancelRes.status()}`);

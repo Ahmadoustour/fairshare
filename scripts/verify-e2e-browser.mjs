@@ -1482,9 +1482,9 @@ async function main() {
     );
     await formerArchBobCard.locator('button').last().click();
 
-    // Verify Exact Canceled & Rejected status badges
+    // Verify Exact Canceled badge present & 'مرفوضة من الطرف الآخر' badge removed
     await alicePage.getByText('ملغاة من قِبلك').first().waitFor({ state: 'visible', timeout: 5000 });
-    await alicePage.getByText('مرفوضة من الطرف الآخر').first().waitFor({ state: 'visible', timeout: 5000 });
+    assert((await alicePage.getByText('مرفوضة من الطرف الآخر').count()) === 0, 'مرفوضة من الطرف الآخر badge removed');
     await alicePage.getByText('مسدد بالكامل ✓').first().waitFor({ state: 'visible', timeout: 5000 });
 
     // Expand 'Historical Older EUR' to inspect full Spec 4 details

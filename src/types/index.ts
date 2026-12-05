@@ -150,7 +150,7 @@ export interface Transaction {
     requestedAt?: string;
     modifiedAt: string;
     reason?: string;
-    status: 'APPLIED_DIRECTLY' | 'ACCEPTED' | 'REJECTED';
+    status: 'APPLIED_DIRECTLY' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
   }>;
   rejectedBy?: string;
   canceledBy?: string;
@@ -248,6 +248,7 @@ export interface AppNotification {
     isDirect?: boolean;
     isWaiverReduction?: boolean;
     isDeletedPeerSnapshot?: boolean;
+    isCancellation?: boolean;
     role?: 'CREDITOR' | 'DEBTOR';
   };
 }

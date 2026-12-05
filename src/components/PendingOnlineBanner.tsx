@@ -86,19 +86,29 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
 }) => {
   const isArabic = lang === 'ar';
 
-  // Comprehensive identifier set representing current user across username, active account name, and auth profile
-  const myNames = new Set(
+  // Strict identifier sets for current user (NEVER treat display name as an online @username)
+  const myUsernames = new Set(
     [
       (authUser?.username || '').toLowerCase().trim().replace(/^@+/, ''),
       (activeAccount?.username || '').toLowerCase().trim().replace(/^@+/, ''),
-      (activeAccount?.name || '').toLowerCase().trim().replace(/^@+/, ''),
+    ].filter(Boolean)
+  );
+  const myUserIds = new Set(
+    [
+      (authUser?.id || '').toLowerCase().trim(),
+      (activeAccount?.id || '').toLowerCase().trim(),
     ].filter(Boolean)
   );
 
   const isMe = (name?: string): boolean => {
     if (!name) return false;
     const clean = name.toLowerCase().trim().replace(/^@+/, '');
-    return myNames.has(clean);
+    return myUsernames.has(clean);
+  };
+  const isMyId = (uid?: string): boolean => {
+    if (!uid) return false;
+    const clean = uid.toLowerCase().trim();
+    return myUserIds.has(clean);
   };
 
   const myHandle = authUser?.username || activeAccount?.username || '';
@@ -236,12 +246,23 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
     // 3. Pending debt creation approval request
     if (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') {
       claimTx(tx);
+      const isMirror = Boolean(tx.id?.startsWith('tx_mirror_'));
       const targetClean = (tx.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
       const senderClean = (tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
-      const isIncoming =
-        isMe(targetClean) ||
-        (!isMe(senderClean) && Boolean(senderClean)) ||
-        (!senderClean && tx.note && tx.note.includes('[من @'));
+      const isExplicitSender =
+        !isMirror &&
+        (isMyId(tx.senderUserId) || isMe(senderClean));
+      const isExplicitRecipient =
+        isMirror ||
+        isMyId(tx.targetUserId) ||
+        isMe(targetClean);
+      const isIncoming = isExplicitSender
+        ? false
+        : Boolean(
+            isExplicitRecipient ||
+            (!isMe(senderClean) && Boolean(senderClean)) ||
+            (!senderClean && tx.note && tx.note.includes('[من @'))
+          );
 
       const kind: PendingItemKind = isIncoming ? 'INCOMING_PENDING' : 'OUTGOING_PENDING';
       allPendingItems.push({
@@ -855,7 +876,7 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
                           className={`${isSettlementClaim ? 'w-full' : 'py-2 px-3'} py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap`}
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          <span>{isSettlementClaim ? (isArabic ? 'إلغاء وسحب طلب السداد' : 'Cancel & Withdraw Settlement Request') : (isArabic ? 'إلغاء وسحب الطلب' : 'Cancel & Withdraw Request')}</span>
+                          <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
                         </button>
                       </div>
                       {isPendingEditLimitReached && (

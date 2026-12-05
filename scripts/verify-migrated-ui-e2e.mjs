@@ -1238,7 +1238,7 @@ async function runSuite() {
       try {
         const alicePage = aliceObj.page;
         await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
-        const notifModal = alicePage.locator('div.fixed', { hasText: 'مركز الإشعارات' }).last();
+        const notifModal = alicePage.locator('div.fixed', { hasText: 'الإشعارات' }).last();
         await notifModal.waitFor({ state: 'visible', timeout: 5000 });
         const notifItem = notifModal
           .locator('div.rounded-2xl.border', { hasText: new RegExp(bob.user.username) })
@@ -1278,7 +1278,7 @@ async function runSuite() {
         await alicePage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, charlie.user.id, { timeout: 10000 });
 
         await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
-        const charlieNotifModal = alicePage.locator('div.fixed', { hasText: 'مركز الإشعارات' }).last();
+        const charlieNotifModal = alicePage.locator('div.fixed', { hasText: 'الإشعارات' }).last();
         await charlieNotifModal.waitFor({ state: 'visible', timeout: 5000 });
         const charlieNotifTxt = (await charlieNotifModal.textContent()) || '';
         assert(
@@ -1294,7 +1294,7 @@ async function runSuite() {
         await aliceRow.getByRole('button', { name: 'تبديل' }).click();
         await alicePage.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, alice.user.id, { timeout: 10000 });
         await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
-        const aliceBackModal = alicePage.locator('div.fixed', { hasText: 'مركز الإشعارات' }).last();
+        const aliceBackModal = alicePage.locator('div.fixed', { hasText: 'الإشعارات' }).last();
         const aliceBackNotifCard = aliceBackModal.locator('div.rounded-2xl.border', { hasText: new RegExp(bob.user.username) }).first();
         await aliceBackNotifCard.waitFor({ state: 'visible', timeout: 8000 });
         assert(await aliceBackNotifCard.isVisible(), 'M6: Switching back to Alice in UI Account Switcher preserves Alice scoped notifications');

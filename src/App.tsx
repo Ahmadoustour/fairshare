@@ -5502,7 +5502,7 @@ export default function App() {
           ? (isClosedRejectedOrCancelled
               ? '✓ تم حذف المعاملة المرفوضة أو الملغاة من سجلك بنجاح'
               : tx.status === 'PENDING_APPROVAL'
-              ? '✓ تم إلغاء وسحب طلب المعاملة المعلق بنجاح'
+              ? '✓ تم إلغاء طلب المعاملة المعلق بنجاح'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
               ? '✓ تم حذف معاملة الدين، واسترداد المبلغ لكاش المحفظة وتحديث رصيد جهة الاتصال'
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
@@ -5511,7 +5511,7 @@ export default function App() {
           : (isClosedRejectedOrCancelled
               ? '✓ Rejected/cancelled transaction deleted from your log successfully'
               : tx.status === 'PENDING_APPROVAL'
-              ? '✓ Pending transaction request cancelled and withdrawn successfully'
+              ? '✓ Pending transaction request cancelled successfully'
               : !tx.settled && (tx.signedAmount < 0 || tx.flowType === 'YOU_PAID_THEM')
               ? '✓ Debt transaction deleted, amount refunded to wallet cash, and contact balance updated'
               : !tx.settled && (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU')
