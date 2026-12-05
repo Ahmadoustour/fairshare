@@ -5204,10 +5204,7 @@ export default function App() {
       ...(!isSettlementTx && tx.originalTxId ? expandClientTxAliases(tx.originalTxId) : []),
       ...(isSettlementTx && tx.originalTxId && String(tx.originalTxId).startsWith('tx-settle-') ? expandClientTxAliases(tx.originalTxId) : []),
     ]));
-    if (isPendingBilateralRequest) {
-      // Hold cancelled pending ID only in-memory until server confirms 200 (never purge/track in localStorage pre-response, so a 409 conflict + immediate reload won't lose the confirmed debt!)
-      for (const da of delTrackingAliases) pendingCancelTxIdsRef.current.add(da);
-    } else {
+    if (!isPendingBilateralRequest) {
       // Non-pending-bilateral guards passed: track deleted transaction ID aliases (NEVER track parent debt originalTxId for settlement requests!)
       for (const da of delTrackingAliases) {
         deletedTxIdsRef.current.add(da);
@@ -5290,37 +5287,63 @@ export default function App() {
         tx.debtTransactionId ||
         (isSettlementTx && tx.originalTxId && !String(tx.originalTxId).startsWith('tx-settle-') ? tx.originalTxId : undefined);
       const targetDebtAliasSet = targetDebtIdForSettle ? new Set(expandClientTxAliases(targetDebtIdForSettle)) : null;
-      const remainingTxs = baseTxs
-        .filter((t) => {
-          const tIsSettle =
-            isSettlementTransaction(t) ||
-            t.subType === 'SETTLEMENT' ||
-            Boolean(t.id?.startsWith('tx-settle-')) ||
-            Boolean(t.debtTransactionId);
-          if (expandClientTxAliases(t.id).some((a) => delAliasSet.has(a))) return false;
-          if (!tIsSettle && t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a))) return false;
-          if (tIsSettle && t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a))) return false;
-          return true;
-        })
-        .map((t) => {
-          const tIsSettle = isSettlementTransaction(t);
-          if (!tIsSettle && t.pendingSettlement) {
-            const matchesParentDebt = Boolean(
-              targetDebtAliasSet &&
-              (expandClientTxAliases(t.id).some((a) => targetDebtAliasSet.has(a)) ||
-                (t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => targetDebtAliasSet.has(a))))
-            );
-            const matchesSettleRef = Boolean(
-              t.pendingSettlement.settlementTxId &&
-              expandClientTxAliases(t.pendingSettlement.settlementTxId).some((a) => delAliasSet.has(a))
-            );
-            if (matchesParentDebt || matchesSettleRef) {
-              const { pendingSettlement: _removed, ...rest } = t;
-              return rest as Transaction;
-            }
+      const cancelActorClean = (authUser?.username || activeAccount.name || '').replace(/^@+/, '');
+      const cancelNowIso = new Date().toISOString();
+      const remainingTxs = (
+        isPendingBilateralRequest
+          ? baseTxs.map((t) => {
+              const tIsSettle =
+                isSettlementTransaction(t) ||
+                t.subType === 'SETTLEMENT' ||
+                Boolean(t.id?.startsWith('tx-settle-')) ||
+                Boolean(t.debtTransactionId);
+              const matchesCancelled =
+                expandClientTxAliases(t.id).some((a) => delAliasSet.has(a)) ||
+                (!tIsSettle && t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a))) ||
+                (tIsSettle && t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a)));
+              if (matchesCancelled) {
+                return {
+                  ...t,
+                  status: 'REJECTED' as const,
+                  canceledBy: cancelActorClean,
+                  rejectedBy: cancelActorClean,
+                  rejectionReason: isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner',
+                  isImmutable: false,
+                  updatedAt: cancelNowIso,
+                };
+              }
+              return t;
+            })
+          : baseTxs.filter((t) => {
+              const tIsSettle =
+                isSettlementTransaction(t) ||
+                t.subType === 'SETTLEMENT' ||
+                Boolean(t.id?.startsWith('tx-settle-')) ||
+                Boolean(t.debtTransactionId);
+              if (expandClientTxAliases(t.id).some((a) => delAliasSet.has(a))) return false;
+              if (!tIsSettle && t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a))) return false;
+              if (tIsSettle && t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(t.originalTxId).some((a) => delAliasSet.has(a))) return false;
+              return true;
+            })
+      ).map((t) => {
+        const tIsSettle = isSettlementTransaction(t);
+        if (!tIsSettle && t.pendingSettlement) {
+          const matchesParentDebt = Boolean(
+            targetDebtAliasSet &&
+            (expandClientTxAliases(t.id).some((a) => targetDebtAliasSet.has(a)) ||
+              (t.originalTxId && expandClientTxAliases(t.originalTxId).some((a) => targetDebtAliasSet.has(a))))
+          );
+          const matchesSettleRef = Boolean(
+            t.pendingSettlement.settlementTxId &&
+            expandClientTxAliases(t.pendingSettlement.settlementTxId).some((a) => delAliasSet.has(a))
+          );
+          if (matchesParentDebt || matchesSettleRef) {
+            const { pendingSettlement: _removed, ...rest } = t;
+            return rest as Transaction;
           }
-          return t;
-        });
+        }
+        return t;
+      });
       transactionsRef.current = remainingTxs;
       const updatedContacts = recalculateContactBalances(baseContacts, remainingTxs);
       contactsRef.current = updatedContacts;
@@ -5443,12 +5466,7 @@ export default function App() {
               await rollbackCancelledPending(Boolean(resp?.conflict), resp?.error || resp?.message);
               return;
             }
-            // Server confirmed 200 OK cancellation: NOW persist deletion key aliases (never parent debt originalTxId for settlement!) and sync
-            for (const da of delTrackingAliases) {
-              pendingCancelTxIdsRef.current.delete(da);
-              deletedTxIdsRef.current.add(da);
-              storageService.trackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
-            }
+            // Server confirmed 200 OK cancellation: keep the REJECTED/canceledBy record on sender's ledger until explicitly deleted
             const resolvedCancelCash =
               typeof resp.walletCash === 'number' ? resp.walletCash : currentWalletCashRef.current;
             let cancelSyncSettings = updatedSettings;
@@ -5462,7 +5480,25 @@ export default function App() {
               apiService.updateSessionUser({ walletCash: resp.walletCash });
               saveRegisteredUser({ ...authUser, walletCash: resp.walletCash });
             }
-            syncCurrentLedger(contactsRef.current, transactionsRef.current, resolvedCancelCash, cancelSyncSettings, delTrackingAliases);
+            let committedCancelTxs = transactionsRef.current || remainingTxs;
+            let committedCancelContacts = contactsRef.current || updatedContacts;
+            const srvCancelTx = (resp as any)?.transaction as Transaction | undefined;
+            if (srvCancelTx?.id) {
+              const srvCanAliases = new Set(expandClientTxAliases(srvCancelTx.id));
+              committedCancelTxs = deduplicateLedgerTransactions(
+                committedCancelTxs.map((t) =>
+                  srvCanAliases.has(t.id) ? { ...t, ...srvCancelTx, signedAmount: t.signedAmount } : t
+                )
+              );
+              committedCancelContacts = recalculateContactBalances(committedCancelContacts, committedCancelTxs);
+              transactionsRef.current = committedCancelTxs;
+              contactsRef.current = committedCancelContacts;
+              setTransactions(committedCancelTxs);
+              setContacts(committedCancelContacts);
+              storageService.saveTransactions(committedCancelTxs, activeAccount.id, activeAccount.mode);
+              storageService.saveContacts(committedCancelContacts, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(committedCancelContacts, committedCancelTxs, resolvedCancelCash, cancelSyncSettings);
             if (counterUser) {
               broadcastRealtimeSync();
             }
@@ -10035,39 +10071,14 @@ export default function App() {
         (targetTx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب/i.test(targetTx.note))
       )
     );
-    const isActualSenderCancel = Boolean(
-      actionType === 'REJECT' &&
-      isSenderCancelling &&
-      (!targetTx || targetTx.status === 'PENDING_APPROVAL')
-    );
-    const cancelDelAliases = Array.from(new Set([
-      ...expandClientTxAliases(txId),
-      ...(!isSettlementTx && targetTx?.originalTxId ? expandClientTxAliases(targetTx.originalTxId) : []),
-      ...(isSettlementTx && targetTx?.originalTxId && String(targetTx.originalTxId).startsWith('tx-settle-')
-        ? expandClientTxAliases(targetTx.originalTxId)
-        : []),
-    ]));
-    const cancelDelAliasSet = new Set(cancelDelAliases);
-    if (isActualSenderCancel) {
-      for (const da of cancelDelAliases) pendingCancelTxIdsRef.current.add(da);
-    }
-
     const settleAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
     const debtTxId = targetTx?.debtTransactionId || (targetTx?.originalTxId && !targetTx.originalTxId.startsWith('tx-settle-') ? targetTx.originalTxId : undefined);
     const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
 
     let originalDebtFound = false;
     const updated = verifyTxsSnap
-      .filter((tx) => {
-        if (!isActualSenderCancel) return true;
-        const tIsSettle = isSettlementTransaction(tx) || Boolean(tx.id?.startsWith('tx-settle-')) || Boolean(tx.debtTransactionId);
-        if (expandClientTxAliases(tx.id).some((a) => cancelDelAliasSet.has(a))) return false;
-        if (!tIsSettle && tx.originalTxId && expandClientTxAliases(tx.originalTxId).some((a) => cancelDelAliasSet.has(a))) return false;
-        if (tIsSettle && tx.originalTxId && String(tx.originalTxId).startsWith('tx-settle-') && expandClientTxAliases(tx.originalTxId).some((a) => cancelDelAliasSet.has(a))) return false;
-        return true;
-      })
       .map((tx) => {
-      if (!isActualSenderCancel && (tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId))) {
+      if (tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId)) {
         if (actionType === 'CONFIRM') {
           const isConfirmedUndatedCf =
             !tx.dueDate &&
@@ -10082,12 +10093,14 @@ export default function App() {
             updatedAt: verifyNowIso,
           };
         } else {
+          const cancelVerifyActor = (authUser?.username || activeAccount.name || '').replace(/^@+/, '');
           return {
             ...tx,
             status: 'REJECTED' as const,
-            canceledBy: isSenderCancelling ? (authUser?.username || activeAccount.name) : undefined,
-            rejectedBy: isSenderCancelling ? undefined : (authUser?.username || activeAccount.name),
-            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة من قِبلك' : 'Cancelled by you') : (isArabic ? 'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)' : 'Rejected by you (payment receipt not confirmed)')),
+            canceledBy: isSenderCancelling ? cancelVerifyActor : undefined,
+            rejectedBy: cancelVerifyActor,
+            isImmutable: false,
+            rejectionReason: reason || (isSenderCancelling ? (isArabic ? 'ملغاة بواسطة صاحب المعاملة' : 'Cancelled by transaction owner') : (isArabic ? 'مرفوضة من قِبلك (لم يؤكد استلام المبلغ)' : 'Rejected by you (payment receipt not confirmed)')),
             updatedAt: verifyNowIso,
           };
         }
@@ -10342,13 +10355,6 @@ export default function App() {
     if (activeAccount.mode === 'ONLINE' && authUser && counterTarget) {
       const mutEpoch = activeAccountEpochRef.current;
       const rollbackVerification = (errMsg?: string) => {
-        if (isActualSenderCancel) {
-          for (const da of cancelDelAliases) {
-            pendingCancelTxIdsRef.current.delete(da);
-            deletedTxIdsRef.current.delete(da);
-            storageService.untrackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
-          }
-        }
         contactsRef.current = verifyContactsSnap;
         setContacts(verifyContactsSnap);
         storageService.saveContacts(verifyContactsSnap, activeAccount.id, activeAccount.mode);
@@ -10437,40 +10443,25 @@ export default function App() {
               apiService.updateSessionUser({ walletCash: res.walletCash });
               saveRegisteredUser({ ...authUser, walletCash: res.walletCash });
             }
-            if (isActualSenderCancel) {
-              for (const da of cancelDelAliases) {
-                pendingCancelTxIdsRef.current.delete(da);
-                deletedTxIdsRef.current.add(da);
-                storageService.trackDeletedTransactionKey(da, activeAccount.id, activeAccount.mode);
-              }
-              syncCurrentLedger(
-                contactsRef.current,
-                transactionsRef.current,
-                committedVerifyCash,
-                committedVerifySettings,
-                cancelDelAliases
+            let committedVerifyTxs = transactionsRef.current || dedupedUpdated;
+            let committedVerifyContacts = contactsRef.current || updatedContacts;
+            const srvVerifyTx = (res as any)?.transaction as Transaction | undefined;
+            if (srvVerifyTx?.id) {
+              const srvAliases = new Set(expandClientTxAliases(srvVerifyTx.id));
+              committedVerifyTxs = deduplicateLedgerTransactions(
+                committedVerifyTxs.map((t) =>
+                  srvAliases.has(t.id) ? { ...t, ...srvVerifyTx, signedAmount: t.signedAmount } : t
+                )
               );
-            } else {
-              let committedVerifyTxs = transactionsRef.current || dedupedUpdated;
-              let committedVerifyContacts = contactsRef.current || updatedContacts;
-              const srvVerifyTx = (res as any)?.transaction as Transaction | undefined;
-              if (srvVerifyTx?.id) {
-                const srvAliases = new Set(expandClientTxAliases(srvVerifyTx.id));
-                committedVerifyTxs = deduplicateLedgerTransactions(
-                  committedVerifyTxs.map((t) =>
-                    srvAliases.has(t.id) ? { ...t, ...srvVerifyTx, signedAmount: t.signedAmount } : t
-                  )
-                );
-                committedVerifyContacts = recalculateContactBalances(committedVerifyContacts, committedVerifyTxs);
-                transactionsRef.current = committedVerifyTxs;
-                contactsRef.current = committedVerifyContacts;
-                setTransactions(committedVerifyTxs);
-                setContacts(committedVerifyContacts);
-                storageService.saveTransactions(committedVerifyTxs, activeAccount.id, activeAccount.mode);
-                storageService.saveContacts(committedVerifyContacts, activeAccount.id, activeAccount.mode);
-              }
-              syncCurrentLedger(committedVerifyContacts, committedVerifyTxs, committedVerifyCash, committedVerifySettings);
+              committedVerifyContacts = recalculateContactBalances(committedVerifyContacts, committedVerifyTxs);
+              transactionsRef.current = committedVerifyTxs;
+              contactsRef.current = committedVerifyContacts;
+              setTransactions(committedVerifyTxs);
+              setContacts(committedVerifyContacts);
+              storageService.saveTransactions(committedVerifyTxs, activeAccount.id, activeAccount.mode);
+              storageService.saveContacts(committedVerifyContacts, activeAccount.id, activeAccount.mode);
             }
+            syncCurrentLedger(committedVerifyContacts, committedVerifyTxs, committedVerifyCash, committedVerifySettings);
             broadcastRealtimeSync();
           }
         })
@@ -10479,7 +10470,7 @@ export default function App() {
           rollbackVerification();
         });
     } else {
-      syncCurrentLedger(updatedContacts, dedupedUpdated, nextWalletCash, nextSettingsForSync, isActualSenderCancel ? cancelDelAliases : undefined);
+      syncCurrentLedger(updatedContacts, dedupedUpdated, nextWalletCash, nextSettingsForSync);
     }
 
     if (actionType === 'REJECT') {

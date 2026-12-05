@@ -2516,9 +2516,14 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       expect(canRes.status).toBe(200);
     }
 
-    // 15s (6x2.5s) stability right after cancelling all 8 (sender absent, receivers see REJECTED)
+    // 15s (6x2.5s) stability right after cancelling all 8 (BOTH sender AND receivers retain REJECTED records with canceledBy until explicitly deleted)
     await verifyDualRestore15s([
-      { user: { id: id1, username: u1, token: tok1 }, expectedCash: 2000, absentTxIds: cancelledIds.map((c) => c.id) },
+      {
+        user: { id: id1, username: u1, token: tok1 },
+        expectedCash: 2000,
+        requiredTxIds: cancelledIds.map((c) => c.id),
+        expectedTxStatuses: Object.fromEntries(cancelledIds.map((c) => [c.id, 'REJECTED'])),
+      },
       {
         user: { id: id2, username: u2, token: tok2 },
         expectedCash: 2000,
@@ -2533,8 +2538,13 @@ describe('Cancelled & Rejected Transactions UI, Notes, Timers, and Bilateral Del
       },
     ]);
 
-    // Receivers delete all 8 REJECTED mirror copies (HTTP 200) -> 15s (6x2.5s) stability confirms ALL 8 absent on ALL 3 parties + wallets 2000
+    // Both sender and receivers delete all 8 REJECTED/cancelled copies (HTTP 200) -> 15s (6x2.5s) stability confirms ALL 8 absent on ALL 3 parties + wallets stay 2000 (no double refund)
     for (const c of cancelledIds) {
+      const delS = await request(app)
+        .post('/api/transactions/delete-direct')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({ userId: id1, accountId: id1, username: u1, transactionId: c.id, mode: 'ONLINE' });
+      expect(delS.status).toBe(200);
       const delM = await request(app)
         .post('/api/transactions/delete-direct')
         .set('Authorization', `Bearer ${c.peerToken}`)

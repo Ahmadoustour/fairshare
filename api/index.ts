@@ -4268,21 +4268,23 @@ async function requireAuth(
   ensureRevokedDeletionsLoaded();
   const tokenHash = hashSessionToken(token);
   const cleanUid = String(session.sub || '').trim().toLowerCase();
-  if (
-    revokedSessionTokens.has(tokenHash) ||
-    revokedSessionTokens.has(token) ||
-    (cleanUid && (revokedDeletedUserIds.has(cleanUid) || await isUserIdRevokedInCloud(cleanUid)))
-  ) {
-    if (cleanUid) {
+  const isDeletedAccountUid = Boolean(
+    cleanUid && (revokedDeletedUserIds.has(cleanUid) || await isUserIdRevokedInCloud(cleanUid))
+  );
+  const isRevokedSessionTok = revokedSessionTokens.has(tokenHash) || revokedSessionTokens.has(token);
+  if (isDeletedAccountUid || isRevokedSessionTok) {
+    if (isDeletedAccountUid && cleanUid) {
       purgeLocalUserCache([cleanUid]);
       purgeLocalLedgerCacheForKeys([cleanUid]);
     }
     res.status(401).json({
       success: false,
       sessionRevoked: true,
-      accountDeleted: true,
+      ...(isDeletedAccountUid ? { accountDeleted: true } : {}),
       forceLogout: true,
-      error: isAr ? 'تم إبطال هذه الجلسة أو حذف الحساب' : 'Session revoked or account deleted',
+      error: isDeletedAccountUid
+        ? (isAr ? 'تم حذف الحساب أو إبطال هذه الجلسة نهائياً' : 'Account deleted or session permanently revoked')
+        : (isAr ? 'تم تسجيل الخروج أو إبطال هذه الجلسة.' : 'Signed out or session revoked.'),
     });
     return null;
   }
@@ -9905,12 +9907,13 @@ app.use((req, res, next) => {
     ''
   ).trim().toLowerCase();
 
-  const isRevoked =
-    Boolean(effectiveToken && (revokedSessionTokens.has(effectiveToken) || revokedSessionTokens.has(tokenHash))) ||
+  const isAccountDeletedRevoked =
     Boolean(tokenUid && revokedDeletedUserIds.has(tokenUid)) ||
     Boolean(hintUserId && revokedDeletedUserIds.has(hintUserId));
+  const isSessionTokenRevoked =
+    Boolean(effectiveToken && (revokedSessionTokens.has(effectiveToken) || revokedSessionTokens.has(tokenHash)));
 
-  if (isRevoked) {
+  if (isAccountDeletedRevoked || isSessionTokenRevoked) {
     const cookieUid = extractUserIdFromSessionToken(cookieToken);
     const cookieHash = cookieToken ? hashSessionToken(cookieToken) : '';
     if (cookieToken && (revokedSessionTokens.has(cookieToken) || revokedSessionTokens.has(cookieHash) || (cookieUid && revokedDeletedUserIds.has(cookieUid)))) {
@@ -9919,12 +9922,16 @@ app.use((req, res, next) => {
     const isAr = !String(req.body?.lang || req.query?.lang || req.headers['x-lang'] || req.headers['accept-language'] || '').toLowerCase().startsWith('en');
     return res.status(401).json({
       success: false,
-      accountDeleted: true,
+      ...(isAccountDeletedRevoked ? { accountDeleted: true } : {}),
       forceLogout: true,
       sessionRevoked: true,
-      error: isAr
-        ? 'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة. يرجى تسجيل الدخول بحساب آخر.'
-        : 'This account was deleted or your session was revoked on all devices. Please sign in with another account.',
+      error: isAccountDeletedRevoked
+        ? (isAr
+            ? 'تم حذف هذا الحساب أو إبطال جلستك من جميع الأجهزة. يرجى تسجيل الدخول بحساب آخر.'
+            : 'This account was deleted or your session was revoked on all devices. Please sign in with another account.')
+        : (isAr
+            ? 'تم تسجيل الخروج أو إبطال هذه الجلسة.'
+            : 'Signed out or session revoked.'),
     });
   }
 
@@ -17874,6 +17881,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             confirmedBy: serverMatch.confirmedBy,
             rejectedBy: serverMatch.rejectedBy,
             canceledBy: serverMatch.canceledBy,
+            ...(serverMatch.rejectionReason !== undefined
+              ? { rejectionReason: serverMatch.rejectionReason }
+              : serverConfirmed
+              ? {}
+              : sanitizedPeerClient.rejectionReason !== undefined
+              ? { rejectionReason: sanitizedPeerClient.rejectionReason }
+              : {}),
             isDirectDebt: Boolean(serverMatch.isDirectDebt),
             isDirectCashflow: Boolean(serverMatch.isDirectCashflow),
             settled: authoritativeSettled,
@@ -17904,6 +17918,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
                 ? (serverMatch.updatedAt || clientTx.updatedAt || nowIso)
                 : (clientTx.updatedAt || serverMatch.updatedAt || nowIso),
           };
+          if (serverConfirmed && serverMatch.rejectionReason === undefined) delete mergedPeerSafe.rejectionReason;
           if (serverMatch.dueDate === undefined) delete mergedPeerSafe.dueDate;
           if (serverMatch.pendingSettlement === undefined) delete mergedPeerSafe.pendingSettlement;
           if (serverMatch.pendingExtension === undefined) delete mergedPeerSafe.pendingExtension;
@@ -18219,11 +18234,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     for (const oldTx of serverExistingTxs) {
       if (!oldTx || !oldTx.id) continue;
 
-      // Direct cashflow and debts are preserved unless explicitly in deletedTxSet (immutable deleted snapshots & former-friend records can NEVER be deleted)
+      // Preserve server records (including REJECTED/CANCELLED) unless explicitly in deletedTxSet via delete-direct or deletedTransactionIds
       if (isTxDeletedBySetServer(oldTx, deletedTxSet)) continue;
-
-      // 4. Rejected / Cancelled transactions that client omitted: user cleared them from history! Never resurrect!
-      if (oldTx.status === 'REJECTED' || oldTx.status === 'CANCELLED') continue;
 
       const alreadyInMerged = Boolean(findSameServerTxInIndex(mergedIndex, oldTx));
       if (!alreadyInMerged) {
@@ -24909,82 +24921,31 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         }
       }
 
-      // Immediately remove the cancelled pending transaction from sender's server ledger and record its ID
-      // in sender's deletedTransactionIds so immediate page reloads never resurrect it before client backup runs,
-      // while counterparty retains the REJECTED record with canceledBy.
-      if (isCancelledBySender && !isConfirmed) {
-        const effectiveSenderCleanupUser =
-          senderUser ||
-          (foundTargetTx?.senderUserId ? users.find((u) => u.id === foundTargetTx.senderUserId) : undefined);
-        const senderCleanupKeys = new Set<string>([
-          cleanSender,
-          effectiveSenderCleanupUser?.id?.toLowerCase(),
-          effectiveSenderCleanupUser?.username?.toLowerCase(),
-          foundTargetTx?.senderUserId ? String(foundTargetTx.senderUserId).toLowerCase() : '',
-        ].filter(Boolean) as string[]);
-
+      // Keep cancelled pending transaction on BOTH sender and counterparty ledgers as REJECTED (with canceledBy)
+      // until either/both parties explicitly delete it via /api/transactions/delete-direct.
+      // Still clear any pendingSettlement link on the parent debt across both ledgers when a settlement request is cancelled/rejected.
+      if (!isConfirmed) {
         const targetIsSettle = Boolean(
           isSettlementConfirmation ||
           cleanTxId.startsWith('tx-settle-') ||
           String(foundTargetTx?.id || '').startsWith('tx-settle-')
         );
-        const cancelledIdsToTrack = new Set<string>([
-          ...expandServerTxAliases(cleanTxId),
-          ...expandServerTxAliases(foundTargetTx?.id),
-        ]);
-        if (foundTargetTx?.originalTxId && (!targetIsSettle || String(foundTargetTx.originalTxId).startsWith('tx-settle-'))) {
-          for (const a of expandServerTxAliases(foundTargetTx.originalTxId)) {
-            cancelledIdsToTrack.add(a);
-          }
-        }
-
-        for (const [lKey, lEntry] of Object.entries(ledgers)) {
-          if (!lEntry || !Array.isArray(lEntry.transactions)) continue;
-          const isSenderLedgerEntry =
-            doesLedgerKeyBelongToKeys(lKey, lEntry, senderCleanupKeys) &&
-            (!effectiveSenderCleanupUser || isUserRecordSubAccountServer(effectiveSenderCleanupUser) || !isSubAccountLedgerEntryServer(lKey, lEntry, effectiveSenderCleanupUser));
-
-          if (!isSenderLedgerEntry) {
-            if (targetIsSettle) {
-              const parentDebtId =
-                foundTargetTx?.debtTransactionId ||
-                (!String(foundTargetTx?.originalTxId || '').startsWith('tx-settle-') ? foundTargetTx?.originalTxId : '');
-              let clearedCounterSettle = false;
-              for (const dTx of lEntry.transactions) {
-                if (
-                  dTx &&
-                  ((parentDebtId && (dTx.id === parentDebtId || dTx.originalTxId === parentDebtId)) ||
-                    (dTx.pendingSettlement?.settlementTxId && cancelledIdsToTrack.has(String(dTx.pendingSettlement.settlementTxId)))) &&
-                  dTx.pendingSettlement
-                ) {
-                  delete dTx.pendingSettlement;
-                  dTx.updatedAt = new Date().toISOString();
-                  clearedCounterSettle = true;
-                }
-              }
-              if (clearedCounterSettle) lEntry.updatedAt = new Date().toISOString();
+        if (targetIsSettle) {
+          const cancelledIdsToTrack = new Set<string>([
+            ...expandServerTxAliases(cleanTxId),
+            ...expandServerTxAliases(foundTargetTx?.id),
+          ]);
+          if (foundTargetTx?.originalTxId && String(foundTargetTx.originalTxId).startsWith('tx-settle-')) {
+            for (const a of expandServerTxAliases(foundTargetTx.originalTxId)) {
+              cancelledIdsToTrack.add(a);
             }
-            continue;
           }
-
-          const prevLen = lEntry.transactions.length;
-          lEntry.transactions = lEntry.transactions.filter((t: any) => {
-            if (!t) return false;
-            if (targetIsSettle) {
-              return !(
-                isServerSettlementTx(t) &&
-                (cancelledIdsToTrack.has(String(t.id || '')) ||
-                  (t.originalTxId && String(t.originalTxId).startsWith('tx-settle-') && cancelledIdsToTrack.has(String(t.originalTxId))))
-              );
-            }
-            const isMatch = foundTargetTx ? isSameServerTransactionEntity(t, foundTargetTx) : matchesInitialTx(t);
-            return !isMatch;
-          });
-
-          if (targetIsSettle) {
-            const parentDebtId =
-              foundTargetTx?.debtTransactionId ||
-              (!String(foundTargetTx?.originalTxId || '').startsWith('tx-settle-') ? foundTargetTx?.originalTxId : '');
+          const parentDebtId =
+            foundTargetTx?.debtTransactionId ||
+            (!String(foundTargetTx?.originalTxId || '').startsWith('tx-settle-') ? foundTargetTx?.originalTxId : '');
+          for (const [, lEntry] of Object.entries(ledgers)) {
+            if (!lEntry || !Array.isArray(lEntry.transactions)) continue;
+            let clearedSettle = false;
             for (const dTx of lEntry.transactions) {
               if (
                 dTx &&
@@ -24994,14 +24955,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               ) {
                 delete dTx.pendingSettlement;
                 dTx.updatedAt = new Date().toISOString();
+                clearedSettle = true;
               }
             }
-          }
-
-          const existingDel = Array.isArray(lEntry.deletedTransactionIds) ? lEntry.deletedTransactionIds : [];
-          lEntry.deletedTransactionIds = Array.from(new Set([...existingDel, ...cancelledIdsToTrack]));
-          if (lEntry.transactions.length !== prevLen || lEntry.deletedTransactionIds.length !== existingDel.length) {
-            lEntry.updatedAt = new Date().toISOString();
+            if (clearedSettle) lEntry.updatedAt = new Date().toISOString();
           }
         }
       }
@@ -35513,21 +35470,21 @@ app.post('/api/auth/validate-session', async (req, res) => {
     const tokenHash = hashSessionToken(token);
 
     ensureRevokedDeletionsLoaded();
-    if (
-      revokedSessionTokens.has(tokenHash) ||
-      revokedSessionTokens.has(token) ||
-      (cleanUid && (revokedDeletedUserIds.has(cleanUid) || await isUserIdRevokedInCloud(cleanUid)))
-    ) {
-      if (cleanUid) {
+    const isDeletedAccountUid = Boolean(
+      cleanUid && (revokedDeletedUserIds.has(cleanUid) || await isUserIdRevokedInCloud(cleanUid))
+    );
+    const isRevokedSessionTok = revokedSessionTokens.has(tokenHash) || revokedSessionTokens.has(token);
+    if (isDeletedAccountUid || isRevokedSessionTok) {
+      if (isDeletedAccountUid && cleanUid) {
         purgeLocalUserCache([cleanUid]);
         purgeLocalLedgerCacheForKeys([cleanUid]);
       }
       return res.status(401).json({
         success: false,
         sessionRevoked: true,
-        accountDeleted: true,
+        ...(isDeletedAccountUid ? { accountDeleted: true } : {}),
         forceLogout: true,
-        error: 'تم إبطال هذه الجلسة أو حذف الحساب',
+        error: isDeletedAccountUid ? 'تم حذف الحساب أو إبطال هذه الجلسة نهائياً' : 'تم تسجيل الخروج أو إبطال هذه الجلسة.',
       });
     }
 

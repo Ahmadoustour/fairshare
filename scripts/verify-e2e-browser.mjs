@@ -1482,10 +1482,12 @@ async function main() {
     );
     await formerArchBobCard.locator('button').last().click();
 
-    // Verify Exact Canceled badge present & 'مرفوضة من الطرف الآخر' badge removed
+    // Verify sender-cancelled badge 'ملغاة من قِبلك' and rejected-by-peer row render cleanly without 'مرفوضة من الطرف الآخر'
     await alicePage.getByText('ملغاة من قِبلك').first().waitFor({ state: 'visible', timeout: 5000 });
     assert((await alicePage.getByText('مرفوضة من الطرف الآخر').count()) === 0, 'مرفوضة من الطرف الآخر badge removed');
     await alicePage.getByText('مسدد بالكامل ✓').first().waitFor({ state: 'visible', timeout: 5000 });
+    await formerArchBobCard.getByText('Rejected by peer').first().click();
+    await formerArchBobCard.getByText(`قام @${bob.user.username} برفض طلبك`).first().waitFor({ state: 'visible', timeout: 5000 });
 
     // Expand 'Historical Older EUR' to inspect full Spec 4 details
     await alicePage.getByText('Historical Older EUR').first().click();
@@ -1558,6 +1560,10 @@ async function main() {
     const bobArchBeforeReload = bobPage.locator('div.rounded-3xl', { hasText: `@${alice.user.username}` }).first();
     await bobArchBeforeReload.locator('button').last().click();
     await bobPage.waitForTimeout(250);
+    await bobArchBeforeReload.getByText('مرفوضة من قِبلك').first().waitFor({ state: 'visible', timeout: 5000 });
+    assert((await bobArchBeforeReload.getByText('مرفوضة من الطرف الآخر').count()) === 0, 'مرفوضة من الطرف الآخر badge removed on Bob archive');
+    await bobArchBeforeReload.getByText('Canceled before accept').first().click();
+    await bobArchBeforeReload.getByText(`قام @${alice.user.username} بإلغاء الطلب`).first().waitFor({ state: 'visible', timeout: 5000 });
     assert(
       Boolean((await bobArchBeforeReload.textContent())?.includes('صديق سابق • مؤرشف ومقفل')) &&
       (await bobArchBeforeReload.getByRole('button', { name: 'استعادة' }).count()) === 0 &&

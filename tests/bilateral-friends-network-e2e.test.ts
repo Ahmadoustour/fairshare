@@ -1081,7 +1081,8 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             user: owner,
             expectedCash: round2(expectedOwnerCash),
             expectedPeerBalances: expectedPeerNetForOwner,
-            absentTxIds: batchCancelledIds,
+            requiredTxIds: batchCancelledIds,
+            expectedTxStatuses: Object.fromEntries(batchCancelledIds.map((id) => [id, 'REJECTED'])),
             staleBackupAttempt: { walletCashOverride: owner.initialCash },
           },
           ...friends.map((f) => {
@@ -1152,8 +1153,8 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedCash: round2(expectedOwnerCash),
             expectedPeerBalances: expectedPeerNetForOwner,
             expectedFriendUsernames: friends.map((f) => f.username),
-            requiredTxIds: allCreatedIds,
-            absentTxIds: batchCancelledIds,
+            requiredTxIds: [...allCreatedIds, ...batchCancelledIds],
+            expectedTxStatuses: Object.fromEntries(batchCancelledIds.map((id) => [id, 'REJECTED'])),
           },
           ...friends.map((f) => ({
             user: f,
@@ -1189,15 +1190,21 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect(isTransactionDeleteDisabled(f0RejTx, true, friends[0].username)).toBe(false);
         for (const entry of batchCancelledEntries) {
           const targetCanTx = findSnapTx(entry.target, entry.id);
+          const ownerCanTx = findSnapTx(owner, entry.id);
           expect(targetCanTx).toBeDefined();
+          expect(ownerCanTx).toBeDefined();
           expect(isTransactionDeleteDisabled(targetCanTx, true, entry.target.username)).toBe(false);
+          expect(isTransactionDeleteDisabled(ownerCanTx, true, owner.username)).toBe(false);
         }
 
         //   a) REJECTED & CANCELLED txs MUST be immediately deletable on the deleting party
         for (const [delUser, delTxId] of [
           [owner, ownRejTx.id],
           [friends[0], f0RejTx.id],
-          ...batchCancelledEntries.map((e) => [e.target, findSnapTx(e.target, e.id).id] as const),
+          ...batchCancelledEntries.flatMap((e) => [
+            [owner, findSnapTx(owner, e.id).id] as const,
+            [e.target, findSnapTx(e.target, e.id).id] as const,
+          ]),
         ]) {
           const delOk = await apiReq()
             .post('/api/transactions/delete-direct')
@@ -2093,10 +2100,9 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedOwedToMe: 0,
             expectedIOwe: 0,
             expectedPeerBalances: { [alice.username]: 0 },
-            requiredTxIds: [dAtoB1, dBtoA1, dAtoB2, dEurId, settleAccId, settleRejId],
-            absentTxIds: [settleCancId],
+            requiredTxIds: [dAtoB1, dBtoA1, dAtoB2, dEurId, settleAccId, settleRejId, settleCancId],
             expectedTxSettled: [dAtoB1, dBtoA1, dAtoB2, dEurId, settleAccId],
-            expectedTxStatuses: { [settleRejId]: 'REJECTED' },
+            expectedTxStatuses: { [settleRejId]: 'REJECTED', [settleCancId]: 'REJECTED' },
           },
         ]);
 
@@ -2119,11 +2125,12 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             ).toBe(403);
           }
         }
-        //   - Rejected/Cancelled settlement requests (200 deletable cleanly and stay deleted!)
+        //   - Rejected/Cancelled settlement requests (200 deletable cleanly on BOTH Alice & Bob and stay deleted!)
         for (const [actor, delId] of [
           [alice, settleRejId],
           [bob, settleRejId],
           [alice, settleCancId],
+          [bob, settleCancId],
         ] as const) {
           expect(
             (await apiReq().post('/api/transactions/delete-direct').set('Authorization', `Bearer ${actor.token}`).send({

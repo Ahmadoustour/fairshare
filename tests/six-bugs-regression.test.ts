@@ -792,6 +792,38 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
       });
     expect(cancelResp.status).toBe(200);
 
+    // Sender MUST retain cancelled request as REJECTED (canceledBy = sender) until explicitly deleted via delete-direct
+    const senderAfterCancel = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${sUser.token}`)
+      .send({ userId: sUser.user.id, accountId: sUser.user.id, mode: 'ONLINE' });
+    expect(senderAfterCancel.status).toBe(200);
+    const senderCancCopy = (senderAfterCancel.body.transactions || []).find((t: any) => t.id === createdTxId);
+    expect(senderCancCopy).toBeTruthy();
+    expect(senderCancCopy.status).toBe('REJECTED');
+    expect(senderCancCopy.canceledBy).toBe(sUser.user.username);
+
+    // Explicit delete by sender removes ONLY sender copy; recipient STILL retains their mirror until recipient deletes it
+    const senderDelResp = await request(app)
+      .post('/api/transactions/delete-direct')
+      .set('Authorization', `Bearer ${sUser.token}`)
+      .send({ userId: sUser.user.id, accountId: sUser.user.id, username: sUser.user.username, transactionId: createdTxId, mode: 'ONLINE' });
+    expect(senderDelResp.status).toBe(200);
+    const senderAfterDel = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${sUser.token}`)
+      .send({ userId: sUser.user.id, accountId: sUser.user.id, mode: 'ONLINE' });
+    expect((senderAfterDel.body.transactions || []).some((t: any) => t.id === createdTxId)).toBe(false);
+
+    const recAfterSenderDel = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${rUser.token}`)
+      .send({ userId: rUser.user.id, accountId: rUser.user.id, mode: 'ONLINE' });
+    const recCancCopy = (recAfterSenderDel.body.transactions || []).find((t: any) => t.originalTxId === createdTxId || t.id === createdTxId);
+    expect(recCancCopy).toBeTruthy();
+    expect(recCancCopy.status).toBe('REJECTED');
+    expect(recCancCopy.canceledBy).toBe(sUser.user.username);
+
     const notifFetch = await request(app)
       .get(`/api/notifications?username=${encodeURIComponent(rUser.user.username)}`)
       .set('Authorization', `Bearer ${rUser.token}`);
@@ -848,5 +880,59 @@ describe('Regression Suite for All 6 Reported Bugs & UI Cleanups', () => {
     // Source invariant: App.tsx polling explicitly handles extensionHistory latest.status === 'CANCELLED' before falling back to DEBT_EXTENDED
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
     expect(appSrc).toContain("latest.status === 'CANCELLED'");
+  });
+
+  it('Session rotation on password change invalidates old device token without purging active user or current device session', async () => {
+    const ts = Date.now();
+    const devUser = {
+      username: `rot_${ts}`,
+      email: `rot.${ts}@example.com`,
+      password: 'S3cur3!V@lid88#Pass',
+      name: 'Multi Device User',
+    };
+    const regDevRes = await request(app)
+      .post('/api/auth/register-init')
+      .set('x-fairshare-test', 'true')
+      .set('x-device-id', 'device_other')
+      .send(devUser);
+    expect(regDevRes.status).toBe(201);
+    const otherDevToken = regDevRes.body?.token;
+    expect(otherDevToken).toBeTruthy();
+
+    const changeDevPass = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${otherDevToken}`)
+      .set('x-fairshare-test', 'true')
+      .set('x-device-id', 'device_current')
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: regDevRes.body?.user?.id,
+        oldPassword: devUser.password,
+        newPassword: 'Upd@ted#P@ssw0rd!2026',
+        confirmPassword: 'Upd@ted#P@ssw0rd!2026',
+        username: devUser.username,
+      });
+    expect(changeDevPass.status).toBe(200);
+    const currentDevToken = changeDevPass.body?.token;
+    expect(currentDevToken).toBeTruthy();
+
+    // Old device token is revoked (401, sessionRevoked: true) WITHOUT falsely purging the account
+    const valOtherRes = await request(app)
+      .post('/api/auth/validate-session')
+      .set('x-fairshare-test', 'true')
+      .set('x-device-id', 'device_other')
+      .send({ token: otherDevToken });
+    expect(valOtherRes.status).toBe(401);
+    expect(valOtherRes.body?.sessionRevoked).toBe(true);
+    expect(valOtherRes.body?.accountDeleted).toBeUndefined();
+
+    // Current device session MUST remain valid and active (200)
+    const valCurrentRes = await request(app)
+      .post('/api/auth/validate-session')
+      .set('x-fairshare-test', 'true')
+      .set('x-device-id', 'device_current')
+      .send({ token: currentDevToken });
+    expect(valCurrentRes.status).toBe(200);
+    expect(valCurrentRes.body?.valid).toBe(true);
   });
 });

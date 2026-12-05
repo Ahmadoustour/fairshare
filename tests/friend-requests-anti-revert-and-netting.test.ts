@@ -448,8 +448,12 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
 
       const allCancelledIds = staleTxs.map((t) => t.id);
 
-      // Verify receivers currently see REJECTED mirrors with canceledBy=sender
-      const [r1Mid, r2Mid] = await Promise.all([fetchDomainSnapshot(receiver1), fetchDomainSnapshot(receiver2)]);
+      // Verify BOTH sender and receivers currently see REJECTED records with canceledBy=sender
+      const [sMid, r1Mid, r2Mid] = await Promise.all([
+        fetchDomainSnapshot(sender),
+        fetchDomainSnapshot(receiver1),
+        fetchDomainSnapshot(receiver2),
+      ]);
       const r1StaleOverrides = (r1Mid.restore.transactions || []).map((t: any) => ({
         ...t,
         status: 'PENDING_APPROVAL',
@@ -462,14 +466,25 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         canceledBy: undefined,
         rejectedBy: undefined,
       }));
+      expect((sMid.restore.transactions || []).length).toBe(8);
       expect(r1StaleOverrides.length).toBe(4);
       expect(r2StaleOverrides.length).toBe(4);
-      for (const rt of [...(r1Mid.restore.transactions || []), ...(r2Mid.restore.transactions || [])]) {
+      for (const rt of [
+        ...(sMid.restore.transactions || []),
+        ...(r1Mid.restore.transactions || []),
+        ...(r2Mid.restore.transactions || []),
+      ]) {
         expect(rt.status).toBe('REJECTED');
         expect(String(rt.canceledBy || '').toLowerCase()).toBe(sender.username.toLowerCase());
       }
 
       // 15s (6x2.5s) 6-domain stability + stale backup anti-revert check on ALL 3 parties
+      const sStatuses: Record<string, string> = {};
+      const sDueDates: Record<string, string | null> = {};
+      for (const st of staleTxs) {
+        sStatuses[st.id] = 'REJECTED';
+        if (st.dueDate) sDueDates[st.id] = st.dueDate;
+      }
       const r1Statuses: Record<string, string> = {};
       const r1DueDates: Record<string, string | null> = {};
       for (const item of createdByReceiver1) {
@@ -487,7 +502,9 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         {
           user: sender,
           expectedCash: 1500,
-          absentTxIds: allCancelledIds,
+          requiredTxIds: allCancelledIds,
+          expectedTxStatuses: sStatuses,
+          expectedDueDates: sDueDates,
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
             txOverrides: staleTxs,
@@ -518,10 +535,29 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         },
       ]);
 
-      const senderSnap = finalSnaps.get(sender.username)!;
-      for (const tid of allCancelledIds) {
-        expect(senderSnap.restore.deletedTransactionIds || []).toContain(tid);
+      // Verify canceledBy preserved on all 3 sides after 15s + stale backups, then explicit sender delete removes ONLY sender copies
+      for (const st of finalSnaps.get(sender.username)!.restore.transactions || []) {
+        expect(String(st.canceledBy || '').toLowerCase()).toBe(sender.username.toLowerCase());
       }
+      for (const tid of allCancelledIds) {
+        const delS = await request(app)
+          .post('/api/transactions/delete-direct')
+          .set('Authorization', `Bearer ${sender.token}`)
+          .send({ userId: sender.id, accountId: sender.id, username: sender.username, transactionId: tid, mode: 'ONLINE' });
+        expect(delS.status).toBe(200);
+      }
+      const [sAfterDel, r1AfterDel, r2AfterDel] = await Promise.all([
+        fetchDomainSnapshot(sender),
+        fetchDomainSnapshot(receiver1),
+        fetchDomainSnapshot(receiver2),
+      ]);
+      expect(sAfterDel.restore.walletCash).toBe(1500);
+      for (const tid of allCancelledIds) {
+        expect(sAfterDel.restore.deletedTransactionIds || []).toContain(tid);
+        expect((sAfterDel.restore.transactions || []).some((t: any) => t.id === tid)).toBe(false);
+      }
+      expect((r1AfterDel.restore.transactions || []).length).toBe(4);
+      expect((r2AfterDel.restore.transactions || []).length).toBe(4);
     },
     TEST_TIMEOUT_MS
   );

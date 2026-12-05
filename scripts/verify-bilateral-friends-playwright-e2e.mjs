@@ -796,7 +796,24 @@ async function runPlaywrightBilateralFriendsSuite() {
         await f1Page.waitForTimeout(100);
       }
 
-      // Now delete all 8 REJECTED/CANCELLED receiver mirror copies (200 OK per Rule 3) + verify 15s stability
+      // Verify senders ALSO retain their cancelled REJECTED copies with canceledBy until explicitly deleted, then delete BOTH sender and peer copies (200 OK)
+      const [postCancOwnSrv, postCancF1Srv] = await Promise.all([restoreLedger(owner), restoreLedger(f1)]);
+      for (const item of ownCancIds) {
+        const ownCopy = (postCancOwnSrv.body?.transactions || []).find((t) => t.id === item.id);
+        assert(Boolean(ownCopy) && ownCopy.status === 'REJECTED', `Owner kept cancelled copy ${item.note} as REJECTED`);
+        const dOwnRes = await apiReq('/api/transactions/delete-direct', 'POST', {
+          userId: owner.user.id, accountId: owner.user.id, username: owner.user.username, transactionId: item.id,
+        }, { token: owner.token });
+        assert(dOwnRes.status === 200, `Owner deleted cancelled ${item.note} (status=200)`);
+      }
+      for (const item of f1CancIds) {
+        const f1Copy = (postCancF1Srv.body?.transactions || []).find((t) => t.id === item.id);
+        assert(Boolean(f1Copy) && f1Copy.status === 'REJECTED', `F1 kept cancelled copy ${item.note} as REJECTED`);
+        const dF1Res = await apiReq('/api/transactions/delete-direct', 'POST', {
+          userId: f1.user.id, accountId: f1.user.id, username: f1.user.username, transactionId: item.id,
+        }, { token: f1.token });
+        assert(dF1Res.status === 200, `F1 deleted cancelled ${item.note} (status=200)`);
+      }
       for (const item of [...ownCancIds, ...f1CancIds]) {
         const peerSrv = await restoreLedger(item.peer);
         const mirrorTx = (peerSrv.body?.transactions || []).find((t) => t.id === item.id || t.originalTxId === item.id);
