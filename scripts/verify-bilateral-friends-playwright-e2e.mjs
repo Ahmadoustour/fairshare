@@ -702,15 +702,15 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.waitForTimeout(200);
       assert((await ownPage.getByRole('button', { name: 'إلغاء الطلب' }).count()) === 0, 'FriendRequestsModal must NOT expose an outgoing cancel button');
       assert((await ownPage.getByRole('button', { name: /المرسلة/ }).count()) === 0, 'FriendRequestsModal must NOT expose a Sent tab');
-      const cancelFrInfo = await getServerFriends(cancelFrPeer);
-      const pendingToCancelFr = (cancelFrInfo.incoming || []).find((r) => String(r.senderUsername || '').toLowerCase() === owner.user.username.toLowerCase());
+      const cancelFrList = await apiReq(`/api/friends/requests?username=${encodeURIComponent(cancelFrPeer.user.username)}&userId=${encodeURIComponent(cancelFrPeer.user.id)}`, 'GET', null, { token: cancelFrPeer.token });
+      const pendingToCancelFr = (cancelFrList.body?.incoming || []).find((r) => r && r.status === 'PENDING' && String(r.senderUsername || '').toLowerCase() === owner.user.username.toLowerCase());
       assert(Boolean(pendingToCancelFr?.id), 'Pending friend request delivered to cancelFrPeer incoming');
       const senderCancelAttempt = await apiReq('/api/friends/respond', 'POST', {
         requestId: pendingToCancelFr.id, action: 'CANCEL', username: owner.user.username, userId: owner.user.id,
       }, { token: owner.token });
       assert(senderCancelAttempt.status === 403, `Sender CANCEL on friend request must be rejected with 403 (got ${senderCancelAttempt.status})`);
       const cancelFrInfoAfter = await getServerFriends(cancelFrPeer);
-      assert(cancelFrInfoAfter.incoming.some((r) => r.id === pendingToCancelFr.id) && !cancelFrInfoAfter.friends.includes(owner.user.username), 'Pending friend request remains intact in cancelFrPeer incoming and not accepted');
+      assert(cancelFrInfoAfter.incoming.includes(String(pendingToCancelFr.id)) && !cancelFrInfoAfter.friends.includes(String(owner.user.username || '').replace(/^@+/, '').toLowerCase()), 'Pending friend request remains intact in cancelFrPeer incoming and not accepted');
 
       // 1b. Send friend request to RejectPeer & reject from RejectPeer API
       await frInput.fill(rejPeer.user.username);
