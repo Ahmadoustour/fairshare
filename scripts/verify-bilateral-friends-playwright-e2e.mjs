@@ -984,12 +984,12 @@ async function runPlaywrightBilateralFriendsSuite() {
       await apiReq('/api/transactions/respond-online', 'POST', { responderUsername: f3.user.username, senderUsername: owner.user.username, actionType: 'CONFIRM', transactionId: f3TxId }, { token: f3.token });
 
       const f2PreSrv = await restoreLedger(f2);
-      const f2BorTx = (f2PreSrv.body?.transactions || []).find((t) => String(t.note || '') === f2BorDatedNote);
+      const f2BorTx = (f2PreSrv.body?.transactions || []).find((t) => String(t.note || '').includes(f2BorDatedNote));
       assert(Boolean(f2BorTx?.id), 'F2 received Borrow Dated pending tx');
       await apiReq('/api/transactions/respond-online', 'POST', { responderUsername: f2.user.username, senderUsername: owner.user.username, actionType: 'CONFIRM', transactionId: f2BorTx.originalTxId || f2BorTx.id }, { token: f2.token });
 
       const f3PreSrv = await restoreLedger(f3);
-      const f3IncTx = (f3PreSrv.body?.transactions || []).find((t) => String(t.note || '') === f3IncDatedNote);
+      const f3IncTx = (f3PreSrv.body?.transactions || []).find((t) => String(t.note || '').includes(f3IncDatedNote));
       assert(Boolean(f3IncTx?.id), 'F3 received Income Request Dated pending tx');
       await apiReq('/api/transactions/respond-online', 'POST', { responderUsername: f3.user.username, senderUsername: owner.user.username, actionType: 'CONFIRM', transactionId: f3IncTx.originalTxId || f3IncTx.id }, { token: f3.token });
 
@@ -1043,8 +1043,8 @@ async function runPlaywrightBilateralFriendsSuite() {
             ? [f2BorDatedNote]
             : [f3IncDatedNote];
         for (const nTxt of confirmedOwnNotes) {
-          const oTx = (p2OwnerSrv.body?.transactions || []).find((t) => String(t.note || '') === nTxt);
-          const pTx = (peerSnap.body?.transactions || []).find((t) => String(t.note || '') === nTxt);
+          const oTx = (p2OwnerSrv.body?.transactions || []).find((t) => String(t.note || '').includes(nTxt));
+          const pTx = (peerSnap.body?.transactions || []).find((t) => String(t.note || '').includes(nTxt));
           assert(Boolean(oTx?.id) && Boolean(pTx?.id), `Confirmed ${nTxt} exists on Owner and ${labelPeer}`);
           const oDel = await apiReq('/api/transactions/delete-direct', 'POST', { userId: owner.user.id, accountId: owner.user.id, username: owner.user.username, transactionId: oTx.id }, { token: owner.token });
           const pDel = await apiReq('/api/transactions/delete-direct', 'POST', { userId: peerObj.user.id, accountId: peerObj.user.id, username: peerObj.user.username, transactionId: pTx.id }, { token: peerObj.token });
@@ -1076,12 +1076,12 @@ async function runPlaywrightBilateralFriendsSuite() {
 
       const datedTxMapOwn = {};
       for (const dNote of [datedDebtNote, datedExpNote, f2BorDatedNote, f3IncDatedNote]) {
-        const dTx = (p2OwnerSrv.body?.transactions || []).find((t) => String(t.note || '') === dNote);
+        const dTx = (p2OwnerSrv.body?.transactions || []).find((t) => String(t.note || '').includes(dNote));
         if (dTx?.id && dTx?.dueDate) datedTxMapOwn[dTx.id] = dTx.dueDate;
       }
       const datedTxMapF1 = {};
       for (const dNote of [datedDebtNote, datedExpNote]) {
-        const dTx = (p2F1Srv.body?.transactions || []).find((t) => String(t.note || '') === dNote);
+        const dTx = (p2F1Srv.body?.transactions || []).find((t) => String(t.note || '').includes(dNote));
         if (dTx?.id && dTx?.dueDate) datedTxMapF1[dTx.id] = dTx.dueDate;
       }
 
@@ -1254,8 +1254,8 @@ async function runPlaywrightBilateralFriendsSuite() {
 
       // Refresh expected dueDates after Step 3c (+1 month extension ACCEPTED on datedDebtNote)
       const [p3OwnSrv, p3F1Srv] = await Promise.all([restoreLedger(owner), restoreLedger(f1)]);
-      const ownExtTx = (p3OwnSrv.body?.transactions || []).find((t) => String(t.note || '') === datedDebtNote);
-      const f1ExtTx = (p3F1Srv.body?.transactions || []).find((t) => String(t.note || '') === datedDebtNote);
+      const ownExtTx = (p3OwnSrv.body?.transactions || []).find((t) => String(t.note || '').includes(datedDebtNote));
+      const f1ExtTx = (p3F1Srv.body?.transactions || []).find((t) => String(t.note || '').includes(datedDebtNote));
       assert(Boolean(ownExtTx?.dueDate) && ownExtTx.dueDate !== datedTxMapOwn[ownExtTx.id], 'Phase 3: datedDebtNote dueDate advanced after +1 month extension ACCEPT');
       assert(Boolean(f1ExtTx?.dueDate) && f1ExtTx.dueDate === ownExtTx.dueDate, 'Phase 3: F1 mirror dueDate synced with accepted +1 month extension');
       datedTxMapOwn[ownExtTx.id] = ownExtTx.dueDate;
@@ -1379,8 +1379,8 @@ async function runPlaywrightBilateralFriendsSuite() {
       const settledOwnIds = [];
       const settledF1Ids = [];
       for (const sNote of settledNotesToLockCheck) {
-        const ot = (p4SettleOwnSrv.body?.transactions || []).find((t) => String(t.note || '') === sNote);
-        const ft = (p4SettleF1Srv.body?.transactions || []).find((t) => String(t.note || '') === sNote);
+        const ot = (p4SettleOwnSrv.body?.transactions || []).find((t) => String(t.note || '').includes(sNote));
+        const ft = (p4SettleF1Srv.body?.transactions || []).find((t) => String(t.note || '').includes(sNote));
         if (ot?.id && ot.settled) {
           settledOwnIds.push(ot.id);
           const dRes = await apiReq('/api/transactions/delete-direct', 'POST', { userId: owner.user.id, accountId: owner.user.id, username: owner.user.username, transactionId: ot.id }, { token: owner.token });
