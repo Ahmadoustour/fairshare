@@ -341,8 +341,12 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
       expect(delBlocked.status).toBe(200);
       expect(delBlocked.body.walletCash).toBe(40);
 
-      // Update wallet to $190 -> deleting $100 income leaves $90 on helper while preserving server walletCash
-      const allowedEval = computeDirectDeletionWalletCash({ tx: income100, currentCash: 190, walletCurrency: 'USD' });
+      // Update wallet to $190 -> deleting a fresh $100 income leaves $90 on helper while preserving server walletCash
+      const income100Allowed: Transaction = {
+        ...income100,
+        id: `tx-inc-100-allowed-${Date.now()}`,
+      };
+      const allowedEval = computeDirectDeletionWalletCash({ tx: income100Allowed, currentCash: 190, walletCurrency: 'USD' });
       expect(allowedEval.allowed).toBe(true);
       expect(allowedEval.nextCash).toBe(90);
 
@@ -353,13 +357,13 @@ describe('Deep Verification of Wallet Isolation, Formatting, Lending Deductions 
         walletCash: 190,
         walletCurrency: 'USD',
         contacts: [contact],
-        transactions: [income100],
+        transactions: [income100Allowed],
       });
       await seedWallet(token, uid, 190);
       const delAllowed = await request(app).post('/api/transactions/delete-direct').set('Authorization', `Bearer ${token}`).send({
         userId: uid,
         accountId: uid,
-        transactionId: income100.id,
+        transactionId: income100Allowed.id,
       });
       expect(delAllowed.status).toBe(200);
       expect(delAllowed.body.walletCash).toBe(190);

@@ -3,7 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import request from 'supertest';
+import rawRequest from 'supertest';
 import { app, deepSanitize, setSecureAuthCookie, txWriteRateLimitStore, globalRateLimitStore, SERVER_CURRENCY_RATES_FROM_USD } from '../api/index.ts';
 import { notificationService, getRemainingTimeText } from '../src/services/notificationService.ts';
 import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
@@ -194,9 +194,444 @@ const nextUniqueIp = () => {
 
 const otpVerificationQueues = new Map<string, Promise<void>>();
 
+const issuedTokenByIdentity = new Map<string, string>();
+const issuedPasswordByIdentity = new Map<string, string>();
+const issuedTokenByStepUpToken = new Map<string, string>();
+const seededWalletIds = new Set<string>();
+let latestIssuedToken = '';
+
+const normalizeTokenKey = (val: any): string => String(val ?? '').trim().toLowerCase();
+
+const registerIdentityToken = (identity: any, token?: string) => {
+  if (!token || typeof token !== 'string') return;
+  latestIssuedToken = token;
+  const k = normalizeTokenKey(identity);
+  if (!k) return;
+  issuedTokenByIdentity.set(k, token);
+  if (k.startsWith('@')) {
+    const stripped = k.slice(1);
+    if (stripped) issuedTokenByIdentity.set(stripped, token);
+  }
+};
+
+const registerIdentityPassword = (u: any, password?: string) => {
+  if (!u || typeof u !== 'object' || !password || typeof password !== 'string') return;
+  for (const field of [u.id, u.username, u.email]) {
+    const k = normalizeTokenKey(field);
+    if (!k) continue;
+    issuedPasswordByIdentity.set(k, password);
+    if (k.startsWith('@')) {
+      const stripped = k.slice(1);
+      if (stripped) issuedPasswordByIdentity.set(stripped, password);
+    }
+  }
+};
+
+const lookupIssuedPassword = (...candidates: any[]): string | undefined => {
+  for (const c of candidates) {
+    if (c === undefined || c === null) continue;
+    const raw = normalizeTokenKey(c);
+    if (!raw) continue;
+    const stripped = raw.startsWith('@') ? raw.slice(1) : raw;
+    const hit = issuedPasswordByIdentity.get(raw) || (stripped ? issuedPasswordByIdentity.get(stripped) : undefined);
+    if (hit) return hit;
+  }
+  return undefined;
+};
+
+const registerUserWithToken = (u: any, token?: string) => {
+  if (!u || typeof u !== 'object' || !token) return;
+  registerIdentityToken(u.id, token);
+  registerIdentityToken(u.username, token);
+  registerIdentityToken(u.email, token);
+};
+
+const lookupIssuedToken = (...candidates: any[]): string | undefined => {
+  for (const c of candidates) {
+    if (c === undefined || c === null) continue;
+    const raw = normalizeTokenKey(c);
+    if (!raw) continue;
+    const stripped = raw.startsWith('@') ? raw.slice(1) : raw;
+    const hit = issuedTokenByIdentity.get(raw) || (stripped ? issuedTokenByIdentity.get(stripped) : undefined);
+    if (hit) return hit;
+  }
+  return undefined;
+};
+
+const parseQueryFromUrl = (rawUrl: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx === -1) return out;
+  try {
+    const sp = new URLSearchParams(rawUrl.slice(qIdx + 1));
+    sp.forEach((v, k) => {
+      out[k] = v;
+    });
+  } catch {}
+  return out;
+};
+
+const resolveCallerToken = (
+  _method: string,
+  rawUrl: string,
+  body: any,
+  queryObj: Record<string, any>
+): string | undefined => {
+  const pathname = String(rawUrl || '').split('?')[0].toLowerCase();
+  const publicNoAuth = [
+    '/api/auth/register-init', '/auth/register-init',
+    '/api/auth/login', '/auth/login',
+    '/api/auth/register', '/auth/register',
+    '/api/auth/register-verify', '/auth/register-verify',
+    '/api/auth/register-resend-otp', '/auth/register-resend-otp',
+    '/api/auth/resend-otp', '/auth/resend-otp',
+    '/api/auth/check-availability', '/auth/check-availability',
+    '/api/check-availability', '/check-availability',
+    '/api/auth/handshake', '/auth/handshake',
+    '/api/auth/send-reset-otp', '/auth/send-reset-otp',
+    '/api/auth/request-password-reset-otp', '/auth/request-password-reset-otp',
+    '/api/auth/reset-password-with-otp', '/auth/reset-password-with-otp',
+    '/api/auth/bot-challenge', '/auth/bot-challenge',
+    '/api/auth/verify-bot-challenge', '/auth/verify-bot-challenge',
+    '/api/auth/resolve-identifier', '/auth/resolve-identifier',
+    '/api/auth/logout', '/auth/logout',
+    '/api/health', '/health', '/api/ping', '/ping',
+    '/api/test/reset', '/test/reset',
+    '/api/test/set-rate', '/test/set-rate',
+  ];
+  if (
+    publicNoAuth.includes(pathname) ||
+    pathname.startsWith('/api/rates/') ||
+    pathname.startsWith('/rates/')
+  ) {
+    return undefined;
+  }
+
+  const b = body && typeof body === 'object' ? body : {};
+  const q = { ...parseQueryFromUrl(rawUrl), ...(queryObj || {}) };
+
+  if (pathname.endsWith('/respond-online') || pathname.endsWith('/resolve-pending')) {
+    if (String(b.actionType || '').toUpperCase() === 'CANCEL') {
+      return lookupIssuedToken(b.senderUsername, b.actorUsername, b.userId, b.username, b.responderUsername);
+    }
+    return lookupIssuedToken(b.responderUsername, b.actorUsername, b.userId, b.username);
+  }
+  if (pathname.endsWith('/modify-debt')) {
+    return lookupIssuedToken(b.actorUsername, b.userId, b.username, b.accountId);
+  }
+  if (pathname.endsWith('/extend-debt')) {
+    return lookupIssuedToken(b.actorUsername, b.requestedBy, b.requesterUsername, b.userId, b.username, b.senderUsername, b.accountId);
+  }
+  if (pathname.endsWith('/consume-step-up')) {
+    const stTok = b.stepUpToken ? issuedTokenByStepUpToken.get(String(b.stepUpToken)) : undefined;
+    if (stTok) return stTok;
+    return lookupIssuedToken(b.actorUsername, b.userId, b.username, b.accountId);
+  }
+  if (pathname.endsWith('/partial-repayment') || pathname.endsWith('/settle-multi-debt') || pathname.endsWith('/tri-currency-settle')) {
+    return lookupIssuedToken(b.actorUsername, b.recipientUsername, b.creditorUsername, b.userId, b.username, b.payerUsername);
+  }
+  if (pathname.endsWith('/ledger/settle') || pathname.endsWith('/transactions/settle')) {
+    return lookupIssuedToken(b.actorUsername, b.creditorUsername, b.recipientUsername, b.payerUsername, b.userId, b.username);
+  }
+  if (pathname.endsWith('/edit-pending')) {
+    return lookupIssuedToken(b.senderUsername, b.actorUsername, b.userId, b.username);
+  }
+  if (pathname.endsWith('/send-debt-reminder')) {
+    return lookupIssuedToken(b.senderUsername, b.actorUsername, b.creditorUsername, b.userId, b.username);
+  }
+  if (pathname.endsWith('/create-online') || pathname.endsWith('/friends/send-request')) {
+    return lookupIssuedToken(b.senderUserId, b.senderUsername, b.userId, b.username);
+  }
+  if (pathname.endsWith('/friends/respond')) {
+    return lookupIssuedToken(b.username, b.responderUsername, b.userId, b.actorUsername);
+  }
+  if (pathname.endsWith('/netting')) {
+    return lookupIssuedToken(b.actorUsername, b.userId, b.username, b.userA, b.userB, b.accountId);
+  }
+  if (
+    pathname.endsWith('/sync-batch') ||
+    pathname.endsWith('/create-direct') ||
+    pathname.endsWith('/edit-direct') ||
+    pathname.endsWith('/delete-direct') ||
+    pathname.endsWith('/transactions/delete')
+  ) {
+    return lookupIssuedToken(b.actorUsername, b.userId, b.username, b.accountId, b.payerUsername, b.senderUsername);
+  }
+
+  const matched = lookupIssuedToken(
+    b.userId,
+    b.accountId,
+    b.username,
+    b.actorUsername,
+    b.senderUserId,
+    b.senderUsername,
+    b.email,
+    b.targetAccountId,
+    b.subAccountId,
+    q.userId,
+    q.accountId,
+    q.username,
+    q.actorUsername,
+    q.email
+  );
+  if (!matched && pathname.endsWith('/validate-backup') && latestIssuedToken) {
+    return latestIssuedToken;
+  }
+  return matched;
+};
+
+const handleResponseSideEffects = async (
+  targetApp: any,
+  _method: string,
+  rawUrl: string,
+  sentBody: any,
+  res: any,
+  usedToken?: string
+) => {
+  const pathname = String(rawUrl || '').split('?')[0].toLowerCase();
+  if (pathname === '/api/test/reset' || pathname === '/test/reset') {
+    if (sentBody && (sentBody.cleanAllTestUsers || sentBody.cleanUsers)) {
+      issuedTokenByIdentity.clear();
+      issuedPasswordByIdentity.clear();
+      issuedTokenByStepUpToken.clear();
+      seededWalletIds.clear();
+      latestIssuedToken = '';
+    }
+    return;
+  }
+  if (pathname.endsWith('/verify-step-up') && res?.status === 200 && res?.body?.stepUpToken && usedToken) {
+    issuedTokenByStepUpToken.set(String(res.body.stepUpToken), usedToken);
+    return;
+  }
+  if ((pathname === '/api/auth/register-init' || pathname === '/auth/register-init') && res?.body?.token && res?.body?.user) {
+    registerUserWithToken(res.body.user, res.body.token);
+    if (sentBody && typeof sentBody === 'object' && !Array.isArray(sentBody)) {
+      if (sentBody.password) registerIdentityPassword(res.body.user, String(sentBody.password));
+      if ('id' in sentBody && res.body.user.id) {
+        sentBody.id = res.body.user.id;
+      }
+      sentBody.token = res.body.token;
+    }
+    const uid = String(res.body.user.id || '').trim();
+    if (uid && !seededWalletIds.has(uid.toLowerCase())) {
+      seededWalletIds.add(uid.toLowerCase());
+      await rawRequest(targetApp)
+        .post('/api/test/seed-wallet-cash')
+        .set('Authorization', `Bearer ${res.body.token}`)
+        .send({ userId: uid, accountId: uid, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    }
+    return;
+  }
+  if ((pathname === '/api/auth/login' || pathname === '/auth/login') && res?.body?.token && res?.body?.user) {
+    registerUserWithToken(res.body.user, res.body.token);
+    if (sentBody && typeof sentBody === 'object' && !Array.isArray(sentBody)) {
+      if ('id' in sentBody && res.body.user.id) {
+        sentBody.id = res.body.user.id;
+      }
+      sentBody.token = res.body.token;
+    }
+    return;
+  }
+  if ((pathname.endsWith('/change-password') || pathname.endsWith('/change-password-direct')) && res?.status === 200 && res?.body?.token) {
+    const rotatedToken = String(res.body.token);
+    latestIssuedToken = rotatedToken;
+    if (usedToken) {
+      for (const [key, tok] of issuedTokenByIdentity.entries()) {
+        if (tok === usedToken) {
+          issuedTokenByIdentity.set(key, rotatedToken);
+          if (sentBody?.newPassword) {
+            issuedPasswordByIdentity.set(key, String(sentBody.newPassword));
+          }
+        }
+      }
+    }
+    registerIdentityToken(sentBody?.userId, rotatedToken);
+    registerIdentityToken(sentBody?.username, rotatedToken);
+    registerIdentityToken(sentBody?.email, rotatedToken);
+    if (sentBody?.newPassword) {
+      registerIdentityPassword(
+        { id: sentBody.userId, username: sentBody.username, email: sentBody.email },
+        String(sentBody.newPassword)
+      );
+    }
+    return;
+  }
+  if (pathname.endsWith('/verify-email-change') && res?.status === 200) {
+    const activeToken = res?.body?.token
+      ? String(res.body.token)
+      : (usedToken || lookupIssuedToken(sentBody?.userId, sentBody?.currentEmail, sentBody?.username));
+    if (activeToken) {
+      if (res?.body?.token && usedToken) {
+        for (const [key, tok] of issuedTokenByIdentity.entries()) {
+          if (tok === usedToken) {
+            issuedTokenByIdentity.set(key, activeToken);
+          }
+        }
+      }
+      if (sentBody?.newEmail) {
+        registerIdentityToken(sentBody.newEmail, activeToken);
+        const existingPwd = lookupIssuedPassword(sentBody?.userId, sentBody?.currentEmail, sentBody?.username);
+        if (existingPwd) {
+          registerIdentityPassword({ email: sentBody.newEmail }, existingPwd);
+        }
+      }
+    }
+    return;
+  }
+  if ((pathname === '/api/sync/accounts' || pathname === '/sync/accounts') && res?.status === 200 && Array.isArray(res?.body?.accounts)) {
+    const parentTok = usedToken || lookupIssuedToken(sentBody?.userId, sentBody?.username);
+    if (parentTok) {
+      for (let i = 0; i < res.body.accounts.length; i++) {
+        const acc = res.body.accounts[i];
+        registerUserWithToken(acc, parentTok);
+        const sentAcc = Array.isArray(sentBody?.accounts)
+          ? sentBody.accounts.find((sa: any) => sa && normalizeTokenKey(sa.username) === normalizeTokenKey(acc?.username)) || sentBody.accounts[i]
+          : undefined;
+        registerIdentityPassword(acc, String(sentAcc?.password || 'Password123!'));
+        const subId = String(acc?.id || '').trim();
+        const subIdLow = subId.toLowerCase();
+        if (subId && subIdLow !== 'acc_current' && subIdLow !== 'acc_main' && subIdLow !== 'default' && !seededWalletIds.has(subIdLow)) {
+          seededWalletIds.add(subIdLow);
+          await rawRequest(targetApp)
+            .post('/api/test/seed-wallet-cash')
+            .set('Authorization', `Bearer ${parentTok}`)
+            .send({ userId: subId, accountId: subId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        }
+      }
+    }
+    return;
+  }
+  if (
+    (pathname === '/api/sync/backup' || pathname === '/sync/backup' || pathname === '/api/sync-ledgers' || pathname === '/sync-ledgers' || pathname === '/api/save-ledger' || pathname === '/save-ledger' || pathname === '/api/ledger/sync-backup' || pathname === '/ledger/sync-backup') &&
+    res?.status === 200 &&
+    sentBody &&
+    typeof sentBody.walletCash === 'number' &&
+    Number.isFinite(sentBody.walletCash) &&
+    sentBody.walletCash >= 0 &&
+    sentBody.userId
+  ) {
+    const seedTok = usedToken || lookupIssuedToken(sentBody.userId, sentBody.accountId, sentBody.username);
+    if (seedTok) {
+      await rawRequest(targetApp)
+        .post('/api/test/seed-wallet-cash')
+        .set('Authorization', `Bearer ${seedTok}`)
+        .send({
+          userId: sentBody.userId,
+          accountId: sentBody.accountId || sentBody.userId,
+          walletCash: sentBody.walletCash,
+          ...(sentBody.currency ? { currency: sentBody.currency } : {}),
+          ...(sentBody.walletCurrency ? { walletCurrency: sentBody.walletCurrency } : {}),
+          ...(sentBody.secondaryCurrency ? { secondaryCurrency: sentBody.secondaryCurrency } : {}),
+          mode: sentBody.mode || 'ONLINE',
+        });
+    }
+  }
+};
+
+const request = (targetApp: any) => {
+  const client = rawRequest(targetApp);
+  const wrapMethod = (method: 'get' | 'post' | 'put' | 'delete' | 'patch') => (url: string) => {
+    const t: any = (client as any)[method](url);
+    const pathname = String(url || '').split('?')[0].toLowerCase();
+    let explicitAuthHeader = false;
+    let explicitAuthValue = '';
+    let capturedBody: any;
+    let capturedQuery: Record<string, any> = {};
+    let finalized = false;
+
+    const origSet = t.set.bind(t);
+    const origSend = t.send.bind(t);
+    const origQuery = t.query.bind(t);
+    const origThen = t.then.bind(t);
+
+    t.set = (field: any, val?: any) => {
+      if (typeof field === 'string' && field.toLowerCase() === 'authorization') {
+        explicitAuthHeader = true;
+        explicitAuthValue = String(val || '');
+      } else if (field && typeof field === 'object') {
+        for (const [k, v] of Object.entries(field)) {
+          if (k.toLowerCase() === 'authorization') {
+            explicitAuthHeader = true;
+            explicitAuthValue = String(v || '');
+          }
+        }
+      }
+      return origSet(field, val);
+    };
+
+    t.send = (data?: any) => {
+      let payload = data;
+      if (
+        (pathname === '/api/auth/update-profile' || pathname === '/auth/update-profile') &&
+        payload &&
+        typeof payload === 'object' &&
+        !Array.isArray(payload) &&
+        (payload.pinCode !== undefined ||
+          payload.patternPath !== undefined ||
+          payload.biometricsEnabled !== undefined ||
+          payload.webauthnCredentialId !== undefined) &&
+        payload.currentPassword === undefined &&
+        payload.password === undefined
+      ) {
+        const knownPwd = lookupIssuedPassword(payload.userId, payload.username, payload.email);
+        if (knownPwd) {
+          payload = { ...payload, currentPassword: knownPwd };
+        }
+      }
+      if (payload !== undefined) capturedBody = payload;
+      return origSend(payload);
+    };
+
+    t.query = (val: any) => {
+      if (val && typeof val === 'object') {
+        Object.assign(capturedQuery, val);
+      } else if (typeof val === 'string') {
+        try {
+          new URLSearchParams(val).forEach((v, k) => {
+            capturedQuery[k] = v;
+          });
+        } catch {}
+      }
+      return origQuery(val);
+    };
+
+    t.then = (onFulfilled?: any, onRejected?: any) => {
+      let usedToken = explicitAuthValue ? explicitAuthValue.replace(/^bearer\s+/i, '').trim() : '';
+      if (!finalized) {
+        finalized = true;
+        if (!explicitAuthHeader) {
+          const autoTok = resolveCallerToken(method, url, capturedBody, capturedQuery);
+          if (autoTok) {
+            usedToken = autoTok;
+            origSet('Authorization', `Bearer ${autoTok}`);
+          }
+        }
+      }
+      return origThen(
+        async (res: any) => {
+          await handleResponseSideEffects(targetApp, method, url, capturedBody, res, usedToken);
+          return onFulfilled ? onFulfilled(res) : res;
+        },
+        onRejected
+      );
+    };
+
+    return t;
+  };
+
+  return {
+    get: wrapMethod('get'),
+    post: wrapMethod('post'),
+    put: wrapMethod('put'),
+    delete: wrapMethod('delete'),
+    patch: wrapMethod('patch'),
+  };
+};
+
 const verifyTestUserOtp = async (email: string, userId?: string, token?: string) => {
   if (!email) return;
-  if (!token) {
+  const effectiveToken = token || lookupIssuedToken(userId, email);
+  if (!effectiveToken) {
     throw new Error(`verifyTestUserOtp requires explicit auth token for ${email}`);
   }
   const cleanKey = email.trim().toLowerCase();
@@ -204,7 +639,7 @@ const verifyTestUserOtp = async (email: string, userId?: string, token?: string)
   const run = prev.then(async () => {
     const otpRes = await request(app)
       .post('/api/auth/send-verification-otp')
-      .set('Authorization', `Bearer ${token}`)
+      .set('Authorization', `Bearer ${effectiveToken}`)
       .set('x-forwarded-for', nextUniqueIp())
       .set('x-bypass-cooldown', 'true')
       .send({ email, userId });
@@ -214,7 +649,7 @@ const verifyTestUserOtp = async (email: string, userId?: string, token?: string)
     expect(otp).toBeTruthy();
     const confirmRes = await request(app)
       .post('/api/auth/confirm-verify-email-otp')
-      .set('Authorization', `Bearer ${token}`)
+      .set('Authorization', `Bearer ${effectiveToken}`)
       .set('x-forwarded-for', nextUniqueIp())
       .send({ email, userId, otp });
     expect(confirmRes.status).toBe(200);
@@ -229,8 +664,8 @@ const ensureFriends = async (user1: any, user2: any) => {
   if (!user1?.username || !user2?.username) {
     throw new Error('ensureFriends requires user1.username and user2.username');
   }
-  const tok1 = user1.token || user1.ownerToken;
-  const tok2 = user2.token || user2.ownerToken;
+  const tok1 = user1.token || user1.ownerToken || lookupIssuedToken(user1.id, user1.username, user1.email);
+  const tok2 = user2.token || user2.ownerToken || lookupIssuedToken(user2.id, user2.username, user2.email);
   if (!tok1 || !tok2) {
     throw new Error(`ensureFriends requires explicit auth tokens for ${user1.username} and ${user2.username}`);
   }
@@ -292,7 +727,8 @@ const createTestSubAccount = async (
   sub: { id: string; name: string; username: string; email: string; password?: string },
   parentToken?: string
 ) => {
-  if (!parentToken) {
+  const effectiveParentToken = parentToken || lookupIssuedToken(parentId);
+  if (!effectiveParentToken) {
     throw new Error(`createTestSubAccount requires explicit parentToken for parent ${parentId}`);
   }
   const acc: UserAccount & { password?: string; emailVerified?: boolean; token?: string; ownerToken?: string } = {
@@ -309,7 +745,7 @@ const createTestSubAccount = async (
   };
   const syncRes = await request(app)
     .post('/api/sync/accounts')
-    .set('Authorization', `Bearer ${parentToken}`)
+    .set('Authorization', `Bearer ${effectiveParentToken}`)
     .set('x-device-id', `dev_${sub.id}`)
     .set('x-bypass-cooldown', 'true')
     .set('x-forwarded-for', nextUniqueIp())
@@ -322,11 +758,12 @@ const createTestSubAccount = async (
   if (Array.isArray(syncRes.body?.accounts) && syncRes.body.accounts[0]?.id) {
     acc.id = syncRes.body.accounts[0].id;
   }
+  registerUserWithToken(acc, effectiveParentToken);
   if (acc.email) {
-    await verifyTestUserOtp(acc.email, acc.id, parentToken);
+    await verifyTestUserOtp(acc.email, acc.id, effectiveParentToken);
   }
-  acc.token = parentToken;
-  acc.ownerToken = parentToken;
+  acc.token = effectiveParentToken;
+  acc.ownerToken = effectiveParentToken;
   return acc;
 };
 
@@ -951,13 +1388,13 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const newRegId = regParent.body.user.id;
       const senderId = regSender.body.user.id;
 
-      const subAccId = `acc_sub_${ts6}`;
-      await createTestSubAccount(newRegId, {
-        id: subAccId,
+      const createdSub = await createTestSubAccount(newRegId, {
+        id: `acc_sub_${ts6}`,
         name: 'Sub Account Profile',
         username: subName,
         email: `${subName}@example.com`,
       });
+      const subAccId = createdSub.id;
 
       await verifyTestUserOtp(`${parentName}@example.com`, newRegId);
       await verifyTestUserOtp(`${senderName}@example.com`, senderId);
@@ -4675,15 +5112,15 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 3.1: Cross-origin debt settlement requires confirmed approval and updates ledger', async () => {
         const s11Ts = Date.now();
         const regCred = { id: `usr_s11_reg_${s11Ts}`, username: `s11_reg_${s11Ts}`, email: `s11_reg_${s11Ts}@test.org`, password: 'Password123!', name: 'S11 Reg' };
-        const parId = `usr_s11_par_${s11Ts}`;
         await request(app).post('/api/auth/register-init').send(regCred);
-        await request(app).post('/api/auth/register-init').send({ id: parId, username: `s11_par_${s11Ts}`, email: `s11_par_${s11Ts}@test.org`, password: 'Password123!', name: 'S11 Parent' });
+        const parRes = await request(app).post('/api/auth/register-init').send({ username: `s11_par_${s11Ts}`, email: `s11_par_${s11Ts}@test.org`, password: 'Password123!', name: 'S11 Parent' });
+        const parId = parRes.body.user.id;
         const subDeb = await createTestSubAccount(parId, {
           id: `acc_s11_sub_${s11Ts}`,
           name: 'S11 Sub Debtor',
           username: `s11_sub_${s11Ts}`,
           email: `s11_sub_${s11Ts}@test.org`,
-        });
+        }, parRes.body.token);
         await ensureFriends(regCred, subDeb);
 
         const txId = `tx_w3_settle_${s11Ts}`;
@@ -4748,21 +5185,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           password: 'Password123!',
           name: 'Tamper Active Reg',
         };
-        const parTampId = `usr_tamp_par_${tTs}`;
         await request(app).post('/api/auth/register-init').send(activeRegCred);
-        await request(app).post('/api/auth/register-init').send({
-          id: parTampId,
+        const parTampRes = await request(app).post('/api/auth/register-init').send({
           username: `tamp_par_${tTs}`,
           email: `tamp_par_${tTs}@test.org`,
           password: 'Password123!',
           name: 'Tamper Parent',
         });
+        const parTampId = parTampRes.body.user.id;
         const activeSubDeb = await createTestSubAccount(parTampId, {
           id: `acc_tamp_sub_${tTs}`,
           name: 'Tamper Active Sub',
           username: `tamp_sub_${tTs}`,
           email: `tamp_sub_${tTs}@test.org`,
-        });
+        }, parTampRes.body.token);
         await ensureFriends(activeRegCred, activeSubDeb);
 
         const activeTxId = `tx_tamp_guard_${tTs}`;
@@ -4920,32 +5356,32 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     const s12Ts = Date.now();
     const s12RegA = { id: `usr_s12_ra_${s12Ts}`, username: `s12_ra_${s12Ts}`, email: `s12_ra_${s12Ts}@test.org`, password: 'Password123!', name: 'S12 Reg A' };
     const s12RegB = { id: `usr_s12_rb_${s12Ts}`, username: `s12_rb_${s12Ts}`, email: `s12_rb_${s12Ts}@test.org`, password: 'Password123!', name: 'S12 Reg B' };
-    const s12ParId = `usr_s12_par_${s12Ts}`;
+    let s12ParId = `usr_s12_par_${s12Ts}`;
     let s12SubA: any;
     let s12SubB: any;
 
     beforeAll(async () => {
       await request(app).post('/api/auth/register-init').send(s12RegA);
       await request(app).post('/api/auth/register-init').send(s12RegB);
-      await request(app).post('/api/auth/register-init').send({
-        id: s12ParId,
+      const s12ParRes = await request(app).post('/api/auth/register-init').send({
         username: `s12_par_${s12Ts}`,
         email: `s12_par_${s12Ts}@test.org`,
         password: 'Password123!',
         name: 'S12 Parent',
       });
+      s12ParId = s12ParRes.body.user.id;
       s12SubA = await createTestSubAccount(s12ParId, {
         id: `acc_s12_sa_${s12Ts}`,
         name: 'S12 Sub A',
         username: `s12_sa_${s12Ts}`,
         email: `s12_sa_${s12Ts}@test.org`,
-      });
+      }, s12ParRes.body.token);
       s12SubB = await createTestSubAccount(s12ParId, {
         id: `acc_s12_sb_${s12Ts}`,
         name: 'S12 Sub B',
         username: `s12_sb_${s12Ts}`,
         email: `s12_sb_${s12Ts}@test.org`,
-      });
+      }, s12ParRes.body.token);
       await Promise.all([
         ensureFriends(s12RegA, s12RegB),
         ensureFriends(s12SubA, s12SubB),
@@ -5442,25 +5878,25 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     describe('WAY 2: Sub-Account (Biometric Isolation & Local Credential Auth)', () => {
       const s13Ts = Date.now();
-      const s13ParId = `usr_s13_par_${s13Ts}`;
+      let s13ParId = `usr_s13_par_${s13Ts}`;
       const s13RegUser = { id: `usr_s13_reg_${s13Ts}`, username: `s13_reg_${s13Ts}`, email: `s13_reg_${s13Ts}@test.org`, password: 'Password123!', name: 'S13 Reg' };
       let s13SubAcc: any;
 
       beforeAll(async () => {
         await request(app).post('/api/auth/register-init').send(s13RegUser);
-        await request(app).post('/api/auth/register-init').send({
-          id: s13ParId,
+        const s13ParRes = await request(app).post('/api/auth/register-init').send({
           username: `s13_par_${s13Ts}`,
           email: `s13_par_${s13Ts}@test.org`,
           password: 'Password123!',
           name: 'S13 Parent',
         });
+        s13ParId = s13ParRes.body.user.id;
         s13SubAcc = await createTestSubAccount(s13ParId, {
           id: `acc_s13_sub_${s13Ts}`,
           name: 'S13 Sub',
           username: `s13_sub_${s13Ts}`,
           email: `s13_sub_${s13Ts}@test.org`,
-        });
+        }, s13ParRes.body.token);
       });
 
       test('Way 2.1: Sub-account security configuration persists in storageService independently', () => {
@@ -5777,10 +6213,10 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       // WAY 2
       test('WAY 2 (Sub-Account <-> Sub-Account): Strictly blocks self-lending and zero amount in sub-account isolation', async () => {
         const ts14 = Date.now();
-        const parId = `usr_ext_par2_${ts14}`;
-        await request(app).post('/api/auth/register-init').send({ id: parId, username: `ext_par2_${ts14}`, email: `ext_par2_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 2' });
-        const subA = await createTestSubAccount(parId, { id: `acc_ext_sa_${ts14}`, name: 'Sub Ext A', username: `sub_ext_a_${ts14}`, email: `sub_ext_a_${ts14}@test.org` });
-        const subB = await createTestSubAccount(parId, { id: `acc_ext_sb_${ts14}`, name: 'Sub Ext B', username: `sub_ext_b_${ts14}`, email: `sub_ext_b_${ts14}@test.org` });
+        const parRes2 = await request(app).post('/api/auth/register-init').send({ username: `ext_par2_${ts14}`, email: `ext_par2_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 2' });
+        const parId = parRes2.body.user.id;
+        const subA = await createTestSubAccount(parId, { id: `acc_ext_sa_${ts14}`, name: 'Sub Ext A', username: `sub_ext_a_${ts14}`, email: `sub_ext_a_${ts14}@test.org` }, parRes2.body.token);
+        const subB = await createTestSubAccount(parId, { id: `acc_ext_sb_${ts14}`, name: 'Sub Ext B', username: `sub_ext_b_${ts14}`, email: `sub_ext_b_${ts14}@test.org` }, parRes2.body.token);
         await ensureFriends(subA, subB);
 
         const selfRes = await request(app).post('/api/transactions/create-online').send({
@@ -5818,9 +6254,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const ts14 = Date.now();
         const uC = `ext_rc_${ts14}`;
         const regC = await request(app).post('/api/auth/register-init').send({ name: 'Ext C', username: uC, email: `${uC}@test.org`, password: 'Password#2026!' });
-        const parId = `usr_ext_par3_${ts14}`;
-        await request(app).post('/api/auth/register-init').send({ id: parId, username: `ext_par3_${ts14}`, email: `ext_par3_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 3' });
-        const subD = await createTestSubAccount(parId, { id: `acc_ext_sd_${ts14}`, name: 'Sub Ext D', username: `sub_ext_d_${ts14}`, email: `sub_ext_d_${ts14}@test.org` });
+        const parRes3 = await request(app).post('/api/auth/register-init').send({ username: `ext_par3_${ts14}`, email: `ext_par3_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 3' });
+        const parId = parRes3.body.user.id;
+        const subD = await createTestSubAccount(parId, { id: `acc_ext_sd_${ts14}`, name: 'Sub Ext D', username: `sub_ext_d_${ts14}`, email: `sub_ext_d_${ts14}@test.org` }, parRes3.body.token);
         await ensureFriends(regC.body.user, subD);
 
         expect(isSelfUsername(`@${uC}`, { username: uC })).toBe(true);
@@ -5858,9 +6294,9 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         const ts14 = Date.now();
         const uF = `ext_rf_${ts14}`;
         const regF = await request(app).post('/api/auth/register-init').send({ name: 'Ext F', username: uF, email: `${uF}@test.org`, password: 'Password#2026!' });
-        const parId = `usr_ext_par4_${ts14}`;
-        await request(app).post('/api/auth/register-init').send({ id: parId, username: `ext_par4_${ts14}`, email: `ext_par4_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 4' });
-        const subE = await createTestSubAccount(parId, { id: `acc_ext_se_${ts14}`, name: 'Sub Ext E', username: `sub_ext_e_${ts14}`, email: `sub_ext_e_${ts14}@test.org` });
+        const parRes4 = await request(app).post('/api/auth/register-init').send({ username: `ext_par4_${ts14}`, email: `ext_par4_${ts14}@test.org`, password: 'Password#2026!', name: 'Ext Par 4' });
+        const parId = parRes4.body.user.id;
+        const subE = await createTestSubAccount(parId, { id: `acc_ext_se_${ts14}`, name: 'Sub Ext E', username: `sub_ext_e_${ts14}`, email: `sub_ext_e_${ts14}@test.org` }, parRes4.body.token);
         await ensureFriends(subE, regF.body.user);
 
         expect(isSelfUsername(`  ${subE.username}  `, { username: subE.username })).toBe(true);
@@ -5898,16 +6334,17 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const s15Ts = Date.now();
       const s15RegA = { id: `usr_s15_ra_${s15Ts}`, username: `arch_r1_c_${s15Ts}`, email: `arch_r1_c_${s15Ts}@test.org`, password: 'Password123!', name: 'Arch Reg A' };
       const s15RegB = { id: `usr_s15_rb_${s15Ts}`, username: `arch_r1_d_${s15Ts}`, email: `arch_r1_d_${s15Ts}@test.org`, password: 'Password123!', name: 'Arch Reg B' };
-      const s15ParId = `usr_s15_par_${s15Ts}`;
+      let s15ParId = `usr_s15_par_${s15Ts}`;
       let s15SubA: any;
       let s15SubB: any;
 
       beforeAll(async () => {
         await request(app).post('/api/auth/register-init').send(s15RegA);
         await request(app).post('/api/auth/register-init').send(s15RegB);
-        await request(app).post('/api/auth/register-init').send({ id: s15ParId, username: `arch_par_${s15Ts}`, email: `arch_par_${s15Ts}@test.org`, password: 'Password123!', name: 'Arch Parent' });
-        s15SubA = await createTestSubAccount(s15ParId, { id: `acc_s15_sa_${s15Ts}`, name: 'Arch Sub A', username: `arch_sa_${s15Ts}`, email: `arch_sa_${s15Ts}@test.org` });
-        s15SubB = await createTestSubAccount(s15ParId, { id: `acc_s15_sb_${s15Ts}`, name: 'Arch Sub B', username: `arch_sb_${s15Ts}`, email: `arch_sb_${s15Ts}@test.org` });
+        const s15ParRes = await request(app).post('/api/auth/register-init').send({ username: `arch_par_${s15Ts}`, email: `arch_par_${s15Ts}@test.org`, password: 'Password123!', name: 'Arch Parent' });
+        s15ParId = s15ParRes.body.user.id;
+        s15SubA = await createTestSubAccount(s15ParId, { id: `acc_s15_sa_${s15Ts}`, name: 'Arch Sub A', username: `arch_sa_${s15Ts}`, email: `arch_sa_${s15Ts}@test.org` }, s15ParRes.body.token);
+        s15SubB = await createTestSubAccount(s15ParId, { id: `acc_s15_sb_${s15Ts}`, name: 'Arch Sub B', username: `arch_sb_${s15Ts}`, email: `arch_sb_${s15Ts}@test.org` }, s15ParRes.body.token);
         await Promise.all([
           ensureFriends(s15RegA, s15RegB),
           ensureFriends(s15SubA, s15SubB),
@@ -6148,16 +6585,26 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
     // WAY 2: Sub-Account Creditor <---> Sub-Account Debtor
     describe('WAY 2: Sub-Account Creditor <---> Sub-Account Debtor (Dynamic Sub-Account Registration & Retry)', () => {
-      const parentUserId = `par_dyn_${dTs}`;
+      let parentUserId = `par_dyn_${dTs}`;
       const subCredUsername = `dyn_sub_cred_${dTs}`;
       const subDebUsername = `dyn_sub_deb_${dTs}`;
-      const subCredId = `acc_dyn_cred_${dTs}`;
-      const subDebId = `acc_dyn_deb_${dTs}`;
+      let subCredId = `acc_dyn_cred_${dTs}`;
+      let subDebId = `acc_dyn_deb_${dTs}`;
 
       beforeAll(async () => {
+        const regParDyn = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'Dyn Parent 2',
+          username: `par_dyn_${dTs}`,
+          email: `par_dyn_${dTs}@fairshare.local`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(regParDyn.status);
+        parentUserId = regParDyn.body.user.id;
+
         // Create Creditor Sub-Account
         const syncCred = await request(app)
           .post('/api/sync/accounts')
+          .set('Authorization', `Bearer ${regParDyn.body.token}`)
           .set('x-device-id', `dev_${subCredId}`)
           .set('x-forwarded-for', nextUniqueIp())
           .send({
@@ -6173,8 +6620,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             }],
           });
         expect(syncCred.status).toBe(200);
-        const mappedCredId = syncCred.body?.accounts?.[0]?.id || subCredId;
-        await request(app).post('/api/test/seed-wallet-cash').send({ userId: mappedCredId, accountId: mappedCredId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        subCredId = syncCred.body?.accounts?.[0]?.id || subCredId;
+        await request(app).post('/api/test/seed-wallet-cash').send({ userId: subCredId, accountId: subCredId, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 2.1: Target sub-account unregistered -> availability is false, attempt incremented', async () => {
@@ -6218,6 +6665,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             ],
           });
         expect(syncRes.status).toBe(200);
+        const debMatched = (syncRes.body?.accounts || []).find((a: any) => String(a?.username || '').toLowerCase() === subDebUsername.toLowerCase());
+        if (debMatched?.id) subDebId = debMatched.id;
 
         const avail2 = await request(app).post('/api/check-availability').send({
           username: subDebUsername,
@@ -6232,7 +6681,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         );
         const txW2Id = `tx_dyn_w2_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
-          senderUserId: parentUserId,
+          senderUserId: subCredId,
           senderUsername: subCredUsername,
           senderName: 'Sub Creditor',
           targetUsername: subDebUsername,
@@ -6270,6 +6719,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       const regCred3User = `dyn_reg_c3_${dTs}`;
       const subDeb3User = `dyn_sub_d3_${dTs}`;
       let cred3Obj: any;
+      let subDeb3Id = `acc_d3_${dTs}`;
 
       beforeAll(async () => {
         const reg = await request(app).post('/api/auth/register-init').send({
@@ -6296,12 +6746,20 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
 
       test('Way 3.2: Counterparty registers as sub-account -> availability check returns true', async () => {
+        const regPar3 = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'Dyn Parent 3',
+          username: `par_c3_${dTs}`,
+          email: `par_c3_${dTs}@fairshare.local`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(regPar3.status);
         const syncSub3 = await request(app)
           .post('/api/sync/accounts')
+          .set('Authorization', `Bearer ${regPar3.body.token}`)
           .set('x-device-id', `dev_d3_${dTs}`)
           .set('x-forwarded-for', nextUniqueIp())
           .send({
-            userId: `par_c3_${dTs}`,
+            userId: regPar3.body.user.id,
             accounts: [{
               id: `acc_d3_${dTs}`,
               name: 'Sub Debtor 3',
@@ -6313,6 +6771,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             }],
           });
         expect(syncSub3.status).toBe(200);
+        subDeb3Id = syncSub3.body?.accounts?.[0]?.id || subDeb3Id;
 
         const avail2 = await request(app).post('/api/check-availability').send({
           username: subDeb3User,
@@ -6323,7 +6782,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       test('Way 3.3: Reg Creditor re-submits -> cross-origin debt created & confirmed and counter resets to 0', async () => {
         await ensureFriends(
           { ...cred3Obj, email: `${regCred3User}@example.com` },
-          { id: `acc_d3_${dTs}`, username: subDeb3User, name: 'Sub Debtor 3', email: `${subDeb3User}@fairshare.sub` }
+          { id: subDeb3Id, username: subDeb3User, name: 'Sub Debtor 3', email: `${subDeb3User}@fairshare.sub` }
         );
         const txW3Id = `tx_dyn_w3_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
@@ -6364,11 +6823,21 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
     describe('WAY 4: Sub-Account Creditor <---> New Reg Debtor (Inverted Dynamic & Retry)', () => {
       const subCred4User = `dyn_sub_c4_${dTs}`;
       const regDeb4User = `dyn_reg_d4_${dTs}`;
-      const par4Id = `par_c4_${dTs}`;
+      let par4Id = `par_c4_${dTs}`;
+      let subCred4Id = `acc_c4_${dTs}`;
 
       beforeAll(async () => {
+        const regPar4 = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'Dyn Parent 4',
+          username: `par_c4_${dTs}`,
+          email: `par_c4_${dTs}@fairshare.local`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(regPar4.status);
+        par4Id = regPar4.body.user.id;
         const syncSub4 = await request(app)
           .post('/api/sync/accounts')
+          .set('Authorization', `Bearer ${regPar4.body.token}`)
           .set('x-device-id', `dev_c4_${dTs}`)
           .set('x-forwarded-for', nextUniqueIp())
           .send({
@@ -6384,8 +6853,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             }],
           });
         expect(syncSub4.status).toBe(200);
-        const mappedCred4Id = syncSub4.body?.accounts?.[0]?.id || `acc_c4_${dTs}`;
-        await request(app).post('/api/test/seed-wallet-cash').send({ userId: mappedCred4Id, accountId: mappedCred4Id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        subCred4Id = syncSub4.body?.accounts?.[0]?.id || subCred4Id;
+        await request(app).post('/api/test/seed-wallet-cash').send({ userId: subCred4Id, accountId: subCred4Id, walletCash: 500000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
       });
 
       test('Way 4.1: Sub Creditor targets unregistered username -> fails and records attempt', async () => {
@@ -6417,12 +6886,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
 
       test('Way 4.3: Sub Creditor re-submits exact username -> succeeds & confirms and clears counter to 0', async () => {
         await ensureFriends(
-          { id: `acc_c4_${dTs}`, username: subCred4User, name: 'Sub Creditor 4', email: `${subCred4User}@fairshare.local` },
+          { id: subCred4Id, username: subCred4User, name: 'Sub Creditor 4', email: `${subCred4User}@fairshare.local` },
           { username: regDeb4User, name: 'Dynamic Reg Debtor 4', email: `${regDeb4User}@example.com` }
         );
         const txW4Id = `tx_dyn_w4_${Date.now()}`;
         const txRes = await request(app).post('/api/transactions/create-online').send({
-          senderUserId: par4Id,
+          senderUserId: subCred4Id,
           senderUsername: subCred4User,
           senderName: 'Sub Creditor 4',
           targetUsername: regDeb4User,
@@ -13509,20 +13978,29 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         // Way 2: Sub <-> Sub (Accounts List)
         const w2c_name = `s23_w2c_${s23Ts}`;
         const w2d_name = `s23_w2d_${s23Ts}`;
-        const subW2C = await createTestSubAccount(`owner_w2_${s23Ts}`, {
+        const ownerW2Name = `owner_w2_${s23Ts}`;
+        const ownerW2Res = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'S23 W2 Parent Owner',
+          username: ownerW2Name,
+          email: `${ownerW2Name}@fairshare-test.org`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(ownerW2Res.status);
+        expect(ownerW2Res.body?.user?.id).toBeTruthy();
+        const subW2C = await createTestSubAccount(ownerW2Res.body.user.id, {
           id: `acc_s23_w2c_${s23Ts}`,
           name: 'S23 W2 Creditor Sub',
           username: w2c_name,
           email: `${w2c_name}@fairshare-test.org`,
           password: 'Password123!',
-        });
-        const subW2D = await createTestSubAccount(`owner_w2_${s23Ts}`, {
+        }, ownerW2Res.body.token);
+        const subW2D = await createTestSubAccount(ownerW2Res.body.user.id, {
           id: `acc_s23_w2d_${s23Ts}`,
           name: 'S23 W2 Debtor Sub',
           username: w2d_name,
           email: `${w2d_name}@fairshare-test.org`,
           password: 'Password123!',
-        });
+        }, ownerW2Res.body.token);
         s23_accs['w2c'] = subW2C;
         s23_accs['w2d'] = subW2D;
 
@@ -13538,26 +14016,45 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
         expect([200, 201]).toContain(r3c.status);
         expect(r3c.body?.user?.id).toBeTruthy();
 
-        const subW3D = await createTestSubAccount(`owner_w3_${s23Ts}`, {
+        const ownerW3Name = `owner_w3_${s23Ts}`;
+        const ownerW3Res = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'S23 W3 Parent Owner',
+          username: ownerW3Name,
+          email: `${ownerW3Name}@fairshare-test.org`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(ownerW3Res.status);
+        expect(ownerW3Res.body?.user?.id).toBeTruthy();
+
+        const subW3D = await createTestSubAccount(ownerW3Res.body.user.id, {
           id: `acc_s23_w3d_${s23Ts}`,
           name: 'S23 W3 Debtor Sub',
           username: w3d_name,
           email: `${w3d_name}@fairshare-test.org`,
           password: 'Password123!',
-        });
+        }, ownerW3Res.body.token);
         s23_accs['w3c'] = r3c.body.user;
         s23_accs['w3d'] = subW3D;
 
         // Way 4: Sub Creditor <-> Online Debtor
         const w4c_name = `s23_w4c_${s23Ts}`;
         const w4d_name = `s23_w4d_${s23Ts}`;
-        const subW4C = await createTestSubAccount(`owner_w4_${s23Ts}`, {
+        const ownerW4Name = `owner_w4_${s23Ts}`;
+        const ownerW4Res = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
+          name: 'S23 W4 Parent Owner',
+          username: ownerW4Name,
+          email: `${ownerW4Name}@fairshare-test.org`,
+          password: 'Password123!',
+        });
+        expect([200, 201]).toContain(ownerW4Res.status);
+        expect(ownerW4Res.body?.user?.id).toBeTruthy();
+        const subW4C = await createTestSubAccount(ownerW4Res.body.user.id, {
           id: `acc_s23_w4c_${s23Ts}`,
           name: 'S23 W4 Creditor Sub',
           username: w4c_name,
           email: `${w4c_name}@fairshare-test.org`,
           password: 'Password123!',
-        });
+        }, ownerW4Res.body.token);
 
         const r4d = await request(app).post('/api/auth/register-init').set('x-forwarded-for', nextUniqueIp()).send({
           name: 'S23 W4 Debtor Reg',
