@@ -2531,10 +2531,36 @@ export default function App() {
                       localRemAt >= serverRemAt
                         ? (local.lastReminderSentAt || st.lastReminderSentAt)
                         : (st.lastReminderSentAt || local.lastReminderSentAt);
-                    const mergedRestoreBase = {
-                      ...st,
-                      ...local,
-                    };
+                    const stFinal =
+                      st.status === 'CONFIRMED' ||
+                      st.status === 'REJECTED' ||
+                      st.status === 'CANCELLED' ||
+                      Boolean((st as any).canceledBy);
+                    const localFinal =
+                      local.status === 'CONFIRMED' ||
+                      local.status === 'REJECTED' ||
+                      local.status === 'CANCELLED' ||
+                      Boolean((local as any).canceledBy);
+                    const stMs = st.updatedAt ? new Date(st.updatedAt).getTime() : 0;
+                    const localMs = local.updatedAt ? new Date(local.updatedAt).getTime() : 0;
+                    const isBilateralServerTx = !isDirectOnlyTransaction(st);
+
+                    let mergedRestoreBase: any;
+                    let preferServerBilateralMount = true;
+                    if (stFinal && !localFinal) {
+                      mergedRestoreBase = { ...local, ...st };
+                    } else if (!stFinal && localFinal) {
+                      mergedRestoreBase = { ...st, ...local };
+                      preferServerBilateralMount = false;
+                    } else if (!isBilateralServerTx && localMs > stMs) {
+                      mergedRestoreBase = { ...st, ...local };
+                      preferServerBilateralMount = false;
+                    } else if (isBilateralServerTx && localMs > stMs) {
+                      mergedRestoreBase = { ...st, ...local };
+                      preferServerBilateralMount = false;
+                    } else {
+                      mergedRestoreBase = { ...local, ...st };
+                    }
                     const localUnarchMs = local.isArchived === false && local.unarchivedAt ? new Date(local.unarchivedAt).getTime() : 0;
                     const stArchMs = st.isArchived ? Math.max(st.archivedAt ? new Date(st.archivedAt).getTime() : 0, st.updatedAt ? new Date(st.updatedAt).getTime() : 0) : 0;
                     const stUnarchMs = st.isArchived === false && st.unarchivedAt ? new Date(st.unarchivedAt).getTime() : 0;
@@ -2560,8 +2586,15 @@ export default function App() {
                       }
                     }
                     const isRestoredUndatedCf = isUndatedConfirmedCashflow(mergedRestoreBase) || isUndatedConfirmedCashflow(st);
+                    const resolvedRestoredSettled = Boolean(isLocalSettled || isServerSettled || isRestoredUndatedCf);
                     const mergedRestoredRemaining = isRestoredUndatedCf
                       ? undefined
+                      : resolvedRestoredSettled
+                      ? 0
+                      : preferServerBilateralMount && st.originalAmount !== local.originalAmount
+                      ? st.remainingAmount !== undefined
+                        ? st.remainingAmount
+                        : st.originalAmount || 0
                       : Math.min(
                           local.remainingAmount !== undefined ? local.remainingAmount : (local.originalAmount || 0),
                           st.remainingAmount !== undefined ? st.remainingAmount : (st.originalAmount || 0)
@@ -2571,12 +2604,10 @@ export default function App() {
                       isArchived: resolvedTxArchived,
                       archivedAt: resolvedTxArchived ? resolvedTxArchivedAt : undefined,
                       ...(resolvedTxUnarchivedAt ? { unarchivedAt: resolvedTxUnarchivedAt } : {}),
-                      settled: isLocalSettled || isServerSettled || isRestoredUndatedCf,
-                      settledAt: local.settledAt || st.settledAt,
+                      settled: resolvedRestoredSettled,
+                      settledAt: resolvedRestoredSettled ? (mergedRestoreBase.settledAt || st.settledAt || local.settledAt) : undefined,
                       remainingAmount: mergedRestoredRemaining,
-                      repaymentHistory: (local.repaymentHistory?.length || 0) >= (st.repaymentHistory?.length || 0)
-                        ? local.repaymentHistory
-                        : st.repaymentHistory,
+                      repaymentHistory: mergeClientRepaymentHistories(local.repaymentHistory, st.repaymentHistory),
                       amountModificationHistory: modRec.amountModificationHistory,
                       pendingAmountModification: modRec.pendingAmountModification,
                       negotiationTimestamps: modRec.negotiationTimestamps,
@@ -2589,6 +2620,10 @@ export default function App() {
                       ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
                     };
                     if (!resolvedTxArchived) delete mergedObj.archivedAt;
+                    if (preferServerBilateralMount) {
+                      if (!st.pendingExtension) delete mergedObj.pendingExtension;
+                      if (!st.pendingSettlement) delete mergedObj.pendingSettlement;
+                    }
                     return mergedObj;
                   }
                   return st;
