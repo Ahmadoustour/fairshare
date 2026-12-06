@@ -740,9 +740,18 @@ async function runPlaywrightBilateralFriendsSuite() {
       await triggerAndWaitApi(f1Page, '/api/friends/respond', () => acceptFrBtn.click());
       await f1Page.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
 
+      const f1AccIdsBefore = new Set(f1NotifsBeforeAcc.filter((n) => n.type === 'FRIEND_REQUEST_ACCEPTED').map((n) => String(n.id)));
       const [ownNotifsP1, f1NotifsP1] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
-      assert(ownNotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED'), 'Owner received FRIEND_REQUEST_ACCEPTED notification');
-      assert(!f1NotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED'), 'F1 did NOT receive acceptance notification meant for Owner');
+      const f1UserLower = f1.user.username.toLowerCase();
+      const ownUserLower = owner.user.username.toLowerCase();
+      assert(
+        ownNotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED' && (String(n.meta?.counterUsername || '').toLowerCase() === f1UserLower || String(n.message || '').toLowerCase().includes(f1UserLower))),
+        'Owner received FRIEND_REQUEST_ACCEPTED notification'
+      );
+      assert(
+        !f1NotifsP1.some((n) => n.type === 'FRIEND_REQUEST_ACCEPTED' && (!f1AccIdsBefore.has(String(n.id)) || String(n.meta?.counterUsername || '').toLowerCase() === ownUserLower || String(n.message || '').toLowerCase().includes(ownUserLower))),
+        'F1 did NOT receive acceptance notification meant for Owner'
+      );
 
       const [p1OwnSrv, p1F1Srv] = await Promise.all([restoreLedger(owner), restoreLedger(f1)]);
       await verifyDualBrowsersStability15s('Phase 1 (Friends Network Established)', [
