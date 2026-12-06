@@ -9126,9 +9126,10 @@ export default function App() {
             (nextDueVal || '') !== (prevDueDate || '') ||
             JSON.stringify(updatedReasons || []) !== JSON.stringify(prevReasons || []);
 
+          const isOnlinePendingEdit = activeAccount.mode === 'ONLINE' && Boolean(authUser);
           const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
           let nextPendingEditTimestamps = Array.isArray(t.pendingEditTimestamps) ? [...t.pendingEditTimestamps] : [];
-          if (hasAnyChange) {
+          if (hasAnyChange && !isOnlinePendingEdit) {
             modHist.push({
               modId: pendingModId,
               modifiedBy: authUser?.username || activeAccount.name,
@@ -9258,11 +9259,11 @@ export default function App() {
           const srvPendTx = (res as any)?.transaction as Transaction | undefined;
           if (srvPendTx?.id) {
             const pendAliases = new Set(expandClientTxAliases(srvPendTx.id));
-            committedPendTxs = deduplicateLedgerTransactions(
-              committedPendTxs.map((t) =>
-                pendAliases.has(t.id) ? { ...t, ...srvPendTx, signedAmount: t.signedAmount } : t
-              )
+            const mappedPendTxs = committedPendTxs.map((t) =>
+              pendAliases.has(t.id) ? { ...t, ...srvPendTx, signedAmount: t.signedAmount } : t
             );
+            transactionsRef.current = mappedPendTxs;
+            committedPendTxs = deduplicateLedgerTransactions(mappedPendTxs);
             committedPendContacts = recalculateContactBalances(committedPendContacts, committedPendTxs);
             transactionsRef.current = committedPendTxs;
             contactsRef.current = committedPendContacts;
