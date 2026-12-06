@@ -1837,7 +1837,7 @@ function recalculateServerContactBalance(
     const remAmt = hasRemaining ? Math.max(0, Number(t.remainingAmount)) : origAmt;
     if (remAmt <= 0) continue;
 
-    const rate = SERVER_CURRENCY_RATES_FROM_USD[curr] || 1.0;
+    const rate = getEffectiveServerTxRateFromUSD(t, curr);
     const remUsd =
       curr === 'USD'
         ? (!hasRemaining || (origAmt > 0 && Math.abs(remAmt - origAmt) < 0.0001) ? remAmt : Math.round(remAmt * 100) / 100)
@@ -1886,7 +1886,7 @@ function roundServerCurrency(amount: number, currency?: string | null): number {
   return isZeroDecServer(currency) ? Math.round(amount) : Math.round(amount * 100) / 100;
 }
 
-function getRepaymentCreditServer(rep: any, debtCurrency: string = 'USD'): number {
+function getRepaymentCreditServer(rep: any, debtCurrency: string = 'USD', rateTxContext?: any): number {
   if (!rep) return 0;
   const targetCurr = String(debtCurrency || rep.debtCurrency || 'USD').toUpperCase();
   const payCurr = rep.paymentCurrency ? String(rep.paymentCurrency).toUpperCase() : '';
@@ -1903,7 +1903,7 @@ function getRepaymentCreditServer(rep: any, debtCurrency: string = 'USD'): numbe
     const repDebtCurr = String(rep.debtCurrency || targetCurr).toUpperCase();
     const amt = Number(rep.amount);
     if (repDebtCurr !== targetCurr) {
-      return roundServerCurrency(serverConvertBetweenCurrencies(amt, repDebtCurr, targetCurr), targetCurr);
+      return roundServerCurrency(serverConvertForTransaction(rateTxContext, amt, repDebtCurr, targetCurr), targetCurr);
     }
     return roundServerCurrency(amt, targetCurr);
   }
@@ -1911,21 +1911,22 @@ function getRepaymentCreditServer(rep: any, debtCurrency: string = 'USD'): numbe
     const paid = Number(rep.paidAmount);
     const effectivePayCurr = payCurr || targetCurr;
     if (effectivePayCurr !== targetCurr) {
-      return roundServerCurrency(serverConvertBetweenCurrencies(paid, effectivePayCurr, targetCurr), targetCurr);
+      return roundServerCurrency(serverConvertForTransaction(rateTxContext, paid, effectivePayCurr, targetCurr), targetCurr);
     }
     return roundServerCurrency(paid, targetCurr);
   }
   return 0;
 }
 
-function getTotalRepaidServer(tx: any, fallbackCurrency: string = 'USD'): number {
+function getTotalRepaidServer(tx: any, fallbackCurrency: string = 'USD', rateTxContext?: any): number {
   if (!tx) return 0;
+  const effectiveCtx = rateTxContext || tx;
   const debtCurr = String(tx.originalCurrency || fallbackCurrency || 'USD').toUpperCase();
   let actualRepaid = 0;
   if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
-    actualRepaid = tx.repaymentHistory.reduce((s: number, r: any) => s + getRepaymentCreditServer(r, debtCurr), 0);
+    actualRepaid = tx.repaymentHistory.reduce((s: number, r: any) => s + getRepaymentCreditServer(r, debtCurr, effectiveCtx), 0);
   } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
-    actualRepaid = tx.repayments.reduce((s: number, r: any) => s + getRepaymentCreditServer(r, debtCurr), 0);
+    actualRepaid = tx.repayments.reduce((s: number, r: any) => s + getRepaymentCreditServer(r, debtCurr, effectiveCtx), 0);
   }
   const orig = Number(tx.originalAmount);
   const rem = Number(tx.remainingAmount);
@@ -2280,6 +2281,26 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
     else delete clean.serverWalletCurrency;
     if (existing.serverQuotaAt !== undefined) clean.serverQuotaAt = existing.serverQuotaAt;
     else delete clean.serverQuotaAt;
+    if (existing.settlementRateType === 'FIXED_AT_CREATION') {
+      clean.settlementRateType = 'FIXED_AT_CREATION';
+      if (typeof existing.fixedRateFromUSD === 'number' && Number.isFinite(existing.fixedRateFromUSD) && existing.fixedRateFromUSD > 0) {
+        clean.fixedRateFromUSD = existing.fixedRateFromUSD;
+      } else {
+        delete clean.fixedRateFromUSD;
+      }
+      if (existing.fixedRatesFromUSD && typeof existing.fixedRatesFromUSD === 'object') {
+        clean.fixedRatesFromUSD = sanitizeServerFixedRatesSnapshot(existing.fixedRatesFromUSD);
+      } else {
+        delete clean.fixedRatesFromUSD;
+      }
+      stampServerFixedRateSnapshot(clean);
+    } else {
+      if (existing.settlementRateType !== undefined) {
+        clean.settlementRateType = existing.settlementRateType;
+      }
+      delete clean.fixedRateFromUSD;
+      delete clean.fixedRatesFromUSD;
+    }
   } else {
     if (clean.isArchived) delete clean.unarchivedAt;
     else delete clean.archivedAt;
@@ -2299,6 +2320,13 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
     delete clean.serverWalletDelta;
     delete clean.serverWalletCurrency;
     delete clean.serverQuotaAt;
+    delete clean.fixedRateFromUSD;
+    delete clean.fixedRatesFromUSD;
+    if (clean.settlementRateType === 'FIXED_AT_CREATION') {
+      stampServerFixedRateSnapshot(clean, { forceRefresh: true });
+    } else if (clean.settlementRateType !== 'FLOATING_MARKET_RATE') {
+      delete clean.settlementRateType;
+    }
   }
   return clean;
 }
@@ -2435,6 +2463,9 @@ function sanitizePendingPeerTxPayload(tx: any): any {
     settled: false,
     isImmutable: false,
   };
+  if (rateType === 'FIXED_AT_CREATION') {
+    stampServerFixedRateSnapshot(out, { forceRefresh: true });
+  }
   return out;
 }
 
@@ -6125,6 +6156,7 @@ interface ExpiredPrepaidRefundInfo {
   senderUsername?: string;
   amount: number;
   currency: string;
+  txSnapshot?: any;
 }
 
 function cleanExpiredPendingRequestsInLedgers(
@@ -6203,6 +6235,7 @@ function cleanExpiredPendingRequestsInLedgers(
               senderUsername: tx.senderUsername ? String(tx.senderUsername).trim().toLowerCase().replace(/^@+/, '') : undefined,
               amount: amt,
               currency: curr,
+              txSnapshot: tx,
             });
           }
         }
@@ -6266,7 +6299,7 @@ async function pruneExpiredPendingRequestsForLedgers(
       const mergedSenderLedgers = { ...targetLedgers, ...senderLedgers };
       const senderPrefixSet = new Set(allSenderKeys.map((k) => k.toLowerCase()));
       const senderW = resolveSenderWalletFromUsersAndLedgers(senderUser, mergedSenderLedgers, senderPrefixSet, expRef.currency);
-      const refundAmt = serverConvertBetweenCurrencies(expRef.amount, expRef.currency, senderW.currency);
+      const refundAmt = serverConvertForTransaction(expRef.txSnapshot, expRef.amount, expRef.currency, senderW.currency);
       const nextCash = roundServerCurrency(senderW.cash + refundAmt, senderW.currency);
 
       if (senderUser) {
@@ -6530,11 +6563,12 @@ function applyCanonicalOnlineWalletDeltaServer(
   ownerKeys: Set<string>,
   amount: number,
   amountCurrency: string,
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  rateTxContext?: any
 ): { nextCash: number; walletCurrency: string } {
   const ownerIsSubAccount = isUserRecordSubAccountServer(ownerUser);
   const wallet = resolveCanonicalOnlineWalletServer(ledgers, ownerUser, ownerKeys, amountCurrency);
-  const deltaInWalletCurr = serverConvertBetweenCurrencies(Math.abs(amount), amountCurrency, wallet.currency);
+  const deltaInWalletCurr = serverConvertForTransaction(rateTxContext, Math.abs(amount), amountCurrency, wallet.currency);
   const signedDelta = amount >= 0 ? deltaInWalletCurr : -deltaInWalletCurr;
   const nextCash = roundServerCurrency(wallet.cash + signedDelta, wallet.currency);
   if (ownerUser) {
@@ -9118,10 +9152,71 @@ async function deleteStoredBatchSync(scopedBatchKey: string, totalChunksHint = 0
   ]);
 }
 
-// Exchange rates audit timestamp
+// Exchange rates audit timestamp & live sync state
 export let lastServerRatesUpdated: number = Date.now();
 export const STALE_RATES_WARNING_AR = 'أسعار الصرف غير محدثة بسبب انقطاع الاتصال - يرجى المراجعة يدوياً أو تشغيل الواي فاي أو 4G';
 export const STALE_RATES_WARNING_EN = 'Exchange rates are outdated due to connection loss - please review manually or turn on Wi-Fi or 4G';
+
+let lastServerLiveSyncAt = 0;
+let manualTestRateOverride = false;
+let serverRateSyncPromise: Promise<boolean> | null = null;
+const SERVER_RATE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+export async function syncServerExchangeRates(force: boolean = false): Promise<boolean> {
+  // Keep Jest unit tests 100% deterministic against DEFAULT_SERVER_CURRENCY_RATES
+  if (process.env.JEST_WORKER_ID) {
+    return false;
+  }
+  if (manualTestRateOverride && !force) {
+    return false;
+  }
+  if (!force && lastServerLiveSyncAt > 0 && Date.now() - lastServerLiveSyncAt < SERVER_RATE_CACHE_TTL_MS) {
+    return true;
+  }
+  if (serverRateSyncPromise && !force) {
+    return serverRateSyncPromise;
+  }
+
+  serverRateSyncPromise = (async () => {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
+      try {
+        const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+          signal: controller?.signal,
+        });
+        if (!res.ok) return false;
+        const data: any = await res.json().catch(() => null);
+        const rawRates = data?.rates;
+        if (!rawRates || typeof rawRates !== 'object') return false;
+
+        for (const code of Object.keys(DEFAULT_SERVER_CURRENCY_RATES)) {
+          if (code === 'USD') {
+            SERVER_CURRENCY_RATES_FROM_USD[code] = 1.0;
+            continue;
+          }
+          const candidate = Number(rawRates[code]);
+          if (Number.isFinite(candidate) && candidate > 0) {
+            SERVER_CURRENCY_RATES_FROM_USD[code] =
+              code === 'LBP' && candidate < 15000 ? 89500 : candidate;
+          }
+        }
+        const now = Date.now();
+        lastServerRatesUpdated = now;
+        lastServerLiveSyncAt = now;
+        return true;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch {
+      return false;
+    } finally {
+      serverRateSyncPromise = null;
+    }
+  })();
+
+  return serverRateSyncPromise;
+}
 
 let otpRateLimitsHydrated = false;
 
@@ -10087,6 +10182,8 @@ app.post(['/api/test/reset', '/test/reset'], async (req, res) => {
 
   // Reset server currency rates to standard defaults
   Object.assign(SERVER_CURRENCY_RATES_FROM_USD, DEFAULT_SERVER_CURRENCY_RATES);
+  manualTestRateOverride = false;
+  lastServerLiveSyncAt = 0;
 
   // Restore seed testUserA / testUserB credentials if changed in password tests
   try {
@@ -10747,6 +10844,9 @@ app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
   const { currency, rate, resetAll } = req.body || {};
   if (resetAll) {
     Object.assign(SERVER_CURRENCY_RATES_FROM_USD, DEFAULT_SERVER_CURRENCY_RATES);
+    manualTestRateOverride = false;
+    lastServerLiveSyncAt = 0;
+    lastServerRatesUpdated = Date.now();
     return res.json({ success: true, rates: SERVER_CURRENCY_RATES_FROM_USD });
   }
   const cleanCurr = String(currency || '').trim().toUpperCase();
@@ -10760,7 +10860,9 @@ app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
   ) {
     return res.status(400).json({ success: false, error: 'Valid non-USD supported currency and finite positive rate required' });
   }
+  manualTestRateOverride = true;
   SERVER_CURRENCY_RATES_FROM_USD[cleanCurr] = numRate;
+  lastServerRatesUpdated = Date.now();
   return res.json({
     success: true,
     currency: cleanCurr,
@@ -17900,6 +18002,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             signedAmount: serverSigned,
             originalAmount: serverMatch.originalAmount ?? serverBase,
             originalCurrency: serverMatch.originalCurrency || clientTx.originalCurrency || 'USD',
+            ...(serverMatch.settlementRateType ? { settlementRateType: serverMatch.settlementRateType } : {}),
             dueDate: serverMatch.dueDate,
             amountModificationHistory: modRec.amountModificationHistory,
             pendingAmountModification: modRec.pendingAmountModification,
@@ -17918,6 +18021,18 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
                 ? (serverMatch.updatedAt || clientTx.updatedAt || nowIso)
                 : (clientTx.updatedAt || serverMatch.updatedAt || nowIso),
           };
+          if (serverMatch.settlementRateType === 'FIXED_AT_CREATION') {
+            if (typeof serverMatch.fixedRateFromUSD === 'number' && Number.isFinite(serverMatch.fixedRateFromUSD) && serverMatch.fixedRateFromUSD > 0) {
+              mergedPeerSafe.fixedRateFromUSD = serverMatch.fixedRateFromUSD;
+            }
+            if (serverMatch.fixedRatesFromUSD && typeof serverMatch.fixedRatesFromUSD === 'object') {
+              mergedPeerSafe.fixedRatesFromUSD = { ...serverMatch.fixedRatesFromUSD };
+            }
+            stampServerFixedRateSnapshot(mergedPeerSafe);
+          } else {
+            delete mergedPeerSafe.fixedRateFromUSD;
+            delete mergedPeerSafe.fixedRatesFromUSD;
+          }
           if (serverConfirmed && serverMatch.rejectionReason === undefined) delete mergedPeerSafe.rejectionReason;
           if (serverMatch.dueDate === undefined) delete mergedPeerSafe.dueDate;
           if (serverMatch.pendingSettlement === undefined) delete mergedPeerSafe.pendingSettlement;
@@ -22049,6 +22164,128 @@ export function serverConvertBetweenCurrencies(amount: number, fromCurrency: str
     : Math.round(converted * 100) / 100;
 }
 
+function sanitizeServerFixedRatesSnapshot(raw: any): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, number> = { USD: 1.0 };
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    const code = String(k || '').trim().toUpperCase();
+    const num = Number(v);
+    if (isSupportedServerCurrency(code) && Number.isFinite(num) && num > 0) {
+      out[code] = code === 'USD' ? 1.0 : num;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function buildServerFixedRatesSnapshot(): Record<string, number> {
+  const snapshot: Record<string, number> = { USD: 1.0 };
+  for (const [code, rate] of Object.entries(SERVER_CURRENCY_RATES_FROM_USD)) {
+    const upper = String(code || '').trim().toUpperCase();
+    if (typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
+      snapshot[upper] = upper === 'USD' ? 1.0 : rate;
+    }
+  }
+  return snapshot;
+}
+
+function stampServerFixedRateSnapshot(tx: any, options?: { forceRefresh?: boolean }): any {
+  if (!tx || typeof tx !== 'object') return tx;
+  if (tx.settlementRateType !== 'FIXED_AT_CREATION') {
+    delete tx.fixedRateFromUSD;
+    delete tx.fixedRatesFromUSD;
+    return tx;
+  }
+  const origCurr = String(tx.originalCurrency || tx.currency || 'USD').trim().toUpperCase();
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const existingMap = !forceRefresh ? sanitizeServerFixedRatesSnapshot(tx.fixedRatesFromUSD) : undefined;
+  const existingSingle =
+    !forceRefresh &&
+    typeof tx.fixedRateFromUSD === 'number' &&
+    Number.isFinite(tx.fixedRateFromUSD) &&
+    tx.fixedRateFromUSD > 0
+      ? tx.fixedRateFromUSD
+      : undefined;
+
+  if (existingMap && (existingMap[origCurr] !== undefined || !isSupportedServerCurrency(origCurr))) {
+    tx.fixedRatesFromUSD = existingMap;
+    tx.fixedRateFromUSD = origCurr === 'USD' ? 1.0 : (existingMap[origCurr] ?? existingSingle ?? SERVER_CURRENCY_RATES_FROM_USD[origCurr] ?? 1.0);
+    return tx;
+  }
+
+  const snapshot = existingMap ? { ...buildServerFixedRatesSnapshot(), ...existingMap } : buildServerFixedRatesSnapshot();
+  if (existingSingle && isSupportedServerCurrency(origCurr) && origCurr !== 'USD') {
+    snapshot[origCurr] = existingSingle;
+  }
+  tx.fixedRatesFromUSD = snapshot;
+  tx.fixedRateFromUSD = origCurr === 'USD' ? 1.0 : (snapshot[origCurr] ?? SERVER_CURRENCY_RATES_FROM_USD[origCurr] ?? 1.0);
+  return tx;
+}
+
+function getEffectiveServerTxRateFromUSD(tx: any, currency: string = 'USD'): number {
+  const curr = String(currency || 'USD').trim().toUpperCase();
+  if (!isSupportedServerCurrency(curr)) {
+    throw Object.assign(
+      new Error(`Unsupported currency: ${curr}`),
+      { statusCode: 400, invalidCurrency: true }
+    );
+  }
+  if (curr === 'USD') return 1.0;
+  if (tx && tx.settlementRateType === 'FIXED_AT_CREATION') {
+    const mapRate = Number(tx.fixedRatesFromUSD?.[curr]);
+    if (Number.isFinite(mapRate) && mapRate > 0) {
+      return mapRate;
+    }
+    const origCurr = String(tx.originalCurrency || tx.currency || '').trim().toUpperCase();
+    const singleRate = Number(tx.fixedRateFromUSD);
+    if (origCurr && origCurr === curr && Number.isFinite(singleRate) && singleRate > 0) {
+      return singleRate;
+    }
+  }
+  return SERVER_CURRENCY_RATES_FROM_USD[curr];
+}
+
+function serverConvertForTransaction(
+  tx: any,
+  amount: number,
+  fromCurrency: string = 'USD',
+  toCurrency: string = 'USD'
+): number {
+  const from = String(fromCurrency || 'USD').trim().toUpperCase();
+  const to = String(toCurrency || 'USD').trim().toUpperCase();
+  if (!tx || tx.settlementRateType !== 'FIXED_AT_CREATION') {
+    return serverConvertBetweenCurrencies(amount, from, to);
+  }
+  if (!isSupportedServerCurrency(from) || !isSupportedServerCurrency(to)) {
+    throw Object.assign(
+      new Error(`Unsupported currency conversion: ${from} -> ${to}`),
+      { statusCode: 400, invalidCurrency: true }
+    );
+  }
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || isNaN(amount)) {
+    throw Object.assign(
+      new Error('Invalid non-finite currency amount'),
+      { statusCode: 400, invalidAmount: true }
+    );
+  }
+  if (!amount || from === to) {
+    return amount || 0;
+  }
+  const fromRate = getEffectiveServerTxRateFromUSD(tx, from);
+  const toRate = getEffectiveServerTxRateFromUSD(tx, to);
+  const converted = (amount / fromRate) * toRate;
+  if (!Number.isFinite(converted)) {
+    throw Object.assign(
+      new Error('Currency conversion overflow'),
+      { statusCode: 400, invalidAmount: true }
+    );
+  }
+  return ['LBP', 'JPY', 'IRR', 'IQD'].includes(to)
+    ? Math.round(converted)
+    : Math.round(converted * 100) / 100;
+}
+
 function isServerImmutableHistoryTx(tx: any): boolean {
   return Boolean(tx && (tx.isDeletedPeerSnapshot || tx.isFormerFriendTx));
 }
@@ -22398,7 +22635,25 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       });
     }
     const normalizedCreateCurr = rawCreateCurr || 'USD';
+    if (normalizedCreateCurr !== 'USD' && !process.env.JEST_WORKER_ID && !manualTestRateOverride && lastServerLiveSyncAt === 0) {
+      await syncServerExchangeRates();
+    }
     transaction.originalCurrency = normalizedCreateCurr;
+    delete transaction.fixedRateFromUSD;
+    delete transaction.fixedRatesFromUSD;
+    if (transaction.settlementRateType !== undefined && transaction.settlementRateType !== null && String(transaction.settlementRateType).trim() !== '') {
+      const srt = String(transaction.settlementRateType).trim().toUpperCase();
+      if (srt !== 'FIXED_AT_CREATION' && srt !== 'FLOATING_MARKET_RATE') {
+        return res.status(400).json({
+          success: false,
+          error: isArCreatePre ? 'نوع سعر التسوية المحدد غير مدعوم' : 'Unsupported settlementRateType',
+        });
+      }
+      transaction.settlementRateType = srt;
+    }
+    if (!isNewSettlementReq) {
+      stampServerFixedRateSnapshot(transaction, { forceRefresh: true });
+    }
     const isZeroDecimal = ['LBP', 'IRR', 'JPY', 'IQD'].includes(normalizedCreateCurr);
     const normalizedOrig = isZeroDecimal ? Math.round(origAmt) : Math.round(origAmt * 100) / 100;
     const roundedSigned2 = Math.round(signedAmt * 100) / 100;
@@ -22915,7 +23170,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
         const dOrigAmt = Number(d.originalAmount || Math.abs(d.signedAmount || 0));
         const dRem = typeof d.remainingAmount === 'number' ? d.remainingAmount : dOrigAmt;
         const dCurr = String(d.originalCurrency || 'USD').toUpperCase();
-        totalRemainingInPayCurr += serverConvertBetweenCurrencies(dRem, dCurr, normalizedCreateCurr);
+        totalRemainingInPayCurr += serverConvertForTransaction(d, dRem, dCurr, normalizedCreateCurr);
         const entryBelongsToSender =
           doesLedgerKeyBelongToKeys(lKey, lEntry, senderOwnerMatchKeys) &&
           (isSenderSubAccount || !isSubAccountLedgerEntryServer(lKey, lEntry, sender || auth.authUser));
@@ -22958,13 +23213,26 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             : `Settlement amount (${normalizedOrig} ${normalizedCreateCurr}) exceeds remaining debt (${totalRemainingInPayCurr} ${normalizedCreateCurr}).`,
         });
       }
+      const singleMatchedCreateDebt = matchedDebtsMap.size === 1
+        ? Array.from(matchedDebtsMap.values())[0].tx
+        : undefined;
+      if (singleMatchedCreateDebt && singleMatchedCreateDebt.settlementRateType === 'FIXED_AT_CREATION') {
+        transaction.settlementRateType = 'FIXED_AT_CREATION';
+        if (singleMatchedCreateDebt.fixedRatesFromUSD && typeof singleMatchedCreateDebt.fixedRatesFromUSD === 'object') {
+          transaction.fixedRatesFromUSD = sanitizeServerFixedRatesSnapshot(singleMatchedCreateDebt.fixedRatesFromUSD);
+        }
+        if (typeof singleMatchedCreateDebt.fixedRateFromUSD === 'number' && singleMatchedCreateDebt.fixedRateFromUSD > 0) {
+          transaction.fixedRateFromUSD = singleMatchedCreateDebt.fixedRateFromUSD;
+        }
+        stampServerFixedRateSnapshot(transaction);
+      }
       const isSenderPayerForSettle =
         detectedPayerIsSender !== null
           ? detectedPayerIsSender
           : (flowType === 'YOU_PAID_THEM' || normalizedSigned < 0);
       if (isSenderPayerForSettle) {
         const senderW = resolveOwnerWalletForCreate(sender, senderOwnerMatchKeys, normalizedCreateCurr);
-        const reqInSenderW = serverConvertBetweenCurrencies(normalizedOrig, normalizedCreateCurr, senderW.currency);
+        const reqInSenderW = serverConvertForTransaction(singleMatchedCreateDebt, normalizedOrig, normalizedCreateCurr, senderW.currency);
         if ((senderW.cash - reqInSenderW) < -0.001) {
           return res.status(400).json({
             success: false,
@@ -22997,7 +23265,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             : ([senderUserId, sender?.id, cleanSenderUser].filter(Boolean) as string[])
         );
         const senderW = resolveOwnerWalletForCreate(senderIsSubWithoutOwnServerUser ? undefined : sender, senderOwnerKeys, normalizedCreateCurr);
-        const reqInSenderW = serverConvertBetweenCurrencies(normalizedOrig, normalizedCreateCurr, senderW.currency);
+        const reqInSenderW = serverConvertForTransaction(transaction, normalizedOrig, normalizedCreateCurr, senderW.currency);
         if ((senderW.cash - reqInSenderW) < -0.001) {
           return res.status(400).json({
             success: false,
@@ -23723,7 +23991,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           const respWalletCurr = String(
             responderLedgerEntry?.walletCurrency || respWalletInfo.currency || 'USD'
           ).toUpperCase();
-          const reqAmt = serverConvertBetweenCurrencies(
+          const reqAmt = serverConvertForTransaction(
+            foundTargetTx,
             foundTargetTx.originalAmount || Math.abs(foundTargetTx.signedAmount || 0),
             foundTargetTx.originalCurrency || 'USD',
             respWalletCurr
@@ -23818,7 +24087,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           const dOrigAmt = Number(d.originalAmount || Math.abs(d.signedAmount || 0));
           const dRem = typeof d.remainingAmount === 'number' ? d.remainingAmount : dOrigAmt;
           const dCurr = String(d.originalCurrency || 'USD').toUpperCase();
-          totalOpenDebtInPayCurr += serverConvertBetweenCurrencies(dRem, dCurr, settlePayCurrCheck);
+          totalOpenDebtInPayCurr += serverConvertForTransaction(d, dRem, dCurr, settlePayCurrCheck);
           const ownerName = sanitizeUsername(
             lEntry.username ||
             users.find((u) => u && lEntry.userId && String(u.id).toLowerCase() === String(lEntry.userId).toLowerCase())?.username ||
@@ -23880,7 +24149,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         );
         const curPayerCheckCash = payerCheckWallet.cash;
         const effPayerCheckCurr = payerCheckWallet.currency;
-        const reqPayerCheckDelta = serverConvertBetweenCurrencies(settlePayAmtCheck, settlePayCurrCheck, effPayerCheckCurr);
+        const singleCheckDebtCtx = matchedOpenDebts.size === 1
+          ? Array.from(matchedOpenDebts.values())[0].tx
+          : foundTargetTx;
+        const reqPayerCheckDelta = serverConvertForTransaction(singleCheckDebtCtx, settlePayAmtCheck, settlePayCurrCheck, effPayerCheckCurr);
         if ((curPayerCheckCash - reqPayerCheckDelta) < -0.001) {
           for (const a of respTxAliases) activeResolvingTransactions.delete(a);
           return res.status(400).json({
@@ -24047,7 +24319,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
                   if (isFullSettlementClaim) {
                     const paidInDebtCurr = roundServerCurrency(curDebtRem, debtCurrency);
-                    const consumedInPay = serverConvertBetweenCurrencies(paidInDebtCurr, debtCurrency, payCurrency);
+                    const consumedInPay = serverConvertForTransaction(debtTx, paidInDebtCurr, debtCurrency, payCurrency);
                     remainingPayPoolInPayCurr = Math.max(0, remainingPayPoolInPayCurr - consumedInPay);
                     debtTx.remainingAmount = 0;
                     debtTx.settled = true;
@@ -24075,11 +24347,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   } else {
                     if (remainingPayPoolInPayCurr <= 0.0001) continue;
                     const rawPoolInDebt = isCross
-                      ? serverConvertBetweenCurrencies(remainingPayPoolInPayCurr, payCurrency, debtCurrency)
+                      ? serverConvertForTransaction(debtTx, remainingPayPoolInPayCurr, payCurrency, debtCurrency)
                       : remainingPayPoolInPayCurr;
                     const settleInDebtCurr = Math.min(curDebtRem, isZeroDecDebt ? Math.round(rawPoolInDebt) : Math.round(rawPoolInDebt * 100) / 100);
                     const paidSliceInPayCurr = isCross
-                      ? serverConvertBetweenCurrencies(settleInDebtCurr, debtCurrency, payCurrency)
+                      ? serverConvertForTransaction(debtTx, settleInDebtCurr, debtCurrency, payCurrency)
                       : settleInDebtCurr;
                     remainingPayPoolInPayCurr = Math.max(0, remainingPayPoolInPayCurr - paidSliceInPayCurr);
 
@@ -24137,10 +24409,10 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 const txOrigCurr = String(tx.originalCurrency || 'USD').toUpperCase();
                 const nowConfirmWalletIso = new Date().toISOString();
                 if (tx.signedAmount > 0) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, targetUserObj, partyKeys, txOrigAmt, txOrigCurr, nowConfirmWalletIso);
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, targetUserObj, partyKeys, txOrigAmt, txOrigCurr, nowConfirmWalletIso, tx);
                 } else if (tx.signedAmount < 0) {
                   if (!(isSender && tx.serverPrepaidDeducted === true)) {
-                    applyCanonicalOnlineWalletDeltaServer(ledgers, targetUserObj, partyKeys, -txOrigAmt, txOrigCurr, nowConfirmWalletIso);
+                    applyCanonicalOnlineWalletDeltaServer(ledgers, targetUserObj, partyKeys, -txOrigAmt, txOrigCurr, nowConfirmWalletIso, tx);
                   }
                 }
               }
@@ -24409,13 +24681,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   let paidSliceInPayCurr: number;
                   if (isFullSweepSettle) {
                     settleInDebtCurr = roundServerCurrency(curDebtRem, debtCurrency);
-                    paidSliceInPayCurr = isCross ? serverConvertBetweenCurrencies(settleInDebtCurr, debtCurrency, payCurrency) : settleInDebtCurr;
+                    paidSliceInPayCurr = isCross ? serverConvertForTransaction(debtTx, settleInDebtCurr, debtCurrency, payCurrency) : settleInDebtCurr;
                     sweepPoolInPayCurr = Math.max(0, sweepPoolInPayCurr - paidSliceInPayCurr);
                   } else {
                     if (sweepPoolInPayCurr <= 0.0001) continue;
-                    const rawPoolInDebt = isCross ? serverConvertBetweenCurrencies(sweepPoolInPayCurr, payCurrency, debtCurrency) : sweepPoolInPayCurr;
+                    const rawPoolInDebt = isCross ? serverConvertForTransaction(debtTx, sweepPoolInPayCurr, payCurrency, debtCurrency) : sweepPoolInPayCurr;
                     settleInDebtCurr = Math.min(curDebtRem, isZeroDecDebt ? Math.round(rawPoolInDebt) : Math.round(rawPoolInDebt * 100) / 100);
-                    paidSliceInPayCurr = isCross ? serverConvertBetweenCurrencies(settleInDebtCurr, debtCurrency, payCurrency) : settleInDebtCurr;
+                    paidSliceInPayCurr = isCross ? serverConvertForTransaction(debtTx, settleInDebtCurr, debtCurrency, payCurrency) : settleInDebtCurr;
                     sweepPoolInPayCurr = Math.max(0, sweepPoolInPayCurr - paidSliceInPayCurr);
                   }
                   const newDebtRem = isFullSweepSettle ? 0 : Math.max(0, isZeroDecDebt ? Math.round(curDebtRem - settleInDebtCurr) : Math.round((curDebtRem - settleInDebtCurr) * 100) / 100);
@@ -24548,6 +24820,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         );
         const execSenderKeySet = new Set<string>([senderUser?.id, cleanSender].filter(Boolean).map((v) => String(v).toLowerCase()));
         const execRespKeySet = new Set<string>([responderUser?.id, cleanResponder].filter(Boolean).map((v) => String(v).toLowerCase()));
+        const execMatchedDebtsMap = new Map<string, any>();
         if (execExpandedDebtIds.size > 0) {
           for (const [lKey, entry] of Object.entries(ledgers)) {
             if (!Array.isArray(entry?.transactions)) continue;
@@ -24581,6 +24854,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 (dSender === cleanSender && dTarget === cleanResponder) ||
                 (dSender === cleanResponder && dTarget === cleanSender);
               if (dSender && dTarget && !isBilateral) continue;
+
+              const execCanon = (dCopyOrig || dCopyId).replace(/^tx_mirror_/, '');
+              if (!execMatchedDebtsMap.has(execCanon)) {
+                execMatchedDebtsMap.set(execCanon, dCopy);
+              }
 
               const ownerName = sanitizeUsername(
                 entry.username ||
@@ -24626,14 +24904,17 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
 
         const recKeySet = new Set<string>([recipientId, recipientUser].filter(Boolean));
         const payKeySet = new Set<string>([payerId, payerUser].filter(Boolean));
+        const singleExecDebtCtx = execMatchedDebtsMap.size === 1
+          ? Array.from(execMatchedDebtsMap.values())[0]
+          : foundTargetTx;
 
         if (isConfirmed && originalTargetStatus === 'PENDING_APPROVAL') {
           const nowSettleConfIso = new Date().toISOString();
           if (recKeySet.size > 0) {
-            applyCanonicalOnlineWalletDeltaServer(ledgers, recipientObj, recKeySet, settleAmt, settlePayCurr, nowSettleConfIso);
+            applyCanonicalOnlineWalletDeltaServer(ledgers, recipientObj, recKeySet, settleAmt, settlePayCurr, nowSettleConfIso, singleExecDebtCtx);
           }
           if (payKeySet.size > 0) {
-            applyCanonicalOnlineWalletDeltaServer(ledgers, payerObj, payKeySet, -settleAmt, settlePayCurr, nowSettleConfIso);
+            applyCanonicalOnlineWalletDeltaServer(ledgers, payerObj, payKeySet, -settleAmt, settlePayCurr, nowSettleConfIso, singleExecDebtCtx);
           }
         }
 
@@ -24706,13 +24987,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   let paidSliceInPayCurr: number;
                   if (isFullConfirmSettle) {
                     settleInDebtCurr = roundServerCurrency(origRem, debtCurrency);
-                    paidSliceInPayCurr = isCross ? serverConvertBetweenCurrencies(settleInDebtCurr, debtCurrency, settlePayCurr) : settleInDebtCurr;
+                    paidSliceInPayCurr = isCross ? serverConvertForTransaction(dTx, settleInDebtCurr, debtCurrency, settlePayCurr) : settleInDebtCurr;
                     confirmPoolInPayCurr = Math.max(0, confirmPoolInPayCurr - paidSliceInPayCurr);
                   } else {
                     if (confirmPoolInPayCurr <= 0.0001) continue;
-                    const rawSettleInDebt = isCross ? serverConvertBetweenCurrencies(confirmPoolInPayCurr, settlePayCurr, debtCurrency) : confirmPoolInPayCurr;
+                    const rawSettleInDebt = isCross ? serverConvertForTransaction(dTx, confirmPoolInPayCurr, settlePayCurr, debtCurrency) : confirmPoolInPayCurr;
                     settleInDebtCurr = Math.min(origRem, isZeroDecDebt ? Math.round(rawSettleInDebt) : Math.round(rawSettleInDebt * 100) / 100);
-                    paidSliceInPayCurr = isCross ? serverConvertBetweenCurrencies(settleInDebtCurr, debtCurrency, settlePayCurr) : settleInDebtCurr;
+                    paidSliceInPayCurr = isCross ? serverConvertForTransaction(dTx, settleInDebtCurr, debtCurrency, settlePayCurr) : settleInDebtCurr;
                     confirmPoolInPayCurr = Math.max(0, confirmPoolInPayCurr - paidSliceInPayCurr);
                   }
 
@@ -24855,7 +25136,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               senderPrefixSet,
               prepaidAmtSource,
               prepaidCurrSource,
-              nowRefundIso
+              nowRefundIso,
+              refSenderTx
             );
 
             for (const [lKey, lEntry] of Object.entries(ledgers)) {
@@ -26000,6 +26282,14 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
       if (!isSupportedServerCurrency(targetCurr)) {
         return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${targetCurr}) غير مدعومة` });
       }
+      let parsedEditSettlementRateType: 'FIXED_AT_CREATION' | 'FLOATING_MARKET_RATE' | undefined;
+      if (req.body?.settlementRateType !== undefined && req.body?.settlementRateType !== null && String(req.body.settlementRateType).trim() !== '') {
+        const srt = String(req.body.settlementRateType).trim().toUpperCase();
+        if (srt !== 'FIXED_AT_CREATION' && srt !== 'FLOATING_MARKET_RATE') {
+          return res.status(400).json({ success: false, error: 'نوع سعر التسوية المحدد غير مدعوم' });
+        }
+        parsedEditSettlementRateType = srt;
+      }
       const isEditZeroDec = ['LBP', 'IRR', 'JPY', 'IQD'].includes(targetCurr);
       const minEditAmt = isEditZeroDec ? 1 : 0.05;
 
@@ -26129,7 +26419,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         const prevTxCurr = String(targetTx.originalCurrency || targetTx.currency || 'USD').toUpperCase();
         const oldPrepaidAmt = typeof targetTx.serverPrepaidAmount === 'number' ? targetTx.serverPrepaidAmount : prevTxAmt;
         const oldPrepaidCurr = String(targetTx.serverPrepaidCurrency || prevTxCurr).toUpperCase();
-        const oldPrepaidInWallet = serverConvertBetweenCurrencies(oldPrepaidAmt, oldPrepaidCurr, senderW.currency);
+        const oldPrepaidInWallet = serverConvertForTransaction(targetTx, oldPrepaidAmt, oldPrepaidCurr, senderW.currency);
 
         const effNewDue = newDueDate !== undefined ? (newDueDate || undefined) : targetTx.dueDate;
         const becomesDatedReq = Boolean(targetTx.isRequestCashflow && effNewDue);
@@ -26138,7 +26428,15 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
           prepaidNextWalletCash = roundServerCurrency(senderW.cash + oldPrepaidInWallet, senderW.currency);
         } else {
           const nextTxAmt = newAmount !== undefined ? roundServerCurrency(Number(newAmount), targetCurr) : prevTxAmt;
-          const newPrepaidInWallet = roundServerCurrency(serverConvertBetweenCurrencies(nextTxAmt, targetCurr, senderW.currency), senderW.currency);
+          let editRatePreviewTx: any = targetTx;
+          if (parsedEditSettlementRateType) {
+            if (parsedEditSettlementRateType === 'FLOATING_MARKET_RATE') {
+              editRatePreviewTx = { ...targetTx, settlementRateType: 'FLOATING_MARKET_RATE' };
+            } else if (parsedEditSettlementRateType === 'FIXED_AT_CREATION') {
+              editRatePreviewTx = stampServerFixedRateSnapshot({ ...targetTx, originalCurrency: targetCurr, settlementRateType: 'FIXED_AT_CREATION' });
+            }
+          }
+          const newPrepaidInWallet = roundServerCurrency(serverConvertForTransaction(editRatePreviewTx, nextTxAmt, targetCurr, senderW.currency), senderW.currency);
           const deltaNeeded = roundServerCurrency(newPrepaidInWallet - oldPrepaidInWallet, senderW.currency);
           if ((senderW.cash - deltaNeeded) < -0.001) {
             return res.status(400).json({
@@ -26173,16 +26471,13 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
 
             tx.originalCurrency = targetCurr;
             tx.currency = targetCurr;
-            if (req.body?.settlementRateType !== undefined && req.body?.settlementRateType !== null && String(req.body.settlementRateType).trim() !== '') {
-              const srt = String(req.body.settlementRateType).trim().toUpperCase();
-              if (srt !== 'FIXED_AT_CREATION' && srt !== 'FLOATING_MARKET_RATE') {
-                return res.status(400).json({ success: false, error: 'نوع سعر التسوية المحدد غير مدعوم' });
-              }
-              tx.settlementRateType = srt;
+            if (parsedEditSettlementRateType) {
+              tx.settlementRateType = parsedEditSettlementRateType;
             }
+            stampServerFixedRateSnapshot(tx);
             if (newAmount !== undefined) {
               const numAmt = roundServerCurrency(Number(newAmount), targetCurr);
-              const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr];
+              const rate = getEffectiveServerTxRateFromUSD(tx, targetCurr);
               if (!rate || rate <= 0) {
                 return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${targetCurr}) غير مدعومة` });
               }
@@ -26195,7 +26490,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
                 tx.remainingAmount = numAmt;
               }
             } else if ((newCurrency || currency || targetCurrency) && tx.originalAmount !== undefined) {
-              const rate = SERVER_CURRENCY_RATES_FROM_USD[targetCurr];
+              const rate = getEffectiveServerTxRateFromUSD(tx, targetCurr);
               if (!rate || rate <= 0) {
                 return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${targetCurr}) غير مدعومة` });
               }
@@ -26630,6 +26925,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
       sanitizedPayload.originalAmount = normOrigAmt;
       sanitizedPayload.originalCurrency = txCurr;
       sanitizedPayload.signedAmount = rawSigned;
+      stampServerFixedRateSnapshot(sanitizedPayload, { forceRefresh: true });
       if (normalizedDueDate) sanitizedPayload.dueDate = normalizedDueDate;
       else delete sanitizedPayload.dueDate;
 
@@ -26722,7 +27018,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
         : canonWallet.cash;
       const walletCurr = String(existingSameModeEntry?.walletCurrency || canonWallet.currency || (canUseCallerWallet ? callerUser?.walletCurrency : undefined) || 'USD').toUpperCase();
 
-      const txCashAmt = serverConvertBetweenCurrencies(normOrigAmt, txCurr, walletCurr);
+      const txCashAmt = serverConvertForTransaction(sanitizedPayload, normOrigAmt, txCurr, walletCurr);
       let cashDelta = 0;
       if (isDirectCashflowTx) {
         if (normalizedDueDate) {
@@ -27256,6 +27552,7 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
         sanitizedPayload.originalAmount = normOrigAmt;
         sanitizedPayload.originalCurrency = txCurr;
         sanitizedPayload.signedAmount = rawSigned;
+        stampServerFixedRateSnapshot(sanitizedPayload, { forceRefresh: true });
         if (normalizedDueDate) sanitizedPayload.dueDate = normalizedDueDate;
         else delete sanitizedPayload.dueDate;
 
@@ -27322,7 +27619,7 @@ app.post(['/api/transactions/sync-direct-batch', '/transactions/sync-direct-batc
           : canonWallet.cash;
         const walletCurr = String(scope.existingSameModeEntry?.walletCurrency || canonWallet.currency || (scope.canUseCallerWallet ? callerUser?.walletCurrency : undefined) || 'USD').toUpperCase();
 
-        const txCashAmt = serverConvertBetweenCurrencies(normOrigAmt, txCurr, walletCurr);
+        const txCashAmt = serverConvertForTransaction(sanitizedPayload, normOrigAmt, txCurr, walletCurr);
         let cashDelta = 0;
         if (isDirectCashflowTx) {
           cashDelta = normalizedDueDate ? 0 : ((flowUpper === 'EXPENSE' || rawSigned < 0) ? -txCashAmt : txCashAmt);
@@ -27634,7 +27931,7 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
         const isOutflow = locatedTx.isDirectCashflow
           ? (locatedTx.flowType === 'EXPENSE' || Number(locatedTx.signedAmount || 0) < 0)
           : (locatedTx.flowType === 'THEY_GAVE_YOU' || Number(locatedTx.signedAmount || 0) > 0);
-        const rawDeltaWallet = serverConvertBetweenCurrencies(payOrig, txCurr, walletCurr);
+        const rawDeltaWallet = serverConvertForTransaction(locatedTx, payOrig, txCurr, walletCurr);
         const signedWalletDelta = isOutflow ? -rawDeltaWallet : rawDeltaWallet;
 
         if (signedWalletDelta < 0) {
@@ -27689,7 +27986,7 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
                 Number.isFinite(tx.serverWalletDelta)
                   ? Number(tx.serverWalletDelta)
                   : 0;
-              const deltaInTracked = serverConvertBetweenCurrencies(signedWalletDelta, walletCurr, trackedCurr);
+              const deltaInTracked = serverConvertForTransaction(locatedTx, signedWalletDelta, walletCurr, trackedCurr);
               tx.serverWalletApplied = true;
               tx.serverWalletCurrency = trackedCurr;
               tx.serverWalletDelta = roundServerCurrency(prevTrackedDelta + deltaInTracked, trackedCurr);
@@ -28061,7 +28358,7 @@ app.post(['/api/transactions/delete-direct', '/api/transactions/delete'], async 
           resolvedWalletCash = baseCash;
         } else if (hasServerAppliedWallet) {
           const trackedCurr = String(locatedTx.serverWalletCurrency || locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
-          const trackedDelta = serverConvertBetweenCurrencies(Number(locatedTx.serverWalletDelta), trackedCurr, walletCurr);
+          const trackedDelta = serverConvertForTransaction(locatedTx, Number(locatedTx.serverWalletDelta), trackedCurr, walletCurr);
           const nextCash = roundServerCurrency(baseCash - trackedDelta, walletCurr);
           if (trackedDelta > 0 && nextCash < -0.001) {
             return res.status(400).json({
@@ -28520,8 +28817,8 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
       const senderW = resolveSenderWalletFromUsersAndLedgers(editWalletOwnerUser, ledgers, new Set(callerCandidatePrefixes), nextCurr);
       const oldPrepaidAmt = typeof locatedTx.serverPrepaidAmount === 'number' ? locatedTx.serverPrepaidAmount : prevAmt;
       const oldPrepaidCurr = String(locatedTx.serverPrepaidCurrency || prevCurr).toUpperCase();
-      const oldPrepaidInWallet = serverConvertBetweenCurrencies(oldPrepaidAmt, oldPrepaidCurr, senderW.currency);
-      const newPrepaidInWallet = roundServerCurrency(serverConvertBetweenCurrencies(nextAmt, nextCurr, senderW.currency), senderW.currency);
+      const oldPrepaidInWallet = serverConvertForTransaction(locatedTx, oldPrepaidAmt, oldPrepaidCurr, senderW.currency);
+      const newPrepaidInWallet = roundServerCurrency(serverConvertForTransaction(locatedTx, nextAmt, nextCurr, senderW.currency), senderW.currency);
       const deltaNeeded = roundServerCurrency(newPrepaidInWallet - oldPrepaidInWallet, senderW.currency);
       if ((senderW.cash - deltaNeeded) < -0.001) {
         return res.status(400).json({
@@ -28574,15 +28871,16 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           typeof locatedTx.serverWalletDelta === 'number' &&
           Number.isFinite(locatedTx.serverWalletDelta)
         )
-          ? serverConvertBetweenCurrencies(
+          ? serverConvertForTransaction(
+              locatedTx,
               Number(locatedTx.serverWalletDelta),
               String(locatedTx.serverWalletCurrency || prevCurr).toUpperCase(),
               walletCurr
             )
           : 0;
-        const prevInWallet = serverConvertBetweenCurrencies(prevAmt, prevCurr, walletCurr);
+        const prevInWallet = serverConvertForTransaction(locatedTx, prevAmt, prevCurr, walletCurr);
         const prevNominalSigned = isOutflowDirect ? -prevInWallet : prevInWallet;
-        const newInWallet = serverConvertBetweenCurrencies(nextAmt, nextCurr, walletCurr);
+        const newInWallet = serverConvertForTransaction(locatedTx, nextAmt, nextCurr, walletCurr);
         const newNominalSigned = isOutflowDirect ? -newInWallet : newInWallet;
         // Never allow editing a synced/unbacked transaction (INCOME increase or EXPENSE decrease) to mint unbacked walletCash
         const maxAllowedAppliedDelta = prevAppliedDelta > 0 ? prevAppliedDelta : 0;
@@ -28667,9 +28965,12 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
         {
           const effAmt = tx.originalAmount !== undefined ? Number(tx.originalAmount) : prevAmt;
           const effCurr = String(tx.originalCurrency || prevCurr || 'USD').toUpperCase();
-          const effRate = SERVER_CURRENCY_RATES_FROM_USD[effCurr];
+          const effRate = getEffectiveServerTxRateFromUSD(tx, effCurr);
           if (!effRate || effRate <= 0) {
             throw Object.assign(new Error(`العملة المحددة (${effCurr}) غير مدعومة`), { statusCode: 400, invalidCurrency: true });
+          }
+          if (tx.settlementRateType === 'FIXED_AT_CREATION') {
+            tx.fixedRateFromUSD = effRate;
           }
           const absUsd = Math.round((effAmt / effRate) * 100) / 100;
           const isOutflow =
@@ -28816,9 +29117,12 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           {
             const effAmt = tx.originalAmount !== undefined ? Number(tx.originalAmount) : prevAmt;
             const effCurr = String(tx.originalCurrency || prevCurr || 'USD').toUpperCase();
-            const effRate = SERVER_CURRENCY_RATES_FROM_USD[effCurr];
+            const effRate = getEffectiveServerTxRateFromUSD(tx, effCurr);
             if (!effRate || effRate <= 0) {
               throw Object.assign(new Error(`العملة المحددة (${effCurr}) غير مدعومة`), { statusCode: 400, invalidCurrency: true });
+            }
+            if (tx.settlementRateType === 'FIXED_AT_CREATION') {
+              tx.fixedRateFromUSD = effRate;
             }
             const absUsd = Math.round((effAmt / effRate) * 100) / 100;
             const isPeerOutflow =
@@ -29181,7 +29485,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         error: `العملة المحددة (${baseCurr}) غير مدعومة`,
       });
     }
-    const rateFromUsd = SERVER_CURRENCY_RATES_FROM_USD[baseCurr];
+    const rateFromUsd = getEffectiveServerTxRateFromUSD(refTx, baseCurr);
     const refOrigCurr = String(refTx.originalCurrency || refTx.currency || 'USD').trim().toUpperCase();
     const isCurrencyChange = baseCurr !== refOrigCurr;
 
@@ -29202,7 +29506,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         const normNewCheck = isZeroDecCheck ? Math.round(parsedNewAmt) : Math.round(parsedNewAmt * 100) / 100;
         const currOrigCheck = Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0));
         const currOrigInBase = isCurrencyChange
-          ? serverConvertBetweenCurrencies(currOrigCheck, refOrigCurr, baseCurr)
+          ? serverConvertForTransaction(refTx, currOrigCheck, refOrigCurr, baseCurr)
           : currOrigCheck;
         const deltaCheck = isZeroDecCheck
           ? Math.round(normNewCheck - currOrigInBase)
@@ -29302,19 +29606,21 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
               {
                 ...refTx,
                 originalCurrency: baseCurr,
-                originalAmount: serverConvertBetweenCurrencies(
+                originalAmount: serverConvertForTransaction(
+                  refTx,
                   Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0)),
                   refOrigCurr,
                   baseCurr
                 ),
                 remainingAmount:
                   refTx.remainingAmount !== undefined
-                    ? serverConvertBetweenCurrencies(Number(refTx.remainingAmount), refOrigCurr, baseCurr)
+                    ? serverConvertForTransaction(refTx, Number(refTx.remainingAmount), refOrigCurr, baseCurr)
                     : undefined,
               },
-              baseCurr
+              baseCurr,
+              refTx
             )
-          : getTotalRepaidServer(refTx, baseCurr);
+          : getTotalRepaidServer(refTx, baseCurr, refTx);
 
         if (actualRepaid > 0) {
           if (parsedNewAmt < actualRepaid - 0.0001) {
@@ -29361,7 +29667,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         const currentEffective =
           refTx.remainingAmount !== undefined ? Number(refTx.remainingAmount) : currentOrig;
         const currentOrigInBase = isCurrencyChange
-          ? serverConvertBetweenCurrencies(currentOrig, refOrigCurr, baseCurr)
+          ? serverConvertForTransaction(refTx, currentOrig, refOrigCurr, baseCurr)
           : currentOrig;
         const deltaAmt = isZeroDec
           ? Math.round(normalizedNew - currentOrigInBase)
@@ -29436,14 +29742,15 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 Number.isFinite(actorTx.serverWalletDelta)
               );
               const prevAppliedDelta = hasTrackedWallet
-                ? serverConvertBetweenCurrencies(
+                ? serverConvertForTransaction(
+                    actorTx,
                     Number(actorTx.serverWalletDelta),
                     String(actorTx.serverWalletCurrency || refOrigCurr).toUpperCase(),
                     walletCurr
                   )
                 : 0;
-              const prevInWallet = serverConvertBetweenCurrencies(currentOrig, refOrigCurr, walletCurr);
-              const newInWallet = serverConvertBetweenCurrencies(normalizedNew, baseCurr, walletCurr);
+              const prevInWallet = serverConvertForTransaction(actorTx, currentOrig, refOrigCurr, walletCurr);
+              const newInWallet = serverConvertForTransaction(actorTx, normalizedNew, baseCurr, walletCurr);
               const prevNominalSigned = isCreditorDirect ? -prevInWallet : prevInWallet;
               const newNominalSigned = isCreditorDirect ? -newInWallet : newInWallet;
               const rawProposedNewDelta = prevAppliedDelta + (newNominalSigned - prevNominalSigned);
@@ -29471,7 +29778,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           }
 
           let updatedCount = 0;
-          let responseRemaining = Math.max(0, roundServerCurrency(normalizedNew - getTotalRepaidServer({ ...refTx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr), baseCurr));
+          let responseRemaining = Math.max(0, roundServerCurrency(normalizedNew - getTotalRepaidServer({ ...refTx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr, refTx), baseCurr));
           let responseSettled = responseRemaining <= 0;
 
           for (const [key, entry] of Object.entries(ledgers)) {
@@ -29501,7 +29808,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
               const prevReasons = Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined);
 
               if (shouldApplyAmountChange) {
-                const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr);
+                const actualRepaid = getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: baseCurr }, baseCurr, tx);
                 tx.originalAmount = normalizedNew;
                 tx.remainingAmount = Math.max(0, roundServerCurrency(normalizedNew - actualRepaid, baseCurr));
                 tx.settled = tx.remainingAmount <= 0;
@@ -29510,7 +29817,11 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 if (tx.settled && !tx.settledAt) tx.settledAt = nowIso;
                 else if (!tx.settled && tx.settledAt) delete tx.settledAt;
                 tx.originalCurrency = baseCurr;
-                const rawNewBaseUsd = normalizedNew / rateFromUsd;
+                const txCaseARate = getEffectiveServerTxRateFromUSD(tx, baseCurr);
+                if (tx.settlementRateType === 'FIXED_AT_CREATION') {
+                  tx.fixedRateFromUSD = txCaseARate;
+                }
+                const rawNewBaseUsd = normalizedNew / txCaseARate;
                 const newBaseUsd = baseCurr !== 'USD' ? Math.round(rawNewBaseUsd * 1e6) / 1e6 : Math.round(rawNewBaseUsd * 100) / 100;
                 tx.signedAmount = isEntryCreditor ? -Math.abs(newBaseUsd) : Math.abs(newBaseUsd);
                 if (isSinglePartyDirectDebt && computedDirectModWalletCash !== undefined && directModWalletDelta !== undefined && directModWalletCurrency) {
@@ -29821,19 +30132,21 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 {
                   ...refTx,
                   originalCurrency: modCurrForCheck,
-                  originalAmount: serverConvertBetweenCurrencies(
+                  originalAmount: serverConvertForTransaction(
+                    refTx,
                     Number(refTx.originalAmount ?? Math.abs(refTx.signedAmount || 0)),
                     modOrigCurrForCheck,
                     modCurrForCheck
                   ),
                   remainingAmount:
                     refTx.remainingAmount !== undefined
-                      ? serverConvertBetweenCurrencies(Number(refTx.remainingAmount), modOrigCurrForCheck, modCurrForCheck)
+                      ? serverConvertForTransaction(refTx, Number(refTx.remainingAmount), modOrigCurrForCheck, modCurrForCheck)
                       : undefined,
                 },
-                modCurrForCheck
+                modCurrForCheck,
+                refTx
               )
-            : getTotalRepaidServer(refTx, modCurrForCheck);
+            : getTotalRepaidServer(refTx, modCurrForCheck, refTx);
         if (actualRepaid > 0 && approvedNewAmt < actualRepaid - 0.0001) {
           return res.status(400).json({
             success: false,
@@ -29847,7 +30160,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         if (!isSupportedServerCurrency(modCurr)) {
           return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${modCurr}) غير مدعومة` });
         }
-        const modRate = SERVER_CURRENCY_RATES_FROM_USD[modCurr];
+        const modRate = getEffectiveServerTxRateFromUSD(refTx, modCurr);
 
         const requesterUser = requesterClean
           ? users.find((u) => u.username?.toLowerCase() === requesterClean)
@@ -29861,7 +30174,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         const modOutflowKeys = modDelta > 0.001 ? creditorModKeySet : debtorModKeySet;
         if (!isDatedRequestCashflow && Math.abs(modDelta) > 0.001 && (modOutflowParty || modOutflowKeys.size > 0)) {
           const outflowWallet = resolveCanonicalOnlineWalletServer(ledgers, modOutflowParty, modOutflowKeys, modCurr);
-          const reqInPayCurr = serverConvertBetweenCurrencies(Math.abs(modDelta), modCurr, outflowWallet.currency);
+          const reqInPayCurr = serverConvertForTransaction(refTx, Math.abs(modDelta), modCurr, outflowWallet.currency);
           if (outflowWallet.cash < reqInPayCurr - 0.001) {
             return res.status(400).json({
               success: false,
@@ -29890,13 +30203,17 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             const txPreOrigCurr = String(tx.originalCurrency || 'USD').toUpperCase();
             const actualRepaid =
               modCurr !== txPreOrigCurr
-                ? getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: modCurr }, modCurr)
-                : getTotalRepaidServer({ ...tx, remainingAmount: undefined }, modCurr);
+                ? getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: modCurr }, modCurr, tx)
+                : getTotalRepaidServer({ ...tx, remainingAmount: undefined }, modCurr, tx);
             tx.originalAmount = approvedNewAmt;
             tx.remainingAmount = Math.max(0, roundServerCurrency(approvedNewAmt - actualRepaid, modCurr));
             tx.settled = tx.remainingAmount <= 0;
             tx.originalCurrency = modCurr;
-            const rawTotalBaseUsd = approvedNewAmt / modRate;
+            const txModRate = getEffectiveServerTxRateFromUSD(tx, modCurr);
+            if (tx.settlementRateType === 'FIXED_AT_CREATION') {
+              tx.fixedRateFromUSD = txModRate;
+            }
+            const rawTotalBaseUsd = approvedNewAmt / txModRate;
             const totalBaseUsd = modCurr !== 'USD' ? Math.round(rawTotalBaseUsd * 1e6) / 1e6 : Math.round(rawTotalBaseUsd * 100) / 100;
             tx.signedAmount = isNegativeSigned ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
 
@@ -29906,17 +30223,17 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
               const nowModWalletIso = new Date().toISOString();
               if (modDelta > 0.001) {
                 if (creditorModKeySet.size > 0 || creditorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, -modDelta, modCurr, nowModWalletIso);
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, -modDelta, modCurr, nowModWalletIso, tx);
                 }
                 if (debtorModKeySet.size > 0 || debtorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso);
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso, tx);
                 }
               } else {
                 if (debtorModKeySet.size > 0 || debtorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso);
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso, tx);
                 }
                 if (creditorModKeySet.size > 0 || creditorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, Math.abs(modDelta), modCurr, nowModWalletIso);
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, Math.abs(modDelta), modCurr, nowModWalletIso, tx);
                 }
               }
               usersWalletSynced = true;
@@ -30203,7 +30520,8 @@ function convertCrossCurrencyToDebt(
   payAmount: number,
   payCurrency: string,
   debtCurrency: string,
-  providedRate?: number
+  providedRate?: number,
+  rateTxContext?: any
 ): { settledInDebt: number; appliedRate: number } {
   const from = String(payCurrency || 'USD').trim().toUpperCase();
   const to = String(debtCurrency || 'USD').trim().toUpperCase();
@@ -30216,8 +30534,8 @@ function convertCrossCurrencyToDebt(
   if (from === to) {
     return { settledInDebt: payAmount, appliedRate: 1.0 };
   }
-  const refFrom = SERVER_CURRENCY_RATES_FROM_USD[from];
-  const refTo = SERVER_CURRENCY_RATES_FROM_USD[to];
+  const refFrom = getEffectiveServerTxRateFromUSD(rateTxContext, from);
+  const refTo = getEffectiveServerTxRateFromUSD(rateTxContext, to);
   // 1 unit of `from` (paymentCurrency) in `to` (debtCurrency)
   const refPayToDebt = refTo / refFrom;
   // 1 unit of `to` (debtCurrency) in `from` (paymentCurrency)
@@ -30643,7 +30961,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     let appliedRate: number;
     try {
       const converted = isCrossCurrency
-        ? convertCrossCurrencyToDebt(payAmt, activePaymentCurrency, baseDebtCurrency, exchangeRate)
+        ? convertCrossCurrencyToDebt(payAmt, activePaymentCurrency, baseDebtCurrency, exchangeRate, debtTx)
         : { settledInDebt: payAmt, appliedRate: 1.0 };
       settledInDebt = converted.settledInDebt;
       appliedRate = converted.appliedRate;
@@ -30685,7 +31003,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
 
     if (isCreditorWaiver) {
       if (newRemaining > 0) {
-        const baseUsdRate = SERVER_CURRENCY_RATES_FROM_USD[baseDebtCurrency];
+        const baseUsdRate = getEffectiveServerTxRateFromUSD(debtTx, baseDebtCurrency);
         if (!baseUsdRate || baseUsdRate <= 0) {
           return res.status(400).json({ success: false, invalidCurrency: true, error: `العملة المحددة (${baseDebtCurrency}) غير مدعومة` });
         }
@@ -30791,7 +31109,7 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         }
         const effDebtWalletCurr = debtWalletCurr || 'USD';
         const effectiveCurCash = curDebtCash ?? 0;
-        const debitInDebtorCurr = serverConvertBetweenCurrencies(settledInDebt, baseDebtCurrency, effDebtWalletCurr);
+        const debitInDebtorCurr = serverConvertForTransaction(debtTx, settledInDebt, baseDebtCurrency, effDebtWalletCurr);
         if (effectiveCurCash - debitInDebtorCurr < -0.001) {
           return res.status(400).json({
             success: false,
@@ -30876,14 +31194,14 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
             if (credKeys.size > 0 && !entryIsSubForOwner) {
               if (!creditedPrEntries.has(credTrackKey)) {
                 creditedPrEntries.add(credTrackKey);
-                applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, settledInDebt, baseDebtCurrency, nowIso);
+                applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, settledInDebt, baseDebtCurrency, nowIso, debtTx);
                 if (ownerUser) {
                   dirtyPrCreditors.set(String(ownerUser.id).toLowerCase(), ownerUser);
                 }
               }
             } else {
               const entryWalletCurr = String(entry.walletCurrency || entry.currency || baseDebtCurrency || 'USD').toUpperCase();
-              const creditAmt = serverConvertBetweenCurrencies(settledInDebt, baseDebtCurrency, entryWalletCurr);
+              const creditAmt = serverConvertForTransaction(tx, settledInDebt, baseDebtCurrency, entryWalletCurr);
               const rawNext = (typeof entry.walletCash === 'number' ? entry.walletCash : 0) + creditAmt;
               entry.walletCash = roundServerCurrency(rawNext, entryWalletCurr);
             }
@@ -31350,7 +31668,7 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
         }
         const effDebtWalletCurr = debtWalletCurr || 'USD';
         const effectiveCurCash = curDebtCash ?? 0;
-        const debitInDebtorCurr = serverConvertBetweenCurrencies(settleAmt, targetCurrCheck, effDebtWalletCurr);
+        const debitInDebtorCurr = serverConvertForTransaction(targetTx, settleAmt, targetCurrCheck, effDebtWalletCurr);
         if (effectiveCurCash - debitInDebtorCurr < -0.001) {
           return res.status(400).json({
             success: false,
@@ -31416,14 +31734,14 @@ app.post(['/api/ledger/settle', '/api/transactions/settle'], async (req, res) =>
             if (credKeys.size > 0 && !entryIsSubForOwner) {
               if (!creditedEntries.has(credTrackKey)) {
                 creditedEntries.add(credTrackKey);
-                applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, settleAmt, txCurr, new Date().toISOString());
+                applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, settleAmt, txCurr, new Date().toISOString(), tx);
                 if (ownerUser) {
                   dirtyCreditors.set(String(ownerUser.id).toLowerCase(), ownerUser);
                 }
               }
             } else {
               const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').toUpperCase();
-              const creditAmt = serverConvertBetweenCurrencies(settleAmt, txCurr, entryWalletCurr);
+              const creditAmt = serverConvertForTransaction(tx, settleAmt, txCurr, entryWalletCurr);
               const rawNext = (typeof entry.walletCash === 'number' ? entry.walletCash : 0) + creditAmt;
               entry.walletCash = roundServerCurrency(rawNext, entryWalletCurr);
             }
@@ -31810,6 +32128,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
     }
     let remainingPool = roundServerCurrency(payAmt, poolCurrency);
     let simulatedAppliedPool = 0;
+    const simAllocations: Array<{ debt: any; amountInDebt: number; debtCurr: string }> = [];
     {
       let simPool = remainingPool;
       for (const simDebt of candidates) {
@@ -31819,7 +32138,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         if (simRem <= 0) continue;
         const simPoolInDebt = poolCurrency === simDebtCurr
           ? simPool
-          : roundServerCurrency(serverConvertBetweenCurrencies(simPool, poolCurrency, simDebtCurr), simDebtCurr);
+          : roundServerCurrency(serverConvertForTransaction(simDebt, simPool, poolCurrency, simDebtCurr), simDebtCurr);
         if (simPoolInDebt <= 0) {
           if (simulatedAppliedPool <= 0) {
             return res.status(400).json({
@@ -31835,7 +32154,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         if (simPoolInDebt >= simRem) {
           const simAppliedInPool = poolCurrency === simDebtCurr
             ? simRem
-            : roundServerCurrency(serverConvertBetweenCurrencies(simRem, simDebtCurr, poolCurrency), poolCurrency);
+            : roundServerCurrency(serverConvertForTransaction(simDebt, simRem, simDebtCurr, poolCurrency), poolCurrency);
           if (simAppliedInPool <= 0 && simRem > 0) {
             return res.status(400).json({
               success: false,
@@ -31845,6 +32164,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
                 : `Debt amount (${simRem} ${simDebtCurr}) rounds to zero in payment currency (${poolCurrency}); please settle in ${simDebtCurr}.`,
             });
           }
+          simAllocations.push({ debt: simDebt, amountInDebt: simRem, debtCurr: simDebtCurr });
           simulatedAppliedPool = roundServerCurrency(simulatedAppliedPool + simAppliedInPool, poolCurrency);
           simPool = Math.max(0, roundServerCurrency(simPool - simAppliedInPool, poolCurrency));
         } else {
@@ -31858,6 +32178,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
                 : 'Remaining debt after partial settlement cannot be less than 0.05 in any currency; settle the full amount instead.',
             });
           }
+          simAllocations.push({ debt: simDebt, amountInDebt: simPoolInDebt, debtCurr: simDebtCurr });
           simulatedAppliedPool = roundServerCurrency(simulatedAppliedPool + simPool, poolCurrency);
           simPool = 0;
         }
@@ -31960,7 +32281,15 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         }
         const effDebtWalletCurr = debtWalletCurr || 'USD';
         const effectiveCurCash = curDebtCash ?? 0;
-        const debitInDebtorCurr = serverConvertBetweenCurrencies(totalToApply, poolCurrency, effDebtWalletCurr);
+        const debitInDebtorCurr = simAllocations.length > 0
+          ? roundServerCurrency(
+              simAllocations.reduce(
+                (acc, alloc) => acc + serverConvertForTransaction(alloc.debt, alloc.amountInDebt, alloc.debtCurr, effDebtWalletCurr),
+                0
+              ),
+              effDebtWalletCurr
+            )
+          : serverConvertForTransaction(candidates[0], totalToApply, poolCurrency, effDebtWalletCurr);
         if (effectiveCurCash - debitInDebtorCurr < -0.001) {
           return res.status(400).json({
             success: false,
@@ -31983,7 +32312,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
 
       const poolInDebtCurr = poolCurrency === debtCurr
         ? remainingPool
-        : roundServerCurrency(serverConvertBetweenCurrencies(remainingPool, poolCurrency, debtCurr), debtCurr);
+        : roundServerCurrency(serverConvertForTransaction(debt, remainingPool, poolCurrency, debtCurr), debtCurr);
       if (poolInDebtCurr <= 0) break;
 
       let appliedInDebtCurr = 0;
@@ -31996,7 +32325,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         appliedInDebtCurr = currentRemaining;
         appliedInPoolCurr = poolCurrency === debtCurr
           ? currentRemaining
-          : roundServerCurrency(serverConvertBetweenCurrencies(currentRemaining, debtCurr, poolCurrency), poolCurrency);
+          : roundServerCurrency(serverConvertForTransaction(debt, currentRemaining, debtCurr, poolCurrency), poolCurrency);
         isFullSettlement = true;
         newRemaining = 0;
         remainingPool = Math.max(0, roundServerCurrency(remainingPool - appliedInPoolCurr, poolCurrency));
@@ -32087,7 +32416,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
               if (credKeys.size > 0 && !entryIsSubForOwner) {
                 if (!creditedForThisDebt.has(credTrackKey)) {
                   creditedForThisDebt.add(credTrackKey);
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, appliedInDebtCurr, debtCurr, new Date().toISOString());
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, ownerUser, credKeys, appliedInDebtCurr, debtCurr, new Date().toISOString(), debt);
                   if (ownerUser) {
                     dirtyCreditors.set(String(ownerUser.id).toLowerCase(), ownerUser);
                   }
@@ -32096,7 +32425,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
                 const entryWalletCurr = String(entry.walletCurrency || entry.currency || 'USD').toUpperCase();
                 const walletCredit = entryWalletCurr === debtCurr
                   ? appliedInDebtCurr
-                  : serverConvertBetweenCurrencies(appliedInDebtCurr, debtCurr, entryWalletCurr);
+                  : serverConvertForTransaction(debt, appliedInDebtCurr, debtCurr, entryWalletCurr);
                 entry.walletCash = roundServerCurrency((typeof entry.walletCash === 'number' ? entry.walletCash : 0) + walletCredit, entryWalletCurr);
               }
             }
@@ -32437,7 +32766,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       const remNative = getDebtRemNative(d);
       const dCurr = String(d.originalCurrency || 'USD').trim().toUpperCase();
       if (!isMultiCurrNetting && dCurr === activeCurrency) return remNative;
-      return serverConvertBetweenCurrencies(remNative, dCurr, activeCurrency);
+      return serverConvertForTransaction(d, remNative, dCurr, activeCurrency);
     };
 
     const sumAowesB = roundServerCurrency(debtsAowesB.reduce((acc, d) => acc + getDebtRemInActive(d), 0), activeCurrency);
@@ -32485,7 +32814,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
         } else {
           const applyRaw = dCurr === activeCurrency
             ? pool
-            : serverConvertBetweenCurrencies(pool, activeCurrency, dCurr);
+            : serverConvertForTransaction(d, pool, activeCurrency, dCurr);
           applyNative = Math.min(remNative, Math.max(0, roundServerCurrency(applyRaw, dCurr)));
           updatedRem = Math.max(0, roundServerCurrency(remNative - applyNative, dCurr));
           if (updatedRem > 0 && updatedRem < minRemD) {
@@ -32499,7 +32828,7 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
           }
           consumedPool = dCurr === activeCurrency
             ? applyNative
-            : serverConvertBetweenCurrencies(applyNative, dCurr, activeCurrency);
+            : serverConvertForTransaction(d, applyNative, dCurr, activeCurrency);
         }
         if (applyNative <= 0) continue;
         pool = Math.max(0, roundServerCurrency(pool - consumedPool, activeCurrency));
@@ -32779,9 +33108,9 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     }
     const currA = actualDebtCurr;
 
-    const refUsdA = SERVER_CURRENCY_RATES_FROM_USD[currA];
-    const refUsdB = SERVER_CURRENCY_RATES_FROM_USD[currB];
-    const refUsdC = SERVER_CURRENCY_RATES_FROM_USD[currC];
+    const refUsdA = getEffectiveServerTxRateFromUSD(debtTx, currA);
+    const refUsdB = getEffectiveServerTxRateFromUSD(debtTx, currB);
+    const refUsdC = getEffectiveServerTxRateFromUSD(debtTx, currC);
     const refAtoB = refUsdB / refUsdA;
     const refBtoC = refUsdC / refUsdB;
     const refAtoC = refUsdC / refUsdA;
@@ -32989,7 +33318,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
         }
         const effDebtWalletCurr = debtWalletCurr || 'USD';
         const effectiveCurCash = curDebtCash ?? 0;
-        const debitInDebtorCurr = serverConvertBetweenCurrencies(payAmtB, currB, effDebtWalletCurr);
+        const debitInDebtorCurr = serverConvertForTransaction(debtTx, payAmtB, currB, effDebtWalletCurr);
         if (effectiveCurCash - debitInDebtorCurr < -0.001) {
           return res.status(400).json({
             success: false,
@@ -33058,14 +33387,15 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
                 const credCanonWallet = resolveCanonicalOnlineWalletServer(ledgers, ownerUser, credKeys, currC);
                 const triCreditAmt = credCanonWallet.currency === currC
                   ? creditedAmountInC
-                  : serverConvertBetweenCurrencies(settledAmountInA, currA, credCanonWallet.currency);
+                  : serverConvertForTransaction(debtTx, settledAmountInA, currA, credCanonWallet.currency);
                 applyCanonicalOnlineWalletDeltaServer(
                   ledgers,
                   ownerUser,
                   credKeys,
                   triCreditAmt,
                   credCanonWallet.currency,
-                  new Date().toISOString()
+                  new Date().toISOString(),
+                  debtTx
                 );
                 if (ownerUser) {
                   dirtyTriCreditors.set(String(ownerUser.id).toLowerCase(), ownerUser);
@@ -33075,7 +33405,7 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
               const entryWalletCurr = String(entry.walletCurrency || entry.currency || currC || 'USD').toUpperCase();
               const creditAmt = entryWalletCurr === currC
                 ? creditedAmountInC
-                : serverConvertBetweenCurrencies(settledAmountInA, currA, entryWalletCurr);
+                : serverConvertForTransaction(debtTx, settledAmountInA, currA, entryWalletCurr);
               const rawNext = (typeof entry.walletCash === 'number' ? entry.walletCash : 0) + creditAmt;
               entry.walletCash = roundServerCurrency(rawNext, entryWalletCurr);
             }
@@ -34688,9 +35018,20 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
 // -----------------------------------------------------------------------------
 // 11.E.4: STALE EXCHANGE RATES STATUS ENDPOINT
 // -----------------------------------------------------------------------------
-app.get('/api/rates/status', (req, res) => {
+app.get(['/api/rates/status', '/rates/status'], async (req, res) => {
   const isAr = !String(req.headers['x-lang'] || req.headers['accept-language'] || req.query.lang || '').toLowerCase().startsWith('en');
   const simulatedStale = !isProdRuntime() && (req.query.simulateStale === 'true' || req.headers['x-simulate-stale-rates'] === 'true');
+  const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+
+  if (
+    !simulatedStale &&
+    !process.env.JEST_WORKER_ID &&
+    !manualTestRateOverride &&
+    (forceRefresh || lastServerLiveSyncAt === 0 || Date.now() - lastServerLiveSyncAt >= SERVER_RATE_CACHE_TTL_MS)
+  ) {
+    await syncServerExchangeRates(forceRefresh);
+  }
+
   const ageMs = Date.now() - lastServerRatesUpdated;
   const isStale = simulatedStale || ageMs > 24 * 3600 * 1000;
 
@@ -34698,6 +35039,7 @@ app.get('/api/rates/status', (req, res) => {
     success: true,
     isStale,
     lastUpdated: lastServerRatesUpdated,
+    rates: { ...SERVER_CURRENCY_RATES_FROM_USD },
     warning: isAr ? STALE_RATES_WARNING_AR : STALE_RATES_WARNING_EN,
     warningAr: STALE_RATES_WARNING_AR,
     warningEn: STALE_RATES_WARNING_EN,
@@ -34989,7 +35331,7 @@ app.post('/api/contacts/validate-delete', async (req, res) => {
             : Math.abs(Number(tx.originalAmount ?? tx.signedAmount ?? 0));
           const txCurr = String(tx.originalCurrency || tx.currency || 'USD').trim().toUpperCase();
           const remUsd = isSupportedServerCurrency(txCurr)
-            ? serverConvertBetweenCurrencies(remAmt, txCurr, 'USD')
+            ? serverConvertForTransaction(tx, remAmt, txCurr, 'USD')
             : Math.abs(Number(tx.signedAmount || 0));
           serverUnsettledSumUSD += Math.abs(Number(remUsd) || 0);
         }

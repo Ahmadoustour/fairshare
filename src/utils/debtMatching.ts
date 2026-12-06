@@ -1,5 +1,5 @@
 import { Contact, Transaction, CurrencyCode } from '../types';
-import { convertToBase, convertFromBase, convertBetweenCurrencies, roundCurrencyAmount } from './currencyRates';
+import { convertToBase, convertFromBase, convertBetweenCurrencies, convertForTransaction, FixedRateTxContext, roundCurrencyAmount } from './currencyRates';
 
 export function cleanUsername(val?: string | null): string {
   return String(val || '')
@@ -824,9 +824,11 @@ export function calculateContactDebtMetrics(
 
     const curr = t.originalCurrency || 'USD';
     const baseAmt = Math.abs(
-      t.originalAmount !== undefined ? t.originalAmount : convertFromBase(Math.abs(t.signedAmount || 0), curr)
+      t.originalAmount !== undefined ? t.originalAmount : convertForTransaction(t, Math.abs(t.signedAmount || 0), 'USD', curr)
     );
-    const effAmt = t.remainingAmount !== undefined ? convertToBase(Math.max(0, t.remainingAmount), curr) : convertToBase(baseAmt, curr);
+    const effAmt = t.remainingAmount !== undefined
+      ? convertForTransaction(t, Math.max(0, t.remainingAmount), curr, 'USD')
+      : convertForTransaction(t, baseAmt, curr, 'USD');
 
     if (normSigned > 0) {
       // You owe them
@@ -866,7 +868,8 @@ export function getRepaymentCreditInDebtCurrency(
     paymentCurrency?: CurrencyCode | string;
     debtCurrency?: CurrencyCode | string;
   } | null | undefined,
-  debtCurrency: CurrencyCode = 'USD'
+  debtCurrency: CurrencyCode = 'USD',
+  debtTx?: FixedRateTxContext
 ): number {
   if (!rep) return 0;
   const targetCurr = String(debtCurrency || rep.debtCurrency || 'USD').toUpperCase() as CurrencyCode;
@@ -884,7 +887,7 @@ export function getRepaymentCreditInDebtCurrency(
     const repDebtCurr = String(rep.debtCurrency || targetCurr).toUpperCase() as CurrencyCode;
     const amt = Number(rep.amount);
     if (repDebtCurr !== targetCurr) {
-      return roundCurrencyAmount(convertBetweenCurrencies(amt, repDebtCurr, targetCurr), targetCurr);
+      return roundCurrencyAmount(convertForTransaction(debtTx, amt, repDebtCurr, targetCurr), targetCurr);
     }
     return roundCurrencyAmount(amt, targetCurr);
   }
@@ -893,7 +896,7 @@ export function getRepaymentCreditInDebtCurrency(
     const effectivePayCurr = (payCurr || targetCurr) as CurrencyCode;
     if (effectivePayCurr !== targetCurr) {
       return roundCurrencyAmount(
-        convertBetweenCurrencies(paid, effectivePayCurr, targetCurr),
+        convertForTransaction(debtTx, paid, effectivePayCurr, targetCurr),
         targetCurr
       );
     }
@@ -907,6 +910,9 @@ export function getTotalRepaidInDebtCurrency(
     originalCurrency?: CurrencyCode | string;
     originalAmount?: number;
     remainingAmount?: number;
+    settlementRateType?: 'FIXED_AT_CREATION' | 'FLOATING_MARKET_RATE' | string;
+    fixedRateFromUSD?: number;
+    fixedRatesFromUSD?: Record<string, number>;
     repaymentHistory?: Array<any>;
     repayments?: Array<any>;
   } | null | undefined,
@@ -917,12 +923,12 @@ export function getTotalRepaidInDebtCurrency(
   let actualRepaid = 0;
   if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
     actualRepaid = tx.repaymentHistory.reduce(
-      (sum, r) => sum + getRepaymentCreditInDebtCurrency(r, debtCurr),
+      (sum, r) => sum + getRepaymentCreditInDebtCurrency(r, debtCurr, tx),
       0
     );
   } else if (Array.isArray(tx.repayments) && tx.repayments.length > 0) {
     actualRepaid = tx.repayments.reduce(
-      (sum, r) => sum + getRepaymentCreditInDebtCurrency(r, debtCurr),
+      (sum, r) => sum + getRepaymentCreditInDebtCurrency(r, debtCurr, tx),
       0
     );
   }
@@ -1250,14 +1256,16 @@ export function evaluateEditAmountWalletSufficiency(
     const oldCashDelta =
       tx.originalCurrency === walletCurrency && tx.originalAmount !== undefined
         ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
-        : convertFromBase(tx.signedAmount || 0, walletCurrency);
+        : (tx.originalCurrency && tx.originalAmount !== undefined
+            ? (tx.signedAmount >= 0 ? 1 : -1) * convertForTransaction(tx, Math.abs(tx.originalAmount), tx.originalCurrency, walletCurrency)
+            : convertForTransaction(tx, tx.signedAmount || 0, 'USD', walletCurrency));
 
     if (flowType === 'EXPENSE') {
       const maxBudgetInWallet = Math.max(0, safeWalletCash - oldCashDelta);
       const maxAllowedRaw =
         targetCurrency === walletCurrency
           ? maxBudgetInWallet
-          : convertBetweenCurrencies(maxBudgetInWallet, walletCurrency, targetCurrency);
+          : convertForTransaction(tx, maxBudgetInWallet, walletCurrency, targetCurrency);
       const maxAllowedAmount = floorCurrencyPrecision(maxAllowedRaw, targetCurrency);
 
       if (isNaN(newAmount) || newAmount < 0.05) {
@@ -1269,11 +1277,10 @@ export function evaluateEditAmountWalletSufficiency(
         };
       }
 
-      const newSignedUSD = -Math.abs(convertToBase(newAmount, targetCurrency));
       const newCashDelta =
         targetCurrency === walletCurrency
           ? -Math.abs(newAmount)
-          : convertFromBase(newSignedUSD, walletCurrency);
+          : -Math.abs(convertForTransaction(tx, Math.abs(newAmount), targetCurrency, walletCurrency));
       const projectedWalletCash = safeWalletCash - oldCashDelta + newCashDelta;
 
       return {
@@ -1294,11 +1301,10 @@ export function evaluateEditAmountWalletSufficiency(
       };
     }
 
-    const newSignedUSD = Math.abs(convertToBase(newAmount, targetCurrency));
     const newCashDelta =
       targetCurrency === walletCurrency
         ? Math.abs(newAmount)
-        : convertFromBase(newSignedUSD, walletCurrency);
+        : Math.abs(convertForTransaction(tx, Math.abs(newAmount), targetCurrency, walletCurrency));
     const projectedWalletCash = safeWalletCash - oldCashDelta + newCashDelta;
 
     return {
@@ -1318,12 +1324,12 @@ export function evaluateEditAmountWalletSufficiency(
     const oldReservedInWallet =
       txOrigCurr === walletCurrency
         ? Math.abs(txOrigAmt)
-        : convertBetweenCurrencies(Math.abs(txOrigAmt), txOrigCurr, walletCurrency);
+        : convertForTransaction(tx, Math.abs(txOrigAmt), txOrigCurr, walletCurrency);
     const maxBudgetInWallet = Math.max(0, safeWalletCash + oldReservedInWallet);
     const maxAllowedRaw =
       targetCurrency === walletCurrency
         ? maxBudgetInWallet
-        : convertBetweenCurrencies(maxBudgetInWallet, walletCurrency, targetCurrency);
+        : convertForTransaction(tx, maxBudgetInWallet, walletCurrency, targetCurrency);
     const maxAllowedAmount = floorCurrencyPrecision(maxAllowedRaw, targetCurrency);
 
     if (isNaN(newAmount) || newAmount < 0.05) {
@@ -1338,7 +1344,7 @@ export function evaluateEditAmountWalletSufficiency(
     const newReservedInWallet =
       targetCurrency === walletCurrency
         ? Math.abs(newAmount)
-        : convertBetweenCurrencies(Math.abs(newAmount), targetCurrency, walletCurrency);
+        : convertForTransaction(tx, Math.abs(newAmount), targetCurrency, walletCurrency);
     const projectedWalletCash = safeWalletCash + oldReservedInWallet - newReservedInWallet;
 
     return {
@@ -1362,7 +1368,7 @@ export function evaluateEditAmountWalletSufficiency(
 
   const deltaAmt = newAmount - txOrigAmt;
   if (deltaAmt < -0.001) {
-    const deltaCashInWallet = convertBetweenCurrencies(Math.abs(deltaAmt), txOrigCurr, walletCurrency);
+    const deltaCashInWallet = convertForTransaction(tx, Math.abs(deltaAmt), txOrigCurr, walletCurrency);
     const projectedWalletCash = safeWalletCash - deltaCashInWallet;
     return {
       isExceedingWallet: false,
@@ -1436,7 +1442,7 @@ export function evaluateIncomingDebtModificationWalletSufficiency(
   const requiredCashInWallet =
     modCurr === walletCurrency
       ? absDelta
-      : convertBetweenCurrencies(absDelta, modCurr, walletCurrency);
+      : convertForTransaction(tx, absDelta, modCurr, walletCurrency);
   const projectedWalletCash = safeWalletCash - requiredCashInWallet;
   const isInsufficient = projectedWalletCash < -0.001;
 
@@ -1446,7 +1452,7 @@ export function evaluateIncomingDebtModificationWalletSufficiency(
   const availInModCurr =
     walletCurrency === modCurr
       ? Math.max(0, safeWalletCash)
-      : convertBetweenCurrencies(Math.max(0, safeWalletCash), walletCurrency, modCurr);
+      : convertForTransaction(tx, Math.max(0, safeWalletCash), walletCurrency, modCurr);
   const maxAllowedTotalAmount = isCreditorIncrease
     ? floorCurrencyPrecision(prevAmt + availInModCurr, modCurr)
     : null;
@@ -2886,7 +2892,8 @@ export function computeDirectDeletionWalletCash(params: {
     }
 
     if (actualPaidOrCollected > 0) {
-      const txCashAmt = convertBetweenCurrencies(
+      const txCashAmt = convertForTransaction(
+        tx,
         actualPaidOrCollected,
         (tx.originalCurrency || 'USD') as CurrencyCode,
         walletCurrency
@@ -2916,8 +2923,8 @@ export function computeDirectDeletionWalletCash(params: {
   if (!isDebtSettled && String(tx.status || '').toUpperCase() !== 'PENDING_APPROVAL') {
     const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
     const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
-      ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurrency)
-      : convertFromBase(unrepaidAmt, walletCurrency);
+      ? convertForTransaction(tx, unrepaidAmt, tx.originalCurrency, walletCurrency)
+      : convertForTransaction(tx, unrepaidAmt, 'USD', walletCurrency);
     const isBorrowing = tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU';
     const oldCashDelta = isBorrowing ? txCashAmt : -txCashAmt;
     const nextCash = roundCurrencyAmount(currentCash - oldCashDelta, walletCurrency);
@@ -2938,18 +2945,27 @@ export function computeDirectDeletionWalletCash(params: {
 
 /**
  * Computes USD balance delta for a debt repayment respecting FIXED_AT_CREATION
- * proportional USD lock vs FLOATING_MARKET_RATE live conversion.
+ * creation-time locked rate / proportional USD lock vs FLOATING_MARKET_RATE live conversion.
  */
 export function computeRepaymentDeltaInUSD(
-  tx: Pick<Transaction, 'settlementRateType' | 'originalAmount' | 'signedAmount' | 'originalCurrency'>,
+  tx: Pick<Transaction, 'settlementRateType' | 'originalAmount' | 'signedAmount' | 'originalCurrency' | 'fixedRateFromUSD' | 'fixedRatesFromUSD'>,
   payAmt: number,
   isDebtor: boolean
 ): number {
   const actualRepayDelta = isDebtor ? -payAmt : payAmt;
   const origAmount = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount || 0);
   const txCurr = (tx.originalCurrency || 'USD') as CurrencyCode;
-  if (tx.settlementRateType === 'FIXED_AT_CREATION' && origAmount > 0) {
-    return (isDebtor ? -1 : 1) * Math.abs(tx.signedAmount || 0) * (payAmt / origAmount);
+  if (tx.settlementRateType === 'FIXED_AT_CREATION') {
+    if (origAmount > 0 && Math.abs(tx.signedAmount || 0) > 0) {
+      return (isDebtor ? -1 : 1) * Math.abs(tx.signedAmount || 0) * (payAmt / origAmount);
+    }
+    const lockedRate =
+      (tx.fixedRatesFromUSD && Number(tx.fixedRatesFromUSD[txCurr]) > 0 ? Number(tx.fixedRatesFromUSD[txCurr]) : 0) ||
+      (tx.fixedRateFromUSD && Number(tx.fixedRateFromUSD) > 0 ? Number(tx.fixedRateFromUSD) : 0);
+    if (lockedRate > 0) {
+      const rawUsd = actualRepayDelta / lockedRate;
+      return Math.round(rawUsd * 1e6) / 1e6;
+    }
   }
   return convertBetweenCurrencies(actualRepayDelta, txCurr, 'USD');
 }
@@ -3151,7 +3167,7 @@ export function filterLedgerTransactions(
     if (isDebtTransaction(tx) || hasTransactionDueDate(tx)) {
       if (isTransactionSettled(tx)) return acc;
       const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));
-      const remUSD = convertToBase(rem, (tx.originalCurrency || 'USD') as CurrencyCode);
+      const remUSD = convertForTransaction(tx, rem, (tx.originalCurrency || 'USD') as CurrencyCode, 'USD');
       return acc + (tx.signedAmount >= 0 ? remUSD : -remUSD);
     }
     return acc + (tx.signedAmount || 0);

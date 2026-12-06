@@ -23,7 +23,7 @@ import {
   formatCurrencyValue,
   formatRawInCurrency,
   getTransactionTermBadge,
-  convertToBase,
+  convertForTransaction,
   getExchangeRatesRevision,
   subscribeExchangeRates,
 } from '../utils/currencyRates';
@@ -603,7 +603,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         const isDated = hasTransactionDueDate(tx);
                         const curr = tx.originalCurrency || 'USD';
                         const rawAmt = Math.abs(tx.originalAmount !== undefined ? tx.originalAmount : (tx.signedAmount || 0));
-                        const amtBase = convertToBase(rawAmt, curr);
+                        const amtBase = convertForTransaction(tx, rawAmt, curr, 'USD');
                         const normSigned = tx.signedAmount || 0;
                         const isExpKind = cfKind === 'EXPENSE' || (!cfKind && normSigned < 0);
 
@@ -614,8 +614,8 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                         if (isDated) {
                           if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
                             for (const rep of tx.repaymentHistory) {
-                              const repAmt = getRepaymentCreditInDebtCurrency(rep, curr as CurrencyCode);
-                              const repBase = convertToBase(repAmt, curr as CurrencyCode);
+                              const repAmt = getRepaymentCreditInDebtCurrency(rep, curr as CurrencyCode, tx);
+                              const repBase = convertForTransaction(tx, repAmt, curr as CurrencyCode, 'USD');
                               if (isExpKind) {
                                 cashflowOut += repBase;
                               } else {
@@ -766,7 +766,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                                 const isDatedIncome = cfKind === 'INCOME' && isDated;
                                 const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, currentUsername);
                                 const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : (t.originalAmount || Math.abs(t.signedAmount || 0));
-                                const base = convertToBase(rem, t.originalCurrency || 'USD');
+                                const base = convertForTransaction(t, rem, t.originalCurrency || 'USD', 'USD');
                                 if (norm < 0 || isDatedIncome) {
                                   sumOwedToYouBase += base;
                                 } else {

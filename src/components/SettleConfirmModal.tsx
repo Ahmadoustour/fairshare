@@ -1,8 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { CheckCircle2, ShieldCheck, ArrowRightLeft, AlertTriangle } from 'lucide-react';
+import { CheckCircle2, ShieldCheck, ArrowRightLeft, AlertTriangle, Lock } from 'lucide-react';
 import { Contact, NetBalance, CurrencyCode, Transaction } from '../types';
 import { Language, TRANSLATIONS } from '../utils/translations';
-import { formatRawInCurrency, convertFromBase, convertToBase, convertBetweenCurrencies, CURRENCY_CONFIG, isRateStale, getStaleRatesWarning, isZeroDecimalCurrency } from '../utils/currencyRates';
+import {
+  formatRawInCurrency,
+  convertFromBase,
+  convertForTransaction,
+  getTxEffectiveRateFromUSD,
+  hasFixedRateSnapshotForCurrencies,
+  FixedRateTxContext,
+  CURRENCY_CONFIG,
+  isRateStale,
+  getStaleRatesWarning,
+  isZeroDecimalCurrency,
+} from '../utils/currencyRates';
 import { parseSignedAmount } from '../utils/smartParser';
 import {
   getNormalizedSignedAmount,
@@ -66,13 +77,14 @@ export function computeSettlePaymentValidation(params: {
   paymentCurrency: CurrencyCode;
   debtCurrency: CurrencyCode;
   rawAmount: number;
+  transaction?: FixedRateTxContext;
 }): SettlePaymentValidationResult {
-  const { hasOpposingDebts, offsetAmount, validPayAmt, paymentCurrency, debtCurrency, rawAmount } = params;
+  const { hasOpposingDebts, offsetAmount, validPayAmt, paymentCurrency, debtCurrency, rawAmount, transaction } = params;
   const rawConvertedInDebt = hasOpposingDebts
     ? offsetAmount
     : (paymentCurrency === debtCurrency
         ? validPayAmt
-        : convertBetweenCurrencies(validPayAmt, paymentCurrency, debtCurrency));
+        : convertForTransaction(transaction, validPayAmt, paymentCurrency, debtCurrency));
 
   const isZeroDecDebt = isZeroDecimalCurrency(debtCurrency);
   const isZeroDecPay = isZeroDecimalCurrency(paymentCurrency);
@@ -96,7 +108,7 @@ export function computeSettlePaymentValidation(params: {
   const excessInDebt = isOver
     ? (isZeroDecDebt ? Math.round(rawConvertedInDebt - rawAmount) : Math.round((rawConvertedInDebt - rawAmount) * 100) / 100)
     : 0;
-  const rawExcessInPay = isOver ? convertBetweenCurrencies(excessInDebt, debtCurrency, paymentCurrency) : 0;
+  const rawExcessInPay = isOver ? convertForTransaction(transaction, excessInDebt, debtCurrency, paymentCurrency) : 0;
   const excessInPay = isOver
     ? (isZeroDecPay ? Math.round(rawExcessInPay) : Math.round(rawExcessInPay * 100) / 100)
     : 0;
@@ -151,8 +163,8 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
   const debtCurrency: CurrencyCode = transaction?.originalCurrency || currencyCode;
 
   // Check for opposing debts (Stage 1 Mutual Offset)
-  const { hasOpposingDebts, totalOwedToYouUSD, totalYouOweUSD } = (isOpen && !isSingleTx && contact) ? (() => {
-    const contactActiveDebts = (transactions || []).filter((t) => {
+  const { hasOpposingDebts, totalOwedToYouUSD, totalYouOweUSD, contactActiveDebts } = (isOpen && !isSingleTx && contact) ? (() => {
+    const activeList = (transactions || []).filter((t) => {
       if (!t || !isTransactionUnsettled(t)) return false;
       const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
       if (!isMatch) return false;
@@ -166,14 +178,14 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
 
     let sumYouOweBase = 0;
     let sumOwedToYouBase = 0;
-    contactActiveDebts.forEach((t) => {
+    activeList.forEach((t) => {
       const cfKind = getTransactionCashflowKind(t);
       const isDated = hasTransactionDueDate(t);
       const isDatedExpense = cfKind === 'EXPENSE' && isDated;
       const isDatedIncome = cfKind === 'INCOME' && isDated;
       const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, myClean);
       const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : (t.originalAmount || Math.abs(t.signedAmount || 0));
-      const base = convertToBase(rem, t.originalCurrency || 'USD');
+      const base = convertForTransaction(t, rem, t.originalCurrency || 'USD', 'USD');
       if (norm < 0 || isDatedIncome) {
         sumOwedToYouBase += base;
       } else {
@@ -184,14 +196,32 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
       hasOpposingDebts: sumYouOweBase > 0.005 && sumOwedToYouBase > 0.005,
       totalOwedToYouUSD: sumOwedToYouBase,
       totalYouOweUSD: sumYouOweBase,
+      contactActiveDebts: activeList,
     };
-  })() : { hasOpposingDebts: false, totalOwedToYouUSD: 0, totalYouOweUSD: 0 };
+  })() : { hasOpposingDebts: false, totalOwedToYouUSD: 0, totalYouOweUSD: 0, contactActiveDebts: [] as Transaction[] };
+
+  const effectiveRateTx: Transaction | null | undefined = isSingleTx
+    ? transaction
+    : (!hasOpposingDebts && contactActiveDebts.length === 1 && contactActiveDebts[0]?.settlementRateType === 'FIXED_AT_CREATION'
+        ? contactActiveDebts[0]
+        : undefined);
 
   const rawAmount = transaction
     ? (transaction.remainingAmount !== undefined
         ? transaction.remainingAmount
         : Math.abs(transaction.originalAmount || transaction.signedAmount))
     : (() => {
+        if (effectiveRateTx) {
+          if (effectiveRateTx.originalCurrency === debtCurrency) {
+            return effectiveRateTx.remainingAmount !== undefined
+              ? effectiveRateTx.remainingAmount
+              : Math.abs(effectiveRateTx.originalAmount || effectiveRateTx.signedAmount);
+          }
+          const convertedFixed = convertForTransaction(effectiveRateTx, Math.abs(netBalance?.netAmount || 0), 'USD', debtCurrency);
+          return ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurrency)
+            ? Math.round(convertedFixed)
+            : Math.round(convertedFixed * 100) / 100;
+        }
         const converted = convertFromBase(Math.abs(netBalance?.netAmount || 0), debtCurrency);
         return ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurrency)
           ? Math.round(converted)
@@ -231,13 +261,13 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
     const prevAmt = parsed.isValid && parsed.amount > 0 ? parsed.amount : rawAmount;
     
     // Check if the previous entered amount was equal to the full debt in the previous currency
-    const fullDebtInPrev = convertBetweenCurrencies(rawAmount, debtCurrency, prevCurrency);
+    const fullDebtInPrev = convertForTransaction(effectiveRateTx, rawAmount, debtCurrency, prevCurrency);
     const epsilonPrev = ['LBP', 'IQD', 'JPY', 'IRR'].includes(prevCurrency) ? 2 : 0.01;
     const wasFullDebt = Math.abs(prevAmt - fullDebtInPrev) <= epsilonPrev;
 
     const converted = wasFullDebt
-      ? convertBetweenCurrencies(rawAmount, debtCurrency, newCurrency)
-      : convertBetweenCurrencies(prevAmt, prevCurrency, newCurrency);
+      ? convertForTransaction(effectiveRateTx, rawAmount, debtCurrency, newCurrency)
+      : convertForTransaction(effectiveRateTx, prevAmt, prevCurrency, newCurrency);
 
     const formatted = isZeroDecimalCurrency(newCurrency)
       ? String(Math.round(converted))
@@ -268,10 +298,11 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
     paymentCurrency,
     debtCurrency,
     rawAmount,
+    transaction: effectiveRateTx,
   });
 
   const effWalletCurr = walletCurrency || 'USD';
-  const requiredCashInWallet = convertBetweenCurrencies(validPayAmt, paymentCurrency, effWalletCurr);
+  const requiredCashInWallet = convertForTransaction(effectiveRateTx, validPayAmt, paymentCurrency, effWalletCurr);
   const isDirectOutflow = isExpense || (isYouOwe && !hasOpposingDebts);
   const isInsufficientWallet = !hasOpposingDebts && isDirectOutflow && typeof walletCash === 'number' && validPayAmt > 0 && (walletCash - requiredCashInWallet < -0.001);
 
@@ -526,8 +557,20 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                 </div>
               )}
 
+              {/* Fixed Creation Rate Notice when FIXED_AT_CREATION applies */}
+              {effectiveRateTx?.settlementRateType === 'FIXED_AT_CREATION' && (
+                <div className="p-2 rounded-lg bg-slate-100 dark:bg-zinc-900/80 border border-slate-200 dark:border-zinc-700/70 text-slate-700 dark:text-zinc-300 text-[10px] flex items-center gap-1.5 leading-tight">
+                  <Lock className="w-3.5 h-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span className="font-medium">
+                    {isArabic
+                      ? `السعر المثبت عند الإنشاء مُعتمد${debtCurrency !== 'USD' ? ` (1 USD = ${getTxEffectiveRateFromUSD(effectiveRateTx, debtCurrency)} ${debtCurrency})` : ''}`
+                      : `Creation-time locked exchange rate active${debtCurrency !== 'USD' ? ` (1 USD = ${getTxEffectiveRateFromUSD(effectiveRateTx, debtCurrency)} ${debtCurrency})` : ''}`}
+                  </span>
+                </div>
+              )}
+
               {/* Stale Exchange Rates Drift Warning Badge (Requirement 3) */}
-              {isRateStale() && (paymentCurrency !== debtCurrency || debtCurrency !== 'USD') && (
+              {isRateStale() && !hasFixedRateSnapshotForCurrencies(effectiveRateTx, paymentCurrency, debtCurrency) && (paymentCurrency !== debtCurrency || debtCurrency !== 'USD') && (
                 <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] flex items-center gap-1.5 leading-tight">
                   <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-amber-500" />
                   <span className="font-medium">{getStaleRatesWarning(isArabic)}</span>

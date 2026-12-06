@@ -305,25 +305,50 @@ export function getStaleRatesWarning(isArabic: boolean = false): string {
 /**
  * Fetch latest free real exchange rates from open web endpoint (no auth/keys required)
  */
-export async function syncRealExchangeRates(): Promise<{ success: boolean; date?: string; timestamp?: number }> {
+export async function syncRealExchangeRates(forceRefresh: boolean = false): Promise<{ success: boolean; date?: string; timestamp?: number }> {
+  const applyRates = (rawRates: Record<string, any>, updatedAt?: number, dateStr?: string) => {
+    const newRates: Record<string, number> = { ...rawRates };
+    if (!newRates.LBP || newRates.LBP < 15000) {
+      newRates.LBP = 89500;
+    }
+    newRates.USD = 1.0;
+    dynamicRates = newRates;
+    const now = updatedAt && Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : Date.now();
+    lastRatesUpdatedTimestamp = now;
+    try {
+      localStorage.setItem(LIVE_RATES_KEY, JSON.stringify(newRates));
+      localStorage.setItem(RATES_UPDATED_AT_KEY, String(now));
+    } catch {}
+    notifyExchangeRateListeners();
+    return { success: true, date: dateStr, timestamp: now };
+  };
+
+  // 1. Prefer authoritative server rates endpoint so client & server always use exact identical FX rates
+  try {
+    const isHttpOrigin =
+      typeof window !== 'undefined' &&
+      typeof window.location?.protocol === 'string' &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:');
+    if (isHttpOrigin) {
+      const serverRes = await fetch(`/api/rates/status${forceRefresh ? '?refresh=true' : ''}`);
+      if (serverRes.ok) {
+        const serverData = await serverRes.json().catch(() => null);
+        if (serverData?.success && serverData?.rates && typeof serverData.rates === 'object' && !serverData.isStale) {
+          return applyRates(serverData.rates, Number(serverData.lastUpdated));
+        }
+      }
+    }
+  } catch {
+    // Fall back to direct upstream rate lookup
+  }
+
+  // 2. Fallback to open.er-api.com when running standalone/offline from FairShare backend
   try {
     const res = await fetch('https://open.er-api.com/v6/latest/USD');
     if (!res.ok) throw new Error('Failed to fetch open rates');
     const data = await res.json();
     if (data && data.rates) {
-      const newRates: Record<string, number> = { ...data.rates };
-      if (!newRates.LBP || newRates.LBP < 15000) {
-        newRates.LBP = 89500;
-      }
-      dynamicRates = newRates;
-      const now = Date.now();
-      lastRatesUpdatedTimestamp = now;
-      try {
-        localStorage.setItem(LIVE_RATES_KEY, JSON.stringify(newRates));
-        localStorage.setItem(RATES_UPDATED_AT_KEY, String(now));
-      } catch {}
-      notifyExchangeRateListeners();
-      return { success: true, date: data.time_last_update_utc, timestamp: now };
+      return applyRates(data.rates, Date.now(), data.time_last_update_utc);
     }
   } catch {
     // Network error - use robust defaults
@@ -378,6 +403,110 @@ export function convertBetweenCurrencies(
   if (rateFrom <= 0 || rateTo <= 0) return amount;
   const inTarget = (amount / rateFrom) * rateTo;
   if (isZeroDecimalCurrency(toCurrency)) {
+    return Math.round(inTarget);
+  }
+  return Math.round(inTarget * 100) / 100;
+}
+
+export type FixedRateTxContext = {
+  settlementRateType?: 'FIXED_AT_CREATION' | 'FLOATING_MARKET_RATE' | string;
+  originalCurrency?: CurrencyCode | string;
+  fixedRateFromUSD?: number;
+  fixedRatesFromUSD?: Record<string, number>;
+} | null | undefined;
+
+export function stampFixedCreationRates(
+  curr: CurrencyCode | string = 'USD'
+): { fixedRateFromUSD: number; fixedRatesFromUSD: Record<string, number> } {
+  const fixedRatesFromUSD: Record<string, number> = { USD: 1.0 };
+  for (const code of Object.keys(CURRENCY_CONFIG) as CurrencyCode[]) {
+    const rate = getExchangeRateFromUSD(code);
+    if (Number.isFinite(rate) && rate > 0) {
+      fixedRatesFromUSD[code] = code === 'USD' ? 1.0 : rate;
+    }
+  }
+  const cleanCurr = String(curr || 'USD').trim().toUpperCase();
+  const fixedRateFromUSD =
+    fixedRatesFromUSD[cleanCurr] && fixedRatesFromUSD[cleanCurr] > 0
+      ? fixedRatesFromUSD[cleanCurr]
+      : getExchangeRateFromUSD(cleanCurr);
+  return { fixedRateFromUSD, fixedRatesFromUSD };
+}
+
+export function getTxEffectiveRateFromUSD(
+  tx: FixedRateTxContext,
+  code: CurrencyCode | string
+): number {
+  const cleanCode = String(code || 'USD').trim().toUpperCase();
+  if (cleanCode === 'USD') return 1.0;
+  if (tx?.settlementRateType === 'FIXED_AT_CREATION') {
+    const snap = tx.fixedRatesFromUSD;
+    if (snap && typeof snap === 'object') {
+      const snapVal = Number(snap[cleanCode]);
+      if (Number.isFinite(snapVal) && snapVal > 0) {
+        return snapVal;
+      }
+    }
+    const txOrigCurr = String(tx.originalCurrency || 'USD').trim().toUpperCase();
+    if (
+      cleanCode === txOrigCurr &&
+      typeof tx.fixedRateFromUSD === 'number' &&
+      Number.isFinite(tx.fixedRateFromUSD) &&
+      tx.fixedRateFromUSD > 0
+    ) {
+      return tx.fixedRateFromUSD;
+    }
+  }
+  return getExchangeRateFromUSD(cleanCode);
+}
+
+export function hasFixedRateSnapshotForCurrencies(
+  tx: FixedRateTxContext,
+  ...currencies: Array<CurrencyCode | string | undefined>
+): boolean {
+  if (!tx || tx.settlementRateType !== 'FIXED_AT_CREATION') return false;
+  const txOrigCurr = String(tx.originalCurrency || 'USD').trim().toUpperCase();
+  for (const c of currencies) {
+    const clean = String(c || 'USD').trim().toUpperCase();
+    if (clean === 'USD') continue;
+    const snapVal = tx.fixedRatesFromUSD ? Number(tx.fixedRatesFromUSD[clean]) : 0;
+    const singleOk =
+      clean === txOrigCurr &&
+      typeof tx.fixedRateFromUSD === 'number' &&
+      Number.isFinite(tx.fixedRateFromUSD) &&
+      tx.fixedRateFromUSD > 0;
+    if (!(Number.isFinite(snapVal) && snapVal > 0) && !singleOk) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function convertForTransaction(
+  tx: FixedRateTxContext,
+  amount: number,
+  fromCurrency: CurrencyCode | string = 'USD',
+  toCurrency: CurrencyCode | string = 'USD'
+): number {
+  const from = String(fromCurrency || 'USD').trim().toUpperCase() as CurrencyCode;
+  const to = String(toCurrency || 'USD').trim().toUpperCase() as CurrencyCode;
+  if (!amount || from === to) return amount || 0;
+  if (!tx || tx.settlementRateType !== 'FIXED_AT_CREATION') {
+    if (to === 'USD') return convertToBase(amount, from);
+    if (from === 'USD') return convertFromBase(amount, to);
+    return convertBetweenCurrencies(amount, from, to);
+  }
+  const rateFrom = getTxEffectiveRateFromUSD(tx, from);
+  const rateTo = getTxEffectiveRateFromUSD(tx, to);
+  if (rateFrom <= 0 || rateTo <= 0) return amount;
+  if (to === 'USD') {
+    const rawUsd = amount / rateFrom;
+    if (!Number.isFinite(rawUsd) || rawUsd === 0) return 0;
+    return Math.round(rawUsd * 1e6) / 1e6;
+  }
+  const inTarget = (amount / rateFrom) * rateTo;
+  if (!Number.isFinite(inTarget)) return 0;
+  if (isZeroDecimalCurrency(to)) {
     return Math.round(inTarget);
   }
   return Math.round(inTarget * 100) / 100;
@@ -572,7 +701,14 @@ export function getTransactionTermBadge(
  * Zero floating-point drift, zero exchange rate fluctuations, 100% stable forever.
  */
 export function getTransactionAmountInCurrency(
-  tx: { originalAmount?: number; originalCurrency?: CurrencyCode; signedAmount: number },
+  tx: {
+    originalAmount?: number;
+    originalCurrency?: CurrencyCode;
+    signedAmount: number;
+    settlementRateType?: FixedRateTxContext extends infer _ ? ('FIXED_AT_CREATION' | 'FLOATING_MARKET_RATE' | 'AT_SETTLEMENT_RATE' | string) : string;
+    fixedRateFromUSD?: number;
+    fixedRatesFromUSD?: Record<string, number>;
+  },
   targetCurrency: CurrencyCode
 ): number {
   const origAmount = tx.originalAmount ?? Math.abs(tx.signedAmount);
@@ -583,15 +719,22 @@ export function getTransactionAmountInCurrency(
     return origAmount;
   }
 
-  // 2. CONVERSION: Calculate what it equals in targetCurrency at current real exchange rate
-  return convertBetweenCurrencies(origAmount, origCurr, targetCurrency);
+  // 2. CONVERSION: Calculate what it equals in targetCurrency (respecting locked creation-time rates if FIXED_AT_CREATION)
+  return convertForTransaction(tx, origAmount, origCurr, targetCurrency);
 }
 
 /**
  * Formats a transaction in a given currency respecting immutability
  */
 export function formatTransactionInCurrency(
-  tx: { originalAmount?: number; originalCurrency?: CurrencyCode; signedAmount: number },
+  tx: {
+    originalAmount?: number;
+    originalCurrency?: CurrencyCode;
+    signedAmount: number;
+    settlementRateType?: string;
+    fixedRateFromUSD?: number;
+    fixedRatesFromUSD?: Record<string, number>;
+  },
   targetCurrency: CurrencyCode,
   isArabic: boolean = false
 ): string {

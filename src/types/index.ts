@@ -76,6 +76,8 @@ export interface Transaction {
   dueDate?: string; // Optional due date & time ISO string (for debts only)
   dueDateReminderSent?: boolean;
   settlementRateType?: 'FIXED_AT_CREATION' | 'FLOATING_MARKET_RATE'; // Fixed rate at creation vs Floating market rate on payment
+  fixedRateFromUSD?: number; // Locked rate (1 USD = X originalCurrency) stamped at creation for FIXED_AT_CREATION
+  fixedRatesFromUSD?: Record<string, number>; // Locked FX rate snapshot at creation for FIXED_AT_CREATION cross-currency settlement
   reasons?: string[]; // Multiple categories / reasons for this transaction
   isArchived?: boolean; // Archived transaction
   archivedAt?: string;

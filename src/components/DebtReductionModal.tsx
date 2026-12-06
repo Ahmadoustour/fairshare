@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { HeartHandshake, CheckCircle2, X, Sparkles, ArrowDown } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatRawInCurrency, convertBetweenCurrencies, roundCurrencyAmount } from '../utils/currencyRates';
+import { formatRawInCurrency, convertForTransaction, roundCurrencyAmount } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
 
@@ -65,7 +65,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     if (isSubmitting) return;
 
     if (actionType === 'PARTIAL_REDUCTION') {
-      const reductionUSD = convertBetweenCurrencies(validReduction, activeCurrency, 'USD');
+      const reductionUSD = convertForTransaction(transaction, validReduction, activeCurrency, 'USD');
       if (validReduction < 0.05 || reductionUSD <= 0.05) {
         setError(
           isArabic
@@ -82,7 +82,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
         );
         return;
       }
-      const remainingUSD = convertBetweenCurrencies(remainingAfter, activeCurrency, 'USD');
+      const remainingUSD = convertForTransaction(transaction, remainingAfter, activeCurrency, 'USD');
       if (remainingAfter > 0 && (remainingAfter < 0.05 || remainingUSD <= 0.05)) {
         setError(
           isArabic

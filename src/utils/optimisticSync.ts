@@ -1,5 +1,5 @@
 import { Contact, CurrencyCode, Transaction } from '../types';
-import { convertBetweenCurrencies, roundCurrencyAmount } from './currencyRates';
+import { convertForTransaction, roundCurrencyAmount } from './currencyRates';
 import { isLocalContact, recalculateAndSummarizeContacts } from './debtMatching';
 
 /**
@@ -35,7 +35,8 @@ export function computePreSyncOfflineWalletDelta(
           (ut.signedAmount || 0) < 0);
       if (!isPendingOut) continue;
     }
-    const amtInWallet = convertBetweenCurrencies(
+    const amtInWallet = convertForTransaction(
+      ut,
       ut.originalAmount !== undefined ? ut.originalAmount : Math.abs(ut.signedAmount || 0),
       ut.originalCurrency || 'USD',
       baseWalletCurr

@@ -17,7 +17,7 @@ import {
   History,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode } from '../types';
-import { formatCurrencyValue, formatRawInCurrency, convertToBase } from '../utils/currencyRates';
+import { formatCurrencyValue, formatRawInCurrency, convertForTransaction } from '../utils/currencyRates';
 import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import { Language, translateCategory, translateServerMessage } from '../utils/translations';
 import { matchesContact, matchesTransaction } from '../utils/searchUtils';
@@ -723,10 +723,10 @@ export const ArchiveView: React.FC<ArchiveViewProps> = ({
                     const amountOrCurrChanged = prevNum !== newNum || prevCurr !== curr;
                     const isIncrease =
                       amountOrCurrChanged &&
-                      (prevCurr === curr ? newNum > prevNum : convertToBase(newNum, curr) > convertToBase(prevNum, prevCurr));
+                      (prevCurr === curr ? newNum > prevNum : convertForTransaction(tx, newNum, curr, 'USD') > convertForTransaction(tx, prevNum, prevCurr, 'USD'));
                     const isDecrease =
                       amountOrCurrChanged &&
-                      (prevCurr === curr ? newNum < prevNum : convertToBase(newNum, curr) < convertToBase(prevNum, prevCurr));
+                      (prevCurr === curr ? newNum < prevNum : convertForTransaction(tx, newNum, curr, 'USD') < convertForTransaction(tx, prevNum, prevCurr, 'USD'));
                     const prevFormatted = formatRawInCurrency(prevNum, prevCurr, isArabic);
                     const newFormatted = formatRawInCurrency(newNum, curr, isArabic);
                     const mainSummaryText = amountOrCurrChanged

@@ -14,6 +14,9 @@ import {
   convertFromBase,
   convertToBase,
   convertBetweenCurrencies,
+  convertForTransaction,
+  getTxEffectiveRateFromUSD,
+  stampFixedCreationRates,
   roundCurrencyAmount,
   isZeroDecimalCurrency,
   getExchangeRatesRevision,
@@ -538,7 +541,7 @@ export default function App() {
             const finalSign = clientExisting.signedAmount < 0 ? -1 : 1;
             const baseVal = stabilizedTx.signedAmount !== undefined && !isNaN(stabilizedTx.signedAmount) && stabilizedTx.signedAmount !== 0
               ? Math.abs(stabilizedTx.signedAmount)
-              : Math.abs(convertToBase(stabilizedTx.originalAmount || 0, (stabilizedTx.originalCurrency || settings.currency || 'USD') as CurrencyCode));
+              : Math.abs(convertForTransaction(stabilizedTx, stabilizedTx.originalAmount || 0, (stabilizedTx.originalCurrency || settings.currency || 'USD') as CurrencyCode, 'USD'));
             stabilizedTx.signedAmount = finalSign * baseVal;
           }
           if (clientExisting.id && !stabilizedTx.id.startsWith('tx_mirror_')) {
@@ -570,6 +573,17 @@ export default function App() {
           }
           if (modRec.negotiationCount !== undefined) {
             stabilizedTx.negotiationCount = modRec.negotiationCount;
+          }
+          if (stabilizedTx.settlementRateType === 'FIXED_AT_CREATION') {
+            if (stabilizedTx.fixedRateFromUSD === undefined && clientExisting.settlementRateType === 'FIXED_AT_CREATION' && typeof clientExisting.fixedRateFromUSD === 'number') {
+              stabilizedTx.fixedRateFromUSD = clientExisting.fixedRateFromUSD;
+            }
+            if (!stabilizedTx.fixedRatesFromUSD && clientExisting.settlementRateType === 'FIXED_AT_CREATION' && clientExisting.fixedRatesFromUSD) {
+              stabilizedTx.fixedRatesFromUSD = { ...clientExisting.fixedRatesFromUSD };
+            }
+          } else if (stabilizedTx.settlementRateType === 'FLOATING_MARKET_RATE') {
+            delete stabilizedTx.fixedRateFromUSD;
+            delete stabilizedTx.fixedRatesFromUSD;
           }
         }
 
@@ -666,12 +680,32 @@ export default function App() {
         const targetCurr = (chosen.originalCurrency || existing.originalCurrency || tx.originalCurrency || settings.currency || 'USD') as CurrencyCode;
         const baseVal = chosen.signedAmount !== undefined && !isNaN(chosen.signedAmount) && chosen.signedAmount !== 0
           ? Math.abs(chosen.signedAmount)
-          : Math.abs(convertToBase(chosen.originalAmount || 0, targetCurr));
+          : Math.abs(convertForTransaction(chosen, chosen.originalAmount || 0, targetCurr, 'USD'));
 
         const chosenClosedRejectedOrCancelled =
           chosen.status === 'REJECTED' || chosen.status === 'CANCELLED' || Boolean(chosen.canceledBy);
         const isChosenDirect = isDirectTransactionEntity(chosen);
-        result[matchIndex] = {
+        const effRateType =
+          chosen.settlementRateType ||
+          existing.settlementRateType ||
+          tx.settlementRateType ||
+          clientExisting?.settlementRateType;
+        const mergedFixedRateFromUSD =
+          effRateType === 'FIXED_AT_CREATION'
+            ? (chosen.fixedRateFromUSD ??
+                existing.fixedRateFromUSD ??
+                tx.fixedRateFromUSD ??
+                (clientExisting?.settlementRateType === 'FIXED_AT_CREATION' ? clientExisting.fixedRateFromUSD : undefined))
+            : undefined;
+        const mergedFixedRatesFromUSD =
+          effRateType === 'FIXED_AT_CREATION'
+            ? (chosen.fixedRatesFromUSD ??
+                existing.fixedRatesFromUSD ??
+                tx.fixedRatesFromUSD ??
+                (clientExisting?.settlementRateType === 'FIXED_AT_CREATION' ? clientExisting.fixedRatesFromUSD : undefined))
+            : undefined;
+
+        const mergedEntry: Transaction = {
           ...chosen,
           id: stableId,
           status: isConfirmed ? 'CONFIRMED' : chosen.status,
@@ -687,7 +721,20 @@ export default function App() {
           contactName: authenticContactName || chosen.contactName,
           senderUsername: cleanSender || chosen.senderUsername,
           targetUsername: cleanTarget || chosen.targetUsername,
+          ...(effRateType ? { settlementRateType: effRateType } : {}),
         };
+        if (effRateType === 'FIXED_AT_CREATION') {
+          if (typeof mergedFixedRateFromUSD === 'number' && Number.isFinite(mergedFixedRateFromUSD) && mergedFixedRateFromUSD > 0) {
+            mergedEntry.fixedRateFromUSD = mergedFixedRateFromUSD;
+          }
+          if (mergedFixedRatesFromUSD && typeof mergedFixedRatesFromUSD === 'object') {
+            mergedEntry.fixedRatesFromUSD = { ...mergedFixedRatesFromUSD };
+          }
+        } else if (effRateType === 'FLOATING_MARKET_RATE') {
+          delete mergedEntry.fixedRateFromUSD;
+          delete mergedEntry.fixedRatesFromUSD;
+        }
+        result[matchIndex] = mergedEntry;
       }
     }
 
@@ -763,7 +810,10 @@ export default function App() {
       const tClean = cleanUsername(settleTx.targetUsername);
       const cClean = cleanUsername(settleTx.contactName);
 
-      let remainingPoolUSD = convertToBase(settleRawAmt, settlePayCurr);
+      const settleLinkedDebt = debtId
+        ? filteredResult.find((d) => !isSettlementTransaction(d) && (d.id === debtId || d.originalTxId === debtId))
+        : undefined;
+      let remainingPoolUSD = convertForTransaction(settleLinkedDebt || settleTx, settleRawAmt, settlePayCurr, 'USD');
 
       for (const debt of filteredResult) {
         if (debt.id === settleTx.id || debt.originalTxId === settleTx.id) continue;
@@ -805,7 +855,7 @@ export default function App() {
           const settleInDebtCurr = roundCurrencyAmount(
             settlePayCurr === debtCurr
               ? settleRawAmt
-              : convertBetweenCurrencies(settleRawAmt, settlePayCurr, debtCurr),
+              : convertForTransaction(debt, settleRawAmt, settlePayCurr, debtCurr),
             debtCurr
           );
 
@@ -815,7 +865,7 @@ export default function App() {
             if (r.settlementTxId && (r.settlementTxId === settleCanonId || r.settlementTxId === settleTx.id)) {
               return true;
             }
-            const repAmt = getRepaymentCreditInDebtCurrency(r, debtCurr);
+            const repAmt = getRepaymentCreditInDebtCurrency(r, debtCurr, debt);
             const repTimeMs = new Date(r.date || 0).getTime();
             const closeTime = !Number.isNaN(settleTimeMs) && !Number.isNaN(repTimeMs) && Math.abs(repTimeMs - settleTimeMs) < 180000;
             const tol = Math.max(0.05, settleInDebtCurr * 0.02);
@@ -849,9 +899,9 @@ export default function App() {
           let applyInDebt = settleInDebtCurr;
           if (!isDirect) {
             if (remainingPoolUSD <= 0.001) break;
-            const maxFromPool = roundCurrencyAmount(convertFromBase(remainingPoolUSD, debtCurr), debtCurr);
+            const maxFromPool = roundCurrencyAmount(convertForTransaction(debt, remainingPoolUSD, 'USD', debtCurr), debtCurr);
             applyInDebt = Math.min(curRem, maxFromPool);
-            remainingPoolUSD = Math.max(0, remainingPoolUSD - convertToBase(applyInDebt, debtCurr));
+            remainingPoolUSD = Math.max(0, remainingPoolUSD - convertForTransaction(debt, applyInDebt, debtCurr, 'USD'));
           } else {
             applyInDebt = Math.min(curRem, settleInDebtCurr);
           }
@@ -1537,7 +1587,7 @@ export default function App() {
                 );
                 if (rejIsDirectCf && rejDated) continue;
                 const rejAmt = rejTx.originalAmount !== undefined ? rejTx.originalAmount : Math.abs(rejTx.signedAmount || 0);
-                const rejWalletAmt = convertBetweenCurrencies(rejAmt, rejTx.originalCurrency || 'USD', accWalletCurr);
+                const rejWalletAmt = convertForTransaction(rejTx, rejAmt, rejTx.originalCurrency || 'USD', accWalletCurr);
                 const rejSignDelta =
                   rejTx.flowType === 'EXPENSE' || rejTx.flowType === 'YOU_PAID_THEM' || (rejTx.signedAmount || 0) < 0
                     ? -rejWalletAmt
@@ -3609,7 +3659,8 @@ export default function App() {
                   if (!isDatedRequest && (ntx.signedAmount > 0 || ntx.flowType === 'THEY_GAVE_YOU')) {
                     // Borrower's loan confirmed by lender -> credit wallet cash!
                     const walletCurr = settingsRef.current.walletCurrency || 'USD';
-                    const borrowedAmt = convertBetweenCurrencies(
+                    const borrowedAmt = convertForTransaction(
+                      ntx,
                       ntx.originalAmount || Math.abs(ntx.signedAmount),
                       ntx.originalCurrency || 'USD',
                       walletCurr
@@ -4747,8 +4798,15 @@ export default function App() {
 
     const hasNewTxDueDate = typeof txData.dueDate === 'string' && txData.dueDate.trim().length > 0;
     const isDirectUndatedCfCreation = Boolean(isDirectCashflow && !hasNewTxDueDate);
+    const shouldLockCreationRates =
+      txData.settlementRateType === 'FIXED_AT_CREATION' &&
+      (isDirectDebt || !isDirect || (isRequestCashflow && hasNewTxDueDate));
+    const fixedCreationSnapshot = shouldLockCreationRates
+      ? stampFixedCreationRates(txData.originalCurrency || settings.currency || 'USD')
+      : {};
     const newTx: Transaction = {
       ...txData,
+      ...fixedCreationSnapshot,
       id: generateRandomTransactionId('tx', currentTxsSnapshot.map((t) => t.id)),
       contactId: matchedContact?.id || txData.contactId,
       mode: 'ONLINE',
@@ -4787,7 +4845,8 @@ export default function App() {
     // Lending debt ("دين لك" - YOU_PAID_THEM / signedAmount < 0): you gave cash out of pocket -> deducted from wallet!
     // Borrowing debt ("دين عليك" - THEY_GAVE_YOU / signedAmount > 0): you received cash -> added for direct debt.
     const walletCurr = settings.walletCurrency || 'USD';
-    const txCashAmt = convertBetweenCurrencies(
+    const txCashAmt = convertForTransaction(
+      newTx,
       txData.originalAmount !== undefined ? txData.originalAmount : Math.abs(txData.signedAmount),
       txData.originalCurrency || 'USD',
       walletCurr
@@ -4924,7 +4983,25 @@ export default function App() {
             );
             return false;
           }
-          syncCurrentLedger(currentContacts, updatedTxs, updatedWalletCash, updatedSettings);
+          const srvCreatedTx = (res as any)?.transaction as Transaction | undefined;
+          const committedOnlineTxs = srvCreatedTx?.id
+            ? (transactionsRef.current || updatedTxs).map((t) =>
+                t.id === newTx.id
+                  ? {
+                      ...t,
+                      ...(srvCreatedTx.settlementRateType ? { settlementRateType: srvCreatedTx.settlementRateType } : {}),
+                      ...(srvCreatedTx.fixedRateFromUSD !== undefined ? { fixedRateFromUSD: srvCreatedTx.fixedRateFromUSD } : {}),
+                      ...(srvCreatedTx.fixedRatesFromUSD ? { fixedRatesFromUSD: srvCreatedTx.fixedRatesFromUSD } : {}),
+                    }
+                  : t
+              )
+            : (transactionsRef.current || updatedTxs);
+          if (srvCreatedTx?.id) {
+            transactionsRef.current = committedOnlineTxs;
+            setTransactions(committedOnlineTxs);
+            storageService.saveTransactions(committedOnlineTxs, activeAccount.id, activeAccount.mode);
+          }
+          syncCurrentLedger(currentContacts, committedOnlineTxs, updatedWalletCash, updatedSettings);
           if (res.success && res.message) {
             showToast(translateServerMessage(res.message, settings.language));
           }
@@ -5278,8 +5355,8 @@ export default function App() {
       if (isPendingSenderOutflow) {
         const pendingAmt = tx.originalAmount !== undefined ? tx.originalAmount : Math.abs(tx.signedAmount);
         const refundAmt = tx.originalCurrency && pendingAmt !== undefined
-          ? convertBetweenCurrencies(pendingAmt, tx.originalCurrency, walletCurr)
-          : convertFromBase(pendingAmt, walletCurr);
+          ? convertForTransaction(tx, pendingAmt, tx.originalCurrency, walletCurr)
+          : convertForTransaction(tx, pendingAmt, 'USD', walletCurr);
         nextCash = roundCurrencyAmount(nextCash + refundAmt, walletCurr);
         currentWalletCashRef.current = nextCash;
         lastLocalWalletCashMutationRef.current = Date.now();
@@ -5292,8 +5369,8 @@ export default function App() {
       } else if (isDirectDebtOnly && !isDebtSettledForCash && !isClosedRejectedOrCancelled && !isPendingApproval) {
         const unrepaidAmt = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
         const txCashAmt = tx.originalCurrency && unrepaidAmt !== undefined
-          ? convertBetweenCurrencies(unrepaidAmt, tx.originalCurrency, walletCurr)
-          : convertFromBase(unrepaidAmt, walletCurr);
+          ? convertForTransaction(tx, unrepaidAmt, tx.originalCurrency, walletCurr)
+          : convertForTransaction(tx, unrepaidAmt, 'USD', walletCurr);
 
         if (tx.signedAmount > 0 || tx.flowType === 'THEY_GAVE_YOU') {
           // Reverse borrowed cash: subtract it from wallet
@@ -5646,7 +5723,8 @@ export default function App() {
     }
 
     const txCashAmt = actualPaidOrCollected > 0
-      ? convertBetweenCurrencies(
+      ? convertForTransaction(
+          tx,
           actualPaidOrCollected,
           tx.originalCurrency || 'USD',
           walletCurr
@@ -5846,7 +5924,7 @@ export default function App() {
         const curr = t.originalCurrency || 'USD';
         const orig = t.originalAmount !== undefined ? t.originalAmount : Math.abs(t.signedAmount || 0);
         const rem = typeof t.remainingAmount === 'number' ? t.remainingAmount : orig;
-        sum += convertToBase(rem, curr);
+        sum += convertForTransaction(t, rem, curr, 'USD');
       }
       return sum;
     };
@@ -5879,16 +5957,16 @@ export default function App() {
           const curr = t.originalCurrency || 'USD';
           const orig = t.originalAmount !== undefined ? t.originalAmount : Math.abs(t.signedAmount || 0);
           const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : orig;
-          const curRemUSD = convertToBase(curRem, curr);
+          const curRemUSD = convertForTransaction(t, curRem, curr, 'USD');
           if (curRemUSD <= 0) continue;
 
           const deductUSD = Math.min(remDeductUSD, curRemUSD);
           remDeductUSD = Math.max(0, remDeductUSD - deductUSD);
           const newRemUSD = Math.max(0, curRemUSD - deductUSD);
-          const newRemOrig = roundCurrencyAmount(convertFromBase(newRemUSD, curr), curr);
+          const newRemOrig = roundCurrencyAmount(convertForTransaction(t, newRemUSD, 'USD', curr), curr);
           const isDone = newRemOrig <= 0.01;
 
-          const deductOrig = roundCurrencyAmount(convertFromBase(deductUSD, curr), curr);
+          const deductOrig = roundCurrencyAmount(convertForTransaction(t, deductUSD, 'USD', curr), curr);
 
           offsetSettledIds.push(t.id);
           if (t.originalTxId && t.originalTxId !== t.id) {
@@ -6067,7 +6145,31 @@ export default function App() {
     const absNetUSD = Math.abs(netBalance.netAmount);
     if (absNetUSD <= 0.01) return;
 
-    const rawMaxInDisplay = convertFromBase(absNetUSD, displayCurr);
+    const stage2ActiveDebts = transactions.filter((t) => {
+      if (!t || t.settled || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
+      if (t.isDirectCashflow && !t.isRequestCashflow) return false;
+      if (isSettlementTransaction(t)) return false;
+      const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+      const isDatedIncome = (t.flowType === 'INCOME' || (t.isRequestCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+      const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+      if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
+      return (
+        isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
+        isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)
+      );
+    });
+    const singleContactRateTx =
+      stage2ActiveDebts.length === 1 && stage2ActiveDebts[0]?.settlementRateType === 'FIXED_AT_CREATION'
+        ? stage2ActiveDebts[0]
+        : undefined;
+
+    const rawMaxInDisplay = singleContactRateTx
+      ? (singleContactRateTx.originalCurrency === displayCurr
+          ? (singleContactRateTx.remainingAmount !== undefined
+              ? singleContactRateTx.remainingAmount
+              : Math.abs(singleContactRateTx.originalAmount || singleContactRateTx.signedAmount || 0))
+          : convertForTransaction(singleContactRateTx, absNetUSD, 'USD', displayCurr))
+      : convertFromBase(absNetUSD, displayCurr);
     const maxInDisplay = roundCurrencyAmount(rawMaxInDisplay, displayCurr);
 
     const enteredInDisplay = customAmount !== undefined && customAmount > 0 ? Number(customAmount) : maxInDisplay;
@@ -6093,7 +6195,7 @@ export default function App() {
     }
     const settleAmountInDisplay = isPartial ? enteredInDisplay : maxInDisplay;
     const settleAmountUSD = isPartial
-      ? Math.round(convertBetweenCurrencies(settleAmountInDisplay, displayCurr, 'USD') * 100) / 100
+      ? Math.round(convertForTransaction(singleContactRateTx, settleAmountInDisplay, displayCurr, 'USD') * 100) / 100
       : absNetUSD;
 
     const balancingSignedAmount = netBalance.netAmount > 0 ? -settleAmountUSD : settleAmountUSD;
@@ -6110,7 +6212,7 @@ export default function App() {
     const payCurrVal = isCrossCurrency ? paymentMeta!.paymentCurrency : displayCurr;
 
     const walletCurr = settings.walletCurrency || 'USD';
-    const deltaInWallet = convertBetweenCurrencies(isDebtor ? -settleAmountUSD : settleAmountUSD, 'USD', walletCurr);
+    const deltaInWallet = convertForTransaction(singleContactRateTx, isDebtor ? -settleAmountUSD : settleAmountUSD, 'USD', walletCurr);
 
     // =========================================================================
     // 2.A: Online Friend Settlement Request (Debtor must send request to Creditor)
@@ -6239,6 +6341,9 @@ export default function App() {
         targetUsername: contact.name.replace(/^@/, ''),
         senderUsername: authUser?.username,
         isImmutable: false,
+        ...(candidateDebt?.settlementRateType ? { settlementRateType: candidateDebt.settlementRateType } : {}),
+        ...(typeof candidateDebt?.fixedRateFromUSD === 'number' ? { fixedRateFromUSD: candidateDebt.fixedRateFromUSD } : {}),
+        ...(candidateDebt?.fixedRatesFromUSD ? { fixedRatesFromUSD: { ...candidateDebt.fixedRatesFromUSD } } : {}),
         updatedAt: settleNowIso,
       };
 
@@ -6397,7 +6502,7 @@ export default function App() {
       const fullSettleWeightsUSD = fullSettleTargets.map((t) => {
         const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
         const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
-        return convertToBase(curRem, (t.originalCurrency || 'USD') as CurrencyCode);
+        return convertForTransaction(t, curRem, (t.originalCurrency || 'USD') as CurrencyCode, 'USD');
       });
       const totalFullSettleUSD = fullSettleWeightsUSD.reduce((sum, w) => sum + w, 0);
       let allocatedFullCrossPaid = 0;
@@ -6503,15 +6608,15 @@ export default function App() {
         const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
         const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
         const tCurr = (t.originalCurrency || 'USD') as CurrencyCode;
-        const curRemUSD = convertToBase(curRem, tCurr);
+        const curRemUSD = convertForTransaction(t, curRem, tCurr, 'USD');
         if (curRemUSD <= 0) continue;
 
         const payThisUSD = Math.min(remainingRepayUSD, curRemUSD);
         remainingRepayUSD = Math.max(0, remainingRepayUSD - payThisUSD);
         const newRemUSD = Math.max(0, curRemUSD - payThisUSD);
-        const newRemOrig = roundCurrencyAmount(convertFromBase(newRemUSD, tCurr), tCurr);
+        const newRemOrig = roundCurrencyAmount(convertForTransaction(t, newRemUSD, 'USD', tCurr), tCurr);
         const isDone = newRemOrig <= 0.01;
-        const payThisOrig = roundCurrencyAmount(convertFromBase(payThisUSD, tCurr), tCurr);
+        const payThisOrig = roundCurrencyAmount(convertForTransaction(t, payThisUSD, 'USD', tCurr), tCurr);
 
         partialAllocations.push({ t, origAmt, tCurr, payThisUSD, payThisOrig, newRemOrig, isDone });
       }
@@ -6826,7 +6931,7 @@ export default function App() {
     // Direct debts (!tx.isDirectDebt === false) settle immediately.
     if (isOnline && isDebtor && authUser && !tx.isDirectCashflow && !tx.isDirectDebt && (tx.targetUsername || tx.senderUsername) && !tx.contactId?.startsWith('c-local-') && !tx.contactId?.startsWith('c-online-local-')) {
       const claimWalletCurr = settings.walletCurrency || 'USD';
-      const requiredCashForClaim = Math.abs(convertBetweenCurrencies(payAmt, txCurr, claimWalletCurr));
+      const requiredCashForClaim = Math.abs(convertForTransaction(tx, payAmt, txCurr, claimWalletCurr));
       const currentCashForClaim = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
         : (settings.currentWalletCash ?? 0);
@@ -6921,7 +7026,7 @@ export default function App() {
         debtTransactionId: tx.id,
         contactId: targetContact?.id || tx.contactId,
         contactName: tx.contactName,
-        signedAmount: -convertToBase(payAmt, txCurr),
+        signedAmount: -convertForTransaction(tx, payAmt, txCurr, 'USD'),
         originalAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
         originalCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
         category: 'Loan & Repayment',
@@ -6937,6 +7042,9 @@ export default function App() {
         targetUsername: targetUserClean,
         senderUsername: authUser.username,
         isImmutable: false,
+        ...(tx.settlementRateType ? { settlementRateType: tx.settlementRateType } : {}),
+        ...(typeof tx.fixedRateFromUSD === 'number' ? { fixedRateFromUSD: tx.fixedRateFromUSD } : {}),
+        ...(tx.fixedRatesFromUSD ? { fixedRatesFromUSD: { ...tx.fixedRatesFromUSD } } : {}),
         updatedAt: settleNowIso,
       };
 
@@ -7018,7 +7126,7 @@ export default function App() {
     const actualRepayDelta = isDebtor ? -payAmt : payAmt;
     const walletCurr = settings.walletCurrency || 'USD';
     const repayDeltaInUSD = computeRepaymentDeltaInUSD(tx, payAmt, isDebtor);
-    const repayDeltaInWallet = convertBetweenCurrencies(actualRepayDelta, txCurr, walletCurr);
+    const repayDeltaInWallet = convertForTransaction(tx, actualRepayDelta, txCurr, walletCurr);
 
     // Guard: Debtor settling debt requires sufficient cash in wallet!
     if (isDebtor && repayDeltaInWallet < 0) {
@@ -8022,7 +8130,8 @@ export default function App() {
             actualPaidOrCollected = Math.max(0, orig - t.remainingAmount);
           }
           const txCashAmt = actualPaidOrCollected > 0
-            ? convertBetweenCurrencies(
+            ? convertForTransaction(
+                t,
                 actualPaidOrCollected,
                 t.originalCurrency || 'USD',
                 walletCurr
@@ -8275,7 +8384,7 @@ export default function App() {
         return;
       }
 
-      const baseUsd = convertToBase(newAmt, targetCurrency);
+      const baseUsd = convertForTransaction(tx, newAmt, targetCurrency, 'USD');
       const nextSignedAmount = nextFlowType === 'EXPENSE' ? -Math.abs(baseUsd) : Math.abs(baseUsd);
       const nextContactName = tx.contactName;
       const updatedReasons =
@@ -8293,12 +8402,12 @@ export default function App() {
         ? 0
         : (tx.originalCurrency === walletCurr && tx.originalAmount !== undefined
             ? (tx.signedAmount >= 0 ? Math.abs(tx.originalAmount) : -Math.abs(tx.originalAmount))
-            : convertFromBase(tx.signedAmount, walletCurr));
+            : convertForTransaction(tx, tx.signedAmount, 'USD', walletCurr));
       const newCashDelta = !isCashMoved
         ? 0
         : (targetCurrency === walletCurr
             ? (nextFlowType === 'EXPENSE' ? -Math.abs(newAmt) : Math.abs(newAmt))
-            : convertFromBase(nextSignedAmount, walletCurr));
+            : convertForTransaction(tx, nextSignedAmount, 'USD', walletCurr));
       const currentCash = typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0);
       const rawNextCash = currentCash - oldCashDelta + newCashDelta;
       if (rawNextCash < -0.001) {
@@ -8385,6 +8494,9 @@ export default function App() {
             settled: nextSettled,
             signedAmount: nextSignedAmount,
             originalCurrency: targetCurrency,
+            ...(t.settlementRateType === 'FIXED_AT_CREATION'
+              ? { fixedRateFromUSD: getTxEffectiveRateFromUSD(t, targetCurrency) }
+              : {}),
             note: nextNote,
             dueDate: nextDueDate,
             reasons: updatedReasons,
@@ -8612,7 +8724,7 @@ export default function App() {
         const currentCash = typeof currentWalletCashRef.current === 'number'
           ? currentWalletCashRef.current
           : (prevSettingsSnap.currentWalletCash ?? 0);
-        const deltaCashInWallet = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, walletCurr);
+        const deltaCashInWallet = convertForTransaction(tx, Math.abs(deltaAmt), txCurr, walletCurr);
 
         let rawNextCash = currentCash;
 
@@ -8670,7 +8782,7 @@ export default function App() {
         // Accurate remaining amount calculation strictly based on actual recorded repayments (never fake partial settlement)
         const nextTotalOrig = normalizedNew;
         const nextRemaining = Math.max(0, roundCurrencyAmount(normalizedNew - actualRepaid, txCurr));
-        const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
+        const nextTotalBaseUsd = convertForTransaction(tx, nextTotalOrig, txCurr, 'USD');
 
         const updatedReasons =
           Array.isArray(updates.newReasons) && updates.newReasons.length > 0
@@ -8874,7 +8986,7 @@ export default function App() {
       const onlineCash = typeof currentWalletCashRef.current === 'number'
         ? currentWalletCashRef.current
         : (settings.currentWalletCash ?? 0);
-      const onlineDeltaCash = convertBetweenCurrencies(Math.abs(deltaAmt), txCurr, onlineWalletCurr);
+      const onlineDeltaCash = convertForTransaction(tx, Math.abs(deltaAmt), txCurr, onlineWalletCurr);
 
       if (!isDatedRequestCashflow && isCreditor && deltaAmt > 0.001) {
         if (onlineCash < onlineDeltaCash - 0.001) {
@@ -9111,7 +9223,7 @@ export default function App() {
           const prevReasons = Array.isArray(t.reasons) ? [...t.reasons] : (t.category ? [t.category] : undefined);
           const targetCurrency = (updates.newCurrency || t.originalCurrency || prevSettingsPendingSnap.currency || 'USD') as CurrencyCode;
           const newAmt = updates.newAmount !== undefined ? updates.newAmount : (t.originalAmount || Math.abs(t.signedAmount));
-          const baseUsd = convertToBase(newAmt, targetCurrency);
+          const baseUsd = convertForTransaction(t, newAmt, targetCurrency, 'USD');
           const updatedReasons =
             Array.isArray(updates.newReasons) && updates.newReasons.length > 0
               ? updates.newReasons
@@ -9159,6 +9271,9 @@ export default function App() {
             originalAmount: newAmt,
             signedAmount: isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd),
             originalCurrency: targetCurrency,
+            ...(t.settlementRateType === 'FIXED_AT_CREATION'
+              ? { fixedRateFromUSD: getTxEffectiveRateFromUSD(t, targetCurrency) }
+              : {}),
             note: nextNoteVal,
             dueDate: nextDueVal,
             reasons: updatedReasons,
@@ -9366,7 +9481,7 @@ export default function App() {
         return;
       }
 
-      const deltaCashInWallet = convertBetweenCurrencies(Math.abs(modDelta), txCurr, walletCurr);
+      const deltaCashInWallet = convertForTransaction(tx, Math.abs(modDelta), txCurr, walletCurr);
 
       let rawNextCash = currentCash;
       if (!isDatedRequestCashflow) {
@@ -9401,7 +9516,7 @@ export default function App() {
 
       const nextTotalOrig = approvedNewAmt;
       const nextRemaining = Math.max(0, roundCurrencyAmount(approvedNewAmt - actualRepaid, txCurr));
-      const nextTotalBaseUsd = convertToBase(nextTotalOrig, txCurr);
+      const nextTotalBaseUsd = convertForTransaction(tx, nextTotalOrig, txCurr, 'USD');
 
       const updatedTxs = currentModTxsSnap.map((t) => {
         if (isSettlementTransaction(t) && t.id !== tx.id) return t;
@@ -9447,6 +9562,9 @@ export default function App() {
           confirmedBy: t.status === 'PENDING_APPROVAL' ? (authUser?.username || activeAccount.name) : t.confirmedBy,
           originalAmount: nextTotalOrig,
           originalCurrency: txCurr,
+          ...(t.settlementRateType === 'FIXED_AT_CREATION'
+            ? { fixedRateFromUSD: getTxEffectiveRateFromUSD(t, txCurr) }
+            : {}),
           remainingAmount: nextRemaining,
           settled: nextRemaining <= 0,
           settledAt: nextRemaining <= 0 ? (t.settledAt || nowIso) : t.settledAt,
@@ -10211,7 +10329,7 @@ export default function App() {
                 ? settleAmt
                 : (typeof targetTx?.pendingSettlement?.requestedAmount === 'number' && targetTx.pendingSettlement.requestedAmount > 0
                     ? targetTx.pendingSettlement.requestedAmount
-                    : convertBetweenCurrencies(settleAmt, payCurr, debtCurr));
+                    : convertForTransaction(tx, settleAmt, payCurr, debtCurr));
             const settleInDebt = isZeroDecDebt ? Math.round(rawSettleInDebt) : Math.round(rawSettleInDebt * 100) / 100;
             const isCross = payCurr !== debtCurr;
             const newRemaining = Math.max(
@@ -10268,7 +10386,10 @@ export default function App() {
       const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
       const roundWallet = (val: number) => (isZeroDecWallet ? Math.round(val) : Math.round(val * 100) / 100);
       if (isSettlementTx) {
-        const cashReceived = convertBetweenCurrencies(settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
+        const linkedDebtForVerify = debtTxId
+          ? verifyTxsSnap.find((d) => !isSettlementTransaction(d) && (d.id === debtTxId || d.originalTxId === debtTxId))
+          : undefined;
+        const cashReceived = convertForTransaction(linkedDebtForVerify || targetTx, settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
         nextWalletCash = roundWallet(nextWalletCash + cashReceived);
         const updatedSettings = { ...settingsRef.current, currentWalletCash: nextWalletCash };
         nextSettingsForSync = updatedSettings;
@@ -10286,8 +10407,8 @@ export default function App() {
       } else if (!isDatedRequestCashflow && targetTx && targetTx.signedAmount > 0) {
         // User confirmed receiving borrowed funds (استدانة من شخص)!
         const borrowedAmt = targetTx.originalCurrency && targetTx.originalAmount
-          ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
-          : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
+          ? convertForTransaction(targetTx, targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
+          : convertForTransaction(targetTx, Math.abs(targetTx.signedAmount), 'USD', walletCurr);
         nextWalletCash = roundWallet(nextWalletCash + borrowedAmt);
         const updatedSettings = { ...settingsRef.current, currentWalletCash: nextWalletCash };
         nextSettingsForSync = updatedSettings;
@@ -10305,8 +10426,8 @@ export default function App() {
       } else if (!isDatedRequestCashflow && targetTx && targetTx.signedAmount < 0) {
         // User confirmed an outflow request (paying revenue to someone, or lending to someone who requested a loan)!
         const outflowAmt = targetTx.originalCurrency && targetTx.originalAmount
-          ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
-          : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
+          ? convertForTransaction(targetTx, targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
+          : convertForTransaction(targetTx, Math.abs(targetTx.signedAmount), 'USD', walletCurr);
         const currentCash = nextWalletCash;
         if ((currentCash - outflowAmt) < -0.001) {
           showToast(
@@ -10351,8 +10472,8 @@ export default function App() {
       const walletCurr = settingsRef.current.walletCurrency || 'USD';
       const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
       const refundAmt = targetTx.originalCurrency && targetTx.originalAmount
-        ? convertBetweenCurrencies(targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
-        : convertFromBase(Math.abs(targetTx.signedAmount), walletCurr);
+        ? convertForTransaction(targetTx, targetTx.originalAmount, targetTx.originalCurrency, walletCurr)
+        : convertForTransaction(targetTx, Math.abs(targetTx.signedAmount), 'USD', walletCurr);
       nextWalletCash = isZeroDecWallet
         ? Math.round(nextWalletCash + refundAmt)
         : Math.round((nextWalletCash + refundAmt) * 100) / 100;
@@ -11381,7 +11502,7 @@ export default function App() {
     const waiveAmt = action === 'FULL_WAIVER' ? rawOrig : (reductionAmount || 0);
 
     if (action === 'PARTIAL_REDUCTION') {
-      const waiveUSD = convertBetweenCurrencies(waiveAmt, activeCurrency, 'USD');
+      const waiveUSD = convertForTransaction(tx, waiveAmt, activeCurrency, 'USD');
       if (waiveAmt < 0.05 || waiveUSD <= 0.05) {
         showToast(
           isArabic
@@ -11391,7 +11512,7 @@ export default function App() {
         return;
       }
       const potentialRem = Math.max(0, roundCurrencyAmount(rawOrig - waiveAmt, activeCurrency));
-      const potentialRemUSD = convertBetweenCurrencies(potentialRem, activeCurrency, 'USD');
+      const potentialRemUSD = convertForTransaction(tx, potentialRem, activeCurrency, 'USD');
       if (potentialRem > 0 && (potentialRem < 0.05 || potentialRemUSD <= 0.05)) {
         showToast(
           isArabic
@@ -11404,7 +11525,7 @@ export default function App() {
 
     const newRemaining = Math.max(0, roundCurrencyAmount(rawOrig - waiveAmt, activeCurrency));
     const isFull = action === 'FULL_WAIVER' || newRemaining <= 0;
-    const deltaUSD = convertBetweenCurrencies(waiveAmt, activeCurrency, 'USD');
+    const deltaUSD = convertForTransaction(tx, waiveAmt, activeCurrency, 'USD');
 
     const myClean = cleanUsername(authUser?.username || activeAccount.name);
     const sClean = cleanUsername(tx.senderUsername);

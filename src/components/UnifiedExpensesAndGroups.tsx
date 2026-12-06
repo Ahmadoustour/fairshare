@@ -39,6 +39,7 @@ import {
   convertToBase,
   convertFromBase,
   convertBetweenCurrencies,
+  convertForTransaction,
   roundCurrencyAmount,
   CURRENCY_CONFIG,
   getExchangeRatesRevision,
@@ -2290,12 +2291,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     const isDecrease = amountOrCurrChanged && (
                                       prevCurr === curr
                                         ? newNum < prevNum
-                                        : convertToBase(newNum, curr) < convertToBase(prevNum, prevCurr)
+                                        : convertForTransaction(tx, newNum, curr, 'USD') < convertForTransaction(tx, prevNum, prevCurr, 'USD')
                                     );
                                     const isIncrease = amountOrCurrChanged && (
                                       prevCurr === curr
                                         ? newNum > prevNum
-                                        : convertToBase(newNum, curr) > convertToBase(prevNum, prevCurr)
+                                        : convertForTransaction(tx, newNum, curr, 'USD') > convertForTransaction(tx, prevNum, prevCurr, 'USD')
                                     );
 
                                     const noteChanged =

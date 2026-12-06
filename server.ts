@@ -70,7 +70,7 @@ async function initializeApp(): Promise<(req: http.IncomingMessage, res: http.Se
   const vitePkg = 'vite';
   const [
     { default: express },
-    { app },
+    { app, syncServerExchangeRates },
     fs,
     viteModule,
   ] = await Promise.all([
@@ -79,6 +79,10 @@ async function initializeApp(): Promise<(req: http.IncomingMessage, res: http.Se
     import('fs'),
     isDev ? import(/* @vite-ignore */ vitePkg) : Promise.resolve(null),
   ]);
+
+  if (!process.env.JEST_WORKER_ID && typeof syncServerExchangeRates === 'function') {
+    void syncServerExchangeRates().catch(() => {});
+  }
 
   if (isDev && viteModule) {
     const vite = await viteModule.createServer({

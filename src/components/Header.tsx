@@ -24,6 +24,7 @@ import {
   formatRawInCurrency,
   convertToBase,
   convertFromBase,
+  convertForTransaction,
   getExchangeRateFromUSD,
   syncRealExchangeRates,
   isRateStale,
@@ -140,9 +141,9 @@ export const Header: React.FC<HeaderProps> = ({
 
     const curr = tx.originalCurrency || 'USD';
     const baseAmt = Math.abs(
-      tx.originalAmount !== undefined ? tx.originalAmount : convertFromBase(Math.abs(tx.signedAmount || 0), curr)
+      tx.originalAmount !== undefined ? tx.originalAmount : convertForTransaction(tx, Math.abs(tx.signedAmount || 0), 'USD', curr)
     );
-    const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : convertToBase(baseAmt, curr);
+    const effAmt = tx.remainingAmount !== undefined ? convertForTransaction(tx, tx.remainingAmount, curr, 'USD') : convertForTransaction(tx, baseAmt, curr, 'USD');
     const effSign = normSigned > 0 ? 1 : -1;
     directConfirmedNetUSD += effSign * effAmt;
     if (normSigned > 0) {
@@ -295,8 +296,8 @@ export const Header: React.FC<HeaderProps> = ({
 
   peerPendingMap.forEach((tx) => {
     const curr = tx.originalCurrency || 'USD';
-    const baseAmt = tx.originalAmount !== undefined ? convertToBase(Math.abs(tx.originalAmount), curr) : Math.abs(tx.signedAmount || 0);
-    const effAmt = tx.remainingAmount !== undefined ? convertToBase(tx.remainingAmount, curr) : baseAmt;
+    const baseAmt = tx.originalAmount !== undefined ? convertForTransaction(tx, Math.abs(tx.originalAmount), curr, 'USD') : Math.abs(tx.signedAmount || 0);
+    const effAmt = tx.remainingAmount !== undefined ? convertForTransaction(tx, tx.remainingAmount, curr, 'USD') : baseAmt;
     const normSigned = getNormalizedSignedAmount(tx, myUsername);
     if (normSigned > 0) {
       pendingNetDebtUSD += effAmt;
@@ -318,8 +319,8 @@ export const Header: React.FC<HeaderProps> = ({
       if (isDated) {
         if (Array.isArray(tx.repaymentHistory) && tx.repaymentHistory.length > 0) {
           for (const rep of tx.repaymentHistory) {
-            const repAmt = getRepaymentCreditInDebtCurrency(rep, curr);
-            const repBase = convertToBase(repAmt, curr);
+            const repAmt = getRepaymentCreditInDebtCurrency(rep, curr, tx);
+            const repBase = convertForTransaction(tx, repAmt, curr, 'USD');
             if (isExpKind) {
               totalCashOutflowUSD += repBase;
             } else {
@@ -330,7 +331,7 @@ export const Header: React.FC<HeaderProps> = ({
         }
         if (!isTransactionSettled(tx)) return;
       }
-      const amtBase = tx.originalAmount !== undefined ? convertToBase(Math.abs(tx.originalAmount), curr) : Math.abs(tx.signedAmount || 0);
+      const amtBase = tx.originalAmount !== undefined ? convertForTransaction(tx, Math.abs(tx.originalAmount), curr, 'USD') : Math.abs(tx.signedAmount || 0);
       if (isExpKind) {
         totalCashOutflowUSD += amtBase;
       } else {
@@ -351,7 +352,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const handleSyncRates = async () => {
     setIsSyncingRates(true);
-    const res = await syncRealExchangeRates();
+    const res = await syncRealExchangeRates(true);
     setIsSyncingRates(false);
     if (res.success) {
       onShowToast(t.ratesUpdated);

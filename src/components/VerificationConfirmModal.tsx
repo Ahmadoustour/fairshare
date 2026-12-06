@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatTransactionInCurrency, convertBetweenCurrencies, formatRawInCurrency } from '../utils/currencyRates';
+import { formatTransactionInCurrency, convertForTransaction, formatRawInCurrency } from '../utils/currencyRates';
 import { isConfirmOutflowTransaction, getRecordedTransactionNoteText } from '../utils/debtMatching';
 import { Language, translateServerMessage } from '../utils/translations';
 
@@ -55,7 +55,8 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
   const effWalletCurr = walletCurrency || currencyCode;
   const isOutflow = isConfirm && isConfirmOutflowTransaction(transaction);
   const outflowInWallet = isOutflow && typeof currentWalletCash === 'number'
-    ? convertBetweenCurrencies(
+    ? convertForTransaction(
+        transaction,
         transaction.originalAmount !== undefined ? transaction.originalAmount : Math.abs(transaction.signedAmount),
         transaction.originalCurrency || currencyCode,
         effWalletCurr
