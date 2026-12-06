@@ -11,9 +11,13 @@ env:
 
 jobs:
   experimental-tests:
-    name: Build, Lint & Experimental Tests (Jest Suite)
+    name: Build, Lint & Experimental Tests (Shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     steps:
       - name: Checkout repository
@@ -38,8 +42,8 @@ jobs:
       - name: Build Application
         run: npm run build
 
-      - name: Run Experimental Tests (Jest Suite)
-        run: npm test
+      - name: Run Experimental Tests (Jest Suite - Shard ${{ matrix.shard }}/2)
+        run: npm test -- --shard=${{ matrix.shard }}/2
 
   live-bot-tests:
     name: Real Live Bot Tests Verification
@@ -92,9 +96,13 @@ jobs:
           node scripts/verify-privacy-unfriend-deletion-live.mjs
 
   e2e-browser:
-    name: Chromium E2E Browser Verification
+    name: Chromium E2E Browser Verification (Part ${{ matrix.part }}/2)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
 
     steps:
       - name: Checkout repository
@@ -118,7 +126,7 @@ jobs:
           npm install --no-save --legacy-peer-deps playwright
           npx playwright install chromium --with-deps
 
-      - name: Run Real Headless Chromium E2E Tests
+      - name: Run Real Headless Chromium E2E Tests (Part ${{ matrix.part }}/2)
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key
           MAIL_MODE: mock
@@ -135,9 +143,13 @@ jobs:
             sleep 1
           done
           curl -s http://localhost:3000/ > /dev/null 2>&1 || true
-          node scripts/verify-e2e-browser.mjs
-          node scripts/verify-all-12-reload-e2e.mjs
-          node scripts/verify-offline-70-playwright-e2e.mjs
-          node scripts/verify-bilateral-friends-playwright-e2e.mjs
-          node scripts/verify-migrated-ui-e2e.mjs
+          if [ "${{ matrix.part }}" = "1" ]; then
+            node scripts/verify-e2e-browser.mjs
+            node scripts/verify-all-12-reload-e2e.mjs
+            node scripts/verify-offline-70-playwright-e2e.mjs --group=direct
+          else
+            node scripts/verify-offline-70-playwright-e2e.mjs --group=contacts
+            node scripts/verify-bilateral-friends-playwright-e2e.mjs
+            node scripts/verify-migrated-ui-e2e.mjs
+          fi
 
