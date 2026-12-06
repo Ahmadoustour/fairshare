@@ -486,5 +486,80 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(res.body.unverified).toBe(true);
     expect(res.body.error).toMatch(/توثيق حسابك|verifying your account/i);
   });
-});
 
+  test('15. Sender cannot cancel a pending friend request (HTTP 403), recipient only ACCEPT/REJECT, and UI has no cancel button', async () => {
+    const sender15 = `fr_snd15_${Date.now()}`;
+    const target15 = `fr_tgt15_${Date.now()}`;
+    await registerUser(sender15, 'Sender 15', true);
+    await registerUser(target15, 'Target 15', true);
+
+    const sendRes = await request(app)
+      .post('/api/friends/send-request')
+      .set('Authorization', authFor(sender15))
+      .send({
+        senderUsername: sender15,
+        targetUsername: target15,
+      });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.body.success).toBe(true);
+    const reqId = sendRes.body.request?.id;
+    expect(reqId).toBeDefined();
+
+    // Sender attempting CANCEL must be rejected with 403
+    const senderCancelRes = await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', authFor(sender15))
+      .send({
+        requestId: reqId,
+        action: 'CANCEL',
+        username: sender15,
+        lang: 'ar',
+      });
+    expect(senderCancelRes.status).toBe(403);
+    expect(senderCancelRes.body.success).toBe(false);
+
+    // Recipient attempting invalid action CANCEL must be rejected with 400
+    const targetCancelRes = await request(app)
+      .post('/api/friends/respond')
+      .set('Authorization', authFor(target15))
+      .send({
+        requestId: reqId,
+        action: 'CANCEL',
+        username: target15,
+        lang: 'ar',
+      });
+    expect(targetCancelRes.status).toBe(400);
+    expect(targetCancelRes.body.success).toBe(false);
+
+    // Pending request remains intact in target's incoming list
+    const incomingAfter = await request(app)
+      .get(`/api/friends/requests?username=${target15}`)
+      .set('Authorization', authFor(target15));
+    expect(incomingAfter.status).toBe(200);
+    expect((incomingAfter.body.incoming || []).some((r: any) => r.id === reqId && r.status === 'PENDING')).toBe(true);
+
+    // UI FriendRequestsModal never renders outgoing cancel buttons
+    const htmlAr = renderToStaticMarkup(
+      React.createElement(FriendRequestsModal, {
+        isOpen: true,
+        onClose: () => {},
+        lang: 'ar',
+        currentUsername: sender15,
+        existingFriends: [],
+        isVerified: true,
+      })
+    );
+    expect(htmlAr).not.toContain('إلغاء الطلب');
+    const htmlEn = renderToStaticMarkup(
+      React.createElement(FriendRequestsModal, {
+        isOpen: true,
+        onClose: () => {},
+        lang: 'en',
+        currentUsername: sender15,
+        existingFriends: [],
+        isVerified: true,
+      })
+    );
+    expect(htmlEn).not.toContain('Cancel Request');
+  });
+});

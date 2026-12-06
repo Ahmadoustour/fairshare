@@ -877,7 +877,6 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
   });
 
   it('[8b] persists securityVerifyAttemptStore lockout state into Cloudflare KV and enforces across memory+disk clears', async () => {
-    const u = await createVerifiedUser('rem_cf_thr', baseSeed + 27);
     const prevEnv = {
       TEST_CLOUDFLARE: process.env.TEST_CLOUDFLARE,
       CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
@@ -899,6 +898,9 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
       (globalThis as any).fetch = jest.fn(async (input: any, init?: any) => {
         const urlStr = String(input);
         const method = String(init?.method || 'GET').toUpperCase();
+        if (urlStr.includes('/keys?')) {
+          return new Response(JSON.stringify({ success: true, result: [] }), { status: 200 });
+        }
         const marker = '/values/';
         const idx = urlStr.indexOf(marker);
         if (idx !== -1) {
@@ -919,6 +921,8 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
         return new Response(JSON.stringify({ success: false }), { status: 404 });
       });
 
+      const u = await createVerifiedUser('rem_cf_thr', baseSeed + 27);
+
       for (let i = 0; i < 5; i++) {
         const bad = await request(app)
           .post('/api/auth/2fa/setup')
@@ -926,6 +930,7 @@ describe('Comprehensive 10-Point Security Remediation Verification', () => {
           .set('X-Forwarded-For', '203.0.113.88')
           .send({ userId: u.user.id, password: `Wrong!Cf${i}` });
         expect(bad.status).toBe(401);
+        expect(bad.body.requiresPassword).toBe(true);
       }
 
       // Allow fire-and-forget putCloudflareKV writes to settle

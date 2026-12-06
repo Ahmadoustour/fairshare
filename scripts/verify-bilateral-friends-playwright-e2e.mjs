@@ -687,23 +687,30 @@ async function runPlaywrightBilateralFriendsSuite() {
       const f1Page = f1Sess.page;
 
       // =========================================================================
-      // PHASE 1: Real UI Friend Requests (Send, Outgoing Cancel, Reject, Accept, Notification Check) + 15s Stability
+      // PHASE 1: Real UI Friend Requests (Send, No-Sender-Cancel Invariant, Reject, Accept, Notification Check) + 15s Stability
       // =========================================================================
-      console.log(boldGreenText('\n▶ Phase 1: UI Friend Requests (Send, Cancel Outgoing, Reject, Accept) + Notification Routing + 15s Stability'));
+      console.log(boldGreenText('\n▶ Phase 1: UI Friend Requests (Send, No-Sender-Cancel, Reject, Accept) + Notification Routing + 15s Stability'));
       await clickDesktopTab(ownPage, /الأشخاص والأرصدة/);
       await ownPage.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
       await ownPage.getByRole('button', { name: /إرسال طلب/ }).click();
 
       const frInput = ownPage.getByPlaceholder('username');
 
-      // 1a. Send friend request to cancelFrPeer and CANCEL it from outgoing list via UI ('إلغاء الطلب')
+      // 1a. Send friend request to cancelFrPeer and verify UI exposes NO outgoing cancel button & sender API CANCEL returns 403
       await frInput.fill(cancelFrPeer.user.username);
       await triggerAndWaitApi(ownPage, '/api/friends/send-request', () => ownPage.getByRole('button', { name: 'إرسال طلب الصداقة' }).click());
-      const outFrRow = ownPage.locator('div.rounded-2xl', { hasText: `@${cancelFrPeer.user.username}` }).first();
-      await outFrRow.waitFor({ state: 'visible', timeout: 8000 });
-      await triggerAndWaitApi(ownPage, '/api/friends/respond', () => outFrRow.getByRole('button', { name: 'إلغاء الطلب' }).click());
+      await ownPage.waitForTimeout(200);
+      assert((await ownPage.getByRole('button', { name: 'إلغاء الطلب' }).count()) === 0, 'FriendRequestsModal must NOT expose an outgoing cancel button');
+      assert((await ownPage.getByRole('button', { name: /المرسلة/ }).count()) === 0, 'FriendRequestsModal must NOT expose a Sent tab');
       const cancelFrInfo = await getServerFriends(cancelFrPeer);
-      assert(cancelFrInfo.incoming.length === 0 && !cancelFrInfo.friends.includes(owner.user.username), 'Cancelled outgoing friend request removed from cancelFrPeer incoming');
+      const pendingToCancelFr = (cancelFrInfo.incoming || []).find((r) => String(r.senderUsername || '').toLowerCase() === owner.user.username.toLowerCase());
+      assert(Boolean(pendingToCancelFr?.id), 'Pending friend request delivered to cancelFrPeer incoming');
+      const senderCancelAttempt = await apiReq('/api/friends/respond', 'POST', {
+        requestId: pendingToCancelFr.id, action: 'CANCEL', username: owner.user.username, userId: owner.user.id,
+      }, { token: owner.token });
+      assert(senderCancelAttempt.status === 403, `Sender CANCEL on friend request must be rejected with 403 (got ${senderCancelAttempt.status})`);
+      const cancelFrInfoAfter = await getServerFriends(cancelFrPeer);
+      assert(cancelFrInfoAfter.incoming.some((r) => r.id === pendingToCancelFr.id) && !cancelFrInfoAfter.friends.includes(owner.user.username), 'Pending friend request remains intact in cancelFrPeer incoming and not accepted');
 
       // 1b. Send friend request to RejectPeer & reject from RejectPeer API
       await frInput.fill(rejPeer.user.username);

@@ -233,9 +233,11 @@ describe('Audit Remediation & Parity Fixes Verification', () => {
     expect(buildSafePreDeleteBackupPayload(null, 50, [], [], false, '').walletCurrency).toBe('USD');
     expect(buildSafePreDeleteBackupPayload(null, 50, [], [], false, 'lbp').walletCurrency).toBe('LBP');
 
+    const safeExportSrc = fs.readFileSync(path.join(process.cwd(), 'src/utils/safeExport.ts'), 'utf8');
+    expect(safeExportSrc).toMatch(/exportWalletSettings\?\.walletCurrency\s*\|\|\s*exportWalletSettings\?\.currency\s*\|\|\s*'USD'/);
+    expect(safeExportSrc).toMatch(/buildSafePreDeleteBackupPayload\([\s\S]*exportWalletCurrency/);
     const accountSecSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AccountSecurityView.tsx'), 'utf8');
-    expect(accountSecSrc).toMatch(/exportWalletSettings\?\.walletCurrency\s*\|\|\s*exportWalletSettings\?\.currency\s*\|\|\s*'USD'/);
-    expect(accountSecSrc).toMatch(/buildSafePreDeleteBackupPayload\([\s\S]*exportWalletCurrency/);
+    expect(accountSecSrc).toMatch(/buildAccountPreDeleteBackupPayload\(/);
   });
 
   it('iteratively strips nested XSS/protocol vectors in sanitizeSafeText and persists sanitized profile text over HTTP', async () => {

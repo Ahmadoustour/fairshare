@@ -21376,66 +21376,22 @@ app.post(['/api/friends/respond', '/friends/respond'], async (req, res) => {
     const requests = await getUserFriendRequests(pairLockKeys);
     const reqItem = requests.find((r) => r.id === requestId) || initialReqItem;
 
-    // Verify recipient or sender authorization (sender can CANCEL before acceptance)
+    // Verify recipient authorization (only the recipient can ACCEPT or REJECT; sender cannot cancel)
     const isTarget =
       sanitizeUsername(reqItem.targetUsername) === cleanUser ||
       (cleanId && reqItem.targetUserId && reqItem.targetUserId.toLowerCase() === cleanId);
-    const isSender =
-      sanitizeUsername(reqItem.senderUsername) === cleanUser ||
-      (cleanId && reqItem.senderId && reqItem.senderId.toLowerCase() === cleanId);
-
-    if (action === 'CANCEL') {
-      if (!isSender) {
-        return res.status(403).json({
-          success: false,
-          error: isAr ? 'يحق لمرسل طلب الصداقة فقط إلغاؤه' : 'Only the friend request sender can cancel it',
-        });
-      }
-      if (reqItem.status === 'ACCEPTED') {
-        return res.status(409).json({
-          success: false,
-          conflict: true,
-          error: isAr ? 'تم قبول طلب الصداقة مسبقاً ولا يمكن إلغاؤه' : 'Friend request already accepted',
-        });
-      }
-      if (reqItem.status === 'REJECTED') {
-        return res.json({
-          success: true,
-          action: 'CANCELLED',
-          message: isAr ? 'تم إلغاء طلب الصداقة' : 'Friend request cancelled',
-        });
-      }
-      reqItem.status = 'REJECTED';
-      (reqItem as any).canceledBy = cleanUser;
-      reqItem.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
-      await saveFriendRequestRecords([reqItem]);
-
-      try {
-        const targetKeys = resolveAllNotificationKeys(reqItem.targetUsername, reqItem.targetUserId);
-        if (targetKeys.length > 0) {
-          const notifStore = await getUserNotificationsBucket(targetKeys);
-          let notifChanged = false;
-          for (const [uKey, items] of Object.entries(notifStore.itemsByUser)) {
-            if (!Array.isArray(items)) continue;
-            const prevLen = items.length;
-            notifStore.itemsByUser[uKey] = items.filter((n) => n && n.id !== `freq_${reqItem.id}`);
-            if (notifStore.itemsByUser[uKey].length !== prevLen) notifChanged = true;
-          }
-          if (notifChanged) await saveNotificationsStore(notifStore, targetKeys);
-        }
-      } catch {}
-
-      return res.json({
-        success: true,
-        action: 'CANCELLED',
-        message: isAr ? '✓ تم إلغاء طلب الصداقة بنجاح' : '✓ Friend request cancelled successfully',
-      });
-    }
 
     if (!isTarget) {
       return res.status(403).json({
         success: false,
         error: isAr ? 'غير مصرح لك بالرد على هذا الطلب' : 'Unauthorized to respond to this friend request',
+      });
+    }
+
+    if (action !== 'ACCEPT' && action !== 'REJECT') {
+      return res.status(400).json({
+        success: false,
+        error: isAr ? 'إجراء غير صالح: يُسمح فقط بقبول أو رفض طلب الصداقة' : 'Invalid action: only ACCEPT or REJECT is allowed',
       });
     }
 

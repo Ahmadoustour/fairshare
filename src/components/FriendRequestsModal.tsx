@@ -189,8 +189,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     }
   };
 
-  // Handle Response (Accept / Reject / Cancel)
-  const handleRespond = async (requestId: string, action: 'ACCEPT' | 'REJECT' | 'CANCEL') => {
+  // Handle Response (Accept / Reject)
+  const handleRespond = async (requestId: string, action: 'ACCEPT' | 'REJECT') => {
     setActionLoadingId(requestId);
     fetchSeqRef.current += 1;
     try {
@@ -204,17 +204,6 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
 
       if (res.success) {
         respondedIdsRef.current.set(requestId, Date.now());
-        if (action === 'CANCEL') {
-          onShowToast?.(
-            res.message
-              ? translateServerMessage(res.message, lang)
-              : isArabic
-              ? '✓ تم إلغاء طلب الصداقة بنجاح'
-              : '✓ Friend request cancelled successfully'
-          );
-          fetchRequestsAndStatus(true, true);
-          return;
-        }
         const targetReq = incomingRequests.find((r) => r.id === requestId);
         const counterUser = targetReq
           ? String(targetReq.senderUsername || '').toLowerCase().replace(/^@+/, '').replace(/@+$/, '').trim()

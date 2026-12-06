@@ -789,7 +789,7 @@ describe('FairShare 7-Vulnerability Audit Remediation Regression Suite', () => {
           onResetSecurity: () => {},
         })
       );
-      expect(lockedHtml).toContain('Too many failed attempts');
+      expect(lockedHtml).toContain('Attempts temporarily locked');
 
       // AntiBotChallenge default (requireServerToken = true) rejects when server verification returns no token
       let verifiedVal = true;

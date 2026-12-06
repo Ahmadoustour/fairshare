@@ -4099,13 +4099,13 @@ export const apiService = {
    */
   async respondFriendRequest(params: {
     requestId: string;
-    action: 'ACCEPT' | 'REJECT' | 'CANCEL';
+    action: 'ACCEPT' | 'REJECT';
     username: string;
     userId?: string;
     lang?: 'ar' | 'en';
   }): Promise<{
     success: boolean;
-    action?: 'ACCEPT' | 'REJECT' | 'CANCEL' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
+    action?: 'ACCEPT' | 'REJECT' | 'ACCEPTED' | 'REJECTED';
     message?: string;
     friendContact?: any;
     error?: string;

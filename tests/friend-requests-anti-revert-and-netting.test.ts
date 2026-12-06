@@ -1,7 +1,7 @@
 /**
  * FairShare - Friend Requests Anti-Revert & Bilateral Netting Lifecycle Tests
  * Covers:
- * 1. Sender CANCEL pending friend request + concurrent stale /api/sync/backup -> stays deleted/cancelled, never resurrects.
+ * 1. Sender CANCEL all 8 literal pending bilateral transaction requests + concurrent stale /api/sync/backup -> stays deleted/cancelled, never resurrects.
  * 2. Receiver REJECT settlement request + /api/transactions/delete-direct of settlement tx + /api/sync/backup -> settlement deleted, pendingSettlement cleared, confirmed parent debt intact.
  * 3. /api/transactions/edit-pending amount increase + walletCash update -> /api/sync/restore preserves increased originalAmount & remainingAmount.
  * 4. /api/transactions/modify-debt amount increase -> ACCEPT / REJECT / CANCEL (including tx_mirror_ IDs) -> /api/sync/restore preserves updated amounts, history, and cleared pendingAmountModification.

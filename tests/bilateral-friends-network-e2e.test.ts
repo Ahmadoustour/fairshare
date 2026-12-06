@@ -587,7 +587,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
   });
 
   it(
-    'Scenario A: Multi-friend network (6 accounts, 8 bilateral tx types per friend = 40 txs) + Friend Requests (Send/Cancel/Reject/Accept) + edit-pending >2x + zero cross-friend pollution + 15s stability',
+    'Scenario A: Multi-friend network (6 accounts, 8 bilateral tx types per friend = 40 txs) + Friend Requests (Send/No-Sender-Cancel/Reject/Accept) + edit-pending >2x + zero cross-friend pollution + 15s stability',
     async () => {
       const ls = installMemoryLocalStorage();
       try {
@@ -600,9 +600,9 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         const extraPeerReject = await createVerifiedFriendUser('net_rej', baseSeed + 92, 5_000);
 
         // 1. Test Friend Request:
-        //    - Sender cannot ACCEPT/REJECT own outgoing request (403)
+        //    - Sender cannot ACCEPT/REJECT/CANCEL own outgoing request (403)
         //    - Stranger cannot CANCEL another user's outgoing request (403)
-        //    - Sender CAN CANCEL outgoing request before acceptance (action: 'CANCEL') clearing incoming/outgoing & notification
+        //    - Recipient cannot use CANCEL (400; only ACCEPT/REJECT allowed) -> pending request stays intact
         //    - Rejected request (recipient REJECTS -> dismissed, NOT in friends list)
         const pendReq = await apiReq()
           .post('/api/friends/send-request')
@@ -619,13 +619,18 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           .set('Authorization', `Bearer ${extraPeerReject.token}`)
           .send({ requestId: pendReq.body.request.id, action: 'CANCEL', username: extraPeerReject.username, userId: extraPeerReject.user.id });
         expect(strangerCancelRes.status).toBe(403);
-        const senderCancelOk = await apiReq()
+        const senderCancelDenied = await apiReq()
           .post('/api/friends/respond')
           .set('Authorization', `Bearer ${owner.token}`)
           .send({ requestId: pendReq.body.request.id, action: 'CANCEL', username: owner.username, userId: owner.user.id });
-        expect(senderCancelOk.status).toBe(200);
+        expect(senderCancelDenied.status).toBe(403);
+        const recipientCancelInvalid = await apiReq()
+          .post('/api/friends/respond')
+          .set('Authorization', `Bearer ${extraPeerCancel.token}`)
+          .send({ requestId: pendReq.body.request.id, action: 'CANCEL', username: extraPeerCancel.username, userId: extraPeerCancel.user.id });
+        expect(recipientCancelInvalid.status).toBe(400);
         const cancelTargetSnap = await fetchUserSnapshot(extraPeerCancel);
-        expect((cancelTargetSnap.requests.incoming || []).some((r: any) => r.id === pendReq.body.request.id)).toBe(false);
+        expect((cancelTargetSnap.requests.incoming || []).some((r: any) => r.id === pendReq.body.request.id)).toBe(true);
 
         const rejReq = await apiReq()
           .post('/api/friends/send-request')
