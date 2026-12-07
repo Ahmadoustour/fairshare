@@ -1363,6 +1363,178 @@ export async function pushServerNotification(targetIdentifier: string, notif: Om
   }
 }
 
+export async function removePendingServerNotifications(params: {
+  targetIdentifiers: string[];
+  txIds: string[];
+  types: Array<'TRANSACTION_PENDING' | 'DEBT_SETTLEMENT_REQUESTED' | 'DEBT_MODIFICATION_REQUESTED' | 'DEBT_EXTENSION_REQUESTED'>;
+  extraCandidateNotifIds?: string[];
+}): Promise<string[]> {
+  const notifKeys = Array.from(
+    new Set(
+      params.targetIdentifiers
+        .map((id) => String(id || '').trim().toLowerCase().replace(/^@+/, ''))
+        .filter(Boolean)
+        .flatMap((clean) => resolveAllNotificationKeys(clean, clean))
+    )
+  );
+  if (notifKeys.length === 0) return [];
+
+  const canonicalTxSet = new Set<string>();
+  for (const rawTxId of params.txIds) {
+    const t = String(rawTxId || '').trim();
+    if (!t) continue;
+    canonicalTxSet.add(t);
+    const stripped = t.replace(/^tx_mirror_/, '');
+    if (stripped) canonicalTxSet.add(stripped);
+  }
+  const typeSet = new Set(params.types);
+  const candidateIdSet = new Set<string>(
+    (params.extraCandidateNotifIds || []).map((id) => String(id || '').trim()).filter(Boolean)
+  );
+  for (const tid of canonicalTxSet) {
+    if (typeSet.has('TRANSACTION_PENDING')) {
+      candidateIdSet.add(`txpend_${tid}`);
+      candidateIdSet.add(`txpend_tx_mirror_${tid}`);
+    }
+    if (typeSet.has('DEBT_MODIFICATION_REQUESTED')) {
+      candidateIdSet.add(`mod_req_${tid}`);
+      candidateIdSet.add(`mod_req_tx_mirror_${tid}`);
+    }
+  }
+
+  const store = await getUserNotificationsBucket(notifKeys);
+  const now = Date.now();
+  const dirtyKeys = new Set<string>();
+  const deletedIdsSet = new Set<string>();
+
+  for (const uKey of notifKeys) {
+    const items = store.itemsByUser[uKey];
+    if (Array.isArray(items) && items.length > 0) {
+      const nextItems = items.filter((item) => {
+        if (!item) return false;
+        if (!typeSet.has(item.type as any)) return true;
+        const itemTxId = item.transactionId ? String(item.transactionId).trim() : '';
+        const itemTxStripped = itemTxId.replace(/^tx_mirror_/, '');
+        const matchesTx = Boolean(
+          itemTxId && (canonicalTxSet.has(itemTxId) || (itemTxStripped && canonicalTxSet.has(itemTxStripped)))
+        );
+        const matchesId = Boolean(item.id && candidateIdSet.has(item.id));
+        if (matchesId || matchesTx) {
+          if (item.id) {
+            if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
+            store.deletedIdsByUser[uKey][item.id] = now;
+            deletedIdsSet.add(item.id);
+          }
+          dirtyKeys.add(uKey);
+          return false;
+        }
+        return true;
+      });
+      if (nextItems.length !== items.length) {
+        store.itemsByUser[uKey] = nextItems;
+      }
+    }
+
+    if (candidateIdSet.size > 0) {
+      if (!store.deletedIdsByUser[uKey]) store.deletedIdsByUser[uKey] = {};
+      for (const cid of candidateIdSet) {
+        if (!store.deletedIdsByUser[uKey][cid]) {
+          store.deletedIdsByUser[uKey][cid] = now;
+          dirtyKeys.add(uKey);
+        }
+        deletedIdsSet.add(cid);
+      }
+    }
+  }
+
+  if (dirtyKeys.size > 0) {
+    await saveNotificationsStore(store, Array.from(dirtyKeys));
+  }
+  return Array.from(deletedIdsSet);
+}
+
+export async function updatePendingServerNotificationInPlace(params: {
+  targetIdentifiers: string[];
+  actorUsername: string;
+  txIds: string[];
+  txSample: any;
+  amount: number;
+  currency: string;
+}): Promise<void> {
+  const notifKeys = Array.from(
+    new Set(
+      params.targetIdentifiers
+        .map((id) => String(id || '').trim().toLowerCase().replace(/^@+/, ''))
+        .filter(Boolean)
+        .flatMap((clean) => resolveAllNotificationKeys(clean, clean))
+    )
+  );
+  if (notifKeys.length === 0) return;
+
+  const canonicalTxSet = new Set<string>();
+  for (const rawTxId of params.txIds) {
+    const t = String(rawTxId || '').trim();
+    if (!t) continue;
+    canonicalTxSet.add(t);
+    const stripped = t.replace(/^tx_mirror_/, '');
+    if (stripped) canonicalTxSet.add(stripped);
+  }
+  if (canonicalTxSet.size === 0) return;
+
+  const matchIds = new Set<string>();
+  for (const tid of canonicalTxSet) {
+    matchIds.add(`txpend_${tid}`);
+    matchIds.add(`txpend_tx_mirror_${tid}`);
+  }
+
+  const cleanActor = String(params.actorUsername || '').trim().toLowerCase().replace(/^@+/, '');
+  const notifTargetCurr = String(params.currency || 'USD').trim().toUpperCase();
+  const displayAmt = Number(params.amount || 0);
+  const reqKind = inferServerRequestKind(params.txSample);
+  const { title: updatedTitle, message: updatedMsg } = buildServerUnifiedNotification({
+    kind: reqKind,
+    phase: 'INCOMING',
+    actorUsername: cleanActor,
+    amount: displayAmt,
+    currency: notifTargetCurr,
+  });
+
+  const notifStore = await getUserNotificationsBucket(notifKeys);
+  const dirtyNotifKeys = new Set<string>();
+  const nowIso = new Date().toISOString();
+
+  for (const [uk, items] of Object.entries(notifStore.itemsByUser)) {
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      if (!item || item.type !== 'TRANSACTION_PENDING') continue;
+      const itemTxId = item.transactionId ? String(item.transactionId).trim() : '';
+      const itemTxStripped = itemTxId.replace(/^tx_mirror_/, '');
+      const matchesTx = Boolean(
+        itemTxId && (canonicalTxSet.has(itemTxId) || (itemTxStripped && canonicalTxSet.has(itemTxStripped)))
+      );
+      const matchesId = Boolean(item.id && matchIds.has(item.id));
+      if (matchesId || matchesTx) {
+        item.title = updatedTitle;
+        item.message = updatedMsg;
+        if (!item.meta) item.meta = {};
+        item.meta.amount = displayAmt;
+        item.meta.currency = notifTargetCurr;
+        item.meta.requestKind = reqKind;
+        item.meta.counterUsername = cleanActor;
+        item.meta.contactName = `@${cleanActor}`;
+        item.read = false;
+        item.createdAt = nowIso;
+        item.timestamp = nowIso;
+        dirtyNotifKeys.add(uk);
+      }
+    }
+  }
+
+  if (dirtyNotifKeys.size > 0) {
+    await saveNotificationsStore(notifStore, Array.from(dirtyNotifKeys));
+  }
+}
+
 type ServerRequestKind =
   | 'NEW_TRANSACTION'
   | 'MODIFICATION'
@@ -25268,42 +25440,23 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
 
       // Clean up any pending notification for this transaction so the pending request message is removed for both parties
+      let deletedNotificationIds: string[] = [];
       try {
-        const notifKeys = Array.from(
-          new Set([
+        deletedNotificationIds = await removePendingServerNotifications({
+          targetIdentifiers: [
             ...lockKeys,
-            ...resolveAllNotificationKeys(cleanSender, senderUser?.id),
-            ...resolveAllNotificationKeys(cleanResponder, responderUser?.id),
-          ].filter(Boolean))
-        );
-        const notifStore = await getUserNotificationsBucket(notifKeys);
-        let notifStoreChanged = false;
-        const pendingNotifIds = new Set([
-          `txpend_${cleanTxId}`,
-          foundTargetTx?.id ? `txpend_${foundTargetTx.id}` : '',
-          foundTargetTx?.originalTxId ? `txpend_${foundTargetTx.originalTxId}` : '',
-        ].filter(Boolean));
-
-        for (const [uKey, items] of Object.entries(notifStore.itemsByUser)) {
-          if (!Array.isArray(items)) continue;
-          const prevLen = items.length;
-          notifStore.itemsByUser[uKey] = items.filter((item) => {
-            if (!item) return false;
-            const matchesId = pendingNotifIds.has(item.id);
-            const matchesTx = item.transactionId && (
-              item.transactionId === cleanTxId ||
-              item.transactionId === foundTargetTx?.id ||
-              item.transactionId === foundTargetTx?.originalTxId
-            );
-            return !(item.type === 'TRANSACTION_PENDING' && (matchesId || matchesTx));
-          });
-          if (notifStore.itemsByUser[uKey].length !== prevLen) {
-            notifStoreChanged = true;
-          }
-        }
-        if (notifStoreChanged) {
-          await saveNotificationsStore(notifStore, notifKeys);
-        }
+            cleanSender,
+            senderUser?.id || '',
+            cleanResponder,
+            responderUser?.id || '',
+            String(foundTargetTx?.senderUsername || ''),
+            String(foundTargetTx?.targetUsername || ''),
+            String(foundTargetTx?.senderUserId || ''),
+            String(foundTargetTx?.targetUserId || ''),
+          ],
+          txIds: [cleanTxId, foundTargetTx?.id || '', foundTargetTx?.originalTxId || ''],
+          types: ['TRANSACTION_PENDING', 'DEBT_SETTLEMENT_REQUESTED'],
+        });
       } catch {}
 
       // Push persistent in-app notification to requester ONLY (never self-notify responder)
@@ -25369,6 +25522,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       return res.json({
         success: true,
         finalStatus,
+        ...(deletedNotificationIds.length > 0 ? { deletedNotificationIds } : {}),
         ...(typeof respActorWalletCash === 'number' ? { walletCash: respActorWalletCash } : {}),
         ...(updatedActorRespTx ? { transaction: updatedActorRespTx } : {}),
         message: isConfirmed
@@ -25851,6 +26005,24 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       });
     }
 
+    let deletedExtNotificationIds: string[] = [];
+    if (actionType === 'CANCEL') {
+      try {
+        deletedExtNotificationIds = await removePendingServerNotifications({
+          targetIdentifiers: [
+            cleanActor,
+            resolvedCounter,
+            String(matchedTargetTx?.senderUsername || ''),
+            String(matchedTargetTx?.targetUsername || ''),
+            String(matchedTargetTx?.senderUserId || ''),
+            String(matchedTargetTx?.targetUserId || ''),
+          ],
+          txIds: [cleanTxId, matchedTargetTx?.id || '', matchedTargetTx?.originalTxId || ''],
+          types: ['DEBT_EXTENSION_REQUESTED'],
+        });
+      } catch {}
+    }
+
     const updatedTx = updatedActorExtTx || {
       ...matchedTargetTx,
       dueDate: (actionType === 'DIRECT_EXTEND' || actionType === 'ACCEPT') ? effectiveExtNewDue : matchedTargetTx.dueDate,
@@ -25859,6 +26031,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     return res.json({
       success: true,
       updatedCount,
+      ...(deletedExtNotificationIds.length > 0 ? { deletedNotificationIds: deletedExtNotificationIds } : {}),
       transaction: updatedTx,
       message:
         actionType === 'DIRECT_EXTEND'
@@ -26657,56 +26830,23 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
 
       // Update the existing pending notification in place AND reset read = false so recipient sees the change
       try {
-        const targetNotifKeys = Array.from(new Set([
-          cleanSender,
-          targetTx?.senderUsername,
-          targetTx?.targetUsername,
-          targetTx?.contactName,
-          targetTx?.senderUserId,
-          targetTx?.targetUserId,
-        ].map((v) => String(v || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)));
-        const notifStore = await getUserNotificationsBucket(targetNotifKeys);
-        const dirtyNotifKeys = new Set<string>();
         const notifTargetCurr = String(newCurrency || targetTx.originalCurrency || 'USD').toUpperCase();
         const displayAmt = newAmount !== undefined ? Number(newAmount) : Number(targetTx.originalAmount || Math.abs(targetTx.signedAmount || 0));
-        const reqKind = inferServerRequestKind(targetTx);
-        const { title: updatedTitle, message: updatedMsg } = buildServerUnifiedNotification({
-          kind: reqKind,
-          phase: 'INCOMING',
+        await updatePendingServerNotificationInPlace({
+          targetIdentifiers: [
+            cleanSender,
+            String(targetTx?.senderUsername || ''),
+            String(targetTx?.targetUsername || ''),
+            String(targetTx?.contactName || ''),
+            String(targetTx?.senderUserId || ''),
+            String(targetTx?.targetUserId || ''),
+          ],
           actorUsername: cleanSender,
+          txIds: [cleanTxId, String(targetTx?.id || ''), String(targetTx?.originalTxId || '')],
+          txSample: targetTx,
           amount: displayAmt,
           currency: notifTargetCurr,
         });
-        const matchIds = new Set([
-          `txpend_${cleanTxId}`,
-          targetTx?.id ? `txpend_${targetTx.id}` : '',
-          targetTx?.originalTxId ? `txpend_${targetTx.originalTxId}` : '',
-        ].filter(Boolean));
-
-        for (const [uk, items] of Object.entries(notifStore.itemsByUser)) {
-          if (!Array.isArray(items)) continue;
-          for (const item of items) {
-            if (item && (matchIds.has(item.id) || (item.transactionId && (item.transactionId === cleanTxId || item.transactionId === targetTx?.id || item.transactionId === targetTx?.originalTxId)))) {
-              if (item.type === 'TRANSACTION_PENDING') {
-                item.title = updatedTitle;
-                item.message = updatedMsg;
-                if (!item.meta) item.meta = {};
-                item.meta.amount = displayAmt;
-                item.meta.currency = notifTargetCurr;
-                item.meta.requestKind = reqKind;
-                item.meta.counterUsername = cleanSender;
-                item.meta.contactName = `@${cleanSender}`;
-                item.read = false;
-                item.createdAt = new Date().toISOString();
-                item.timestamp = item.createdAt;
-                dirtyNotifKeys.add(uk);
-              }
-            }
-          }
-        }
-        if (dirtyNotifKeys.size > 0) {
-          await saveNotificationsStore(notifStore, Array.from(dirtyNotifKeys));
-        }
       } catch {}
 
       return res.json({
@@ -29275,6 +29415,31 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
 
     await saveChangedLedgerKeys(ledgers, beforeSnap);
 
+    if (locatedTx?.isRequestCashflow && locatedTx?.status === 'PENDING_APPROVAL') {
+      try {
+        const effDirectCurr = String(updates.originalCurrency || locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
+        const rawDirectAmt =
+          updates.originalAmount !== undefined
+            ? roundServerCurrency(Number(updates.originalAmount), effDirectCurr)
+            : Number(locatedTx.originalAmount ?? Math.abs(Number(locatedTx.signedAmount || 0)));
+        await updatePendingServerNotificationInPlace({
+          targetIdentifiers: [
+            effActor,
+            String(locatedTx.senderUsername || ''),
+            String(locatedTx.targetUsername || ''),
+            String(locatedTx.contactName || ''),
+            String(locatedTx.senderUserId || ''),
+            String(locatedTx.targetUserId || ''),
+          ],
+          actorUsername: effActor,
+          txIds: [cleanTxId, String(locatedTx.id || ''), String(locatedTx.originalTxId || '')],
+          txSample: locatedTx,
+          amount: rawDirectAmt,
+          currency: effDirectCurr,
+        });
+      } catch {}
+    }
+
     return res.json({
       success: true,
       updatedCount,
@@ -29616,12 +29781,17 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         const reqIso = new Date(clampedReqMs).toISOString();
         const quotaNegIso = new Date(serverQuotaNegMs).toISOString();
 
+        let supersededModInfo: { modId?: string; requestedBy?: string } | null = null;
         if (refTx.pendingAmountModification?.status === 'PENDING') {
-          const prevRequester = String(refTx.pendingAmountModification?.requestedBy || '').trim().toLowerCase().replace(/^@+/, '');
+          const prevMod = refTx.pendingAmountModification;
+          const prevRequester = String(prevMod?.requestedBy || '').trim().toLowerCase().replace(/^@+/, '');
+          supersededModInfo = {
+            modId: prevMod?.modId ? String(prevMod.modId) : undefined,
+            requestedBy: prevRequester || undefined,
+          };
           if (prevRequester !== cleanActor) {
             // Bilateral Counter-Negotiation: The counterparty is presenting a counter-proposal
             // Archive previous proposal in history across ledgers and advance negotiation round
-            const prevMod = refTx.pendingAmountModification;
             const supersededEntry = {
               modId: prevMod.modId || `mod_sup_${cleanTxId}_${Date.now()}`,
               modifiedBy: prevMod.requestedBy,
@@ -29985,6 +30155,37 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
           await saveChangedLedgerKeys(ledgers, beforeSnap);
 
+          let deletedCaseASupNotifIds: string[] = [];
+          if (supersededModInfo) {
+            try {
+              const supModId = supersededModInfo.modId ? String(supersededModInfo.modId) : '';
+              const strippedRefId = String(cleanTxId || '').replace(/^tx_mirror_/, '');
+              deletedCaseASupNotifIds = await removePendingServerNotifications({
+                targetIdentifiers: [
+                  cleanActor,
+                  cleanCounter,
+                  supersededModInfo.requestedBy || '',
+                  actorUser?.id || '',
+                  String(refTx?.senderUsername || ''),
+                  String(refTx?.targetUsername || ''),
+                  String(refTx?.senderUserId || ''),
+                  String(refTx?.targetUserId || ''),
+                ],
+                txIds: [cleanTxId, refTx?.id || '', refTx?.originalTxId || ''],
+                types: ['DEBT_MODIFICATION_REQUESTED'],
+                extraCandidateNotifIds: supModId
+                  ? [
+                      `mod_req_${cleanTxId}_${supModId}`,
+                      strippedRefId ? `mod_req_${strippedRefId}_${supModId}` : '',
+                      strippedRefId ? `mod_req_tx_mirror_${strippedRefId}_${supModId}` : '',
+                      refTx?.id ? `mod_req_${refTx.id}_${supModId}` : '',
+                      refTx?.originalTxId ? `mod_req_${refTx.originalTxId}_${supModId}` : '',
+                    ]
+                  : [],
+              });
+            } catch {}
+          }
+
           const effCounter =
             cleanCounter ||
             (() => {
@@ -30031,6 +30232,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             settled: responseSettled,
             deltaAmount: deltaAmt,
             currency: baseCurr,
+            ...(deletedCaseASupNotifIds.length > 0 ? { deletedNotificationIds: deletedCaseASupNotifIds } : {}),
             ...(computedDirectModWalletCash !== undefined
               ? { walletCash: computedDirectModWalletCash, serverWalletApplied: true }
               : {}),
@@ -30100,6 +30302,37 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);
 
+        let deletedCaseBSupNotifIds: string[] = [];
+        if (supersededModInfo) {
+          try {
+            const supModId = supersededModInfo.modId ? String(supersededModInfo.modId) : '';
+            const strippedRefId = String(cleanTxId || '').replace(/^tx_mirror_/, '');
+            deletedCaseBSupNotifIds = await removePendingServerNotifications({
+              targetIdentifiers: [
+                cleanActor,
+                cleanCounter,
+                supersededModInfo.requestedBy || '',
+                actorUser?.id || '',
+                String(refTx?.senderUsername || ''),
+                String(refTx?.targetUsername || ''),
+                String(refTx?.senderUserId || ''),
+                String(refTx?.targetUserId || ''),
+              ],
+              txIds: [cleanTxId, refTx?.id || '', refTx?.originalTxId || ''],
+              types: ['DEBT_MODIFICATION_REQUESTED'],
+              extraCandidateNotifIds: supModId
+                ? [
+                    `mod_req_${cleanTxId}_${supModId}`,
+                    strippedRefId ? `mod_req_${strippedRefId}_${supModId}` : '',
+                    strippedRefId ? `mod_req_tx_mirror_${strippedRefId}_${supModId}` : '',
+                    refTx?.id ? `mod_req_${refTx.id}_${supModId}` : '',
+                    refTx?.originalTxId ? `mod_req_${refTx.originalTxId}_${supModId}` : '',
+                  ]
+                : [],
+            });
+          } catch {}
+        }
+
         const effCounter =
           cleanCounter ||
           (() => {
@@ -30118,7 +30351,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             currency: baseCurr,
           });
           await pushServerNotification(effCounter, {
-            id: `mod_req_${cleanTxId}`,
+            id: `mod_req_${cleanTxId}_${effModId}`,
             type: 'DEBT_MODIFICATION_REQUESTED',
             title: notifTitle,
             message: notifMsg,
@@ -30140,6 +30373,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           appliedImmediately: false,
           requiresApproval: true,
           pendingAmountModification: pendingModPayload,
+          ...(deletedCaseBSupNotifIds.length > 0 ? { deletedNotificationIds: deletedCaseBSupNotifIds } : {}),
           ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
           updatedCount,
           message: isDatedRequestCashflow
@@ -30401,6 +30635,37 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         }
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);
+        let deletedModAccNotifIds: string[] = [];
+        try {
+          const accModId = pendingMod?.modId ? String(pendingMod.modId) : '';
+          deletedModAccNotifIds = await removePendingServerNotifications({
+            targetIdentifiers: [
+              cleanActor,
+              requesterClean,
+              cleanCounter,
+              actorUser?.id || '',
+              requesterUser?.id || '',
+              String(refTx?.senderUsername || ''),
+              String(refTx?.targetUsername || ''),
+              String(refTx?.senderUserId || ''),
+              String(refTx?.targetUserId || ''),
+            ],
+            txIds: [cleanTxId, refTx?.id || '', refTx?.originalTxId || ''],
+            types: ['DEBT_MODIFICATION_REQUESTED'],
+            extraCandidateNotifIds: accModId
+              ? (() => {
+                  const strippedAccId = String(cleanTxId || '').replace(/^tx_mirror_/, '');
+                  return [
+                    `mod_req_${cleanTxId}_${accModId}`,
+                    strippedAccId ? `mod_req_${strippedAccId}_${accModId}` : '',
+                    strippedAccId ? `mod_req_tx_mirror_${strippedAccId}_${accModId}` : '',
+                    refTx?.id ? `mod_req_${refTx.id}_${accModId}` : '',
+                    refTx?.originalTxId ? `mod_req_${refTx.originalTxId}_${accModId}` : '',
+                  ];
+                })()
+              : [],
+          });
+        } catch {}
         if (usersWalletSynced) {
           const syncedUsers = [actorUser, requesterUser].filter((u): u is ServerUser => Boolean(u && u.id));
           await Promise.all(syncedUsers.map((u) => saveUserRecord(u)));
@@ -30438,6 +30703,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           previousAmount: prevAmt,
           deltaAmount: modDelta,
           currency: modCurr,
+          ...(deletedModAccNotifIds.length > 0 ? { deletedNotificationIds: deletedModAccNotifIds } : {}),
           ...(actorAcceptWallet && actorAcceptWallet.hasExplicitCash ? { walletCash: actorAcceptWallet.cash } : {}),
           ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
           updatedCount,
@@ -30511,6 +30777,36 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         }
 
         await saveChangedLedgerKeys(ledgers, beforeSnap);
+        let deletedModRejNotifIds: string[] = [];
+        try {
+          const rejCanModId = pendingMod?.modId ? String(pendingMod.modId) : '';
+          deletedModRejNotifIds = await removePendingServerNotifications({
+            targetIdentifiers: [
+              cleanActor,
+              requesterClean,
+              cleanCounter,
+              actorUser?.id || '',
+              String(refTx?.senderUsername || ''),
+              String(refTx?.targetUsername || ''),
+              String(refTx?.senderUserId || ''),
+              String(refTx?.targetUserId || ''),
+            ],
+            txIds: [cleanTxId, refTx?.id || '', refTx?.originalTxId || ''],
+            types: ['DEBT_MODIFICATION_REQUESTED'],
+            extraCandidateNotifIds: rejCanModId
+              ? (() => {
+                  const strippedRejId = String(cleanTxId || '').replace(/^tx_mirror_/, '');
+                  return [
+                    `mod_req_${cleanTxId}_${rejCanModId}`,
+                    strippedRejId ? `mod_req_${strippedRejId}_${rejCanModId}` : '',
+                    strippedRejId ? `mod_req_tx_mirror_${strippedRejId}_${rejCanModId}` : '',
+                    refTx?.id ? `mod_req_${refTx.id}_${rejCanModId}` : '',
+                    refTx?.originalTxId ? `mod_req_${refTx.originalTxId}_${rejCanModId}` : '',
+                  ];
+                })()
+              : [],
+          });
+        } catch {}
         if (actionType === 'REJECT' && requesterClean && requesterClean !== cleanActor) {
           const rejAmt = Number(pendingMod.newAmount);
           const rejCurr = String(pendingMod.currency || baseCurr).toUpperCase();
@@ -30539,6 +30835,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         return res.json({
           success: true,
           status: 'REJECTED',
+          ...(deletedModRejNotifIds.length > 0 ? { deletedNotificationIds: deletedModRejNotifIds } : {}),
           ...(actorUpdatedModTx ? { transaction: actorUpdatedModTx } : {}),
           updatedCount,
           message:

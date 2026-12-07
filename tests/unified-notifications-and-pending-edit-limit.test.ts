@@ -673,6 +673,186 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
       expect(res4.status).toBe(400);
       expect(res4.body.pendingEditLimitReached).toBe(true);
     });
+
+    test('resolved pending notifications are deleted and recorded in deletedIds across tx respond, negotiation reject/accept/cancel, and extension cancel', async () => {
+      const txPendingCancelId = `tx_pend_cancel_del_${ts}`;
+      await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: senderObj.id,
+          senderUsername: uSender,
+          senderName: senderObj.name,
+          targetUsername: uReceiver,
+          transaction: {
+            id: txPendingCancelId,
+            contactName: `@${uReceiver}`,
+            signedAmount: -35,
+            originalAmount: 35,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+
+      const pollPend1 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
+        username: uReceiver,
+        userId: receiverObj.id,
+      });
+      expect(pollPend1.body.notifications.some((n: any) => n.id === `txpend_${txPendingCancelId}`)).toBe(true);
+
+      const cancelRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${senderToken}`).send({
+        responderUsername: uSender,
+        senderUsername: uSender,
+        actionType: 'CANCEL',
+        transactionId: txPendingCancelId,
+        amount: 35,
+        currency: 'USD',
+        reason: 'Cancelled by sender',
+      });
+      expect(cancelRes.status).toBe(200);
+      expect(cancelRes.body.deletedNotificationIds).toContain(`txpend_${txPendingCancelId}`);
+
+      const pollPendAfter = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
+        username: uReceiver,
+        userId: receiverObj.id,
+      });
+      expect(pollPendAfter.body.notifications.some((n: any) => n.id === `txpend_${txPendingCancelId}`)).toBe(false);
+      expect(pollPendAfter.body.deletedIds).toContain(`txpend_${txPendingCancelId}`);
+
+      // Confirmed debt for negotiation & extension cancellation checks
+      const negTxId = `tx_neg_del_${ts}`;
+      await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${senderToken}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: senderObj.id,
+          senderUsername: uSender,
+          senderName: senderObj.name,
+          targetUsername: uReceiver,
+          transaction: {
+            id: negTxId,
+            contactName: `@${uReceiver}`,
+            signedAmount: -90,
+            originalAmount: 90,
+            originalCurrency: 'USD',
+            category: 'General',
+            flowType: 'YOU_PAID_THEM',
+            isDirectCashflow: false,
+            date: new Date().toISOString(),
+            dueDate: new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${receiverToken}`).send({
+        responderUsername: uReceiver,
+        senderUsername: uSender,
+        actionType: 'CONFIRM',
+        transactionId: negTxId,
+        amount: 90,
+        currency: 'USD',
+      });
+
+      // Round 1 negotiation -> REJECT -> mod_req deleted + recorded in deletedIds
+      await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${senderToken}`).send({
+        transactionId: negTxId,
+        actorUsername: uSender,
+        counterpartyUsername: uReceiver,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 110,
+        currency: 'USD',
+        requireApproval: true,
+        fromNegotiation: true,
+      });
+      const pollMod1 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
+        username: uReceiver,
+        userId: receiverObj.id,
+      });
+      const modNotif1 = pollMod1.body.notifications.find((n: any) => n.transactionId === negTxId && n.type === 'DEBT_MODIFICATION_REQUESTED');
+      expect(modNotif1).toBeDefined();
+
+      const rejMod1 = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${receiverToken}`).send({
+        transactionId: negTxId,
+        actorUsername: uReceiver,
+        counterpartyUsername: uSender,
+        actionType: 'REJECT',
+      });
+      expect(rejMod1.status).toBe(200);
+      expect(rejMod1.body.deletedNotificationIds).toContain(modNotif1.id);
+
+      const pollMod1After = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
+        username: uReceiver,
+        userId: receiverObj.id,
+      });
+      expect(pollMod1After.body.notifications.some((n: any) => n.id === modNotif1.id)).toBe(false);
+      expect(pollMod1After.body.deletedIds).toContain(modNotif1.id);
+
+      // Round 2 negotiation on SAME transaction still pushes a fresh notification -> CANCEL deletes it too
+      await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${senderToken}`).send({
+        transactionId: negTxId,
+        actorUsername: uSender,
+        counterpartyUsername: uReceiver,
+        actionType: 'PROPOSE_OR_APPLY',
+        newAmount: 120,
+        currency: 'USD',
+        requireApproval: true,
+        fromNegotiation: true,
+      });
+      const pollMod2 = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${receiverToken}`).send({
+        username: uReceiver,
+        userId: receiverObj.id,
+      });
+      const modNotif2 = pollMod2.body.notifications.find((n: any) => n.transactionId === negTxId && n.type === 'DEBT_MODIFICATION_REQUESTED');
+      expect(modNotif2).toBeDefined();
+      expect(modNotif2.id).not.toBe(modNotif1.id);
+
+      const cancelMod2 = await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${senderToken}`).send({
+        transactionId: negTxId,
+        actorUsername: uSender,
+        counterpartyUsername: uReceiver,
+        actionType: 'CANCEL',
+      });
+      expect(cancelMod2.status).toBe(200);
+      expect(cancelMod2.body.deletedNotificationIds).toContain(modNotif2.id);
+
+      // Extension REQUEST -> CANCEL -> DEBT_EXTENSION_REQUESTED deleted and recorded in deletedIds
+      await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${receiverToken}`).send({
+        transactionId: negTxId,
+        requestedBy: uReceiver,
+        counterpartyUsername: uSender,
+        actionType: 'REQUEST',
+        newDueDate: new Date(Date.now() + 12 * 24 * 3600 * 1000).toISOString(),
+      });
+      const pollExt = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${senderToken}`).send({
+        username: uSender,
+        userId: senderObj.id,
+      });
+      const extReqNotif = pollExt.body.notifications.find((n: any) => n.transactionId === negTxId && n.type === 'DEBT_EXTENSION_REQUESTED');
+      expect(extReqNotif).toBeDefined();
+
+      const cancelExt = await request(app).post('/api/transactions/extend-debt').set('Authorization', `Bearer ${receiverToken}`).send({
+        transactionId: negTxId,
+        requestedBy: uReceiver,
+        counterpartyUsername: uSender,
+        actionType: 'CANCEL',
+      });
+      expect(cancelExt.status).toBe(200);
+      expect(cancelExt.body.deletedNotificationIds).toContain(extReqNotif.id);
+
+      const pollExtAfter = await request(app).post('/api/notifications/poll').set('Authorization', `Bearer ${senderToken}`).send({
+        username: uSender,
+        userId: senderObj.id,
+      });
+      expect(pollExtAfter.body.notifications.some((n: any) => n.id === extReqNotif.id)).toBe(false);
+      expect(pollExtAfter.body.deletedIds).toContain(extReqNotif.id);
+    });
   });
 
   describe('5. Client Rolling 24h Pending Edit Counter Helpers', () => {
@@ -745,6 +925,425 @@ describe('Unified Notifications & Silent 3-Edit/24h Pending Limit Suite', () => 
 
       const list = notificationService.getNotifications(accId);
       expect(list.filter((n) => n.transactionId === 'tx_shared_ext_1').length).toBe(1);
+    });
+  });
+
+  describe('6. Exhaustive 8-Type Bilateral Notification Lifecycle Matrix', () => {
+    const ts8 = Date.now() + 77;
+    const uA = `mat_a_${ts8}`;
+    const uB = `mat_b_${ts8}`;
+    let tokA = '';
+    let tokB = '';
+    let objA: any = null;
+    let objB: any = null;
+
+    beforeAll(async () => {
+      const rA = await request(app).post('/api/auth/register-init').send({
+        name: 'Matrix User A',
+        username: uA,
+        email: `${uA}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      const rB = await request(app).post('/api/auth/register-init').send({
+        name: 'Matrix User B',
+        username: uB,
+        email: `${uB}@fairshare-test.org`,
+        password: 'Password123!',
+      });
+      objA = rA.body.user;
+      objB = rB.body.user;
+      tokA = rA.body.token as string;
+      tokB = rB.body.token as string;
+
+      for (const [uid, em, tok] of [
+        [objA.id, `${uA}@fairshare-test.org`, tokA],
+        [objB.id, `${uB}@fairshare-test.org`, tokB],
+      ]) {
+        const otpRes = await request(app)
+          .post('/api/auth/send-verification-otp')
+          .set('Authorization', `Bearer ${tok}`)
+          .send({ email: em, userId: uid });
+        await request(app)
+          .post('/api/auth/confirm-verify-email-otp')
+          .set('Authorization', `Bearer ${tok}`)
+          .send({ userId: uid, email: em, otp: otpRes.body?.code });
+      }
+
+      const fr = await request(app)
+        .post('/api/friends/send-request')
+        .set('Authorization', `Bearer ${tokA}`)
+        .send({ senderUsername: uA, targetUsername: uB });
+      expect(fr.status).toBe(200);
+      const reqList = await request(app)
+        .get(`/api/friends/requests?username=${uB}`)
+        .set('Authorization', `Bearer ${tokB}`);
+      const frId = fr.body?.request?.id || reqList.body.incoming[0]?.id;
+      const frAcc = await request(app)
+        .post('/api/friends/respond')
+        .set('Authorization', `Bearer ${tokB}`)
+        .send({ requestId: frId, username: uB, action: 'ACCEPT' });
+      expect(frAcc.status).toBe(200);
+
+      for (const [uid, tok] of [
+        [objA.id, tokA],
+        [objB.id, tokB],
+      ]) {
+        await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({
+          userId: uid,
+          walletCash: 5000,
+          currency: 'USD',
+          walletCurrency: 'USD',
+          mode: 'ONLINE',
+        });
+      }
+    });
+
+    const pollUser = async (username: string, userId: string, token: string) => {
+      const res = await request(app)
+        .post('/api/notifications/poll')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ username, userId });
+      expect(res.status).toBe(200);
+      return res.body as { notifications: any[]; deletedIds: string[] };
+    };
+
+    const specList = [
+      { key: 'lend_u', flowType: 'YOU_PAID_THEM', isReqCashflow: false, dated: false, sign: -1 },
+      { key: 'lend_d', flowType: 'YOU_PAID_THEM', isReqCashflow: false, dated: true, sign: -1 },
+      { key: 'bor_u', flowType: 'THEY_GAVE_YOU', isReqCashflow: false, dated: false, sign: 1 },
+      { key: 'bor_d', flowType: 'THEY_GAVE_YOU', isReqCashflow: false, dated: true, sign: 1 },
+      { key: 'exp_u', flowType: 'EXPENSE', isReqCashflow: true, dated: false, sign: -1 },
+      { key: 'exp_d', flowType: 'EXPENSE', isReqCashflow: true, dated: true, sign: -1 },
+      { key: 'inc_u', flowType: 'INCOME', isReqCashflow: true, dated: false, sign: 1 },
+      { key: 'inc_d', flowType: 'INCOME', isReqCashflow: true, dated: true, sign: 1 },
+    ] as const;
+
+    test('verifies create, edit-pending, edit-direct (cashflow pending), confirm/reject/cancel, counter-negotiation & extension-cancel across ALL 8 bilateral types', async () => {
+      const dueFuture = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+      const dueExtended = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
+
+      for (const spec of specList) {
+        const txMainId = `tx8_${spec.key}_main_${ts8}`;
+        const txAltId = `tx8_${spec.key}_alt_${ts8}`;
+        const initAmt = 100;
+
+        // A) Create primary tx for edit -> confirm -> modify/extend lifecycle
+        const c1 = await request(app)
+          .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tokA}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: objA.id,
+            senderUsername: uA,
+            senderName: objA.name,
+            targetUsername: uB,
+            transaction: {
+              id: txMainId,
+              contactName: `@${uB}`,
+              signedAmount: spec.sign * initAmt,
+              originalAmount: initAmt,
+              originalCurrency: 'USD',
+              category: spec.isReqCashflow ? 'Food' : 'Loan',
+              flowType: spec.flowType,
+              isDirectCashflow: false,
+              ...(spec.isReqCashflow ? { isRequestCashflow: true, requestCashflowKind: spec.flowType } : {}),
+              date: new Date().toISOString(),
+              ...(spec.dated ? { dueDate: dueFuture } : {}),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(c1.status).toBe(200);
+
+        // Receiver B sees TRANSACTION_PENDING; Sender A has none
+        const pollBCreate = await pollUser(uB, objB.id, tokB);
+        expect(pollBCreate.notifications.some((n) => n.id === `txpend_${txMainId}` && n.type === 'TRANSACTION_PENDING')).toBe(true);
+        const pollACreate = await pollUser(uA, objA.id, tokA);
+        expect(pollACreate.notifications.some((n) => n.id === `txpend_${txMainId}`)).toBe(false);
+
+        // Receiver B marks pending notification read
+        await request(app).post('/api/notifications/read').set('Authorization', `Bearer ${tokB}`).send({
+          username: uB,
+          userId: objB.id,
+          notificationId: `txpend_${txMainId}`,
+        });
+
+        // B) Pending Edit: use edit-direct for inc_u/exp_u (tests cashflow pending edit-direct path), edit-pending for others
+        if (spec.key === 'inc_u' || spec.key === 'exp_u') {
+          const edDir = await request(app)
+            .post('/api/transactions/edit-direct')
+            .set('Authorization', `Bearer ${tokA}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              userId: objA.id,
+              username: uA,
+              transactionId: txMainId,
+              updates: {
+                originalAmount: 115,
+                originalCurrency: 'USD',
+              },
+            });
+          expect(edDir.status).toBe(200);
+        } else {
+          const edPend = await request(app)
+            .post('/api/transactions/edit-pending')
+            .set('Authorization', `Bearer ${tokA}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              transactionId: txMainId,
+              senderUsername: uA,
+              newAmount: 115,
+              newCurrency: 'USD',
+            });
+          expect(edPend.status).toBe(200);
+        }
+
+        const pollBEdited = await pollUser(uB, objB.id, tokB);
+        const updatedPend = pollBEdited.notifications.filter((n) => n.id === `txpend_${txMainId}`);
+        expect(updatedPend.length).toBe(1);
+        expect(updatedPend[0].meta?.amount).toBe(115);
+        expect(updatedPend[0].read).toBe(false);
+
+        // C) Receiver B confirms via tx_mirror_ ID -> txpend_ deleted + in deletedIds, ONLY Sender A gets TRANSACTION_CONFIRMED
+        const confRes = await request(app)
+          .post('/api/transactions/respond-online')
+          .set('Authorization', `Bearer ${tokB}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            responderUsername: uB,
+            senderUsername: uA,
+            actionType: 'CONFIRM',
+            transactionId: `tx_mirror_${txMainId}`,
+            amount: 115,
+            currency: 'USD',
+          });
+        expect(confRes.status).toBe(200);
+        expect(confRes.body.deletedNotificationIds).toContain(`txpend_${txMainId}`);
+
+        const pollBAfterConf = await pollUser(uB, objB.id, tokB);
+        expect(pollBAfterConf.notifications.some((n) => n.id === `txpend_${txMainId}`)).toBe(false);
+        expect(pollBAfterConf.deletedIds).toContain(`txpend_${txMainId}`);
+        expect(pollBAfterConf.notifications.some((n) => n.transactionId === txMainId && n.type === 'TRANSACTION_CONFIRMED')).toBe(false);
+
+        const pollAAfterConf = await pollUser(uA, objA.id, tokA);
+        expect(pollAAfterConf.notifications.some((n) => n.transactionId === txMainId && n.type === 'TRANSACTION_CONFIRMED')).toBe(true);
+
+        // D) Post-confirm Modify & Counter-Negotiation (all 6 modifiable types) & Extension Cancel (all 4 dated types)
+        if (!spec.isReqCashflow || spec.dated) {
+          // Propose modification from A -> B gets DEBT_MODIFICATION_REQUESTED
+          const p1 = await request(app)
+            .post('/api/transactions/modify-debt')
+            .set('Authorization', `Bearer ${tokA}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              transactionId: txMainId,
+              actorUsername: uA,
+              counterpartyUsername: uB,
+              actionType: 'PROPOSE_OR_APPLY',
+              newAmount: 135,
+              currency: 'USD',
+              requireApproval: true,
+              fromNegotiation: true,
+            });
+          expect(p1.status).toBe(200);
+          expect(p1.body.requiresApproval).toBe(true);
+
+          const pollBMod1 = await pollUser(uB, objB.id, tokB);
+          const modNotif1 = pollBMod1.notifications.find(
+            (n) => n.type === 'DEBT_MODIFICATION_REQUESTED' && String(n.transactionId || '').replace(/^tx_mirror_/, '') === txMainId
+          );
+          expect(modNotif1).toBeDefined();
+
+          // Counter-negotiate from B (via tx_mirror_) -> supersedes modNotif1 on B AND pushes fresh modNotif2 to A!
+          const p2Counter = await request(app)
+            .post('/api/transactions/modify-debt')
+            .set('Authorization', `Bearer ${tokB}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              transactionId: `tx_mirror_${txMainId}`,
+              actorUsername: uB,
+              counterpartyUsername: uA,
+              actionType: 'PROPOSE_OR_APPLY',
+              newAmount: 125,
+              currency: 'USD',
+              requireApproval: true,
+              fromNegotiation: true,
+            });
+          expect(p2Counter.status).toBe(200);
+          expect(p2Counter.body.deletedNotificationIds).toContain(modNotif1.id);
+
+          const pollBCounter = await pollUser(uB, objB.id, tokB);
+          expect(pollBCounter.notifications.some((n) => n.id === modNotif1.id)).toBe(false);
+          expect(pollBCounter.deletedIds).toContain(modNotif1.id);
+
+          const pollACounter = await pollUser(uA, objA.id, tokA);
+          const modNotif2 = pollACounter.notifications.find(
+            (n) => n.type === 'DEBT_MODIFICATION_REQUESTED' && String(n.transactionId || '').replace(/^tx_mirror_/, '') === txMainId
+          );
+          expect(modNotif2).toBeDefined();
+          expect(modNotif2.id).not.toBe(modNotif1.id);
+
+          // Sender of counter-proposal (B) cancels -> deletes modNotif2 on A cleanly with NO rejection notification
+          const modCancel = await request(app)
+            .post('/api/transactions/modify-debt')
+            .set('Authorization', `Bearer ${tokB}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              transactionId: `tx_mirror_${txMainId}`,
+              actorUsername: uB,
+              counterpartyUsername: uA,
+              actionType: 'CANCEL',
+            });
+          expect(modCancel.status).toBe(200);
+          expect(modCancel.body.deletedNotificationIds).toContain(modNotif2.id);
+
+          const pollAAfterModCancel = await pollUser(uA, objA.id, tokA);
+          expect(pollAAfterModCancel.notifications.some((n) => n.id === modNotif2.id)).toBe(false);
+          expect(pollAAfterModCancel.deletedIds).toContain(modNotif2.id);
+          expect(pollAAfterModCancel.notifications.some((n) => n.type === 'DEBT_MODIFICATION_REJECTED' && String(n.transactionId || '').replace(/^tx_mirror_/, '') === txMainId)).toBe(false);
+
+          // Propose final modification from A -> B accepts -> modNotif3 deleted & A gets DEBT_MODIFICATION_ACCEPTED
+          const p3 = await request(app)
+            .post('/api/transactions/modify-debt')
+            .set('Authorization', `Bearer ${tokA}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              transactionId: txMainId,
+              actorUsername: uA,
+              counterpartyUsername: uB,
+              actionType: 'PROPOSE_OR_APPLY',
+              newAmount: 130,
+              currency: 'USD',
+              requireApproval: true,
+            });
+          expect(p3.status).toBe(200);
+          const pollBMod3 = await pollUser(uB, objB.id, tokB);
+          const modNotif3 = pollBMod3.notifications.find(
+            (n) => n.type === 'DEBT_MODIFICATION_REQUESTED' && String(n.transactionId || '').replace(/^tx_mirror_/, '') === txMainId
+          );
+          expect(modNotif3).toBeDefined();
+
+          const accMod = await request(app)
+            .post('/api/transactions/modify-debt')
+            .set('Authorization', `Bearer ${tokB}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              transactionId: `tx_mirror_${txMainId}`,
+              actorUsername: uB,
+              counterpartyUsername: uA,
+              actionType: 'ACCEPT',
+            });
+          expect(accMod.status).toBe(200);
+          expect(accMod.body.deletedNotificationIds).toContain(modNotif3.id);
+
+          const pollAAfterAccMod = await pollUser(uA, objA.id, tokA);
+          expect(pollAAfterAccMod.notifications.some((n) => n.type === 'DEBT_MODIFICATION_ACCEPTED' && String(n.transactionId || '').replace(/^tx_mirror_/, '') === txMainId)).toBe(true);
+
+          // For all 4 dated types: extend-debt REQUEST -> CANCEL cleans DEBT_EXTENSION_REQUESTED
+          if (spec.dated) {
+            const extReq = await request(app)
+              .post('/api/transactions/extend-debt')
+              .set('Authorization', `Bearer ${tokB}`)
+              .set('x-bypass-cooldown', 'true')
+              .send({
+                transactionId: `tx_mirror_${txMainId}`,
+                requestedBy: uB,
+                counterpartyUsername: uA,
+                actionType: 'REQUEST',
+                newDueDate: dueExtended,
+              });
+            expect(extReq.status).toBe(200);
+
+            const pollAExt = await pollUser(uA, objA.id, tokA);
+            const extNotif = pollAExt.notifications.find(
+              (n) => n.type === 'DEBT_EXTENSION_REQUESTED' && String(n.transactionId || '').replace(/^tx_mirror_/, '') === txMainId
+            );
+            expect(extNotif).toBeDefined();
+
+            const extCan = await request(app)
+              .post('/api/transactions/extend-debt')
+              .set('Authorization', `Bearer ${tokB}`)
+              .set('x-bypass-cooldown', 'true')
+              .send({
+                transactionId: `tx_mirror_${txMainId}`,
+                requestedBy: uB,
+                counterpartyUsername: uA,
+                actionType: 'CANCEL',
+              });
+            expect(extCan.status).toBe(200);
+            expect(extCan.body.deletedNotificationIds).toContain(extNotif.id);
+
+            const pollAAfterExtCan = await pollUser(uA, objA.id, tokA);
+            expect(pollAAfterExtCan.notifications.some((n) => n.id === extNotif.id)).toBe(false);
+            expect(pollAAfterExtCan.deletedIds).toContain(extNotif.id);
+          }
+        } else {
+          // Undated settled cashflows (exp_u, inc_u) must NOT allow post-confirm modify-debt
+          const blockedMod = await request(app)
+            .post('/api/transactions/modify-debt')
+            .set('Authorization', `Bearer ${tokA}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              transactionId: txMainId,
+              actorUsername: uA,
+              counterpartyUsername: uB,
+              actionType: 'PROPOSE_OR_APPLY',
+              newAmount: 140,
+              currency: 'USD',
+              requireApproval: true,
+            });
+          expect(blockedMod.status).toBeGreaterThanOrEqual(400);
+        }
+
+        // E) Secondary pending tx: alternate between REJECT (by B) and CANCEL (by A) across all 8 types
+        const c2 = await request(app)
+          .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${tokA}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: objA.id,
+            senderUsername: uA,
+            senderName: objA.name,
+            targetUsername: uB,
+            transaction: {
+              id: txAltId,
+              contactName: `@${uB}`,
+              signedAmount: spec.sign * 45,
+              originalAmount: 45,
+              originalCurrency: 'USD',
+              category: spec.isReqCashflow ? 'Food' : 'Loan',
+              flowType: spec.flowType,
+              isDirectCashflow: false,
+              ...(spec.isReqCashflow ? { isRequestCashflow: true, requestCashflowKind: spec.flowType } : {}),
+              date: new Date().toISOString(),
+              ...(spec.dated ? { dueDate: dueFuture } : {}),
+              mode: 'ONLINE',
+              status: 'PENDING_APPROVAL',
+            },
+          });
+        expect(c2.status).toBe(200);
+
+        const isCancelCase = spec.dated;
+        const respAlt = await request(app)
+          .post('/api/transactions/respond-online')
+          .set('Authorization', `Bearer ${isCancelCase ? tokA : tokB}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            responderUsername: isCancelCase ? uA : uB,
+            senderUsername: uA,
+            actionType: isCancelCase ? 'CANCEL' : 'REJECT',
+            transactionId: isCancelCase ? txAltId : `tx_mirror_${txAltId}`,
+            amount: 45,
+            currency: 'USD',
+            reason: isCancelCase ? 'Cancelled by sender' : 'Rejected by receiver',
+          });
+        expect(respAlt.status).toBe(200);
+        expect(respAlt.body.deletedNotificationIds).toContain(`txpend_${txAltId}`);
+
+        const pollBAfterAlt = await pollUser(uB, objB.id, tokB);
+        expect(pollBAfterAlt.notifications.some((n) => n.id === `txpend_${txAltId}`)).toBe(false);
+        expect(pollBAfterAlt.deletedIds).toContain(`txpend_${txAltId}`);
+      }
     });
   });
 });

@@ -2655,7 +2655,7 @@ export const apiService = {
     reason?: string;
     skipSenderRefund?: boolean;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; transaction?: Transaction; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       const executeRespond = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
@@ -2908,6 +2908,7 @@ export const apiService = {
     serverWalletApplied?: boolean;
     pendingAmountModification?: any;
     transaction?: Transaction;
+    deletedNotificationIds?: string[];
     message?: string;
     error?: string;
     stepUpRequired?: boolean;
@@ -3464,7 +3465,7 @@ export const apiService = {
     reason?: string;
     counterpartyUsername?: string;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; error?: string; transaction?: Transaction; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; error?: string; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       const executeExtend = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);

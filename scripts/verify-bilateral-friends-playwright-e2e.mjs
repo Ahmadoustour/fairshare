@@ -1418,8 +1418,20 @@ async function runPlaywrightBilateralFriendsSuite() {
       // 4e. NotificationCenterModal UI on BOTH Owner & Friend 1 (capture deleted notif IDs, mark read, delete one notification, close)
       const [preDelOwnNotifs, preDelF1Notifs] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
       for (const npage of [ownPage, f1Page]) {
+        const notifSyncPromise = npage
+          .waitForResponse(
+            (r) =>
+              r.url().includes('/api/notifications') &&
+              !r.url().includes('/read') &&
+              !r.url().includes('/delete') &&
+              r.status() === 200,
+            { timeout: 10000 }
+          )
+          .catch(() => null);
         await npage.reload({ waitUntil: 'domcontentloaded' });
         await waitForAuthenticatedShell(npage);
+        await notifSyncPromise;
+        await npage.waitForTimeout(150);
         await npage.getByRole('button', { name: 'الإشعارات والتنبيهات' }).click();
         const notifModal = npage.locator('div.fixed.inset-0').last();
         await notifModal.waitFor({ state: 'visible', timeout: 8000 });

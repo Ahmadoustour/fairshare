@@ -3672,6 +3672,13 @@ export default function App() {
 
                 // 1. Transaction Confirmed
                 if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'CONFIRMED') {
+                  const syncConfTxIds = [ntx.id, ntx.originalTxId].filter(Boolean) as string[];
+                  if (syncConfTxIds.length > 0) {
+                    notificationService.pruneExpiredPendingRequestNotifications(
+                      { pendingTxIds: syncConfTxIds, settleTxIds: syncConfTxIds },
+                      activeAccount.id
+                    );
+                  }
                   const isDatedRequest = Boolean(ntx.isRequestCashflow && ntx.dueDate);
                   if (!isDatedRequest && (ntx.signedAmount > 0 || ntx.flowType === 'THEY_GAVE_YOU')) {
                     // Borrower's loan confirmed by lender -> credit wallet cash!
@@ -3729,6 +3736,13 @@ export default function App() {
 
                 // 2. Transaction Rejected or Cancelled (Filter out if acted upon by current user themselves!)
                 else if (match && match.status === 'PENDING_APPROVAL' && ntx.status === 'REJECTED') {
+                  const syncRejTxIds = [ntx.id, ntx.originalTxId].filter(Boolean) as string[];
+                  if (syncRejTxIds.length > 0) {
+                    notificationService.pruneExpiredPendingRequestNotifications(
+                      { pendingTxIds: syncRejTxIds, settleTxIds: syncRejTxIds },
+                      activeAccount.id
+                    );
+                  }
                   const currentUsername = authUser?.username?.replace(/^@/, '').toLowerCase();
                   const senderUser = (ntx.senderUsername || '').replace(/^@/, '').toLowerCase();
                   const rejectedBy = (ntx.rejectedBy || ntx.canceledBy || match.rejectedBy || match.canceledBy || '')
@@ -3906,14 +3920,23 @@ export default function App() {
               const oldHistLen = Array.isArray(match?.extensionHistory) ? match.extensionHistory.length : 0;
               if (!isDirectOnlyTransaction(ntx) && newHistLen > oldHistLen) {
                 const latest = ntx.extensionHistory![newHistLen - 1];
+                const isLatestExtCancel =
+                  latest.status === 'CANCELLED' ||
+                  Boolean(latest.reason && /ملغاة|ملغى|إلغاء|سحب|cancel/i.test(latest.reason));
+                if (isLatestExtCancel) {
+                  const syncCancelExtTxIds = [ntx.id, ntx.originalTxId].filter(Boolean) as string[];
+                  if (syncCancelExtTxIds.length > 0) {
+                    notificationService.pruneExpiredPendingRequestNotifications(
+                      { extTxIds: syncCancelExtTxIds },
+                      activeAccount.id
+                    );
+                  }
+                }
                 const extByClean = cleanUsername(latest.extendedBy);
                 if (!extByClean || !myExtNames.has(extByClean)) {
                   const extAmt = Math.abs(Number(ntx.remainingAmount ?? ntx.originalAmount ?? ntx.signedAmount ?? 0));
                   const extCurr = ntx.originalCurrency || 'USD';
                   const actorU = latest.extendedBy || ntx.contactName;
-                  const isLatestExtCancel =
-                    latest.status === 'CANCELLED' ||
-                    Boolean(latest.reason && /ملغاة|ملغى|إلغاء|سحب|cancel/i.test(latest.reason));
                   if (isLatestExtCancel) {
                     const actorClean = String(actorU || '').replace(/^@+/, '');
                     notificationService.addNotification({
@@ -4037,7 +4060,7 @@ export default function App() {
                   isArabic,
                 });
                 notificationService.addNotification({
-                  id: `mod_req_${canonicalTxKey}`,
+                  id: pm.modId ? `mod_req_${canonicalTxKey}_${pm.modId}` : `mod_req_${canonicalTxKey}`,
                   type: 'DEBT_MODIFICATION_REQUESTED',
                   title: modReqTitle,
                   message: modReqMsg,
@@ -4065,6 +4088,19 @@ export default function App() {
               // 8. Debt Amount Modification History Updates (Notify ONLY requester on ACCEPT/REJECT; counterparty on APPLIED_DIRECTLY)
               const newModHistLen = Array.isArray(ntx.amountModificationHistory) ? ntx.amountModificationHistory.length : 0;
               const oldModHistLen = Array.isArray(match?.amountModificationHistory) ? match.amountModificationHistory.length : 0;
+              if (
+                !isDirectOnlyTransaction(ntx) &&
+                (newModHistLen > oldModHistLen ||
+                  (match?.pendingAmountModification?.status === 'PENDING' && !ntx.pendingAmountModification))
+              ) {
+                const syncModTxIds = [ntx.id, ntx.originalTxId].filter(Boolean) as string[];
+                if (syncModTxIds.length > 0) {
+                  notificationService.pruneExpiredPendingRequestNotifications(
+                    { modTxIds: syncModTxIds },
+                    activeAccount.id
+                  );
+                }
+              }
               if (!isDirectOnlyTransaction(ntx) && newModHistLen > oldModHistLen) {
                 const latestMod = ntx.amountModificationHistory![newModHistLen - 1];
                 const modByClean = String(latestMod.modifiedBy || '').replace(/^@/, '').toLowerCase();
@@ -5628,6 +5664,14 @@ export default function App() {
               storageService.saveContacts(committedCancelContacts, activeAccount.id, activeAccount.mode);
             }
             syncCurrentLedger(committedCancelContacts, committedCancelTxs, resolvedCancelCash, cancelSyncSettings);
+            const cancelTxIds = [id, tx.originalTxId, srvCancelTx?.id, srvCancelTx?.originalTxId].filter(Boolean) as string[];
+            if (Array.isArray(resp.deletedNotificationIds) && resp.deletedNotificationIds.length > 0) {
+              notificationService.mergeServerNotifications([], activeAccount.id, resp.deletedNotificationIds);
+            }
+            notificationService.pruneExpiredPendingRequestNotifications(
+              { pendingTxIds: cancelTxIds, settleTxIds: cancelTxIds },
+              activeAccount.id
+            );
             if (counterUser) {
               broadcastRealtimeSync();
             }
@@ -8996,6 +9040,9 @@ export default function App() {
                   storageService.saveTransactions(finalCase2Txs, activeAccount.id, activeAccount.mode);
                 }
                 syncCurrentLedger(updatedContacts, finalCase2Txs, finalCase2WalletCash, finalCase2Settings);
+                if (Array.isArray((res as any)?.deletedNotificationIds) && (res as any).deletedNotificationIds.length > 0) {
+                  notificationService.mergeServerNotifications([], activeAccount.id, (res as any).deletedNotificationIds);
+                }
               },
             })
           );
@@ -9160,6 +9207,9 @@ export default function App() {
           setTransactions(finalTxsCaseB);
           storageService.saveTransactions(finalTxsCaseB, activeAccount.id, activeAccount.mode);
           syncCurrentLedger(contactsRef.current, finalTxsCaseB);
+          if (Array.isArray((res as any)?.deletedNotificationIds) && (res as any).deletedNotificationIds.length > 0) {
+            notificationService.mergeServerNotifications([], activeAccount.id, (res as any).deletedNotificationIds);
+          }
           if (res.success && res.message) {
             showToast(translateServerMessage(res.message, settingsRef.current.language));
             return;
@@ -9722,6 +9772,11 @@ export default function App() {
                 storageService.saveContacts(committedAccContacts, activeAccount.id, activeAccount.mode);
               }
               syncCurrentLedger(committedAccContacts, committedAccTxs, finalAccCash, finalAccSettings);
+              const modAccTxIds = [tx.id, tx.originalTxId, srvAccTx?.id, srvAccTx?.originalTxId].filter(Boolean) as string[];
+              if (Array.isArray(resMod?.deletedNotificationIds) && resMod.deletedNotificationIds.length > 0) {
+                notificationService.mergeServerNotifications([], activeAccount.id, resMod.deletedNotificationIds);
+              }
+              notificationService.pruneExpiredPendingRequestNotifications({ modTxIds: modAccTxIds }, activeAccount.id);
               broadcastRealtimeSync();
             },
           })
@@ -9842,6 +9897,11 @@ export default function App() {
               storageService.saveTransactions(committedRejTxs, activeAccount.id, activeAccount.mode);
             }
             syncCurrentLedger(contactsRef.current, committedRejTxs);
+            const modRejTxIds = [tx.id, tx.originalTxId, srvRejTx?.id, srvRejTx?.originalTxId].filter(Boolean) as string[];
+            if (Array.isArray(resModRej?.deletedNotificationIds) && resModRej.deletedNotificationIds.length > 0) {
+              notificationService.mergeServerNotifications([], activeAccount.id, resModRej.deletedNotificationIds);
+            }
+            notificationService.pruneExpiredPendingRequestNotifications({ modTxIds: modRejTxIds }, activeAccount.id);
             broadcastRealtimeSync();
           },
         })
@@ -10151,6 +10211,13 @@ export default function App() {
           setTransactions(deduped);
           storageService.saveTransactions(deduped, activeAccount.id, activeAccount.mode);
           syncCurrentLedger(contactsRef.current || contacts, deduped);
+          if (Array.isArray((res as any).deletedNotificationIds) && (res as any).deletedNotificationIds.length > 0) {
+            notificationService.mergeServerNotifications([], activeAccount.id, (res as any).deletedNotificationIds);
+          }
+          notificationService.pruneExpiredPendingRequestNotifications(
+            { modTxIds: [tx.id, tx.originalTxId, authTx?.id, authTx?.originalTxId].filter(Boolean) as string[] },
+            activeAccount.id
+          );
 
           if (!isDirectOnlyTransaction(tx)) {
             const counterAcc = accounts.find(
@@ -10168,7 +10235,7 @@ export default function App() {
                 isArabic,
               });
               notificationService.addNotification({
-                id: `mod_req_${tx.id}`,
+                id: negModId ? `mod_req_${tx.id}_${negModId}` : `mod_req_${tx.id}`,
                 type: 'DEBT_MODIFICATION_REQUESTED',
                 title: modReqTitle,
                 message: modReqMsg,
@@ -10620,6 +10687,11 @@ export default function App() {
             if (targetTx?.originalTxId) {
               notificationService.removePendingNotifications(targetTx.originalTxId, activeAccount.id);
             }
+            const conflictTxIds = [txId, targetTx?.originalTxId].filter(Boolean) as string[];
+            notificationService.pruneExpiredPendingRequestNotifications(
+              { pendingTxIds: conflictTxIds, settleTxIds: conflictTxIds },
+              activeAccount.id
+            );
             showToast(
               isArabic
                 ? '⚠️ تعذر التأكيد: قام الطرف الآخر بإلغاء المعاملة قبل قليل، وتم تحديث السجل كمعاملة ملغاة!'
@@ -10662,6 +10734,14 @@ export default function App() {
               storageService.saveContacts(committedVerifyContacts, activeAccount.id, activeAccount.mode);
             }
             syncCurrentLedger(committedVerifyContacts, committedVerifyTxs, committedVerifyCash, committedVerifySettings);
+            const verifyTxIds = [txId, targetTx?.originalTxId, srvVerifyTx?.id, srvVerifyTx?.originalTxId].filter(Boolean) as string[];
+            if (Array.isArray(res.deletedNotificationIds) && res.deletedNotificationIds.length > 0) {
+              notificationService.mergeServerNotifications([], activeAccount.id, res.deletedNotificationIds);
+            }
+            notificationService.pruneExpiredPendingRequestNotifications(
+              { pendingTxIds: verifyTxIds, settleTxIds: verifyTxIds },
+              activeAccount.id
+            );
             broadcastRealtimeSync();
           }
         })
@@ -11394,6 +11474,11 @@ export default function App() {
               storageService.saveTransactions(committedExtTxs, activeAccount.id, activeAccount.mode);
             }
             syncCurrentLedger(contactsRef.current, committedExtTxs);
+            const cancelExtTxIds = [txId, targetTx?.originalTxId, srvExtTx?.id, srvExtTx?.originalTxId].filter(Boolean) as string[];
+            if (Array.isArray(extRes?.deletedNotificationIds) && extRes.deletedNotificationIds.length > 0) {
+              notificationService.mergeServerNotifications([], activeAccount.id, extRes.deletedNotificationIds);
+            }
+            notificationService.pruneExpiredPendingRequestNotifications({ extTxIds: cancelExtTxIds }, activeAccount.id);
             broadcastRealtimeSync();
           },
         })
