@@ -10340,7 +10340,37 @@ export async function runLiveBotSuite(options = {}) {
     // =========================================================================
     log('▶ Invariant 2: Tri-Currency Cross-Settlement, Variable-Rate Multi-Installments & Triangular Parity');
 
+    const liveRatesInit19E = (await api('/api/rates/status', 'GET')).body?.rates || {};
+    const getTxRate19E = (crRes, curr) => {
+      if (curr === 'USD') return 1;
+      const snap = crRes?.body?.transaction?.fixedRatesFromUSD;
+      const v = snap?.[curr] ?? liveRatesInit19E?.[curr];
+      if (Number.isFinite(Number(v)) && Number(v) > 0) return Number(v);
+      const fb = { EUR: 0.92, GBP: 0.79, SAR: 3.75, AED: 3.67, CAD: 1.36 };
+      return fb[curr] || 1;
+    };
+    const buildTriRates = (currA, currB, currC, crRes) => {
+      const rA = getTxRate19E(crRes, currA);
+      const rB = getTxRate19E(crRes, currB);
+      const rC = getTxRate19E(crRes, currC);
+      return { rateAtoB: rB / rA, rateBtoC: rC / rB, rateAtoC: rC / rA };
+    };
+    const exactTriPayB = (targetAmtInA, currA, currB, crRes) => {
+      const rA = getTxRate19E(crRes, currA);
+      const rB = getTxRate19E(crRes, currB);
+      return Math.round((targetAmtInA * (rB / rA)) * 10000) / 10000;
+    };
+    const exactPartialPay = (targetAmtInDebt, debtCurr, payCurr, crRes) => {
+      const rD = getTxRate19E(crRes, debtCurr);
+      const rP = getTxRate19E(crRes, payCurr);
+      return {
+        paymentAmount: Math.round((targetAmtInDebt * (rP / rD)) * 10000) / 10000,
+        exchangeRate: rP / rD,
+      };
+    };
+
     // Triangular parity mismatch guard (> 5% arbitrage divergence rejected)
+    const badTriRates = buildTriRates('EUR', 'USD', 'SAR', null);
     const badTriRes = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: w1NetTxA,
       payerUsername: secRegB.username,
@@ -10350,14 +10380,14 @@ export async function runLiveBotSuite(options = {}) {
       accountLedgerCurrency: 'SAR',
       paymentAmountInB: 100,
       exchangeRates: {
-        rateAtoB: 1.08,
-        rateBtoC: 3.75,
-        rateAtoC: 9.99, // Wildly divergent rate (4.05 vs 9.99)
+        rateAtoB: badTriRates.rateAtoB,
+        rateBtoC: badTriRates.rateBtoC,
+        rateAtoC: 9.99, // Wildly divergent rate vs theoretical rateAtoB * rateBtoC
       },
     });
     assert(badTriRes.status === 400 && badTriRes.body?.success === false, 'Tri-Currency Settlement: Divergent triangular exchange rates rejected with 400');
 
-    // ▶ WAY 1 (Online): Debt 100 EUR -> Installment 1 in USD @ 1.08, Installment 2 in GBP @ 0.85
+    // ▶ WAY 1 (Online): Debt 100 EUR -> Installment 1 in USD, Installment 2 in GBP
     const triTxW1 = `tx_tri_w1_${ts}`;
     const crTriW1 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRA.body?.user?.id,
@@ -10380,20 +10410,17 @@ export async function runLiveBotSuite(options = {}) {
     assert(crTriW1.status === 200, 'WAY 1 Tri-Currency: Pending debt created');
     await confirmBilateralDebt(triTxW1, secRegA.username, secRegB.username);
 
-    // Installment 1: Payer pays 54.35 USD (= 50 EUR settled at server rate 1/0.92, credited as SAR)
+    // Installment 1: Payer pays equivalent USD for 50 EUR settled at server rate, credited as SAR
+    const triW1Rates1 = buildTriRates('EUR', 'USD', 'SAR', crTriW1);
     const triW1Part1 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW1,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 54.35,
+      paymentAmountInB: exactTriPayB(50, 'EUR', 'USD', crTriW1),
       payerUsername: secRegB.username,
       recipientUsername: secRegA.username,
-      exchangeRates: {
-        rateAtoB: 1 / 0.92,
-        rateBtoC: 3.75,
-        rateAtoC: 3.75 / 0.92,
-      },
+      exchangeRates: triW1Rates1,
     });
     assert(triW1Part1.status === 200, 'WAY 1 Tri-Currency Installment 1: Returns 200 OK');
     assert(triW1Part1.body?.triCurrencySettled === true, 'WAY 1 Tri-Currency Installment 1: Flags triCurrencySettled: true');
@@ -10401,33 +10428,30 @@ export async function runLiveBotSuite(options = {}) {
     assert(triW1Part1.body?.remainingAmount === 50, 'WAY 1 Tri-Currency Installment 1: 50 EUR base debt remaining');
     assert(triW1Part1.body?.isSettled === false, 'WAY 1 Tri-Currency Installment 1: Transaction remains unsettled');
 
-    // Attempted Tri-Currency Overpayment: Payer attempts 65 USD (> 50 EUR remaining) -> strictly rejected
+    // Attempted Tri-Currency Overpayment: Payer attempts > 50 EUR equivalent in USD -> strictly rejected
     const triW1Over = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW1,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 65,
+      paymentAmountInB: Math.ceil(exactTriPayB(65, 'EUR', 'USD', crTriW1)),
       payerUsername: secRegB.username,
       recipientUsername: secRegA.username,
-      exchangeRates: { rateAtoB: 1 / 0.92, rateBtoC: 3.75, rateAtoC: 3.75 / 0.92 },
+      exchangeRates: triW1Rates1,
     });
     assert(triW1Over.status === 400 && triW1Over.body?.overpaymentBlocked === true, 'WAY 1 Tri-Currency Overpayment: Strictly rejected with 400 Bad Request');
 
-    // Installment 2 (Different Currency GBP & Server Rate 0.79/0.92): Payer pays 42.935 GBP (= 50 EUR settled)
+    // Installment 2 (Different Currency GBP): Payer pays equivalent GBP for 50 EUR settled
+    const triW1Rates2 = buildTriRates('EUR', 'GBP', 'SAR', crTriW1);
     const validTriW1 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW1,
       debtCurrency: 'EUR',
       settlementCurrency: 'GBP',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 42.935,
+      paymentAmountInB: exactTriPayB(50, 'EUR', 'GBP', crTriW1),
       payerUsername: secRegB.username,
       recipientUsername: secRegA.username,
-      exchangeRates: {
-        rateAtoB: 0.79 / 0.92,
-        rateBtoC: 3.75 / 0.79,
-        rateAtoC: 3.75 / 0.92,
-      },
+      exchangeRates: triW1Rates2,
     });
     assert(validTriW1.status === 200, 'WAY 1 Tri-Currency Installment 2 (GBP): Returns 200 OK');
     assert(validTriW1.body?.remainingAmount === 0, 'WAY 1 Tri-Currency Installment 2: 0 EUR remaining');
@@ -10437,8 +10461,8 @@ export async function runLiveBotSuite(options = {}) {
       validTriW1.body.repaymentHistory.length === 2 &&
       validTriW1.body.repaymentHistory[0].currencyB === 'USD' &&
       validTriW1.body.repaymentHistory[1].currencyB === 'GBP' &&
-      Math.abs((validTriW1.body.repaymentHistory[0].rates?.rateAtoB || 0) - (1 / 0.92)) < 0.0001 &&
-      Math.abs((validTriW1.body.repaymentHistory[1].rates?.rateAtoB || 0) - (0.79 / 0.92)) < 0.0001,
+      Math.abs((validTriW1.body.repaymentHistory[0].rates?.rateAtoB || 0) - triW1Rates1.rateAtoB) < 0.0001 &&
+      Math.abs((validTriW1.body.repaymentHistory[1].rates?.rateAtoB || 0) - triW1Rates2.rateAtoB) < 0.0001,
       'WAY 1 Tri-Currency History: Documents both installments with distinct currencies (USD -> GBP) and changing rates in repaymentHistory'
     );
 
@@ -10465,42 +10489,44 @@ export async function runLiveBotSuite(options = {}) {
     assert(crTriW2.status === 200, 'WAY 2 Tri-Currency: Pending debt created');
     await confirmBilateralDebt(triTxW2, secSubA.username, secSubB.username);
 
-    // Installment 1: 27.17 USD (= 25 EUR settled at server rate, 25 EUR remaining)
+    // Installment 1: 25 EUR settled at server rate, 25 EUR remaining
+    const triW2Rates1 = buildTriRates('EUR', 'USD', 'AED', crTriW2);
     const triW2Part1 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW2,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'AED',
-      paymentAmountInB: 27.17,
+      paymentAmountInB: exactTriPayB(25, 'EUR', 'USD', crTriW2),
       payerUsername: secSubB.username,
       recipientUsername: secSubA.username,
-      exchangeRates: { rateAtoB: 1 / 0.92, rateBtoC: 3.67, rateAtoC: 3.67 / 0.92 },
+      exchangeRates: triW2Rates1,
     });
     assert(triW2Part1.status === 200 && triW2Part1.body?.remainingAmount === 25, 'WAY 2 Tri-Currency Installment 1: Sub-account 25 EUR remaining');
 
-    // Overpayment attempt: 35 USD (= 32.20 EUR > 25 EUR) -> rejected
+    // Overpayment attempt: > 25 EUR -> rejected
     const triW2Over = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW2,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'AED',
-      paymentAmountInB: 35,
+      paymentAmountInB: Math.ceil(exactTriPayB(32, 'EUR', 'USD', crTriW2)),
       payerUsername: secSubB.username,
       recipientUsername: secSubA.username,
-      exchangeRates: { rateAtoB: 1 / 0.92, rateBtoC: 3.67, rateAtoC: 3.67 / 0.92 },
+      exchangeRates: triW2Rates1,
     });
     assert(triW2Over.status === 400 && triW2Over.body?.overpaymentBlocked === true, 'WAY 2 Tri-Currency Overpayment: Sub-account overpayment strictly rejected');
 
-    // Installment 2 (Different Currency SAR): 101.90 SAR (= 25 EUR settled, 0 remaining)
+    // Installment 2 (Different Currency SAR): 25 EUR settled, 0 remaining
+    const triW2Rates2 = buildTriRates('EUR', 'SAR', 'AED', crTriW2);
     const validTriW2 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW2,
       debtCurrency: 'EUR',
       settlementCurrency: 'SAR',
       accountLedgerCurrency: 'AED',
-      paymentAmountInB: 101.9,
+      paymentAmountInB: exactTriPayB(25, 'EUR', 'SAR', crTriW2),
       payerUsername: secSubB.username,
       recipientUsername: secSubA.username,
-      exchangeRates: { rateAtoB: 3.75 / 0.92, rateBtoC: 3.67 / 3.75, rateAtoC: 3.67 / 0.92 },
+      exchangeRates: triW2Rates2,
     });
     assert(validTriW2.status === 200 && validTriW2.body?.remainingAmount === 0 && validTriW2.body?.isSettled === true, 'WAY 2 Tri-Currency: Sub-account 50 EUR fully settled across variable-currency installments');
     assert(
@@ -10534,42 +10560,44 @@ export async function runLiveBotSuite(options = {}) {
     assert(crTriW3.status === 200, 'WAY 3 Tri-Currency: Pending debt created');
     await confirmBilateralDebt(triTxW3, secRegA.username, secSubB.username);
 
-    // Installment 1: 40.76 USD (= 37.5 EUR settled)
+    // Installment 1: 37.5 EUR settled
+    const triW3Rates1 = buildTriRates('EUR', 'USD', 'SAR', crTriW3);
     const triW3Part1 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW3,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 40.76,
+      paymentAmountInB: exactTriPayB(37.5, 'EUR', 'USD', crTriW3),
       payerUsername: secSubB.username,
       recipientUsername: secRegA.username,
-      exchangeRates: { rateAtoB: 1 / 0.92, rateBtoC: 3.75, rateAtoC: 3.75 / 0.92 },
+      exchangeRates: triW3Rates1,
     });
     assert(triW3Part1.status === 200 && triW3Part1.body?.remainingAmount === 37.5, 'WAY 3 Tri-Currency Installment 1: Cross-origin 37.5 EUR remaining');
 
-    // Overpayment attempt: 50 USD (> 37.5 EUR) -> rejected
+    // Overpayment attempt: > 37.5 EUR -> rejected
     const triW3Over = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW3,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 50,
+      paymentAmountInB: Math.ceil(exactTriPayB(48, 'EUR', 'USD', crTriW3)),
       payerUsername: secSubB.username,
       recipientUsername: secRegA.username,
-      exchangeRates: { rateAtoB: 1 / 0.92, rateBtoC: 3.75, rateAtoC: 3.75 / 0.92 },
+      exchangeRates: triW3Rates1,
     });
     assert(triW3Over.status === 400 && triW3Over.body?.overpaymentBlocked === true, 'WAY 3 Tri-Currency Overpayment: Cross-origin overpayment rejected');
 
-    // Installment 2 (Different Currency CAD): 55.43 CAD (= 37.5 EUR settled)
+    // Installment 2 (Different Currency CAD): 37.5 EUR settled
+    const triW3Rates2 = buildTriRates('EUR', 'CAD', 'SAR', crTriW3);
     const validTriW3 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW3,
       debtCurrency: 'EUR',
       settlementCurrency: 'CAD',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 55.43,
+      paymentAmountInB: exactTriPayB(37.5, 'EUR', 'CAD', crTriW3),
       payerUsername: secSubB.username,
       recipientUsername: secRegA.username,
-      exchangeRates: { rateAtoB: 1.36 / 0.92, rateBtoC: 3.75 / 1.36, rateAtoC: 3.75 / 0.92 },
+      exchangeRates: triW3Rates2,
     });
     assert(validTriW3.status === 200 && validTriW3.body?.remainingAmount === 0 && validTriW3.body?.isSettled === true, 'WAY 3 Tri-Currency: Cross-origin debt fully settled across variable-currency installments');
     assert(
@@ -10603,42 +10631,44 @@ export async function runLiveBotSuite(options = {}) {
     assert(crTriW4.status === 200, 'WAY 4 Tri-Currency: Pending debt created');
     await confirmBilateralDebt(triTxW4, secSubA.username, secRegB.username);
 
-    // Installment 1: 65.22 USD (= 60 EUR settled)
+    // Installment 1: 60 EUR settled
+    const triW4Rates1 = buildTriRates('EUR', 'USD', 'SAR', crTriW4);
     const triW4Part1 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW4,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 65.22,
+      paymentAmountInB: exactTriPayB(60, 'EUR', 'USD', crTriW4),
       payerUsername: secRegB.username,
       recipientUsername: secSubA.username,
-      exchangeRates: { rateAtoB: 1 / 0.92, rateBtoC: 3.75, rateAtoC: 3.75 / 0.92 },
+      exchangeRates: triW4Rates1,
     });
     assert(triW4Part1.status === 200 && triW4Part1.body?.remainingAmount === 60, 'WAY 4 Tri-Currency Installment 1: 60 EUR remaining');
 
-    // Overpayment attempt: 80 USD (> 60 EUR) -> rejected
+    // Overpayment attempt: > 60 EUR -> rejected
     const triW4Over = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW4,
       debtCurrency: 'EUR',
       settlementCurrency: 'USD',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 80,
+      paymentAmountInB: Math.ceil(exactTriPayB(75, 'EUR', 'USD', crTriW4)),
       payerUsername: secRegB.username,
       recipientUsername: secSubA.username,
-      exchangeRates: { rateAtoB: 1 / 0.92, rateBtoC: 3.75, rateAtoC: 3.75 / 0.92 },
+      exchangeRates: triW4Rates1,
     });
     assert(triW4Over.status === 400 && triW4Over.body?.overpaymentBlocked === true, 'WAY 4 Tri-Currency Overpayment: Inverted overpayment rejected');
 
-    // Installment 2 (Different Currency AED): 239.35 AED (= 60 EUR settled)
+    // Installment 2 (Different Currency AED): 60 EUR settled
+    const triW4Rates2 = buildTriRates('EUR', 'AED', 'SAR', crTriW4);
     const validTriW4 = await api('/api/transactions/tri-currency-settle', 'POST', {
       debtTransactionId: triTxW4,
       debtCurrency: 'EUR',
       settlementCurrency: 'AED',
       accountLedgerCurrency: 'SAR',
-      paymentAmountInB: 239.35,
+      paymentAmountInB: exactTriPayB(60, 'EUR', 'AED', crTriW4),
       payerUsername: secRegB.username,
       recipientUsername: secSubA.username,
-      exchangeRates: { rateAtoB: 3.67 / 0.92, rateBtoC: 3.75 / 3.67, rateAtoC: 3.75 / 0.92 },
+      exchangeRates: triW4Rates2,
     });
     assert(validTriW4.status === 200 && validTriW4.body?.isSettled === true && validTriW4.body?.remainingAmount === 0, 'WAY 4 Tri-Currency: Inverted cross-origin debt fully settled across variable-currency installments');
     assert(
@@ -10655,7 +10685,7 @@ export async function runLiveBotSuite(options = {}) {
     // =========================================================================
     log('▶ Invariant 3: Foreign Currency Overpayment Guard & Multi-Installment Partial Repayment Across The 4 Ways');
 
-    // ▶ WAY 1 (Online): 100 EUR debt -> Overpayment in stronger currency GBP (90 GBP = 104.81 EUR > 100 EUR) strictly rejected!
+    // ▶ WAY 1 (Online): 100 EUR debt -> Overpayment in stronger currency GBP (> 100 EUR debt) strictly rejected!
     const overTxW1 = `tx_over_w1_${ts}`;
     const crOverW1 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRA.body?.user?.id,
@@ -10678,35 +10708,38 @@ export async function runLiveBotSuite(options = {}) {
     assert(crOverW1.status === 200, 'WAY 1 Overpayment Guard: Pending debt created');
     await confirmBilateralDebt(overTxW1, secRegA.username, secRegB.username);
 
-    // Payer attempts 90 GBP (numerically < 100, but 90 * 0.92 / 0.79 = 104.81 EUR > 100 EUR debt!)
+    // Payer attempts GBP overpayment (numerically < 100 when GBP stronger than EUR, but > 100 EUR debt!)
+    const overGbpPayW1 = exactPartialPay(105, 'EUR', 'GBP', crOverW1);
     const overResW1 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW1,
       payerUsername: secRegB.username,
       recipientUsername: secRegA.username,
-      paymentAmount: 90,
+      paymentAmount: Math.round(overGbpPayW1.paymentAmount * 100) / 100,
       paymentCurrency: 'GBP',
-      exchangeRate: 0.79 / 0.92,
+      exchangeRate: overGbpPayW1.exchangeRate,
       note: 'محاولة سداد زائد بالجنيه الإسترليني لدين يورو',
     });
-    assert(overResW1.status === 400, 'WAY 1 Overpayment Guard: Cross-currency overpayment (90 GBP = 104.81 EUR > 100 EUR) rejected with 400');
+    assert(overResW1.status === 400, 'WAY 1 Overpayment Guard: Cross-currency overpayment (GBP > 100 EUR) rejected with 400');
     assert(overResW1.body?.overpaymentBlocked === true, 'WAY 1 Overpayment Guard: Flags overpaymentBlocked: true');
 
-    // Valid multi-installment partial repayment on overTxW1: Installment 1 in USD (43.48 USD = 40 EUR), Installment 2 in SAR (122.28 SAR = 30 EUR) -> 30 EUR remaining
+    // Valid multi-installment partial repayment on overTxW1: Installment 1 in USD (40 EUR), Installment 2 in SAR (30 EUR) -> 30 EUR remaining
+    const repW1_1Pay = exactPartialPay(40, 'EUR', 'USD', crOverW1);
     const repW1_1 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW1,
       payerUsername: secRegB.username,
       recipientUsername: secRegA.username,
-      paymentAmount: 43.48,
+      paymentAmount: repW1_1Pay.paymentAmount,
       paymentCurrency: 'USD',
-      exchangeRate: 1 / 0.92,
+      exchangeRate: repW1_1Pay.exchangeRate,
     });
+    const repW1_2Pay = exactPartialPay(30, 'EUR', 'SAR', crOverW1);
     const repW1_2 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW1,
       payerUsername: secRegB.username,
       recipientUsername: secRegA.username,
-      paymentAmount: 122.28,
+      paymentAmount: repW1_2Pay.paymentAmount,
       paymentCurrency: 'SAR',
-      exchangeRate: 3.75 / 0.92,
+      exchangeRate: repW1_2Pay.exchangeRate,
     });
     assert(
       repW1_1.status === 200 && repW1_1.body?.remainingAmount === 60 &&
@@ -10715,7 +10748,7 @@ export async function runLiveBotSuite(options = {}) {
       'WAY 1 Multi-Installment Partial Repayment: Deducts USD then SAR installments accurately and records repaymentHistory'
     );
 
-    // ▶ WAY 2 (local Sub-Account): Sub A <-> Sub B foreign overpayment (244.80 SAR = 60.06 EUR > 50 EUR)
+    // ▶ WAY 2 (local Sub-Account): Sub A <-> Sub B foreign overpayment (> 50 EUR)
     const overTxW2 = `tx_over_w2_${ts}`;
     const crOverW2 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: secSubA.id,
@@ -10738,32 +10771,35 @@ export async function runLiveBotSuite(options = {}) {
     assert(crOverW2.status === 200, 'WAY 2 Overpayment Guard: Pending debt created');
     await confirmBilateralDebt(overTxW2, secSubA.username, secSubB.username);
 
+    const overSarPayW2 = exactPartialPay(60, 'EUR', 'SAR', crOverW2);
     const overResW2 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW2,
       payerUsername: secSubB.username,
       recipientUsername: secSubA.username,
-      paymentAmount: 244.8,
+      paymentAmount: Math.round(overSarPayW2.paymentAmount * 100) / 100,
       paymentCurrency: 'SAR',
-      exchangeRate: 3.75 / 0.92,
+      exchangeRate: overSarPayW2.exchangeRate,
       note: 'محاولة سداد زائد بالريال السعودي',
     });
     assert(overResW2.status === 400 && overResW2.body?.overpaymentBlocked === true, 'WAY 2 Overpayment Guard: Sub-account foreign overpayment strictly rejected');
 
+    const repW2_1Pay = exactPartialPay(20, 'EUR', 'USD', crOverW2);
     const repW2_1 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW2,
       payerUsername: secSubB.username,
       recipientUsername: secSubA.username,
-      paymentAmount: 21.74,
+      paymentAmount: repW2_1Pay.paymentAmount,
       paymentCurrency: 'USD',
-      exchangeRate: 1 / 0.92,
+      exchangeRate: repW2_1Pay.exchangeRate,
     });
+    const repW2_2Pay = exactPartialPay(20, 'EUR', 'GBP', crOverW2);
     const repW2_2 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW2,
       payerUsername: secSubB.username,
       recipientUsername: secSubA.username,
-      paymentAmount: 17.17,
+      paymentAmount: repW2_2Pay.paymentAmount,
       paymentCurrency: 'GBP',
-      exchangeRate: 0.79 / 0.92,
+      exchangeRate: repW2_2Pay.exchangeRate,
     });
     assert(
       repW2_1.status === 200 && repW2_1.body?.remainingAmount === 30 &&
@@ -10772,7 +10808,7 @@ export async function runLiveBotSuite(options = {}) {
       'WAY 2 Multi-Installment Partial Repayment: Sub-account deducts USD then GBP installments and records repaymentHistory'
     );
 
-    // ▶ WAY 3 (Cross-Origin: Reg Creditor <-> Sub Debtor): 92.40 USD (= 85.01 EUR > 70 EUR debt)
+    // ▶ WAY 3 (Cross-Origin: Reg Creditor <-> Sub Debtor): > 70 EUR debt
     const overTxW3 = `tx_over_w3_${ts}`;
     const crOverW3 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: regInitRA.body?.user?.id,
@@ -10795,31 +10831,34 @@ export async function runLiveBotSuite(options = {}) {
     assert(crOverW3.status === 200, 'WAY 3 Overpayment Guard: Pending debt created');
     await confirmBilateralDebt(overTxW3, secRegA.username, secSubB.username);
 
+    const overUsdPayW3 = exactPartialPay(85, 'EUR', 'USD', crOverW3);
     const overResW3 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW3,
       payerUsername: secSubB.username,
       recipientUsername: secRegA.username,
-      paymentAmount: 92.4, // 85 EUR > 70 EUR debt
+      paymentAmount: Math.round(overUsdPayW3.paymentAmount * 100) / 100,
       paymentCurrency: 'USD',
-      exchangeRate: 1 / 0.92,
+      exchangeRate: overUsdPayW3.exchangeRate,
     });
     assert(overResW3.status === 400 && overResW3.body?.overpaymentBlocked === true, 'WAY 3 Overpayment Guard: Cross-origin foreign overpayment strictly rejected');
 
+    const repW3_1Pay = exactPartialPay(30, 'EUR', 'USD', crOverW3);
     const repW3_1 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW3,
       payerUsername: secSubB.username,
       recipientUsername: secRegA.username,
-      paymentAmount: 32.61,
+      paymentAmount: repW3_1Pay.paymentAmount,
       paymentCurrency: 'USD',
-      exchangeRate: 1 / 0.92,
+      exchangeRate: repW3_1Pay.exchangeRate,
     });
+    const repW3_2Pay = exactPartialPay(20, 'EUR', 'AED', crOverW3);
     const repW3_2 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW3,
       payerUsername: secSubB.username,
       recipientUsername: secRegA.username,
-      paymentAmount: 79.78,
+      paymentAmount: repW3_2Pay.paymentAmount,
       paymentCurrency: 'AED',
-      exchangeRate: 3.67 / 0.92,
+      exchangeRate: repW3_2Pay.exchangeRate,
     });
     assert(
       repW3_1.status === 200 && repW3_1.body?.remainingAmount === 40 &&
@@ -10828,7 +10867,7 @@ export async function runLiveBotSuite(options = {}) {
       'WAY 3 Multi-Installment Partial Repayment: Cross-origin deducts USD then AED installments and records repaymentHistory'
     );
 
-    // ▶ WAY 4 (Inverted Cross-Origin: Sub Creditor <-> Reg Debtor): 80 GBP (> 90 EUR debt)
+    // ▶ WAY 4 (Inverted Cross-Origin: Sub Creditor <-> Reg Debtor): > 90 EUR debt
     const overTxW4 = `tx_over_w4_${ts}`;
     const crOverW4 = await api('/api/transactions/create-online', 'POST', {
       senderUserId: secSubA.id,
@@ -10851,31 +10890,34 @@ export async function runLiveBotSuite(options = {}) {
     assert(crOverW4.status === 200, 'WAY 4 Overpayment Guard: Pending debt created');
     await confirmBilateralDebt(overTxW4, secSubA.username, secRegB.username);
 
+    const overGbpPayW4 = exactPartialPay(95, 'EUR', 'GBP', crOverW4);
     const overResW4 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW4,
       payerUsername: secRegB.username,
       recipientUsername: secSubA.username,
-      paymentAmount: 80, // numerically < 90, but 80 * 0.92 / 0.79 = 93.16 EUR > 90 EUR debt!
+      paymentAmount: Math.round(overGbpPayW4.paymentAmount * 100) / 100,
       paymentCurrency: 'GBP',
-      exchangeRate: 0.79 / 0.92,
+      exchangeRate: overGbpPayW4.exchangeRate,
     });
     assert(overResW4.status === 400 && overResW4.body?.overpaymentBlocked === true, 'WAY 4 Overpayment Guard: Inverted cross-origin foreign overpayment strictly rejected');
 
+    const repW4_1Pay = exactPartialPay(50, 'EUR', 'USD', crOverW4);
     const repW4_1 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW4,
       payerUsername: secRegB.username,
       recipientUsername: secSubA.username,
-      paymentAmount: 54.35,
+      paymentAmount: repW4_1Pay.paymentAmount,
       paymentCurrency: 'USD',
-      exchangeRate: 1 / 0.92,
+      exchangeRate: repW4_1Pay.exchangeRate,
     });
+    const repW4_2Pay = exactPartialPay(40, 'EUR', 'SAR', crOverW4);
     const repW4_2 = await api('/api/transactions/partial-repayment', 'POST', {
       debtTransactionId: overTxW4,
       payerUsername: secRegB.username,
       recipientUsername: secSubA.username,
-      paymentAmount: 163.04,
+      paymentAmount: repW4_2Pay.paymentAmount,
       paymentCurrency: 'SAR',
-      exchangeRate: 3.75 / 0.92,
+      exchangeRate: repW4_2Pay.exchangeRate,
     });
     assert(
       repW4_1.status === 200 && repW4_1.body?.remainingAmount === 40 &&
@@ -11941,6 +11983,7 @@ export async function runLiveBotSuite(options = {}) {
     }
 
     // 1. Zero-Leakage Arbitrage Cycle & Multi-Currency Conservation Across The 4 Ways Matrix (USD ➔ EUR ➔ GBP ➔ USD)
+    const liveRatesInit19G = (await api('/api/rates/status', 'GET')).body?.rates || {};
     for (let i = 0; i < gWays.length; i++) {
       const gw = gWays[i];
       const arbTxId = `bot_tx_arb_${ts}_${i}`;
@@ -11967,7 +12010,11 @@ export async function runLiveBotSuite(options = {}) {
       assert(createArbRes.status === 200 && createArbRes.body?.success === true, `19.G.1 Zero-Leakage [${gw.name}]: Original 100 USD pending debt created`);
       await confirmBilateralDebt(arbTxId, gw.sender, gw.target);
 
-      // Partial in EUR (30 EUR at 0.92)
+      const arbSnap = createArbRes?.body?.transaction?.fixedRatesFromUSD || liveRatesInit19G;
+      const arbEurRate = Number(arbSnap?.EUR || 0.92);
+      const arbGbpRate = Number(arbSnap?.GBP || 0.79);
+
+      // Partial in EUR (30 EUR at live/stamped rate)
       const arbPay1 = await api('/api/transactions/partial-repayment', 'POST', {
         debtTransactionId: arbTxId,
         payerUsername: gw.target,
@@ -11975,12 +12022,12 @@ export async function runLiveBotSuite(options = {}) {
         paymentAmount: 30,
         paymentCurrency: 'EUR',
         currency: 'USD',
-        exchangeRate: 0.92,
+        exchangeRate: arbEurRate,
       });
       assert(arbPay1.status === 200 && arbPay1.body?.success === true, `19.G.1 Zero-Leakage [${gw.name}]: Partial repayment 1 in EUR processed`);
       const arbSettled1 = arbPay1.body?.settledAmount;
 
-      // Partial in GBP (20 GBP at 0.79)
+      // Partial in GBP (20 GBP at live/stamped rate)
       const arbPay2 = await api('/api/transactions/partial-repayment', 'POST', {
         debtTransactionId: arbTxId,
         payerUsername: gw.target,
@@ -11988,7 +12035,7 @@ export async function runLiveBotSuite(options = {}) {
         paymentAmount: 20,
         paymentCurrency: 'GBP',
         currency: 'USD',
-        exchangeRate: 0.79,
+        exchangeRate: arbGbpRate,
       });
       assert(arbPay2.status === 200 && arbPay2.body?.success === true, `19.G.1 Zero-Leakage [${gw.name}]: Partial repayment 2 in GBP processed`);
       const arbSettled2 = arbPay2.body?.settledAmount;

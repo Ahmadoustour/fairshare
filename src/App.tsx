@@ -6042,10 +6042,28 @@ export default function App() {
       setContacts(updatedContacts);
       storageService.saveContacts(updatedContacts, activeAccount.id, activeAccount.mode);
 
+      const allNettingStageTxs = [...txsYouOwe, ...txsOwedToYou];
       const nettingCurrencies = Array.from(
-        new Set([...txsYouOwe, ...txsOwedToYou].map((t) => String(t.originalCurrency || 'USD').trim().toUpperCase()))
+        new Set(allNettingStageTxs.map((t) => String(t.originalCurrency || 'USD').trim().toUpperCase()))
       );
-      const nettingCurrencyParam = nettingCurrencies.length === 1 ? nettingCurrencies[0] : 'MULTI';
+      const fixedNonUsdNetCount = allNettingStageTxs.filter(
+        (t) =>
+          t.settlementRateType === 'FIXED_AT_CREATION' &&
+          String(t.originalCurrency || 'USD').trim().toUpperCase() !== 'USD'
+      ).length;
+      const fixedNetRateSigs = new Set(
+        allNettingStageTxs
+          .filter((t) => t.settlementRateType === 'FIXED_AT_CREATION')
+          .map((t) => {
+            const c = String(t.originalCurrency || 'USD').trim().toUpperCase();
+            return `${c}:${t.fixedRateFromUSD ?? t.fixedRatesFromUSD?.[c] ?? ''}`;
+          })
+      );
+      const hasMixedNetRateBasis =
+        (fixedNonUsdNetCount > 0 && fixedNonUsdNetCount < allNettingStageTxs.length) ||
+        fixedNetRateSigs.size > 1;
+      const nettingCurrencyParam =
+        nettingCurrencies.length === 1 && !hasMixedNetRateBasis ? nettingCurrencies[0] : 'MULTI';
 
       // CRITICAL: Wallet cash is NOT modified in Stage 1 mutual offset!
       if (isOnline && authUser && isPeerFriend) {

@@ -32752,13 +32752,30 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       }
     }
 
+    const allNettingTxs = [...debtsAowesB, ...debtsBowesA];
     const foundCurrencies = new Set<string>(
-      [...debtsAowesB, ...debtsBowesA].map((d) => String(d.originalCurrency || 'USD').trim().toUpperCase())
+      allNettingTxs.map((d) => String(d.originalCurrency || 'USD').trim().toUpperCase())
     );
+    const fixedNonUsdCount = allNettingTxs.filter(
+      (d) =>
+        d.settlementRateType === 'FIXED_AT_CREATION' &&
+        String(d.originalCurrency || 'USD').trim().toUpperCase() !== 'USD'
+    ).length;
+    const fixedRateSignatures = new Set(
+      allNettingTxs
+        .filter((d) => d.settlementRateType === 'FIXED_AT_CREATION')
+        .map((d) => {
+          const dC = String(d.originalCurrency || 'USD').trim().toUpperCase();
+          return `${dC}:${d.fixedRateFromUSD ?? d.fixedRatesFromUSD?.[dC] ?? ''}`;
+        })
+    );
+    const hasMixedRateBasis =
+      (fixedNonUsdCount > 0 && fixedNonUsdCount < allNettingTxs.length) ||
+      fixedRateSignatures.size > 1;
     const activeCurrency = requestedSingleCurrency
       ? requestedSingleCurrency
-      : (foundCurrencies.size === 1 ? Array.from(foundCurrencies)[0] : 'USD');
-    const isMultiCurrNetting = !requestedSingleCurrency && foundCurrencies.size > 1;
+      : (foundCurrencies.size === 1 && !hasMixedRateBasis ? Array.from(foundCurrencies)[0] : 'USD');
+    const isMultiCurrNetting = !requestedSingleCurrency && (foundCurrencies.size > 1 || hasMixedRateBasis);
     const isZeroDecActiveNet = ['LBP', 'JPY', 'IRR', 'IQD'].includes(activeCurrency);
     const getDebtRemNative = (d: any): number =>
       Number(d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount || 0)));
@@ -33572,7 +33589,7 @@ app.post('/api/sync/backup-merge', async (req, res) => {
         updatedAt: new Date().toISOString(),
       };
       ledgers[compositeKey] = userLedger;
-      if (!isSubOrSubUserMerge) {
+      if (!isSubOrSubUserMerge && ledgers[targetId]) {
         ledgers[targetId] = userLedger;
       }
     }
@@ -33974,7 +33991,7 @@ app.post('/api/sync/backup-merge', async (req, res) => {
 
     userLedger.updatedAt = new Date().toISOString();
     ledgers[compositeKey] = userLedger;
-    if (!isSubLedgerMerge) {
+    if (!isSubLedgerMerge && ledgers[targetId]) {
       ledgers[targetId] = userLedger;
     }
     await saveChangedLedgerKeys(ledgers, mergeBeforeSnap);
