@@ -2198,6 +2198,65 @@ async function main() {
       transactions: charlieUpdatedTxs,
     }, { token: charlie.token });
 
+    // Spec 5 extra cases:
+    //  (A) Zero-transaction mutual friend (Eve, even with Alice archived) -> disappears from BOTH Friends & Archive
+    //  (B) Outgoing (Alice -> Frank) & incoming (Grace -> Alice) pending friend requests -> MUST NOT block deletion and purge immediately on Frank/Grace UI
+    const eve = await registerVerifyAndLogin(`e2e_eve_${suffix}`, `e2e_eve_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Eve ZeroTx', 'dev_eve_1');
+    const frank = await registerVerifyAndLogin(`e2e_frank_${suffix}`, `e2e_frank_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Frank PendingOut', 'dev_frank_1');
+    const grace = await registerVerifyAndLogin(`e2e_grace_${suffix}`, `e2e_grace_${suffix}@fairshare-test.org`, 'Pass123!@#', 'Grace PendingIn', 'dev_grace_1');
+
+    await makeFriends(alice, eve);
+
+    // Open Eve's browser and archive Alice (0 transactions) BEFORE Alice deletes her account
+    const evePageObj = await openAuthenticatedPage(browser, eve);
+    const evePage = evePageObj.page;
+    await clickDesktopTab(evePage, /الأشخاص والأرصدة/);
+    await evePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
+    const aliceCardOnEve = evePage.locator('div.rounded-2xl', { hasText: `@${alice.user.username}` }).first();
+    await aliceCardOnEve.waitFor({ state: 'visible', timeout: 10000 });
+    await aliceCardOnEve.locator('h4').first().click();
+    await triggerAndWaitApi(evePage, '/api/sync/backup', () => aliceCardOnEve.getByRole('button', { name: 'أرشفة' }).first().click());
+    await clickDesktopTab(evePage, /الأرشيف/);
+    await evePage.locator('div.rounded-3xl', { hasText: `@${alice.user.username}` }).first().waitFor({ state: 'visible', timeout: 8000 });
+
+    // Alice sends outgoing pending friend request to Frank via UI, and Grace sends incoming pending request to Alice
+    await alicePage.reload({ waitUntil: 'domcontentloaded' });
+    await alicePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await clickDesktopTab(alicePage, /الأشخاص والأرصدة/);
+    await alicePage.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
+    await alicePage.getByRole('button', { name: /إرسال طلب/ }).click();
+    await alicePage.getByPlaceholder('username').fill(frank.user.username);
+    await triggerAndWaitApi(alicePage, '/api/friends/send-request', () => alicePage.getByRole('button', { name: 'إرسال طلب الصداقة' }).click());
+    await alicePage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+
+    const graceToAliceRes = await apiReq(
+      '/api/friends/send-request',
+      'POST',
+      {
+        senderUsername: grace.user.username,
+        senderId: grace.user.id,
+        senderName: grace.user.name,
+        targetUsername: alice.user.username,
+      },
+      { token: grace.token }
+    );
+    assert(graceToAliceRes.status === 200 && graceToAliceRes.body?.success === true, 'Spec 5: Grace sent incoming pending friend request to Alice');
+
+    // Open Frank's browser and verify BOTH incoming request modal & notification exist BEFORE Alice deletes her account
+    const frankPageObj = await openAuthenticatedPage(browser, frank);
+    const frankPage = frankPageObj.page;
+    await clickDesktopTab(frankPage, /الأشخاص والأرصدة/);
+    await frankPage.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
+    await frankPage.locator('div.fixed.inset-0').last().getByText(`@${alice.user.username}`).first().waitFor({ state: 'visible', timeout: 8000 });
+    await frankPage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+    await frankPage.getByTitle('الإشعارات والتنبيهات').first().click();
+    await frankPage.locator('div.fixed.inset-0').last().getByText(new RegExp(`@${alice.user.username}`)).first().waitFor({ state: 'visible', timeout: 8000 });
+    await frankPage.keyboard.press('Escape');
+    const frankCloseNotifBtn = frankPage.locator('div.fixed.inset-0').last().locator('button').first();
+    if (await frankPage.locator('div.fixed.inset-0').last().isVisible().catch(() => false)) {
+      await frankCloseNotifBtn.click().catch(() => {});
+    }
+
     await alicePage.reload({ waitUntil: 'domcontentloaded' });
     const aliceDev2Obj = await openAuthenticatedPage(browser, { user: aliceDevice2.body.user, token: aliceDevice2.body.token, deviceId: 'e2e_alice_dev_2' });
     const aliceDev2Page = aliceDev2Obj.page;
@@ -2229,10 +2288,66 @@ async function main() {
     await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 10000 });
     await aliceDev2Page.bringToFront();
     await aliceDev2Page.getByPlaceholder('أدخل اسمك أو بريدك...').waitFor({ state: 'visible', timeout: 18000 });
-    console.log(greenText('✅ [E2E PASS]: Spec 5: Deleting account forces immediate logout across both open browser devices'));
+    console.log(greenText('✅ [E2E PASS]: Spec 5: Deleting account with pending friend requests succeeded & forced logout across both open browser devices'));
 
     await alicePageObj.context.close();
     await aliceDev2Obj.context.close();
+
+    // Verify Frank's live UI immediately purges the pending incoming request AND its notification (live polling + reload)
+    await frankPage.bringToFront();
+    await frankPage.getByRole('button', { name: /طلبات الصداقة/ }).first().click();
+    await frankPage.getByText('لا توجد طلبات صداقة واردة حالياً').waitFor({ state: 'visible', timeout: 12000 });
+    assert(
+      (await frankPage.locator('div.fixed.inset-0').last().getByText(`@${alice.user.username}`).count()) === 0,
+      'Spec 5: Pending friend request from deleted user immediately removed from Frank FriendRequestsModal'
+    );
+    await frankPage.getByRole('button', { name: /إلغاء/ }).last().click().catch(() => {});
+    await frankPage.reload({ waitUntil: 'domcontentloaded' });
+    await frankPage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await frankPage.getByTitle('الإشعارات والتنبيهات').first().click();
+    await frankPage.waitForTimeout(300);
+    const frankNotifText = (await frankPage.locator('div.fixed.inset-0').last().textContent()) || '';
+    assert(
+      !frankNotifText.includes(alice.user.username) && !frankNotifText.includes('طلب صداقتك'),
+      'Spec 5: Pending friend request notification immediately purged from Frank NotificationCenterModal'
+    );
+    await frankPageObj.context.close();
+
+    const graceReqsAfterDel = await apiReq(
+      `/api/friends/requests?username=${encodeURIComponent(grace.user.username)}&userId=${encodeURIComponent(grace.user.id)}`,
+      'GET',
+      null,
+      { token: grace.token }
+    );
+    assert(
+      !(graceReqsAfterDel.body?.outgoing || []).some((r) => String(r.targetUsername || '').toLowerCase() === alice.user.username.toLowerCase()),
+      'Spec 5: Incoming pending friend request from Grace also immediately purged on server'
+    );
+
+    // Verify Eve's live UI (0 transactions, archived card) removes Alice completely from BOTH Friends and Archive
+    await evePage.bringToFront();
+    await evePage.waitForFunction(
+      (aliceHandle) => !(document.querySelector('main')?.textContent || '').includes(aliceHandle),
+      `@${alice.user.username}`,
+      { timeout: 12000 }
+    );
+    await evePage.reload({ waitUntil: 'domcontentloaded' });
+    await evePage.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
+    await clickDesktopTab(evePage, /الأشخاص والأرصدة/);
+    await evePage.getByRole('button', { name: /الأصدقاء/ }).first().click();
+    await evePage.waitForTimeout(250);
+    assert(
+      (await evePage.locator('h3, h4, span').filter({ hasText: new RegExp(`^@${alice.user.username}$`) }).count()) === 0,
+      'Spec 5: Zero-tx deleted friend removed from Eve active Friends list'
+    );
+    await clickDesktopTab(evePage, /الأرشيف/);
+    await evePage.waitForTimeout(250);
+    const eveArchiveText = (await evePage.locator('main').textContent()) || '';
+    assert(
+      !eveArchiveText.includes(`@${alice.user.username}`) && !eveArchiveText.includes('الحساب محذوف'),
+      'Spec 5: Zero-tx deleted friend completely absent from Eve Archive (even when previously archived)'
+    );
+    await evePageObj.context.close();
 
     // Counterparty Charlie UI
     const charliePageObj = await openAuthenticatedPage(browser, charlie);
