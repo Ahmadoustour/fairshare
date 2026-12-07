@@ -23345,6 +23345,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       };
     };
 
+    let settleLinkedIdsForMirror: string[] = [];
     if (isNewSettlementReq) {
       const rawExplicitDebtIds: string[] = [];
       if (Array.isArray(transaction.settledDebtIds)) {
@@ -23372,6 +23373,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           expandedDebtIds.add(lid);
         }
       }
+      const validatedLinkedSettleIds = new Set<string>();
       const bilateralOwnerKeys = new Set<string>(
         [senderUserId, sender?.id, cleanSenderUser, targetUser?.id, cleanTargetUser].filter(Boolean) as string[]
       );
@@ -23396,12 +23398,15 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           if (dSender && dTarget && !isBilateral) continue;
           if (d.status && d.status !== 'CONFIRMED') continue;
           if (d.settled) continue;
+          if (dId && !dId.startsWith('tx-settle-')) validatedLinkedSettleIds.add(dId);
+          if (dOrig && !dOrig.startsWith('tx-settle-')) validatedLinkedSettleIds.add(dOrig);
           const canon = (dOrig || dId).replace(/^tx_mirror_/, '');
           if (!matchedDebtsMap.has(canon)) {
             matchedDebtsMap.set(canon, { tx: d, lKey, lEntry });
           }
         }
       }
+      settleLinkedIdsForMirror = Array.from(validatedLinkedSettleIds);
       if (matchedDebtsMap.size === 0) {
         return res.status(400).json({
           success: false,
@@ -23727,8 +23732,29 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
         // Avoid duplicate mirrored txs
         if (!targetEntry.transactions.some((t: any) => t.id === mirroredTx.id || t.originalTxId === transaction.id)) {
+          let mirrorDebtLinkOverrides: Record<string, any> = {};
+          if (isNewSettlementReq && settleLinkedIdsForMirror.length > 0) {
+            const linkedSet = new Set<string>(settleLinkedIdsForMirror);
+            const targetLocalDebt = targetEntry.transactions.find(
+              (d: any) =>
+                d &&
+                !isServerSettlementTx(d) &&
+                ((d.id && linkedSet.has(String(d.id))) || (d.originalTxId && linkedSet.has(String(d.originalTxId))))
+            );
+            const mergedSettledDebtIds = Array.from(
+              new Set([
+                ...(targetLocalDebt?.id ? [String(targetLocalDebt.id)] : []),
+                ...settleLinkedIdsForMirror,
+              ])
+            );
+            mirrorDebtLinkOverrides = {
+              ...(targetLocalDebt?.id ? { debtTransactionId: String(targetLocalDebt.id) } : {}),
+              settledDebtIds: mergedSettledDebtIds,
+            };
+          }
           targetEntry.transactions.unshift({
             ...mirroredTx,
+            ...mirrorDebtLinkOverrides,
             contactId: existingContact?.id || canonicalTargetFriendId,
           });
         }
@@ -23770,6 +23796,16 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
     const sanitizedSenderTx = {
       ...safeSenderTxBase,
       ...serverPrepaidMeta,
+      ...(isNewSettlementReq && settleLinkedIdsForMirror.length > 0
+        ? {
+            settledDebtIds: Array.from(
+              new Set([
+                ...(Array.isArray(safeSenderTxBase.settledDebtIds) ? safeSenderTxBase.settledDebtIds : []),
+                ...settleLinkedIdsForMirror,
+              ].filter((id) => id && !String(id).startsWith('tx-settle-')))
+            ),
+          }
+        : {}),
       mode: transaction.mode || 'ONLINE',
       status: 'PENDING_APPROVAL',
       settled: false,
@@ -24444,6 +24480,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     );
 
     const settledDebtKeys = new Set<string>();
+    const touchedServerDebtIds = new Set<string>();
     const appliedConfirmWalletRoles = new Set<string>();
     const updateLedgerTransaction = (userObj: ServerUser | undefined, isSender: boolean, targetUsername?: string) => {
       const matchPrefixes = new Set<string>();
@@ -24632,6 +24669,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       });
                     }
                     debtTx.updatedAt = new Date().toISOString();
+                    if (debtTx.id) touchedServerDebtIds.add(String(debtTx.id));
+                    if (debtTx.originalTxId) touchedServerDebtIds.add(String(debtTx.originalTxId));
                   }
                 }
               }
@@ -24966,6 +25005,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                     });
                   }
                   debtTx.updatedAt = new Date().toISOString();
+                  if (debtTx.id) touchedServerDebtIds.add(String(debtTx.id));
+                  if (debtTx.originalTxId) touchedServerDebtIds.add(String(debtTx.originalTxId));
                 }
               }
             }
@@ -25275,6 +25316,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                   delete dTx.pendingSettlement;
                   dTx.updatedAt = new Date().toISOString();
                 }
+                if (dTx.id) touchedServerDebtIds.add(String(dTx.id));
+                if (dTx.originalTxId) touchedServerDebtIds.add(String(dTx.originalTxId));
                 entryModified = true;
               }
             }
@@ -25431,18 +25474,32 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           const parentDebtId =
             foundTargetTx?.debtTransactionId ||
             (!String(foundTargetTx?.originalTxId || '').startsWith('tx-settle-') ? foundTargetTx?.originalTxId : '');
+          const expandedCancelDebtIds = new Set<string>();
+          const rawCancelDebtIds: string[] = [];
+          if (Array.isArray(foundTargetTx?.settledDebtIds)) rawCancelDebtIds.push(...foundTargetTx.settledDebtIds);
+          if (parentDebtId) rawCancelDebtIds.push(String(parentDebtId));
+          for (const rid of rawCancelDebtIds) {
+            const s = String(rid || '').trim();
+            if (!s || s.startsWith('tx-settle-')) continue;
+            for (const lid of resolveLinkedDebtIdsServer(s, ledgers)) {
+              expandedCancelDebtIds.add(lid);
+            }
+          }
           for (const [, lEntry] of Object.entries(ledgers)) {
             if (!lEntry || !Array.isArray(lEntry.transactions)) continue;
             let clearedSettle = false;
             for (const dTx of lEntry.transactions) {
               if (
                 dTx &&
-                ((parentDebtId && (dTx.id === parentDebtId || dTx.originalTxId === parentDebtId)) ||
+                ((dTx.id && expandedCancelDebtIds.has(String(dTx.id))) ||
+                  (dTx.originalTxId && expandedCancelDebtIds.has(String(dTx.originalTxId))) ||
                   (dTx.pendingSettlement?.settlementTxId && cancelledIdsToTrack.has(String(dTx.pendingSettlement.settlementTxId)))) &&
                 dTx.pendingSettlement
               ) {
                 delete dTx.pendingSettlement;
                 dTx.updatedAt = new Date().toISOString();
+                if (dTx.id) touchedServerDebtIds.add(String(dTx.id));
+                if (dTx.originalTxId) touchedServerDebtIds.add(String(dTx.originalTxId));
                 clearedSettle = true;
               }
             }
@@ -25528,6 +25585,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       const respActorKeys = new Set<string>([cleanResponder, respActorObj?.id?.toLowerCase()].filter(Boolean) as string[]);
       let respActorWalletCash: number | undefined = typeof respActorObj?.walletCash === 'number' ? respActorObj.walletCash : undefined;
       let updatedActorRespTx: any;
+      const updatedActorDebtsMap = new Map<string, any>();
       for (const [lk, le] of Object.entries(ledgers)) {
         if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
         if (!doesLedgerKeyBelongToKeys(lk, le, respActorKeys)) continue;
@@ -25536,7 +25594,22 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         if (!updatedActorRespTx && Array.isArray(le.transactions)) {
           updatedActorRespTx = le.transactions.find((t: any) => t && (t.id === cleanTxId || (foundTargetTx && isSameServerTransactionEntity(t, foundTargetTx))));
         }
+        if (touchedServerDebtIds.size > 0 && Array.isArray(le.transactions)) {
+          for (const dt of le.transactions) {
+            if (
+              dt &&
+              !isServerSettlementTx(dt) &&
+              ((dt.id && touchedServerDebtIds.has(String(dt.id))) ||
+                (dt.originalTxId && touchedServerDebtIds.has(String(dt.originalTxId))))
+            ) {
+              if (dt.id && !updatedActorDebtsMap.has(String(dt.id))) {
+                updatedActorDebtsMap.set(String(dt.id), dt);
+              }
+            }
+          }
+        }
       }
+      const updatedActorDebts = Array.from(updatedActorDebtsMap.values());
 
       return res.json({
         success: true,
@@ -25544,6 +25617,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         ...(deletedNotificationIds.length > 0 ? { deletedNotificationIds } : {}),
         ...(typeof respActorWalletCash === 'number' ? { walletCash: respActorWalletCash } : {}),
         ...(updatedActorRespTx ? { transaction: updatedActorRespTx } : {}),
+        ...(updatedActorDebts.length > 0 ? { updatedDebts: updatedActorDebts } : {}),
         message: isConfirmed
           ? `تم توثيق المعاملة وتحديث السجلات رسمياً للمستخدمين @${cleanSender} و @${cleanResponder}`
           : isCancelledBySender

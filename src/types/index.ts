@@ -121,6 +121,7 @@ export interface Transaction {
     requestedAt: string;
   };
   debtTransactionId?: string;
+  settledDebtIds?: string[];
   pendingSettlement?: {
     requestedBy: string;
     requestedAmount: number;

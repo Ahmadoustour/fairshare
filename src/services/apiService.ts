@@ -2655,7 +2655,7 @@ export const apiService = {
     reason?: string;
     skipSenderRefund?: boolean;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; transaction?: Transaction; updatedDebts?: Transaction[]; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {
       const executeRespond = async (tok?: string) => {
         const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);

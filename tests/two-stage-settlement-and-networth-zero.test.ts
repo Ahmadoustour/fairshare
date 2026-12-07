@@ -728,4 +728,148 @@ describe('Two-Stage Settlement & Zero Net Worth Residual Invariants', () => {
     expect(mixedMetrics.totalPaidUSD).toBe(60);
     expect(mixedMetrics.netBalanceUSD).toBe(-10);
   });
+
+  it('9. Mirror partial settlement request maps debtTransactionId to creditor debt ID and respond-online returns updatedDebts with remainingAmount', async () => {
+    const uniq = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const credUser = `mc_${uniq}`;
+    const debUser = `md_${uniq}`;
+
+    const regC = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Mirror Cred',
+      username: credUser,
+      email: `${credUser}@example.com`,
+      password: 'Password123!',
+    });
+    const regD = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
+      name: 'Mirror Deb',
+      username: debUser,
+      email: `${debUser}@example.com`,
+      password: 'Password123!',
+    });
+    expect([200, 201]).toContain(regC.status);
+    expect([200, 201]).toContain(regD.status);
+    const tokC = regC.body.token as string;
+    const tokD = regD.body.token as string;
+    const uidC = regC.body.user.id as string;
+    const uidD = regD.body.user.id as string;
+
+    for (const [uid, em, tok] of [
+      [uidC, `${credUser}@example.com`, tokC],
+      [uidD, `${debUser}@example.com`, tokD],
+    ]) {
+      const otpRes = await request(app).post('/api/auth/send-verification-otp').set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otpRes.body.code });
+      await request(app).post('/api/test/seed-wallet-cash').set('Authorization', `Bearer ${tok}`).send({ userId: uid, walletCash: 1000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    }
+
+    const fr = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokC}`).send({ senderUserId: uidC, senderUsername: credUser, targetUsername: debUser });
+    await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokD}`).send({ requestId: fr.body.request.id, username: debUser, action: 'ACCEPT' });
+
+    const origDebtId = `tx_mir_debt_${uniq}`;
+    const createDebtRes = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokC}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidC,
+        senderUsername: credUser,
+        senderName: 'Mirror Cred',
+        targetUsername: debUser,
+        transaction: {
+          id: origDebtId,
+          contactName: `@${debUser}`,
+          signedAmount: -100,
+          originalAmount: 100,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          status: 'PENDING_APPROVAL',
+          category: 'Loan & Repayment',
+          flowType: 'YOU_PAID_THEM',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(createDebtRes.status).toBe(200);
+
+    const confDebtRes = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokD}`)
+      .send({
+        responderUsername: debUser,
+        senderUsername: credUser,
+        actionType: 'CONFIRM',
+        transactionId: origDebtId,
+        amount: 100,
+        currency: 'USD',
+      });
+    expect(confDebtRes.status).toBe(200);
+
+    // Fetch debtor's mirror copy (has random tx_mirror_... id !== origDebtId)
+    const debRestore = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokD}`)
+      .send({ userId: uidD, mode: 'ONLINE' });
+    const debMirrorDebt = (debRestore.body.transactions || []).find((t: any) => t.originalTxId === origDebtId);
+    expect(debMirrorDebt).toBeDefined();
+    expect(debMirrorDebt.id).not.toBe(origDebtId);
+
+    // Debtor submits $40 partial settlement referencing debtor's mirror ID
+    const settleId = `tx-settle-mir-${uniq}`;
+    const createSettleRes = await request(app)
+      .post('/api/transactions/create-online')
+      .set('Authorization', `Bearer ${tokD}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        senderUserId: uidD,
+        senderUsername: debUser,
+        senderName: 'Mirror Deb',
+        targetUsername: credUser,
+        transaction: {
+          id: settleId,
+          originalTxId: origDebtId,
+          debtTransactionId: debMirrorDebt.id,
+          settledDebtIds: [debMirrorDebt.id, origDebtId, 'tx_bogus_foreign_999'],
+          subType: 'SETTLEMENT',
+          signedAmount: -40,
+          originalAmount: 40,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          note: 'طلب تأكيد سداد جزئي بقيمة 40 USD',
+          status: 'PENDING_APPROVAL',
+          date: new Date().toISOString(),
+        },
+      });
+    expect(createSettleRes.status).toBe(200);
+
+    // Creditor's mirrored settlement request must resolve debtTransactionId to origDebtId and strip foreign IDs
+    const credRestorePre = await request(app)
+      .post('/api/sync/restore')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({ userId: uidC, mode: 'ONLINE' });
+    const credSettleMirror = (credRestorePre.body.transactions || []).find((t: any) => t.originalTxId === settleId);
+    expect(credSettleMirror).toBeDefined();
+    expect(credSettleMirror.debtTransactionId).toBe(origDebtId);
+    expect(Array.isArray(credSettleMirror.settledDebtIds)).toBe(true);
+    expect(credSettleMirror.settledDebtIds).toContain(origDebtId);
+    expect(credSettleMirror.settledDebtIds).toContain(debMirrorDebt.id);
+    expect(credSettleMirror.settledDebtIds).not.toContain('tx_bogus_foreign_999');
+
+    // Creditor confirms $40 settlement -> response must include updatedDebts with remainingAmount = 60
+    const confirmSettleRes = await request(app)
+      .post('/api/transactions/respond-online')
+      .set('Authorization', `Bearer ${tokC}`)
+      .send({
+        responderUsername: credUser,
+        senderUsername: debUser,
+        actionType: 'CONFIRM',
+        transactionId: credSettleMirror.id,
+        amount: 40,
+        currency: 'USD',
+      });
+    expect(confirmSettleRes.status).toBe(200);
+    expect(Array.isArray(confirmSettleRes.body.updatedDebts)).toBe(true);
+    const updatedCredDebt = confirmSettleRes.body.updatedDebts.find((d: any) => d.id === origDebtId);
+    expect(updatedCredDebt).toBeDefined();
+    expect(updatedCredDebt.remainingAmount).toBe(60);
+    expect(updatedCredDebt.settled).toBe(false);
+  });
 });

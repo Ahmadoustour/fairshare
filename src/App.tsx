@@ -797,7 +797,21 @@ export default function App() {
       settleTx.settled = true;
       settleTx.remainingAmount = 0;
 
+      const rawDedupDebtIds: string[] = [];
+      if (Array.isArray(settleTx.settledDebtIds)) {
+        for (const sid of settleTx.settledDebtIds) {
+          const s = String(sid || '').trim();
+          if (s && !s.startsWith('tx-settle-')) rawDedupDebtIds.push(s);
+        }
+      }
       const debtId = settleTx.debtTransactionId || (settleTx.originalTxId && !settleTx.originalTxId.startsWith('tx-settle-') ? settleTx.originalTxId : undefined);
+      if (debtId) rawDedupDebtIds.push(debtId);
+      const debtIdSet = new Set<string>();
+      for (const rid of rawDedupDebtIds) {
+        for (const alias of expandClientTxAliases(rid)) {
+          debtIdSet.add(alias);
+        }
+      }
       const settleRawAmt = Math.abs(settleTx.originalAmount || settleTx.signedAmount || 0);
       const settlePayCurr = (settleTx.originalCurrency || 'USD') as CurrencyCode;
       const settleCanonId = settleTx.originalTxId || settleTx.id;
@@ -810,8 +824,8 @@ export default function App() {
       const tClean = cleanUsername(settleTx.targetUsername);
       const cClean = cleanUsername(settleTx.contactName);
 
-      const settleLinkedDebt = debtId
-        ? filteredResult.find((d) => !isSettlementTransaction(d) && (d.id === debtId || d.originalTxId === debtId))
+      const settleLinkedDebt = debtIdSet.size > 0
+        ? filteredResult.find((d) => !isSettlementTransaction(d) && ((d.id && debtIdSet.has(d.id)) || (d.originalTxId && debtIdSet.has(d.originalTxId))))
         : undefined;
       let remainingPoolUSD = convertForTransaction(settleLinkedDebt || settleTx, settleRawAmt, settlePayCurr, 'USD');
 
@@ -826,12 +840,14 @@ export default function App() {
         );
         if (isSettleCandidate) continue;
 
-        const isDirect = Boolean(debtId && (debt.id === debtId || debt.originalTxId === debtId));
+        const isDirect = Boolean(
+          debtIdSet.size > 0 && ((debt.id && debtIdSet.has(debt.id)) || (debt.originalTxId && debtIdSet.has(debt.originalTxId)))
+        );
         const dCleanSender = cleanUsername(debt.senderUsername);
         const dCleanTarget = cleanUsername(debt.targetUsername);
         const dCleanContact = cleanUsername(debt.contactName);
 
-        const hasExplicitDebtTarget = Boolean(debtId);
+        const hasExplicitDebtTarget = debtIdSet.size > 0;
         const isPeer = !hasExplicitDebtTarget && !isDirect && !debt.settled && !debt.isDirectCashflow && (
           (tClean && (dCleanTarget === tClean || dCleanSender === tClean || dCleanContact === tClean)) ||
           (sClean && (dCleanTarget === sClean || dCleanSender === sClean || dCleanContact === sClean)) ||
@@ -7099,10 +7115,14 @@ export default function App() {
               : `Full debt payment and settlement confirmation request of ${payAmt} ${txCurr}`),
       };
 
+      const singleSettleLinkedIds = Array.from(
+        new Set([tx.id, tx.originalTxId].filter((v): v is string => Boolean(v) && !String(v).startsWith('tx-settle-')))
+      );
       const settlementTx: Transaction = {
         id: generateRandomTransactionId('tx-settle', transactions.map((t) => t.id)),
         originalTxId: tx.originalTxId || tx.id,
         debtTransactionId: tx.id,
+        ...(singleSettleLinkedIds.length > 0 ? { settledDebtIds: singleSettleLinkedIds } : {}),
         contactId: targetContact?.id || tx.contactId,
         contactName: tx.contactName,
         signedAmount: -convertForTransaction(tx, payAmt, txCurr, 'USD'),
@@ -7298,7 +7318,7 @@ export default function App() {
             : 'Settled full debt'),
     };
 
-    let updatedTxs = transactions.map((t) => {
+    let updatedTxs = (transactionsRef.current || transactions).map((t) => {
       if (t.id === tx.id) {
         const history = Array.isArray(t.repaymentHistory) ? [...t.repaymentHistory] : [];
         history.push(repaymentRecord);
@@ -10336,7 +10356,21 @@ export default function App() {
       )
     );
     const settleAmt = Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0);
+    const rawVerifyDebtIds: string[] = [];
+    if (Array.isArray(targetTx?.settledDebtIds)) {
+      for (const sid of targetTx.settledDebtIds) {
+        const s = String(sid || '').trim();
+        if (s && !s.startsWith('tx-settle-')) rawVerifyDebtIds.push(s);
+      }
+    }
     const debtTxId = targetTx?.debtTransactionId || (targetTx?.originalTxId && !targetTx.originalTxId.startsWith('tx-settle-') ? targetTx.originalTxId : undefined);
+    if (debtTxId) rawVerifyDebtIds.push(debtTxId);
+    const verifyDebtIdSet = new Set<string>();
+    for (const rid of rawVerifyDebtIds) {
+      for (const alias of expandClientTxAliases(rid)) {
+        verifyDebtIdSet.add(alias);
+      }
+    }
     const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
 
     let originalDebtFound = false;
@@ -10375,7 +10409,7 @@ export default function App() {
         const isFullSettlementClaim = Boolean(
           (targetTx?.pendingSettlement && !targetTx.pendingSettlement.isPartial) ||
           (targetTx?.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(targetTx.note)) ||
-          (!debtTxId && !targetTx?.note?.includes('جزئي'))
+          (verifyDebtIdSet.size === 0 && !targetTx?.note?.includes('جزئي'))
         );
 
         const isBelongingToFriend = Boolean(
@@ -10424,8 +10458,8 @@ export default function App() {
         }
 
         const matchesDebt =
-          (debtTxId && (tx.id === debtTxId || tx.originalTxId === debtTxId)) ||
-          (!debtTxId && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && isEligibleDebt && isBelongingToFriend);
+          (verifyDebtIdSet.size > 0 && ((tx.id && verifyDebtIdSet.has(tx.id)) || (tx.originalTxId && verifyDebtIdSet.has(tx.originalTxId)))) ||
+          (verifyDebtIdSet.size === 0 && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && isEligibleDebt && isBelongingToFriend);
 
         if (matchesDebt && !originalDebtFound) {
           originalDebtFound = true;
@@ -10496,8 +10530,8 @@ export default function App() {
       const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
       const roundWallet = (val: number) => (isZeroDecWallet ? Math.round(val) : Math.round(val * 100) / 100);
       if (isSettlementTx) {
-        const linkedDebtForVerify = debtTxId
-          ? verifyTxsSnap.find((d) => !isSettlementTransaction(d) && (d.id === debtTxId || d.originalTxId === debtTxId))
+        const linkedDebtForVerify = verifyDebtIdSet.size > 0
+          ? verifyTxsSnap.find((d) => !isSettlementTransaction(d) && ((d.id && verifyDebtIdSet.has(d.id)) || (d.originalTxId && verifyDebtIdSet.has(d.originalTxId))))
           : undefined;
         const cashReceived = convertForTransaction(linkedDebtForVerify || targetTx, settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
         nextWalletCash = roundWallet(nextWalletCash + cashReceived);
@@ -10718,13 +10752,75 @@ export default function App() {
             let committedVerifyTxs = transactionsRef.current || dedupedUpdated;
             let committedVerifyContacts = contactsRef.current || updatedContacts;
             const srvVerifyTx = (res as any)?.transaction as Transaction | undefined;
-            if (srvVerifyTx?.id) {
-              const srvAliases = new Set(expandClientTxAliases(srvVerifyTx.id));
-              committedVerifyTxs = deduplicateLedgerTransactions(
-                committedVerifyTxs.map((t) =>
-                  srvAliases.has(t.id) ? { ...t, ...srvVerifyTx, signedAmount: t.signedAmount } : t
-                )
-              );
+            const srvUpdatedDebts = Array.isArray((res as any)?.updatedDebts)
+              ? ((res as any).updatedDebts as Transaction[])
+              : [];
+            if (srvVerifyTx?.id || srvUpdatedDebts.length > 0) {
+              const srvTargetIsSettle = Boolean(srvVerifyTx && isSettlementTransaction(srvVerifyTx));
+              const srvTargetPatchMap = new Map<string, Transaction>();
+              if (srvVerifyTx?.id) {
+                for (const a of expandClientTxAliases(srvVerifyTx.id)) srvTargetPatchMap.set(a, srvVerifyTx);
+                if (srvVerifyTx.originalTxId && (!srvTargetIsSettle || srvVerifyTx.originalTxId.startsWith('tx-settle-'))) {
+                  for (const a of expandClientTxAliases(srvVerifyTx.originalTxId)) {
+                    if (!srvTargetPatchMap.has(a)) srvTargetPatchMap.set(a, srvVerifyTx);
+                  }
+                }
+              }
+              const srvDebtPatchMap = new Map<string, Transaction>();
+              for (const srvDebt of srvUpdatedDebts) {
+                if (!srvDebt?.id || isSettlementTransaction(srvDebt)) continue;
+                for (const a of expandClientTxAliases(srvDebt.id)) srvDebtPatchMap.set(a, srvDebt);
+                if (srvDebt.originalTxId) {
+                  for (const a of expandClientTxAliases(srvDebt.originalTxId)) {
+                    if (!srvDebtPatchMap.has(a)) srvDebtPatchMap.set(a, srvDebt);
+                  }
+                }
+              }
+              const patchedVerifyTxs = committedVerifyTxs.map((t) => {
+                const tIsSettle = isSettlementTransaction(t);
+                let patch: Transaction | undefined;
+                if (!tIsSettle) {
+                  patch =
+                    srvDebtPatchMap.get(t.id) ||
+                    (t.originalTxId ? srvDebtPatchMap.get(t.originalTxId) : undefined);
+                }
+                if (!patch && tIsSettle === srvTargetIsSettle) {
+                  patch =
+                    srvTargetPatchMap.get(t.id) ||
+                    (t.originalTxId && (!tIsSettle || t.originalTxId.startsWith('tx-settle-'))
+                      ? srvTargetPatchMap.get(t.originalTxId)
+                      : undefined);
+                }
+                if (!patch) return t;
+                const merged: Transaction = {
+                  ...t,
+                  ...patch,
+                  signedAmount: t.signedAmount,
+                  ...(Array.isArray(patch.repaymentHistory)
+                    ? { repaymentHistory: patch.repaymentHistory }
+                    : Array.isArray(t.repaymentHistory)
+                      ? { repaymentHistory: t.repaymentHistory }
+                      : {}),
+                };
+                if (!patch.pendingSettlement) delete merged.pendingSettlement;
+                if (!patch.pendingExtension) delete merged.pendingExtension;
+                return merged;
+              });
+              for (const srvDebt of srvUpdatedDebts) {
+                if (
+                  srvDebt?.id &&
+                  !isSettlementTransaction(srvDebt) &&
+                  !patchedVerifyTxs.some(
+                    (lt) =>
+                      !isSettlementTransaction(lt) &&
+                      (lt.id === srvDebt.id ||
+                        (srvDebt.originalTxId && (lt.id === srvDebt.originalTxId || lt.originalTxId === srvDebt.originalTxId)))
+                  )
+                ) {
+                  patchedVerifyTxs.push(srvDebt);
+                }
+              }
+              committedVerifyTxs = deduplicateLedgerTransactions(patchedVerifyTxs);
               committedVerifyContacts = recalculateContactBalances(committedVerifyContacts, committedVerifyTxs);
               transactionsRef.current = committedVerifyTxs;
               contactsRef.current = committedVerifyContacts;
