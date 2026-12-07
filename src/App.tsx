@@ -7319,13 +7319,21 @@ export default function App() {
       };
 
       if (isBilateralPeerSingle) {
+        const cleanTxTarget = (tx.targetUsername || '').replace(/^@+/, '').trim();
+        const cleanTxSender = (tx.senderUsername || '').replace(/^@+/, '').trim();
+        const cleanContactUser = (targetContact?.username || '').replace(/^@+/, '').trim();
+        const peerUsernameForRepay =
+          (cleanTxTarget && cleanTxTarget.toLowerCase() !== myUserClean ? cleanTxTarget : '') ||
+          (cleanTxSender && cleanTxSender.toLowerCase() !== myUserClean ? cleanTxSender : '') ||
+          cleanContactUser ||
+          tx.contactName.replace(/^@+/, '').trim();
         runTrackedMutation(
           executeOptimisticMutationWithRollback({
             mutate: () =>
               apiService.partialRepayDebt({
                 debtTransactionId: tx.id,
-                payerUsername: isDebtor ? authUser.username : tx.contactName.replace(/^@/, ''),
-                recipientUsername: isDebtor ? tx.contactName.replace(/^@/, '') : authUser.username,
+                payerUsername: isDebtor ? authUser.username : peerUsernameForRepay,
+                recipientUsername: isDebtor ? peerUsernameForRepay : authUser.username,
                 paymentAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
                 currency: txCurr,
                 paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
