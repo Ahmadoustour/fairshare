@@ -1846,6 +1846,7 @@ async function runSuite() {
       const parseNumText = (txt) => {
         const s = String(txt || '')
           .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/٫/g, '.')
           .replace(/[٬,\u200E\u200F\s]/g, '');
         const m = s.match(/-?\d+(\.\d+)?/);
         return m ? parseFloat(m[0]) : NaN;
@@ -2187,6 +2188,7 @@ async function runSuite() {
       const parseNumText = (txt) => {
         const s = String(txt || '')
           .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/٫/g, '.')
           .replace(/[٬,\u200E\u200F\s]/g, '');
         const m = s.match(/-?\d+(\.\d+)?/);
         return m ? parseFloat(m[0]) : NaN;
