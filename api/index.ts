@@ -18113,11 +18113,22 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
     const reqClientUpdatedMs = parseIsoMsServer(req.body?.clientUpdatedAt || req.body?.updatedAt);
     const serverLedgerUpdatedMs = Math.max(0, ...sameModeKeys.map((k) => parseIsoMsServer(ledgers[k]?.updatedAt)));
     const isStaleClientBackup = Boolean(reqClientUpdatedMs > 0 && serverLedgerUpdatedMs > 0 && reqClientUpdatedMs < serverLedgerUpdatedMs);
-    const serverDeletedContactIdsSet = new Set<string>(
-      (Array.isArray(existingSameMode?.deletedContactIds) ? existingSameMode.deletedContactIds : [])
-        .map((k: any) => String(k || '').trim().toLowerCase().replace(/^@+/, ''))
-        .filter(Boolean)
+    const activeServerContactIdsLower = new Set<string>(
+      serverExistingContacts.map((sc: any) => String(sc?.id || '').trim().toLowerCase()).filter(Boolean)
     );
+    const existingServerDeletedContactIds: string[] = [];
+    for (const smKey of sameModeKeys) {
+      const smDel = ledgers[smKey]?.deletedContactIds;
+      if (Array.isArray(smDel)) {
+        for (const id of smDel) {
+          const clean = String(id || '').trim().toLowerCase().replace(/^@+/, '');
+          if (clean && !activeServerContactIdsLower.has(clean)) {
+            existingServerDeletedContactIds.push(clean);
+          }
+        }
+      }
+    }
+    const serverDeletedContactIdsSet = new Set<string>(existingServerDeletedContactIds);
     const preMergeDeletedTxSet = new Set<string>([...rawReqDeletedTxSet, ...serverDeletedTxSet]);
     const isClientTxPreMergeDeleted = (tx: any): boolean => {
       if (!tx) return false;
@@ -18140,16 +18151,22 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           continue;
         }
         // Immutable Former-Friend History Shield:
-        // Keep archived & locked as former-friend UNTIL the exact same peer userId is an active accepted friend AND client restores or merges it into that exact friend's card
+        // Keep archived & locked as former-friend UNTIL the exact same peer userId is an active accepted friend AND a non-stale client payload explicitly restores or merges it into that exact friend's active/non-deleted card
         const myIdForFormer = String(userId || '').trim().toLowerCase();
         const fallbackFormerUid = [serverMatch.senderUserId, serverMatch.targetUserId]
           .map((uid: any) => String(uid || '').trim().toLowerCase())
           .find((uid: string) => Boolean(uid) && uid !== myIdForFormer) || '';
         const serverFormerUid = String(serverMatch.formerFriendPeerUserId || fallbackFormerUid).trim().toLowerCase();
         const isExactPeerReFriended = Boolean(serverFormerUid && activeAcceptedFriendIdsForBackup.has(serverFormerUid));
-        const clientTargetCardForFormer = clientTx.contactId
+        const clientTxCidLow = String(clientTx.contactId || '').trim().toLowerCase();
+        const isClientTxDeletedContactRef = Boolean(
+          clientTxCidLow && (serverDeletedContactIdsSet.has(clientTxCidLow) || deletedContactSet.has(clientTxCidLow))
+        );
+        const clientTargetCardForFormer = clientTx.contactId && !isClientTxDeletedContactRef
           ? (Array.isArray(contacts) ? contacts : []).find(
-              (c: any) => c && String(c.id || '').toLowerCase() === String(clientTx.contactId || '').toLowerCase()
+              (c: any) => c && !isServerLocalContact(c) && String(c.id || '').toLowerCase() === clientTxCidLow
+            ) || serverExistingContacts.find(
+              (c: any) => c && !isServerLocalContact(c) && String(c.id || '').toLowerCase() === clientTxCidLow
             )
           : undefined;
         const clientCardMatchesFormerUid = Boolean(
@@ -18157,8 +18174,23 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           !isServerLocalContact(clientTargetCardForFormer) &&
           String(clientTargetCardForFormer.userId || '').trim().toLowerCase() === serverFormerUid
         );
+        const clientTxUpdMs = parseIsoMsServer(clientTx.updatedAt);
+        const clientTxUnarchMs = parseIsoMsServer(clientTx.unarchivedAt);
+        const clientTxEventMs = Math.max(clientTxUpdMs, clientTxUnarchMs);
+        const serverFormerEventMs = Math.max(
+          parseIsoMsServer(serverMatch.updatedAt),
+          parseIsoMsServer(serverMatch.archivedAt)
+        );
+        const isStaleFormerRestorePayload = Boolean(
+          isStaleClientBackup ||
+          isClientTxDeletedContactRef ||
+          (serverFormerEventMs > 0 && clientTxEventMs > 0 && clientTxEventMs < serverFormerEventMs) ||
+          (serverFormerEventMs > 0 && clientTxEventMs === 0 && !clientCardMatchesFormerUid)
+        );
         const clientRestoredOrMergedExplicitly = Boolean(
-          !clientTx.isFormerFriendTx && (!clientTx.isArchived || clientCardMatchesFormerUid)
+          !isStaleFormerRestorePayload &&
+          !clientTx.isFormerFriendTx &&
+          (!clientTx.isArchived || clientCardMatchesFormerUid)
         );
         if (serverMatch.isFormerFriendTx && !(isExactPeerReFriended && clientRestoredOrMergedExplicitly)) {
           mergedTransactions.push({
@@ -18202,6 +18234,11 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             : resolveTxArchiveStateServer(clientTx, serverMatch, Boolean(clientTx.unarchivedAt));
           const authoritativeSettled = Boolean(serverMatch.settled || isServerTransactionSettled(serverMatch));
           const sanitizedPeerClient = sanitizeDirectTxClientPayload(clientTx, serverMatch);
+          const clientTxCidLowForPeer = String(sanitizedPeerClient.contactId || '').trim().toLowerCase();
+          const isClientTxCidDeletedForPeer = Boolean(
+            clientTxCidLowForPeer &&
+            (serverDeletedContactIdsSet.has(clientTxCidLowForPeer) || deletedContactSet.has(clientTxCidLowForPeer))
+          );
           const mergedPeerSafe: any = {
             ...sanitizedPeerClient,
             ...resolvedArch,
@@ -18209,6 +18246,10 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             ...(clientMergedFormerFriend
               ? {
                   contactId: clientCardMatchesFormerUid ? clientTx.contactId : serverMatch.contactId,
+                }
+              : (isStaleClientBackup || isClientTxCidDeletedForPeer)
+              ? {
+                  contactId: serverMatch.contactId,
                 }
               : {}),
             status: serverMatch.status || 'PENDING_APPROVAL',
@@ -18272,6 +18313,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           if (serverMatch.dueDate === undefined) delete mergedPeerSafe.dueDate;
           if (serverMatch.pendingSettlement === undefined) delete mergedPeerSafe.pendingSettlement;
           if (serverMatch.pendingExtension === undefined) delete mergedPeerSafe.pendingExtension;
+          if (mergedPeerSafe.contactId === undefined) delete mergedPeerSafe.contactId;
           if (clientMergedFormerFriend) {
             delete mergedPeerSafe.isFormerFriendTx;
             delete mergedPeerSafe.formerFriendUsername;
@@ -34201,7 +34243,28 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           }
           if (existing.isFormerFriendTx) {
             const existingPeer = sanitizeUsername(existing.formerFriendUsername || existing.targetUsername || existing.senderUsername || existing.contactName);
-            if (!existingPeer || !verifiedMergeFriends.has(existingPeer)) {
+            const verifiedMergeFriendIds = getAcceptedFriendUserIdsSet(mergeUserObj?.id || targetId, mergeUserObj?.username);
+            const myIdForFormerMerge = String(mergeUserObj?.id || targetId || '').trim().toLowerCase();
+            const fallbackFormerUidMerge = [existing.senderUserId, existing.targetUserId]
+              .map((uid: any) => String(uid || '').trim().toLowerCase())
+              .find((uid: string) => Boolean(uid) && uid !== myIdForFormerMerge) || '';
+            const existingFormerUid = String(existing.formerFriendPeerUserId || fallbackFormerUidMerge).trim().toLowerCase();
+            const incCidLowMerge = String(incTx.contactId || '').trim().toLowerCase();
+            const isIncCidDeletedMerge = Boolean(
+              incCidLowMerge &&
+              Array.from(scopedDeletedContactIdsMerge).some((d) => String(d || '').trim().toLowerCase() === incCidLowMerge)
+            );
+            const incTsMerge = Math.max(parseIsoMsServer(incTx.updatedAt), parseIsoMsServer(incTx.unarchivedAt));
+            const existTsMerge = Math.max(parseIsoMsServer(existing.updatedAt), parseIsoMsServer(existing.archivedAt));
+            const isExactReFriendedMerge = existingFormerUid
+              ? verifiedMergeFriendIds.has(existingFormerUid)
+              : Boolean(existingPeer && verifiedMergeFriends.has(existingPeer));
+            const isStaleMergeUnlock = Boolean(
+              incTx.isFormerFriendTx ||
+              isIncCidDeletedMerge ||
+              (existTsMerge > 0 && incTsMerge < existTsMerge)
+            );
+            if (!isExactReFriendedMerge || isStaleMergeUnlock) {
               continue;
             }
           }

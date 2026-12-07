@@ -4033,6 +4033,120 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(bmCards.some((c: any) => c.userId === cardUid1.userId)).toBe(true);
       expect(bmCards.some((c: any) => c.userId === cardUid2.userId)).toBe(true);
     });
+
+    it('6.10 Stale backup after unfriend + re-friend NEVER unlocks isFormerFriendTx, NEVER re-attaches deleted contactId, and NEVER hides settled tx on /api/sync/restore', async () => {
+      const ts = Date.now();
+      const { user: uA } = await registerAndVerifyUser(`stale_rf_a_${ts}`, `stalerfa_${ts}@gmail.com`, 'Pass123!@#', 'StaleRF A');
+      const { user: uB } = await registerAndVerifyUser(`stale_rf_b_${ts}`, `stalerfb_${ts}@gmail.com`, 'Pass123!@#', 'StaleRF B');
+      await becomeMutualFriends(uA, uB);
+      await seedTestWallet(uA, 500);
+      await seedTestWallet(uB, 500);
+
+      const txId = generateRandomTransactionId('tx');
+      const createRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokFor(uA)}`).set('x-bypass-cooldown', 'true').send({
+        senderUserId: uA.id,
+        senderUsername: uA.username,
+        targetUsername: uB.username,
+        transaction: {
+          id: txId,
+          contactName: `@${uB.username}`,
+          senderUsername: uA.username,
+          targetUsername: uB.username,
+          originalAmount: 25,
+          signedAmount: -25,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          note: 'SETTLED_BEFORE_UNFRIEND_STALE_TEST',
+          date: new Date().toISOString(),
+        },
+      });
+      expect(createRes.status).toBe(200);
+
+      const acceptRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokFor(uB)}`).send({
+        transactionId: txId,
+        senderUsername: uA.username,
+        responderUsername: uB.username,
+        actionType: 'ACCEPT',
+      });
+      expect(acceptRes.status).toBe(200);
+
+      const settleRes = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${tokFor(uA)}`).send({
+        debtTransactionId: txId,
+        actorUsername: uA.username,
+        payerUsername: uB.username,
+        recipientUsername: uA.username,
+        paymentAmount: 25,
+        currency: 'USD',
+        paymentCurrency: 'USD',
+      });
+      expect(settleRes.status).toBe(200);
+
+      // Capture Phase-2 pre-unfriend snapshots on both sides (containing old contactId and active settled tx)
+      const preUfB = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokFor(uB)}`).send({
+        userId: uB.id,
+        accountId: uB.id,
+        username: uB.username,
+        mode: 'ONLINE',
+      });
+      expect(preUfB.status).toBe(200);
+      const oldMirroredTx = (preUfB.body.transactions || []).find((t: any) => t.id === `tx_mirror_${txId}` || t.originalTxId === txId);
+      expect(oldMirroredTx).toBeDefined();
+      expect(oldMirroredTx.settled).toBe(true);
+      expect(Number(oldMirroredTx.remainingAmount || 0)).toBe(0);
+
+      // Mutual unfriend -> locks tx as isFormerFriendTx: true, isArchived: true, contactId: undefined, adds old card to deletedContactIds
+      const ufRes = await request(app).post('/api/friends/remove').set('Authorization', `Bearer ${tokFor(uA)}`).send({
+        userId: uA.id,
+        username: uA.username,
+        friendUsername: uB.username,
+        friendUserId: uB.id,
+      });
+      expect(ufRes.status).toBe(200);
+
+      // Re-friend exact same user
+      await becomeMutualFriends(uA, uB);
+
+      // Simulate stale 2020 backup from B's out-of-date device carrying pre-unfriend contact & tx
+      const staleIso = '2020-01-01T00:00:00.000Z';
+      const staleBackupRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokFor(uB)}`).send({
+        userId: uB.id,
+        accountId: uB.id,
+        username: uB.username,
+        mode: 'ONLINE',
+        walletCash: 999999,
+        contacts: (preUfB.body.contacts || []).map((c: any) => ({ ...c, updatedAt: staleIso })),
+        transactions: [oldMirroredTx].map((t: any) => ({ ...t, updatedAt: staleIso })),
+        clientUpdatedAt: staleIso,
+      });
+      expect(staleBackupRes.status).toBe(200);
+
+      // Also test stale payload WITHOUT clientUpdatedAt (only stale tx updatedAt & deleted contactId)
+      const staleNoClientTsRes = await request(app).post('/api/sync/backup').set('Authorization', `Bearer ${tokFor(uB)}`).send({
+        userId: uB.id,
+        accountId: uB.id,
+        username: uB.username,
+        mode: 'ONLINE',
+        contacts: (preUfB.body.contacts || []).map((c: any) => ({ ...c, updatedAt: staleIso })),
+        transactions: [oldMirroredTx].map((t: any) => ({ ...t, updatedAt: staleIso })),
+      });
+      expect(staleNoClientTsRes.status).toBe(200);
+
+      // /api/sync/restore MUST return the settled transaction intact and still protected
+      const afterRestoreB = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokFor(uB)}`).send({
+        userId: uB.id,
+        accountId: uB.id,
+        username: uB.username,
+        mode: 'ONLINE',
+      });
+      expect(afterRestoreB.status).toBe(200);
+      const restoredTx = (afterRestoreB.body.transactions || []).find((t: any) => t.id === `tx_mirror_${txId}` || t.originalTxId === txId);
+      expect(restoredTx).toBeDefined();
+      expect(restoredTx.settled).toBe(true);
+      expect(Number(restoredTx.remainingAmount || 0)).toBe(0);
+      expect(restoredTx.isFormerFriendTx).toBe(true);
+      expect(restoredTx.isArchived).toBe(true);
+      expect(restoredTx.contactId).toBeUndefined();
+    });
   });
 });
 
