@@ -90,7 +90,12 @@ export function mergeServerAndLocalContacts(params: MergeContactsParams): MergeC
   const keysToUntrack = new Set<string>();
   const matchedLocalRefs = new Set<Contact>();
 
-  const rawBase = serverContacts.length > 0 ? serverContacts : localContacts;
+  const rawBase =
+    serverContacts.length > 0
+      ? serverContacts
+      : params.hasServerData
+        ? localContacts.filter((c) => isLocalContactEntity(c))
+        : localContacts;
 
   const mergedFromServer = rawBase
     .filter((c) => {

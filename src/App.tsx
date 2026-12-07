@@ -1187,11 +1187,22 @@ export default function App() {
           });
 
           // Dismiss any friend request notifications for users who are now verified friends
+          // or whose incoming request was cancelled/deleted (e.g., sender deleted their account)
+          const activeIncomingNotifIds = new Set<string>();
+          filteredIncoming.forEach((req: any) => {
+            if (req?.id) {
+              activeIncomingNotifIds.add(`freq_${req.id}`);
+              activeIncomingNotifIds.add(`req_${req.id}`);
+            }
+          });
           const currentNotifs = notificationService.getNotifications(activeAccount.id);
           currentNotifs.forEach((n) => {
-            if (n.type === 'FRIEND_REQUEST_RECEIVED' && n.meta?.counterUsername) {
-              const u = String(n.meta.counterUsername).trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
-              if (friendsSet.has(u)) {
+            if (n.type === 'FRIEND_REQUEST_RECEIVED') {
+              const u = String(n.meta?.counterUsername || '').trim().toLowerCase().replace(/^@+/, '').replace(/@+$/, '');
+              const isAlreadyFriend = Boolean(u && friendsSet.has(u));
+              const isStaleIncomingReq =
+                (n.id.startsWith('freq_') || n.id.startsWith('req_')) && !activeIncomingNotifIds.has(n.id);
+              if (isAlreadyFriend || isStaleIncomingReq) {
                 notificationService.removeNotification(n.id, activeAccount.id);
               }
             }
@@ -2543,6 +2554,9 @@ export default function App() {
               if (currentLocal.length > 0) {
                 const localMap = new Map(currentLocal.map((t) => [t.id, t]));
                 combinedTxs = modeFilteredServerTxs.map((st) => {
+                  if (st.isDeletedPeerSnapshot) {
+                    return { ...st, isArchived: true, isImmutable: true };
+                  }
                   const local = localMap.get(st.id);
                   if (local) {
                     const isLocalSettled = local.settled === true;
@@ -3431,6 +3445,9 @@ export default function App() {
               });
 
             const reconciledServerTxs = serverTxs.map((st) => {
+              if (st.isDeletedPeerSnapshot) {
+                return { ...st, isArchived: true, isImmutable: true };
+              }
               const local = findLocalMatchForPoll(st);
               if (!local) return st;
 

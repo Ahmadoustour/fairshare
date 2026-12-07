@@ -620,16 +620,9 @@ async function runLiveSuite() {
     assert(l2.status === 200 && Boolean(l2.body?.token), 'Logged in User A on second device');
     const tokenA2 = l2.body.token;
 
-    // Pending friend request A -> C MUST also block account deletion preflight before we clear it
-    const pfBlockedPendingFr = await req('/api/auth/delete-account/preflight', 'POST', { userId: uA.id, email: uA.email, username: uA.username }, { botAuth: true, token: tokenA });
-    assert(pfBlockedPendingFr.status === 200 && pfBlockedPendingFr.body?.canDelete === false && (pfBlockedPendingFr.body?.blockerSummary?.pendingFriendRequests || 0) >= 1, 'Live Preflight REJECTS deletion when pending friend request exists');
-
-    // Clear A's outgoing pending friend request to C first, then seed unsettled bill on A to test preflight rejection
-    const cReqs = await req(`/api/friends/requests?username=${uC.username}&userId=${uC.id}`, 'GET', null, { botAuth: true, token: tokenC });
-    const aToC = (cReqs.body?.incoming || []).find((r) => String(r.senderUsername).toLowerCase() === uA.username);
-    if (aToC) {
-      await req('/api/friends/respond', 'POST', { requestId: aToC.id, action: 'REJECT', username: uC.username, userId: uC.id }, { botAuth: true, token: tokenC });
-    }
+    // Pending friend request A -> C MUST NOT block account deletion preflight and will be purged automatically on delete
+    const pfWithPendingFr = await req('/api/auth/delete-account/preflight', 'POST', { userId: uA.id, email: uA.email, username: uA.username }, { botAuth: true, token: tokenA });
+    assert(pfWithPendingFr.status === 200 && (pfWithPendingFr.body?.blockerSummary?.pendingFriendRequests || 0) === 0, 'Live Preflight does NOT block deletion when pending friend request exists');
 
     const subBlockReg = await req('/api/sync/accounts', 'POST', {
       userId: uA.id,
@@ -776,13 +769,19 @@ async function runLiveSuite() {
     const bNotifs = await req(`/api/notifications?username=${uB.username}&userId=${uB.id}`, 'GET', null, { token: tokenB });
     assert(!JSON.stringify(bNotifs.body?.notifications || []).includes(uA.username), 'Counterparty notifications scrubbed of deleted username');
 
-    // Independent User C remains 100% untouched after User A deletion
+    // Independent User C remains 100% untouched after User A deletion AND pending friend request A -> C is immediately deleted on C
     const cCheck = await req('/api/sync/restore', 'POST', { userId: uC.id, accountId: uC.id, username: uC.username, mode: 'ONLINE' }, { token: tokenC });
     assert(
       cCheck.status === 200 &&
       (cCheck.body?.contacts || []).some((c) => c.name === 'IndependentLocalPeer') &&
       (cCheck.body?.transactions || []).length === 1,
       'Independent account C ledger & contacts remained 100% unaffected by deleting User A'
+    );
+    const cReqsAfterDel = await req(`/api/friends/requests?username=${uC.username}&userId=${uC.id}`, 'GET', null, { botAuth: true, token: tokenC });
+    assert(
+      cReqsAfterDel.status === 200 &&
+      !(cReqsAfterDel.body?.incoming || []).some((r) => String(r.senderUsername || '').toLowerCase() === uA.username),
+      'Pending friend request A -> C immediately purged on User C after User A deleted account'
     );
 
     // Immediate re-registration on exact same email & username succeeds as a brand-new isolated account

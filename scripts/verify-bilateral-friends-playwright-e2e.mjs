@@ -339,6 +339,21 @@ async function openAuthenticatedOnlinePage(browser, authSession, label) {
     { session: { user: userObj, token: authSession.token }, acc: userAcc, devId: authSession.deviceId || 'pw_bi_dev1' }
   );
 
+  await context.route('**/api/**', async (route) => {
+    const req = route.request();
+    const urlStr = req.url();
+    if (urlStr.startsWith(BASE_URL)) {
+      await route.continue({
+        headers: {
+          ...req.headers(),
+          'x-live-test-secret': BOT_SECRET,
+        },
+      });
+      return;
+    }
+    await route.continue();
+  });
+
   const page = await context.newPage();
   page.on('pageerror', (err) => collectedErrors.push(`[pageerror:${label}] ${err?.message || String(err)}`));
   page.on('console', (msg) => {
@@ -798,7 +813,6 @@ async function runPlaywrightBilateralFriendsSuite() {
       console.log(boldGreenText('\n▶ Phase 2: All 8 Literal Bilateral Cancellations/Deletions + All 8 Confirmed + EUR FX + Delete Lock + 15s Stability'));
 
       // 2a. Send ALL 8 literal bilateral pending types (4 Owner -> F4, 4 F1 -> F3), cancel all 8 via UI, delete mirror copies, verify 15s stability
-      const p2aStartAt = Date.now();
       const ownCancSpecs = [
         { kind: 'DEBT', flow: 'LEND', dated: false, peer: f4, note: `${uid}_Canc8_LendU` },
         { kind: 'DEBT', flow: 'LEND', dated: true, peer: f4, note: `${uid}_Canc8_LendD` },
@@ -900,14 +914,6 @@ async function runPlaywrightBilateralFriendsSuite() {
           },
         },
       ]);
-
-      // Allow 60s sliding txWriteRateLimitStore window from Phase 2A creates to reset cleanly before Phase 2B
-      const p2aWaitMs = Math.max(0, 61_500 - (Date.now() - p2aStartAt));
-      if (p2aWaitMs > 0) {
-        console.log(greenText(`⏳ Waiting ${(p2aWaitMs / 1000).toFixed(1)}s for tx-write rate-limit window reset before Phase 2B...`));
-        await new Promise((r) => setTimeout(r, p2aWaitMs));
-      }
-      const p2bStartAt = Date.now();
 
       const mainDebtNote = `${uid}_MainLend`;
       const datedDebtNote = `${uid}_DatedLend`;
@@ -1134,12 +1140,6 @@ async function runPlaywrightBilateralFriendsSuite() {
         },
       ]);
 
-      const p2bWaitMs = Math.max(0, 61_500 - (Date.now() - p2bStartAt));
-      if (p2bWaitMs > 0) {
-        console.log(greenText(`⏳ Waiting ${(p2bWaitMs / 1000).toFixed(1)}s for tx-write rate-limit window reset before Phase 3...`));
-        await new Promise((r) => setTimeout(r, p2bWaitMs));
-      }
-
       // =========================================================================
       // PHASE 3: >2 Bilateral Negotiations (Both Sides) + Partial & Full Waiver + Manual Reminder + Extension (Cancel/Reject/Accept)
       // =========================================================================
@@ -1210,7 +1210,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       const f1ExtCardCancel = await ensureFeedCardExpanded(f1Page, datedDebtNote);
       await f1ExtCardCancel.getByRole('button', { name: 'طلب تمديد المهلة' }).click();
       let extModal = f1Page.locator('div.fixed.inset-0').last();
-      await extModal.getByRole('button', { name: '+3 أيام' }).click();
+      await extModal.getByRole('button', { name: '+3 أيام', exact: true }).click();
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
       const f1ExtCancelBanner = f1Page.locator('section div.rounded-2xl', { hasText: 'طلب تمديد مهلة الدين' }).first();
       await f1ExtCancelBanner.waitFor({ state: 'visible', timeout: 8000 });
@@ -1220,7 +1220,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       const f1ExtCardRej = await ensureFeedCardExpanded(f1Page, datedDebtNote);
       await f1ExtCardRej.getByRole('button', { name: 'طلب تمديد المهلة' }).click();
       extModal = f1Page.locator('div.fixed.inset-0').last();
-      await extModal.getByRole('button', { name: '+أسبوع' }).click();
+      await extModal.getByRole('button', { name: '+أسبوع', exact: true }).click();
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
 
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
@@ -1236,7 +1236,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       const f1ExtCardAcc = await ensureFeedCardExpanded(f1Page, datedDebtNote);
       await f1ExtCardAcc.getByRole('button', { name: 'طلب تمديد المهلة' }).click();
       extModal = f1Page.locator('div.fixed.inset-0').last();
-      await extModal.getByRole('button', { name: '+شهر' }).click();
+      await extModal.getByRole('button', { name: '+شهر', exact: true }).click();
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
 
       await ownPage.reload({ waitUntil: 'domcontentloaded' });

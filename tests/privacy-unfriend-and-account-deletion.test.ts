@@ -25,6 +25,7 @@ import {
 import { generateTransactionWhatsAppMessage } from '../src/utils/smartParser.ts';
 import { matchesContact, matchesTransaction } from '../src/utils/searchUtils.ts';
 import { buildSafePreDeleteBackupPayload } from '../src/utils/safeExport.ts';
+import { mergeServerAndLocalContacts } from '../src/utils/ledgerMerge.ts';
 import { DeleteConfirmModal } from '../src/components/DeleteConfirmModal.tsx';
 import { NotificationCenterModal } from '../src/components/NotificationCenterModal.tsx';
 import { ArchiveView } from '../src/components/ArchiveView.tsx';
@@ -1735,7 +1736,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(preservedLocalTx.contactId).toBe(sameNamedLocal.id);
     });
 
-    it('5.3 Account deletion rejects sub-account/multi-currency/pending-friend blockers, enforces OTP cooldown/expiry/missing/5x-lockout & concurrency 409, scrubs peer histories & notifications, and revokes all protected endpoints', async () => {
+    it('5.3 Account deletion rejects sub-account/multi-currency blockers while allowing pending friend requests, enforces OTP cooldown/expiry/missing/5x-lockout & concurrency 409, scrubs peer histories & purges pending requests/notifications, and revokes all protected endpoints', async () => {
       const ts = Date.now();
       const victimUsername = `del2_v_${ts}`;
       const victimEmail = `del2_v_${ts}@gmail.com`;
@@ -1751,17 +1752,33 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       const token2 = dev2Login.body.token as string;
 
       const { user: peer } = await registerAndVerifyUser(`del2_p_${ts}`, `del2_p_${ts}@gmail.com`, 'Peer2Pass!@#', 'Peer 2');
+      const { user: friendNoTx } = await registerAndVerifyUser(`del2_notx_${ts}`, `del2_notx_${ts}@gmail.com`, 'NoTx2Pass!@#', 'NoTx Peer');
       const { user: stranger } = await registerAndVerifyUser(`del2_s_${ts}`, `del2_s_${ts}@gmail.com`, 'Stranger2!@#', 'Stranger 2');
 
-      // Peer receives notification mentioning @victim when friend request is accepted
+      // Peer and friendNoTx become mutual friends with victim; friendNoTx has 0 transactions with victim
       await becomeMutualFriends(victim, peer);
+      await becomeMutualFriends(victim, friendNoTx);
 
-      // Pending friend request to stranger MUST block preflight (pendingFriendRequests >= 1)
-      await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${token1}`).send({
+      // Outgoing pending friend request to stranger MUST NOT block deletion and MUST be purged on recipient side upon deletion
+      const sendToStrangerRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${token1}`).send({
         senderUsername: victim.username,
         senderId: victim.id,
         senderName: victim.name,
         targetUsername: stranger.username,
+      });
+      expect(sendToStrangerRes.status).toBe(200);
+      const strangerReqsBeforeDel = await request(app).get(`/api/friends/requests?username=${stranger.username}&userId=${stranger.id}`).set('Authorization', `Bearer ${tokFor(stranger)}`);
+      const pendingVtoS = (strangerReqsBeforeDel.body.incoming || []).find((r: any) => String(r.senderUsername).toLowerCase() === victim.username);
+      expect(pendingVtoS).toBeDefined();
+      const pendingFreqNotifId = `freq_${pendingVtoS.id}`;
+      pushServerNotification(stranger.username, {
+        id: pendingFreqNotifId,
+        type: 'FRIEND_REQUEST_RECEIVED',
+        title: 'قام أحد بطلب صداقتك',
+        message: `قام @${victim.username} بطلب صداقتك`,
+        meta: {
+          counterUsername: victim.username,
+        },
       });
 
       // Multi-currency debts + pending mod in secondary sub-account of victim (created via real flows)
@@ -1830,7 +1847,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
         .send({ userId: victim.id, email: victim.email, username: victim.username });
       expect(pfMulti.status).toBe(200);
       expect(pfMulti.body.canDelete).toBe(false);
-      expect(pfMulti.body.blockerSummary.pendingFriendRequests).toBeGreaterThanOrEqual(1);
+      expect(pfMulti.body.blockerSummary.pendingFriendRequests).toBe(0);
       expect(pfMulti.body.blockerSummary.pendingTransactions).toBeGreaterThanOrEqual(1);
       const currCodes = (pfMulti.body.blockerSummary.unsettledCurrencies || []).map((c: any) => c.currency);
       expect(currCodes).toContain('USD');
@@ -1853,16 +1870,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(reqOtpBlocked.status).toBe(400);
       expect(reqOtpBlocked.body.canDelete).toBe(false);
 
-      // Cancel/clear pending friend request + clear sub-account debts via real rejections & repayments
-      const strangerReqs = await request(app).get(`/api/friends/requests?username=${stranger.username}&userId=${stranger.id}`).set('Authorization', `Bearer ${tokFor(stranger)}`);
-      const pendingVtoS = (strangerReqs.body.incoming || []).find((r: any) => String(r.senderUsername).toLowerCase() === victim.username);
-      expect(pendingVtoS).toBeDefined();
-      await request(app).post('/api/friends/respond').set('Authorization', `Bearer ${tokFor(stranger)}`).send({
-        requestId: pendingVtoS.id,
-        action: 'REJECT',
-        username: stranger.username,
-        userId: stranger.id,
-      });
+      // Clear sub-account debts via real rejections & repayments (leaving outgoing pending friend request to stranger intact!)
 
       await request(app).post('/api/transactions/modify-debt').set('Authorization', `Bearer ${tokFor(peer)}`).send({
         transactionId: txSubEurId,
@@ -2275,6 +2283,29 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(peerLocalKept).toBeDefined();
       expect(isLocalContact(peerLocalKept)).toBe(true);
 
+      // Stranger's incoming pending friend request AND its notification MUST be deleted immediately when victim deletes account
+      const strangerReqsAfterDel = await request(app)
+        .get(`/api/friends/requests?username=${stranger.username}&userId=${stranger.id}`)
+        .set('Authorization', `Bearer ${tokFor(stranger)}`);
+      expect(strangerReqsAfterDel.status).toBe(200);
+      expect((strangerReqsAfterDel.body.incoming || []).some((r: any) => String(r.senderUsername).toLowerCase() === victim.username)).toBe(false);
+
+      const strangerNotifsAfterDel = await request(app)
+        .get(`/api/notifications?username=${stranger.username}&userId=${stranger.id}`)
+        .set('Authorization', `Bearer ${tokFor(stranger)}`);
+      expect(strangerNotifsAfterDel.status).toBe(200);
+      expect((strangerNotifsAfterDel.body.notifications || []).some((n: any) => n.id === pendingFreqNotifId || n.type === 'FRIEND_REQUEST_RECEIVED')).toBe(false);
+      expect(strangerNotifsAfterDel.body.deletedIds || []).toContain(pendingFreqNotifId);
+
+      // Friend with 0 transactions (friendNoTx): removed as friend immediately AND shows nothing in Archive (0 transactions)
+      const noTxPeerAfter = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokFor(friendNoTx)}`)
+        .send({ userId: friendNoTx.id, accountId: friendNoTx.id, username: friendNoTx.username, mode: 'ONLINE' });
+      expect(noTxPeerAfter.status).toBe(200);
+      expect((noTxPeerAfter.body.contacts || []).some((c: any) => String(c.username || '').toLowerCase() === victim.username)).toBe(false);
+      expect((noTxPeerAfter.body.transactions || []).some((t: any) => t.isDeletedPeerSnapshot || String(t.deletedPeerUsername || '').toLowerCase() === victim.username)).toBe(false);
+
       // Client mergeServerNotifications must immediately drop the pre-cached leaky notification using deletedIds
       notificationService.clearAccountNotifications(peer.id);
       notificationService.addNotification(
@@ -2359,6 +2390,177 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       );
       expect(archiveFormerHtml).toContain('@ex_bestie');
       expect(archiveFormerHtml).toContain('Former Friend • Archived &amp; Locked');
+    });
+
+    it('5.4 Allows deletion with both outgoing & incoming pending friend requests, purges all requests/notifications, hides 0-tx friend from friends & Archive, and blocks stale card resurrection', async () => {
+      const ts = Date.now();
+      const targetPass = 'DelBothFr!@#1';
+      const { user: delUser, token: delTok } = await registerAndVerifyUser(`del_fr_${ts}`, `del_fr_${ts}@gmail.com`, targetPass, 'Del Fr');
+      const { user: outRecip } = await registerAndVerifyUser(`out_rcp_${ts}`, `out_rcp_${ts}@gmail.com`, 'OutRcp!@#1', 'Out Recip');
+      const { user: inSender } = await registerAndVerifyUser(`in_snd_${ts}`, `in_snd_${ts}@gmail.com`, 'InSnd!@#1', 'In Sender');
+      const { user: zeroTxFriend } = await registerAndVerifyUser(`zero_fr_${ts}`, `zero_fr_${ts}@gmail.com`, 'ZeroFr!@#1', 'Zero Tx Friend');
+
+      // 1) Zero-tx friend (archived card at zeroTxFriend, zero transactions)
+      await becomeMutualFriends(delUser, zeroTxFriend);
+      const zeroBefore = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokFor(zeroTxFriend)}`)
+        .send({ userId: zeroTxFriend.id, accountId: zeroTxFriend.id, username: zeroTxFriend.username, mode: 'ONLINE' });
+      const delCardAtZero = (zeroBefore.body.contacts || []).find((c: any) => String(c.username || '').toLowerCase() === delUser.username);
+      expect(delCardAtZero).toBeDefined();
+
+      // Archive delUser's card at zeroTxFriend (still 0 transactions)
+      await request(app)
+        .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokFor(zeroTxFriend)}`)
+        .send({
+          userId: zeroTxFriend.id,
+          accountId: zeroTxFriend.id,
+          username: zeroTxFriend.username,
+          mode: 'ONLINE',
+          contacts: [{ ...delCardAtZero, isArchived: true, archivedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }],
+          transactions: [],
+        });
+
+      // 2) Outgoing pending request: delUser -> outRecip
+      const sendOutRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${delTok}`).send({
+        senderUsername: delUser.username,
+        senderId: delUser.id,
+        senderName: delUser.name,
+        targetUsername: outRecip.username,
+      });
+      expect(sendOutRes.status).toBe(200);
+      const outReqsBefore = await request(app).get(`/api/friends/requests?username=${outRecip.username}&userId=${outRecip.id}`).set('Authorization', `Bearer ${tokFor(outRecip)}`);
+      const outReqObj = (outReqsBefore.body.incoming || []).find((r: any) => String(r.senderUsername).toLowerCase() === delUser.username);
+      expect(outReqObj).toBeDefined();
+      pushServerNotification(outRecip.username, {
+        id: `req_${outReqObj.id}`,
+        type: 'FRIEND_REQUEST_RECEIVED',
+        title: 'قام أحد بطلب صداقتك',
+        message: `قام @${delUser.username} بطلب صداقتك`,
+        meta: { counterUsername: delUser.username },
+      });
+
+      // 3) Incoming pending request: inSender -> delUser
+      const sendInRes = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tokFor(inSender)}`).send({
+        senderUsername: inSender.username,
+        senderId: inSender.id,
+        senderName: inSender.name,
+        targetUsername: delUser.username,
+      });
+      expect(sendInRes.status).toBe(200);
+
+      // Preflight MUST pass with zero blockers despite both outgoing & incoming pending friend requests
+      const pf = await request(app)
+        .post('/api/auth/delete-account/preflight')
+        .set('Authorization', `Bearer ${delTok}`)
+        .send({ userId: delUser.id, email: delUser.email, username: delUser.username });
+      expect(pf.status).toBe(200);
+      expect(pf.body.canDelete).toBe(true);
+      expect(pf.body.blockerSummary.pendingFriendRequests).toBe(0);
+
+      // Execute account deletion with OTP
+      const otpRes = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${delTok}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: delUser.id, password: targetPass });
+      expect(otpRes.status).toBe(200);
+      const delRes = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${delTok}`)
+        .send({ userId: delUser.id, email: delUser.email, username: delUser.username, password: targetPass, otp: otpRes.body.code, secureDelete: true });
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.success).toBe(true);
+
+      // Both outgoing (at outRecip) & incoming (at inSender) pending friend requests & notifications are immediately purged
+      const [outReqsAfter, outNotifsAfter, inReqsAfter] = await Promise.all([
+        request(app).get(`/api/friends/requests?username=${outRecip.username}&userId=${outRecip.id}`).set('Authorization', `Bearer ${tokFor(outRecip)}`),
+        request(app).get(`/api/notifications?username=${outRecip.username}&userId=${outRecip.id}`).set('Authorization', `Bearer ${tokFor(outRecip)}`),
+        request(app).get(`/api/friends/requests?username=${inSender.username}&userId=${inSender.id}`).set('Authorization', `Bearer ${tokFor(inSender)}`),
+      ]);
+      expect((outReqsAfter.body.incoming || []).length).toBe(0);
+      expect((outNotifsAfter.body.notifications || []).some((n: any) => n.type === 'FRIEND_REQUEST_RECEIVED')).toBe(false);
+      expect(outNotifsAfter.body.deletedIds || []).toContain(`req_${outReqObj.id}`);
+      expect((inReqsAfter.body.outgoing || []).some((r: any) => String(r.targetUsername || '').toLowerCase() === delUser.username)).toBe(false);
+
+      // zeroTxFriend: friend list empty, Archive empty, and stale /api/sync/backup cannot resurrect delUser's card
+      const zeroAfter = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokFor(zeroTxFriend)}`)
+        .send({ userId: zeroTxFriend.id, accountId: zeroTxFriend.id, username: zeroTxFriend.username, mode: 'ONLINE' });
+      expect(zeroAfter.body.contacts || []).toEqual([]);
+      expect(zeroAfter.body.transactions || []).toEqual([]);
+
+      const zeroFriendReqsAfter = await request(app)
+        .get(`/api/friends/requests?username=${zeroTxFriend.username}&userId=${zeroTxFriend.id}`)
+        .set('Authorization', `Bearer ${tokFor(zeroTxFriend)}`);
+      expect(zeroFriendReqsAfter.body.friends || []).toEqual([]);
+
+      // Stale client backup attempting to push old delCardAtZero MUST be rejected/filtered out
+      const stalePushRes = await request(app)
+        .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokFor(zeroTxFriend)}`)
+        .send({
+          userId: zeroTxFriend.id,
+          accountId: zeroTxFriend.id,
+          username: zeroTxFriend.username,
+          mode: 'ONLINE',
+          contacts: [delCardAtZero],
+          transactions: [],
+        });
+      expect(stalePushRes.status).toBe(200);
+      const zeroAfterStalePush = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokFor(zeroTxFriend)}`)
+        .send({ userId: zeroTxFriend.id, accountId: zeroTxFriend.id, username: zeroTxFriend.username, mode: 'ONLINE' });
+      expect(zeroAfterStalePush.body.contacts || []).toEqual([]);
+
+      // Client mergeServerAndLocalContacts drops cached friend card when serverContacts is [] with hasServerData: true, keeping local-only contacts
+      const localOnlyPeer: Contact = {
+        id: generateRandomLocalContactId([]),
+        name: 'Local Only Buddy',
+        isOnline: true,
+        isOnlineVerified: false,
+        isFriend: false,
+        isOnlineLocal: true,
+        mode: 'ONLINE',
+        createdAt: new Date().toISOString(),
+        netBalanceUSD: 0,
+        totalGivenUSD: 0,
+        totalPaidUSD: 0,
+      };
+      const mergedEmptyServer = mergeServerAndLocalContacts({
+        serverContacts: [],
+        localContacts: [delCardAtZero, localOnlyPeer],
+        deletedKeys: [],
+        unfriendedPeers: [],
+        archivedKeys: [],
+        hasServerData: true,
+      });
+      expect(mergedEmptyServer.contacts).toHaveLength(1);
+      expect(mergedEmptyServer.contacts[0].id).toBe(localOnlyPeer.id);
+
+      // ArchiveView count & HTML confirm zero entries for zeroTxFriend
+      expect(
+        computeArchivePersonsCount(
+          zeroAfterStalePush.body.contacts || [],
+          zeroAfterStalePush.body.transactions || [],
+          zeroTxFriend.username,
+          zeroTxFriend.id
+        )
+      ).toBe(0);
+      const zeroArchiveHtml = renderToStaticMarkup(
+        React.createElement(ArchiveView, {
+          archivedContacts: [],
+          transactions: [],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onRestoreContact: () => {},
+        })
+      );
+      expect(zeroArchiveHtml).not.toContain(delUser.username);
+      expect(zeroArchiveHtml).not.toContain('الحساب محذوف');
     });
   });
 

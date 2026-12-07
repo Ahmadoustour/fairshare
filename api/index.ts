@@ -5257,24 +5257,8 @@ function inspectUserFinancialClearanceServer(
     }
   }
 
-  try {
-    const allFriendReqs = getFriendRequests();
-    for (const r of allFriendReqs) {
-      if (!r || r.status !== 'PENDING') continue;
-      const rs = sanitizeUsername(r.senderUsername);
-      const rt = sanitizeUsername(r.targetUsername);
-      const rSid = String(r.senderId || '').trim().toLowerCase();
-      const rTid = String(r.targetUserId || '').trim().toLowerCase();
-      const involvesUser =
-        (rs && ownerUsernames.has(rs)) ||
-        (rt && ownerUsernames.has(rt)) ||
-        (rSid && ownerIds.has(rSid)) ||
-        (rTid && ownerIds.has(rTid));
-      if (involvesUser) {
-        blockers.push({ type: 'PENDING_FRIEND_REQUEST', requestId: r.id });
-      }
-    }
-  } catch {}
+  // Pending friend requests (sent or received) must NOT block account deletion;
+  // they are immediately purged on both sides when the account is deleted.
 
   const currencyMap = new Map<string, number>();
   let unsettledDebts = 0;
@@ -16589,6 +16573,48 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     if (cleanId) ownerInfo.ownerIds.add(cleanId);
     if (cleanUser) ownerInfo.ownerUsernames.add(cleanUser);
 
+    // Ensure all counterparty ledgers (including former friends with no active friend_request) & sub-account friend requests are loaded
+    const extraDelPeerKeys = new Set<string>();
+    for (const oid of ownerInfo.ownerIds) {
+      if (oid && !delLedgerKeys.has(oid)) extraDelPeerKeys.add(oid);
+    }
+    for (const oun of ownerInfo.ownerUsernames) {
+      if (oun && !delLedgerKeys.has(oun)) extraDelPeerKeys.add(oun);
+    }
+    for (const lk of ownerInfo.ledgerKeys) {
+      const ownEntry = ledgers[lk];
+      if (!ownEntry) continue;
+      if (Array.isArray(ownEntry.contacts)) {
+        for (const c of ownEntry.contacts) {
+          if (!c || isServerLocalContact(c)) continue;
+          const cu = sanitizeUsername(c.username || c.name);
+          const cid = String(c.userId || c.peerUserId || '').trim().toLowerCase();
+          if (cu && !delLedgerKeys.has(cu)) extraDelPeerKeys.add(cu);
+          if (cid && !delLedgerKeys.has(cid)) extraDelPeerKeys.add(cid);
+        }
+      }
+      if (Array.isArray(ownEntry.transactions)) {
+        for (const tx of ownEntry.transactions) {
+          if (!tx) continue;
+          for (const u of [tx.senderUsername, tx.targetUsername, tx.formerFriendUsername]) {
+            const cu = sanitizeUsername(u);
+            if (cu && !delLedgerKeys.has(cu)) extraDelPeerKeys.add(cu);
+          }
+          for (const id of [tx.senderUserId, tx.targetUserId, tx.formerFriendPeerUserId]) {
+            const cid = String(id || '').trim().toLowerCase();
+            if (cid && !delLedgerKeys.has(cid)) extraDelPeerKeys.add(cid);
+          }
+        }
+      }
+    }
+    if (extraDelPeerKeys.size > 0) {
+      for (const ek of extraDelPeerKeys) delLedgerKeys.add(ek);
+      const extraLoadedLedgers = await getUserLedgers(Array.from(extraDelPeerKeys));
+      Object.assign(ledgers, extraLoadedLedgers);
+    }
+    const allOwnerFriendKeys = Array.from(new Set([...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames].filter(Boolean)));
+    const refreshedOwnerReqs = allOwnerFriendKeys.length > 0 ? await getUserFriendRequests(allOwnerFriendKeys) : delUserReqs;
+
     // STEP 1 (FIRST!): Revoke ALL active sessions & mark user IDs revoked so other devices immediately forced-logout (401)
     for (const u of users) {
       if (!u) continue;
@@ -16657,6 +16683,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       // Also clean any friend contact cards in OTHER users' ledgers pointing to the deleted user
       if (Array.isArray(entry.contacts)) {
         const beforeC = entry.contacts.length;
+        const removedCardIds: string[] = [];
         entry.contacts = entry.contacts.filter((c: any) => {
           if (!c || isServerLocalContact(c)) return true;
           const cUid = String(c.userId || c.peerUserId || '').trim().toLowerCase();
@@ -16664,9 +16691,17 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           const matchesDeleted = cUid
             ? ownerInfo.ownerIds.has(cUid)
             : Boolean(cUser && ownerInfo.ownerUsernames.has(cUser));
+          if (matchesDeleted && c.id) {
+            removedCardIds.push(String(c.id));
+          }
           return !matchesDeleted;
         });
         if (entry.contacts.length !== beforeC) {
+          if (removedCardIds.length > 0) {
+            entry.deletedContactIds = Array.from(
+              new Set([...(Array.isArray(entry.deletedContactIds) ? entry.deletedContactIds : []), ...removedCardIds])
+            );
+          }
           dirtyLedgers[k] = entry;
           entry.updatedAt = frozenNowIso;
         }
@@ -16981,11 +17016,13 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
     } catch {}
 
     // Purge friend_requests & friend_quotas involving the deleted account
+    const removedPendingFreqNotifIds = new Set<string>();
     try {
-      const requests = delUserReqs.length > 0 ? delUserReqs : getFriendRequests();
+      const requests = refreshedOwnerReqs.length > 0 ? refreshedOwnerReqs : getFriendRequests();
       const removedReqIds: string[] = [];
-      const filteredReqs = requests.filter((r) => {
-        if (!r) return false;
+      const affectedFriendOwners = new Set<string>([...ownerInfo.ownerUsernames, ...ownerInfo.ownerIds]);
+      for (const r of requests) {
+        if (!r) continue;
         const rSender = sanitizeUsername(r.senderUsername);
         const rTarget = sanitizeUsername(r.targetUsername);
         const rSId = String(r.senderId || '').trim().toLowerCase();
@@ -16997,12 +17034,15 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           (rTId && ownerInfo.ownerIds.has(rTId));
         if (shouldRemove && r.id) {
           removedReqIds.push(r.id);
+          removedPendingFreqNotifIds.add(`freq_${r.id}`.toLowerCase());
+          if (rSender) affectedFriendOwners.add(rSender);
+          if (rTarget) affectedFriendOwners.add(rTarget);
+          if (rSId) affectedFriendOwners.add(rSId);
+          if (rTId) affectedFriendOwners.add(rTId);
         }
-        return !shouldRemove;
-      });
-      if (filteredReqs.length !== requests.length) {
-        memoryFriendRequests = filteredReqs;
-        await saveFriendRequestRecords([], removedReqIds);
+      }
+      if (removedReqIds.length > 0) {
+        await saveFriendRequestRecords([], removedReqIds, Array.from(affectedFriendOwners));
       }
       const affectedQuotaKeys = Array.from(new Set([...ownerInfo.ownerUsernames, ...ownerInfo.ownerIds].filter(Boolean)));
       for (const un of ownerInfo.ownerUsernames) {
@@ -17050,6 +17090,7 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
       };
       for (const [peerStoreKey, list] of Object.entries(nStore.itemsByUser)) {
         if (!Array.isArray(list)) continue;
+        const nextList: ServerStoredNotification[] = [];
         for (const n of list) {
           if (!n) continue;
           const metaAny: any = n.meta || {};
@@ -17090,7 +17131,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
           const idMentionsDeletedUser =
             Boolean(idLow) &&
             (Array.from(ownerInfo.ownerUsernames).some((u) => u && idLow.includes(u)) ||
-              Array.from(ownerInfo.ownerIds).some((uid) => uid && idLow.includes(uid)));
+              Array.from(ownerInfo.ownerIds).some((uid) => uid && idLow.includes(uid)) ||
+              removedPendingFreqNotifIds.has(idLow));
           const matchesDeletedPeer =
             idMentionsDeletedUser ||
             metaUserCandidates.some((u) => ownerInfo.ownerUsernames.has(u)) ||
@@ -17100,6 +17142,15 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             textContainsDeletedUser(metaAny.reason) ||
             textContainsDeletedUser(metaAny.note);
           if (matchesDeletedPeer) {
+            const isMatchingFreqLegacyId = Boolean(idLow && idLow.startsWith('req_') && removedPendingFreqNotifIds.has(`freq_${idLow.slice(4)}`));
+            if (n.type === 'FRIEND_REQUEST_RECEIVED' || (idLow && removedPendingFreqNotifIds.has(idLow)) || isMatchingFreqLegacyId) {
+              if (typeof n.id === 'string' && n.id) {
+                if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
+                nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
+              }
+              dirtyNotifKeys.add(peerStoreKey);
+              continue;
+            }
             if (typeof n.id === 'string' && idMentionsDeletedUser) {
               if (!nStore.deletedIdsByUser[peerStoreKey]) nStore.deletedIdsByUser[peerStoreKey] = {};
               nStore.deletedIdsByUser[peerStoreKey][n.id] = Date.now();
@@ -17145,7 +17196,9 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             }
             dirtyNotifKeys.add(peerStoreKey);
           }
+          nextList.push(n);
         }
+        nStore.itemsByUser[peerStoreKey] = nextList;
       }
       if (dirtyNotifKeys.size > 0) {
         await saveNotificationsStore(nStore, Array.from(dirtyNotifKeys));
@@ -18488,6 +18541,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         if (cId && (deletedContactSet.has(cId) || serverDeletedContactIdsSet.has(cId))) return false;
         if (!cId && cName && deletedContactSet.has(cName)) return false;
         if (isStaleContactItem && cName && serverDeletedContactIdsSet.has(cName)) return false;
+        const cUid = String(c.userId || c.peerUserId || '').trim().toLowerCase();
+        if (!isServerLocalContact(c) && cUid && revokedDeletedUserIds.has(cUid)) return false;
         if (!isServerLocalContact(c) && cUser && unfriendedPeerSet.has(cUser)) return false;
         return isContactOnlineServer(c);
       });
@@ -21329,6 +21384,8 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
       .filter(
         (r) =>
           r.status === 'ACCEPTED' &&
+          !(r.senderId && revokedDeletedUserIds.has(String(r.senderId).trim().toLowerCase())) &&
+          !(r.targetUserId && revokedDeletedUserIds.has(String(r.targetUserId).trim().toLowerCase())) &&
           (sanitizeUsername(r.targetUsername) === rawUsername ||
            sanitizeUsername(r.senderUsername) === rawUsername ||
            (rawUserId && (String(r.targetUserId || '').toLowerCase() === rawUserId || String(r.senderId || '').toLowerCase() === rawUserId)))
@@ -21348,6 +21405,8 @@ app.get(['/api/friends/requests', '/friends/requests'], async (req, res) => {
     const incoming = requests
       .filter((r) => {
         if (r.status !== 'PENDING' || r.isPhantom) return false;
+        if (r.senderId && revokedDeletedUserIds.has(String(r.senderId).trim().toLowerCase())) return false;
+        if (r.targetUserId && revokedDeletedUserIds.has(String(r.targetUserId).trim().toLowerCase())) return false;
         const targetClean = sanitizeUsername(r.targetUsername);
         const targetIdMatch = Boolean(rawUserId && r.targetUserId && r.targetUserId.toLowerCase() === rawUserId);
         if (targetClean !== rawUsername && !targetIdMatch) return false;
