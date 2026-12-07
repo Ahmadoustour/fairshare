@@ -671,7 +671,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         //   1) LEND undated (100)
         //   2) LEND dated (80, FIXED_AT_CREATION)
         //   3) BORROW undated (30)
-        //   4) BORROW dated (20, AT_SETTLEMENT_RATE)
+        //   4) BORROW dated (20, FLOATING_MARKET_RATE)
         //   5) Request EXPENSE undated (15) -> sender paid expense for receiver
         //   6) Request EXPENSE dated (25)
         //   7) Request INCOME undated (10)
@@ -698,7 +698,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             { key: 'lend_u', amt: 100, flowType: 'YOU_PAID_THEM', isReqCf: false, dated: false, rateType: undefined },
             { key: 'lend_d', amt: 80, flowType: 'YOU_PAID_THEM', isReqCf: false, dated: true, rateType: 'FIXED_AT_CREATION' },
             { key: 'bor_u', amt: 30, flowType: 'THEY_GAVE_YOU', isReqCf: false, dated: false, rateType: undefined },
-            { key: 'bor_d', amt: 20, flowType: 'THEY_GAVE_YOU', isReqCf: false, dated: true, rateType: 'AT_SETTLEMENT_RATE' },
+            { key: 'bor_d', amt: 20, flowType: 'THEY_GAVE_YOU', isReqCf: false, dated: true, rateType: 'FLOATING_MARKET_RATE' },
             { key: 'exp_u', amt: 15, flowType: 'EXPENSE', isReqCf: true, dated: false, rateType: undefined },
             { key: 'exp_d', amt: 25, flowType: 'EXPENSE', isReqCf: true, dated: true, rateType: undefined },
             { key: 'inc_u', amt: 10, flowType: 'INCOME', isReqCf: true, dated: false, rateType: undefined },
@@ -861,7 +861,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           { fIdx: 0, key: 'rev_lend_u', amt: 12, flowType: 'YOU_PAID_THEM', isReqCf: false, dated: false, rateType: undefined },
           { fIdx: 1, key: 'rev_lend_d', amt: 14, flowType: 'YOU_PAID_THEM', isReqCf: false, dated: true, rateType: 'FIXED_AT_CREATION' },
           { fIdx: 2, key: 'rev_bor_u', amt: 16, flowType: 'THEY_GAVE_YOU', isReqCf: false, dated: false, rateType: undefined },
-          { fIdx: 3, key: 'rev_bor_d', amt: 18, flowType: 'THEY_GAVE_YOU', isReqCf: false, dated: true, rateType: 'AT_SETTLEMENT_RATE' },
+          { fIdx: 3, key: 'rev_bor_d', amt: 18, flowType: 'THEY_GAVE_YOU', isReqCf: false, dated: true, rateType: 'FLOATING_MARKET_RATE' },
           { fIdx: 4, key: 'rev_exp_u', amt: 11, flowType: 'EXPENSE', isReqCf: true, dated: false, rateType: undefined },
           { fIdx: 0, key: 'rev_exp_d', amt: 13, flowType: 'EXPENSE', isReqCf: true, dated: true, rateType: undefined },
           { fIdx: 1, key: 'rev_inc_u', amt: 17, flowType: 'INCOME', isReqCf: true, dated: false, rateType: undefined },
@@ -1127,13 +1127,13 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           }),
         ]);
 
-        // Dedicated multi-currency FX check (EUR with FIXED_AT_CREATION & SAR with AT_SETTLEMENT_RATE) between friends[2] and friends[3]
+        // Dedicated multi-currency FX check (EUR with FIXED_AT_CREATION & SAR with FLOATING_MARKET_RATE) between friends[2] and friends[3]
         await connectAsFriends(friends[2], friends[3]);
         const fxEurId = `tx_net_fx_eur_${baseSeed}`;
         const fxSarId = `tx_net_fx_sar_${baseSeed}`;
         for (const fxSpec of [
           { id: fxEurId, curr: 'EUR', amt: 50, rateType: 'FIXED_AT_CREATION' },
-          { id: fxSarId, curr: 'SAR', amt: 150, rateType: 'AT_SETTLEMENT_RATE' },
+          { id: fxSarId, curr: 'SAR', amt: 150, rateType: 'FLOATING_MARKET_RATE' },
         ]) {
           clearRateLimitFor(friends[2].user.id);
           const fxCr = await apiReq()
@@ -1174,7 +1174,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect(f2Eur?.originalCurrency).toBe('EUR');
         expect(f2Eur?.settlementRateType).toBe('FIXED_AT_CREATION');
         expect(f2Sar?.originalCurrency).toBe('SAR');
-        expect(f2Sar?.settlementRateType).toBe('AT_SETTLEMENT_RATE');
+        expect(f2Sar?.settlementRateType).toBe('FLOATING_MARKET_RATE');
 
         // 3. Verify 15s stability (6 reloads every 2.5s) across ALL 6 accounts + zero resurrection of the 8 cancelled txs!
         await verifyNetworkStability15s([
