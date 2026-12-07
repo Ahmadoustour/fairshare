@@ -1825,10 +1825,20 @@ function findSameServerTxInIndex(index: ServerTxIndex, candidate: any): any | un
   if (candidate.id) {
     const idx = keyMap.get(String(candidate.id));
     if (idx !== undefined && idx < bestIdx) bestIdx = idx;
+    if (!isServerSettlementTx(candidate)) {
+      for (const alias of expandServerTxAliases(candidate.id)) {
+        const aIdx = keyMap.get(alias);
+        if (aIdx !== undefined && aIdx < bestIdx) bestIdx = aIdx;
+      }
+    }
   }
   if (!isServerSettlementTx(candidate) && candidate.originalTxId) {
     const idx = keyMap.get(String(candidate.originalTxId));
     if (idx !== undefined && idx < bestIdx) bestIdx = idx;
+    for (const alias of expandServerTxAliases(candidate.originalTxId)) {
+      const aIdx = keyMap.get(alias);
+      if (aIdx !== undefined && aIdx < bestIdx) bestIdx = aIdx;
+    }
   }
   if (canon) {
     const idx = keyMap.get(canon);
@@ -18429,11 +18439,20 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         ) {
           continue;
         }
+        if (
+          String(clientTx.id || '').startsWith('tx_mirror_') ||
+          String(clientTx.originalTxId || '').startsWith('tx_mirror_')
+        ) {
+          continue;
+        }
         const myBackupNameClean = sanitizeUsername(user?.username || req.body?.username || auth.authUser.username);
         const myBackupIdClean = String(user?.id || userId || '').trim().toLowerCase();
         const acceptedPeerNamesForBackup = getAcceptedFriendUsernamesSet(myBackupNameClean || userId);
         const cSenderName = sanitizeUsername(clientTx.senderUsername);
         const cTargetName = sanitizeUsername(clientTx.targetUsername);
+        if (cSenderName && myBackupNameClean && cSenderName !== myBackupNameClean) {
+          continue;
+        }
         const cPeerName = cSenderName && cSenderName !== myBackupNameClean ? cSenderName : (cTargetName && cTargetName !== myBackupNameClean ? cTargetName : '');
         const cPeerUid = [clientTx.senderUserId, clientTx.targetUserId]
           .map((u: any) => String(u || '').trim().toLowerCase())
@@ -34244,9 +34263,18 @@ app.post('/api/sync/backup-merge', async (req, res) => {
           const isNewPeerMerge = Boolean(!isDirectTxServer(incTx) && (incTx.targetUsername || incTx.senderUsername || incTx.senderUserId || incTx.targetUserId));
           let addedTxForQuota: any = null;
           if (isNewPeerMerge) {
+            if (
+              incIdStr.startsWith('tx_mirror_') ||
+              incOrigStr.startsWith('tx_mirror_')
+            ) {
+              continue;
+            }
             const myMergeUname = sanitizeUsername(mergeUserObj?.username || auth.authUser.username);
             const mSender = sanitizeUsername(incTx.senderUsername);
             const mTarget = sanitizeUsername(incTx.targetUsername);
+            if (mSender && myMergeUname && mSender !== myMergeUname) {
+              continue;
+            }
             const mPeer = mSender && mSender !== myMergeUname ? mSender : (mTarget && mTarget !== myMergeUname ? mTarget : '');
             if (!mPeer || !verifiedMergeFriends.has(mPeer)) {
               continue;
@@ -35290,7 +35318,16 @@ app.post('/api/transactions/sync-batch', async (req, res) => {
               }
               const isNewPeerBatch = Boolean(!isDirectTxServer(t) && (t.targetUsername || t.senderUsername || t.senderUserId || t.targetUserId));
               if (isNewPeerBatch) {
+                if (
+                  String(t.id || '').startsWith('tx_mirror_') ||
+                  String(t.originalTxId || '').startsWith('tx_mirror_')
+                ) {
+                  continue;
+                }
                 const myBatchUname = sanitizeUsername(auth.authUser.username);
+                if (tSender && myBatchUname && tSender !== myBatchUname) {
+                  continue;
+                }
                 const bPeer = tSender && tSender !== myBatchUname ? tSender : (tTarget && tTarget !== myBatchUname ? tTarget : '');
                 if (!bPeer || !verifiedBatchFriends.has(bPeer)) {
                   continue;

@@ -259,7 +259,8 @@ describe('Compact Floating-Rate (FLOATING_MARKET_RATE) 8-Direct + 8-Request E2E 
     expect(res.status).toBe(200);
     expect(res.body.walletCash).toBeCloseTo(9944.8, 2);
 
-    // D3: Direct Dated Expense 46 EUR (no wallet deduction on creation!)
+    // D3: Direct Dated Expense 46 EUR (overdue dueDate, no wallet deduction on creation!)
+    const d3OverdueIso = new Date(Date.now() - 2 * 86400000).toISOString();
     res = await request(app)
       .post('/api/transactions/create-direct')
       .set('Authorization', `Bearer ${owner.token}`)
@@ -280,11 +281,12 @@ describe('Compact Floating-Rate (FLOATING_MARKET_RATE) 8-Direct + 8-Request E2E 
           isDirectCashflow: true,
           flowType: 'EXPENSE',
           category: 'Food & Dining',
-          date: new Date().toISOString(),
-          dueDate: new Date(Date.now() + 86400000).toISOString(),
+          date: new Date(Date.now() - 5 * 86400000).toISOString(),
+          dueDate: d3OverdueIso,
         },
       });
     expect(res.status).toBe(200);
+    expect(new Date(res.body.transaction.dueDate).getTime()).toBeLessThan(Date.now());
     expect(res.body.walletCash).toBeCloseTo(9944.8, 2);
 
     // D4: Direct Dated Income 89500 LBP (zero-decimal, no wallet deduction on creation!)
@@ -825,6 +827,10 @@ describe('Compact Floating-Rate (FLOATING_MARKET_RATE) 8-Direct + 8-Request E2E 
       });
     expect(res.status).toBe(200);
     expect((await restoreOnline(owner)).walletCash).toBeCloseTo(ownCashBeforeR5Rej + 20, 2);
+    const [ownNotifsAfterR5, f1NotifsAfterR5] = await Promise.all([getNotifs(owner), getNotifs(friend1)]);
+    expect(ownNotifsAfterR5.some((n: any) => n.type === 'TRANSACTION_REJECTED' && n.transactionId === r5Id)).toBe(true);
+    expect(ownNotifsAfterR5.some((n: any) => n.type === 'TRANSACTION_PENDING' && n.transactionId === r5Id)).toBe(false);
+    expect(f1NotifsAfterR5.some((n: any) => n.type === 'TRANSACTION_PENDING' && n.transactionId === r5Id)).toBe(false);
 
     // Owner confirms R4 (100000 LBP = 1 USD = 0.50 EUR at shifted rate!)
     const ownBeforeR4 = (await restoreOnline(owner)).walletCash; // 9805.6 EUR
@@ -956,6 +962,25 @@ describe('Compact Floating-Rate (FLOATING_MARKET_RATE) 8-Direct + 8-Request E2E 
     expect(res.status).toBe(200);
     expect(res.body.walletCash).toBeCloseTo(cashBeforeD5Edit - 15, 1);
 
+    // D5 edit-direct decrease: 35 EUR -> 25 EUR (+10 EUR restored -> net -5 from cashBeforeD5Edit)
+    res = await request(app)
+      .post('/api/transactions/edit-direct')
+      .set('Authorization', `Bearer ${owner.token}`)
+      .set('x-bypass-cooldown', 'true')
+      .send({
+        userId: owner.id,
+        accountId: owner.id,
+        username: owner.username,
+        transactionId: d5Id,
+        updates: {
+          originalAmount: 25,
+          originalCurrency: 'EUR',
+        },
+        modId: `mod_d5_dec_${Date.now()}`,
+      });
+    expect(res.status).toBe(200);
+    expect(res.body.walletCash).toBeCloseTo(cashBeforeD5Edit - 5, 1);
+
     res = await request(app)
       .post('/api/transactions/delete-direct')
       .set('Authorization', `Bearer ${owner.token}`)
@@ -969,7 +994,7 @@ describe('Compact Floating-Rate (FLOATING_MARKET_RATE) 8-Direct + 8-Request E2E 
     expect(res.status).toBe(200);
     expect(res.body.walletCash).toBeCloseTo(cashBeforeD5Edit + 20, 1);
 
-    // D3 settle-direct (Dated Expense 46 EUR)
+    // D3 settle-direct (Overdue Dated Expense 46 EUR settled in different currency SAR = 690 SAR at EUR=0.50, SAR=7.50)
     const cashBeforeD3 = (await restoreOnline(owner)).walletCash;
     res = await request(app)
       .post('/api/transactions/settle-direct')
@@ -981,12 +1006,17 @@ describe('Compact Floating-Rate (FLOATING_MARKET_RATE) 8-Direct + 8-Request E2E 
         username: owner.username,
         transactionId: d3Id,
         debtAmount: 46,
-        paymentAmount: 46,
-        paymentCurrency: 'EUR',
+        paymentAmount: 690,
+        paymentCurrency: 'SAR',
+        exchangeRate: 46 / 690,
         clientRepaymentId: `rep_d3_${Date.now()}`,
       });
     expect(res.status).toBe(200);
     expect(res.body.walletCash).toBeCloseTo(cashBeforeD3 - 46, 1);
+    const d3AfterSettle = ((await restoreOnline(owner)).transactions || []).find((t: any) => t.id === d3Id);
+    expect(d3AfterSettle?.settled).toBe(true);
+    expect(d3AfterSettle?.repaymentHistory?.[0]?.paymentCurrency).toBe('SAR');
+    expect(d3AfterSettle?.repaymentHistory?.[0]?.paidAmount).toBeCloseTo(690, 1);
 
     // D4 & D7 multi-settlement via settle-direct array
     res = await request(app)

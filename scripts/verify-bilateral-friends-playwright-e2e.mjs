@@ -1081,6 +1081,28 @@ async function runPlaywrightBilateralFriendsSuite() {
         assert(await delBtn.isDisabled(), `F1 UI delete button disabled on confirmed bilateral mirror ${uiNote}`);
       }
 
+      // Also verify UI disabled Delete button in real browser pages for F2 and F3!
+      for (const [peerLabel, peerAuth, peerNotes] of [
+        ['Friend2', f2, [f2BorDatedNote]],
+        ['Friend3', f3, [f3IncDatedNote]],
+      ]) {
+        const peerSess = await openAuthenticatedOnlinePage(browser, peerAuth, peerLabel);
+        try {
+          await clickDesktopTab(peerSess.page, /سجل المعاملات/);
+          for (const uiNote of peerNotes) {
+            const card = peerSess.page.locator('div.rounded-2xl', { hasText: uiNote }).first();
+            await card.waitFor({ state: 'visible', timeout: 8000 });
+            if ((await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).count()) === 0) {
+              await card.locator('> div').first().click();
+            }
+            const delBtn = card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
+            assert(await delBtn.isDisabled(), `${peerLabel} UI delete button disabled on confirmed bilateral mirror ${uiNote}`);
+          }
+        } finally {
+          await peerSess.context.close().catch(() => {});
+        }
+      }
+
       const datedTxMapOwn = {};
       for (const dNote of [datedDebtNote, datedExpNote, f2BorDatedNote, f3IncDatedNote]) {
         const dTx = (p2OwnerSrv.body?.transactions || []).find((t) => String(t.note || '').includes(dNote));

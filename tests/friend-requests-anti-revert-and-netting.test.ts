@@ -778,11 +778,15 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         {
           user: lender,
           expectedCash: 350,
-          requiredTxIds: [debtId],
-          expectedTxStatuses: { [debtId]: 'CONFIRMED' },
+          requiredTxIds: [debtId, settleId],
+          expectedTxStatuses: { [debtId]: 'CONFIRMED', [settleId]: 'REJECTED' },
           expectedSettled: { [debtId]: false },
           expectedRemainingAmounts: { [debtId]: 150 },
           expectedCleanPendingTxIds: [debtId],
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            walletCashOverride: 9999,
+          },
         },
       ]);
     },
@@ -790,86 +794,190 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
   );
 
   test(
-    '3. /api/transactions/edit-pending amount increase returns updated transaction + walletCash and resists stale backup for 15s (6x2.5s)',
+    '3. /api/transactions/edit-pending across ALL 8 literal bilateral request types updates amounts + walletCash cleanly and resists stale backup for 15s (6x2.5s)',
     async () => {
       const sender = await registerVerifiedUser('ar_ep_s', 'Edit Pending Sender');
-      const receiver = await registerVerifiedUser('ar_ep_r', 'Edit Pending Receiver');
-      await linkMutualFriends(sender, receiver);
+      const receiver1 = await registerVerifiedUser('ar_ep_r1', 'Edit Pending Receiver 1');
+      const receiver2 = await registerVerifiedUser('ar_ep_r2', 'Edit Pending Receiver 2');
+      await linkMutualFriends(sender, receiver1);
+      await linkMutualFriends(sender, receiver2);
 
       await request(app)
         .post('/api/test/seed-wallet-cash')
         .set('Authorization', `Bearer ${sender.token}`)
-        .send({ userId: sender.id, walletCash: 500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+        .send({ userId: sender.id, walletCash: 2000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
 
-      const txId = `tx_ep_${Date.now()}`;
-      const originalPendingTx = {
-        id: txId,
-        contactId: `c-online-${receiver.username}`,
-        contactName: `@${receiver.username}`,
-        senderUsername: sender.username,
-        targetUsername: receiver.username,
-        signedAmount: -100,
-        originalAmount: 100,
-        remainingAmount: 100,
-        originalCurrency: 'USD',
-        flowType: 'YOU_PAID_THEM',
-        category: 'Loan & Repayment',
-        date: new Date().toISOString(),
-        settled: false,
-        status: 'PENDING_APPROVAL',
-        mode: 'ONLINE',
-      };
+      const ts = Date.now();
+      const nowIso = new Date(ts).toISOString();
+      const dueIso = new Date(ts + 5 * 86400000).toISOString();
+      const dueEditedIso = new Date(ts + 8 * 86400000).toISOString();
 
-      const createRes = await request(app)
-        .post('/api/transactions/create-online')
-        .set('Authorization', `Bearer ${sender.token}`)
-        .set('x-bypass-cooldown', 'true')
-        .send({
-          senderUserId: sender.id,
+      // All 8 literal bilateral types split cleanly across receiver1 (4) and receiver2 (4)
+      const specs = [
+        { key: 'lend_u', receiver: receiver1, flowType: 'YOU_PAID_THEM', isReq: false, dated: false, initAmt: 100, newAmt: 140, prepaid: true },
+        { key: 'lend_d', receiver: receiver1, flowType: 'YOU_PAID_THEM', isReq: false, dated: true, initAmt: 110, newAmt: 155, prepaid: true },
+        { key: 'exp_u', receiver: receiver1, flowType: 'EXPENSE', isReq: true, dated: false, initAmt: 30, newAmt: 50, prepaid: true },
+        { key: 'inc_d', receiver: receiver1, flowType: 'INCOME', isReq: true, dated: true, initAmt: 45, newAmt: 75, prepaid: false },
+        { key: 'bor_u', receiver: receiver2, flowType: 'THEY_GAVE_YOU', isReq: false, dated: false, initAmt: 80, newAmt: 120, prepaid: false },
+        { key: 'bor_d', receiver: receiver2, flowType: 'THEY_GAVE_YOU', isReq: false, dated: true, initAmt: 90, newAmt: 130, prepaid: false },
+        { key: 'exp_d', receiver: receiver2, flowType: 'EXPENSE', isReq: true, dated: true, initAmt: 35, newAmt: 65, prepaid: false },
+        { key: 'inc_u', receiver: receiver2, flowType: 'INCOME', isReq: true, dated: false, initAmt: 55, newAmt: 85, prepaid: false },
+      ];
+
+      const origTxs: any[] = [];
+      let runningCash = 2000;
+
+      for (const spec of specs) {
+        txWriteRateLimitStore.delete(`txw:sub:${sender.id.toLowerCase()}`);
+        const txId = `tx_ep8_${spec.key}_${ts}`;
+        const signedAmount =
+          spec.flowType === 'YOU_PAID_THEM' || spec.flowType === 'EXPENSE' ? -spec.initAmt : spec.initAmt;
+        const originalPendingTx: any = {
+          id: txId,
+          contactId: `c-online-${spec.receiver.username}`,
+          contactName: `@${spec.receiver.username}`,
           senderUsername: sender.username,
-          targetUsername: receiver.username,
-          transaction: originalPendingTx,
-        });
-      expect(createRes.status).toBe(200);
+          targetUsername: spec.receiver.username,
+          signedAmount,
+          originalAmount: spec.initAmt,
+          remainingAmount: spec.initAmt,
+          originalCurrency: 'USD',
+          flowType: spec.flowType,
+          ...(spec.isReq ? { isRequestCashflow: true, requestCashflowKind: spec.flowType } : {}),
+          category: spec.isReq ? 'General' : 'Loan & Repayment',
+          date: nowIso,
+          ...(spec.dated ? { dueDate: dueIso } : {}),
+          settled: false,
+          status: 'PENDING_APPROVAL',
+          mode: 'ONLINE',
+        };
+        origTxs.push({ ...originalPendingTx, spec });
 
-      const editRes = await request(app)
-        .post('/api/transactions/edit-pending')
-        .set('Authorization', `Bearer ${sender.token}`)
-        .send({
-          senderUserId: sender.id,
-          senderUsername: sender.username,
-          transactionId: txId,
-          newAmount: 185,
-          newCurrency: 'USD',
-          newNote: 'مبلغ محدث بالزيادة',
-        });
-      expect(editRes.status).toBe(200);
-      expect(editRes.body.success).toBe(true);
-      expect(editRes.body.transaction?.originalAmount).toBe(185);
-      expect(editRes.body.transaction?.remainingAmount ?? editRes.body.transaction?.originalAmount).toBe(185);
-      expect(editRes.body.walletCash).toBe(315);
+        const createRes = await request(app)
+          .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${sender.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: sender.id,
+            senderUsername: sender.username,
+            targetUsername: spec.receiver.username,
+            transaction: originalPendingTx,
+          });
+        expect(createRes.status).toBe(200);
+        if (spec.prepaid) runningCash = round2(runningCash - spec.initAmt);
+
+        const editRes = await request(app)
+          .post('/api/transactions/edit-pending')
+          .set('Authorization', `Bearer ${sender.token}`)
+          .send({
+            senderUserId: sender.id,
+            senderUsername: sender.username,
+            transactionId: txId,
+            newAmount: spec.newAmt,
+            newCurrency: 'USD',
+            ...(spec.dated ? { newDueDate: dueEditedIso } : {}),
+            newNote: `محدث_${spec.key}`,
+          });
+        expect(editRes.status).toBe(200);
+        expect(editRes.body.success).toBe(true);
+        expect(editRes.body.transaction?.originalAmount).toBe(spec.newAmt);
+        expect(editRes.body.transaction?.remainingAmount ?? editRes.body.transaction?.originalAmount).toBe(spec.newAmt);
+
+        if (spec.prepaid) {
+          runningCash = round2(runningCash - (spec.newAmt - spec.initAmt));
+          expect(editRes.body.walletCash).toBe(runningCash);
+        }
+      }
+
+      // 2000 - (140 + 155 + 50) = 1655
+      expect(runningCash).toBe(1655);
+
+      const sReqIds = origTxs.map((x) => x.id);
+      const sOrig: Record<string, number> = {};
+      const sRem: Record<string, number> = {};
+      const sStat: Record<string, string> = {};
+      const sDue: Record<string, string | null> = {};
+
+      const r1ReqIds: string[] = [];
+      const r1Orig: Record<string, number> = {};
+      const r1Rem: Record<string, number> = {};
+      const r1Stat: Record<string, string> = {};
+      const r1Due: Record<string, string | null> = {};
+
+      const r2ReqIds: string[] = [];
+      const r2Orig: Record<string, number> = {};
+      const r2Rem: Record<string, number> = {};
+      const r2Stat: Record<string, string> = {};
+      const r2Due: Record<string, string | null> = {};
+
+      for (const item of origTxs) {
+        const { spec } = item;
+        sOrig[item.id] = spec.newAmt;
+        sRem[item.id] = spec.newAmt;
+        sStat[item.id] = 'PENDING_APPROVAL';
+        if (spec.dated) sDue[item.id] = dueEditedIso;
+
+        if (spec.receiver.id === receiver1.id) {
+          r1ReqIds.push(item.id);
+          r1Orig[item.id] = spec.newAmt;
+          r1Rem[item.id] = spec.newAmt;
+          r1Stat[item.id] = 'PENDING_APPROVAL';
+          if (spec.dated) r1Due[item.id] = dueEditedIso;
+        } else {
+          r2ReqIds.push(item.id);
+          r2Orig[item.id] = spec.newAmt;
+          r2Rem[item.id] = spec.newAmt;
+          r2Stat[item.id] = 'PENDING_APPROVAL';
+          if (spec.dated) r2Due[item.id] = dueEditedIso;
+        }
+      }
 
       await verifyStability15s([
         {
           user: sender,
-          expectedCash: 315,
-          requiredTxIds: [txId],
-          expectedOriginalAmounts: { [txId]: 185 },
-          expectedRemainingAmounts: { [txId]: 185 },
-          expectedTxStatuses: { [txId]: 'PENDING_APPROVAL' },
+          expectedCash: 1655,
+          requiredTxIds: sReqIds,
+          expectedOriginalAmounts: sOrig,
+          expectedRemainingAmounts: sRem,
+          expectedTxStatuses: sStat,
+          expectedDueDates: sDue,
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
-            txOverrides: [originalPendingTx],
-            walletCashOverride: 400,
+            txOverrides: origTxs.map(({ spec: _s, ...tx }) => tx),
+            walletCashOverride: 1760,
           },
         },
         {
-          user: receiver,
+          user: receiver1,
           expectedCash: 0,
-          requiredTxIds: [txId],
-          expectedOriginalAmounts: { [txId]: 185 },
-          expectedRemainingAmounts: { [txId]: 185 },
-          expectedTxStatuses: { [txId]: 'PENDING_APPROVAL' },
+          requiredTxIds: r1ReqIds,
+          expectedOriginalAmounts: r1Orig,
+          expectedRemainingAmounts: r1Rem,
+          expectedTxStatuses: r1Stat,
+          expectedDueDates: r1Due,
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            txOverrides: origTxs
+              .filter((x) => x.spec.receiver.id === receiver1.id)
+              .map(({ spec: _s, ...tx }) => ({ ...tx, id: `tx_mirror_${tx.id}`, originalTxId: tx.id })),
+            walletCashOverride: 999,
+          },
+        },
+        {
+          user: receiver2,
+          expectedCash: 0,
+          requiredTxIds: r2ReqIds,
+          expectedOriginalAmounts: r2Orig,
+          expectedRemainingAmounts: r2Rem,
+          expectedTxStatuses: r2Stat,
+          expectedDueDates: r2Due,
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            txOverrides: origTxs
+              .filter((x) => x.spec.receiver.id === receiver2.id)
+              .map(({ spec: _s, ...tx }) => ({ ...tx, id: `tx_mirror_${tx.id}`, originalTxId: tx.id })),
+            walletCashOverride: 999,
+          },
         },
       ]);
     },
@@ -877,68 +985,85 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
   );
 
   test(
-    '4. /api/transactions/modify-debt amount increase (ACCEPT, REJECT, CANCEL including tx_mirror_ IDs) persists cleanly across 15s (6x2.5s)',
+    '4. /api/transactions/modify-debt covers ALL applicable bilateral types (YOU_PAID_THEM u/d, THEY_GAVE_YOU u/d, dated EXPENSE/INCOME) + ACCEPT/REJECT/CANCEL (incl. tx_mirror_) across 15s (6x2.5s)',
     async () => {
       const lender = await registerVerifiedUser('ar_mod_l', 'Mod Lender');
       const borrower = await registerVerifiedUser('ar_mod_b', 'Mod Borrower');
+      const peer2 = await registerVerifiedUser('ar_mod_p2', 'Mod Peer 2');
       await linkMutualFriends(lender, borrower);
+      await linkMutualFriends(lender, peer2);
 
-      await request(app)
-        .post('/api/test/seed-wallet-cash')
-        .set('Authorization', `Bearer ${lender.token}`)
-        .send({ userId: lender.id, walletCash: 1000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
-      await request(app)
-        .post('/api/test/seed-wallet-cash')
-        .set('Authorization', `Bearer ${borrower.token}`)
-        .send({ userId: borrower.id, walletCash: 1000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      for (const u of [lender, borrower, peer2]) {
+        await request(app)
+          .post('/api/test/seed-wallet-cash')
+          .set('Authorization', `Bearer ${u.token}`)
+          .send({ userId: u.id, walletCash: 2000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      }
 
-      const txId = `tx_mod_${Date.now()}`;
-      const mirrorId = `tx_mirror_${txId}`;
-      const nowIso = new Date().toISOString();
+      const ts = Date.now();
+      const nowIso = new Date(ts).toISOString();
+      const dueIso = new Date(ts + 6 * 86400000).toISOString();
 
-      await request(app)
-        .post('/api/transactions/create-online')
-        .set('Authorization', `Bearer ${lender.token}`)
-        .set('x-bypass-cooldown', 'true')
-        .send({
-          senderUserId: lender.id,
-          senderUsername: lender.username,
-          targetUsername: borrower.username,
-          transaction: {
-            id: txId,
-            contactId: `c-online-${borrower.username}`,
-            contactName: `@${borrower.username}`,
-            senderUsername: lender.username,
-            targetUsername: borrower.username,
-            signedAmount: -100,
-            originalAmount: 100,
-            originalCurrency: 'USD',
-            flowType: 'YOU_PAID_THEM',
-            category: 'Loan & Repayment',
-            date: nowIso,
-            settled: false,
-            status: 'PENDING_APPROVAL',
-            mode: 'ONLINE',
-          },
-        });
+      const createAndConfirm = async (
+        senderU: StabilityUser,
+        targetU: StabilityUser,
+        txId: string,
+        txPartial: Record<string, any>
+      ) => {
+        txWriteRateLimitStore.delete(`txw:sub:${senderU.id.toLowerCase()}`);
+        const cr = await request(app)
+          .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${senderU.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: senderU.id,
+            senderUsername: senderU.username,
+            targetUsername: targetU.username,
+            transaction: {
+              id: txId,
+              contactId: `c-online-${targetU.username}`,
+              contactName: `@${targetU.username}`,
+              senderUsername: senderU.username,
+              targetUsername: targetU.username,
+              originalCurrency: 'USD',
+              date: nowIso,
+              settled: false,
+              status: 'PENDING_APPROVAL',
+              mode: 'ONLINE',
+              ...txPartial,
+            },
+          });
+        expect(cr.status).toBe(200);
 
-      await request(app)
-        .post('/api/transactions/respond-online')
-        .set('Authorization', `Bearer ${borrower.token}`)
-        .send({
-          responderUsername: borrower.username,
-          senderUsername: lender.username,
-          actionType: 'CONFIRM',
-          transactionId: txId,
-          amount: 100,
-          currency: 'USD',
-        });
+        const cf = await request(app)
+          .post('/api/transactions/respond-online')
+          .set('Authorization', `Bearer ${targetU.token}`)
+          .send({
+            responderUsername: targetU.username,
+            senderUsername: senderU.username,
+            actionType: 'CONFIRM',
+            transactionId: txId,
+            amount: txPartial.originalAmount,
+            currency: 'USD',
+          });
+        expect(cf.status).toBe(200);
+      };
+
+      // --- Group 1 on borrower (4 txs): lend_u (ACCEPT/CANCEL/REJECT), lend_d, exp_d, exp_u (settled 400 check) ---
+      const txLendU = `tx_mod_lu_${ts}`;
+      const mirrorLendU = `tx_mirror_${txLendU}`;
+      await createAndConfirm(lender, borrower, txLendU, {
+        signedAmount: -100,
+        originalAmount: 100,
+        flowType: 'YOU_PAID_THEM',
+        category: 'Loan & Repayment',
+      });
 
       const propAccept = await request(app)
         .post('/api/transactions/modify-debt')
         .set('Authorization', `Bearer ${lender.token}`)
         .send({
-          transactionId: txId,
+          transactionId: txLendU,
           actorUsername: lender.username,
           counterpartyUsername: borrower.username,
           actionType: 'PROPOSE_OR_APPLY',
@@ -954,7 +1079,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         .post('/api/transactions/modify-debt')
         .set('Authorization', `Bearer ${borrower.token}`)
         .send({
-          transactionId: mirrorId,
+          transactionId: mirrorLendU,
           actorUsername: borrower.username,
           counterpartyUsername: lender.username,
           actionType: 'ACCEPT',
@@ -968,7 +1093,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         .post('/api/transactions/modify-debt')
         .set('Authorization', `Bearer ${lender.token}`)
         .send({
-          transactionId: txId,
+          transactionId: txLendU,
           actorUsername: lender.username,
           counterpartyUsername: borrower.username,
           actionType: 'PROPOSE_OR_APPLY',
@@ -982,7 +1107,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         .post('/api/transactions/modify-debt')
         .set('Authorization', `Bearer ${lender.token}`)
         .send({
-          transactionId: mirrorId,
+          transactionId: mirrorLendU,
           actorUsername: lender.username,
           counterpartyUsername: borrower.username,
           actionType: 'CANCEL',
@@ -995,7 +1120,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         .post('/api/transactions/modify-debt')
         .set('Authorization', `Bearer ${lender.token}`)
         .send({
-          transactionId: txId,
+          transactionId: txLendU,
           actorUsername: lender.username,
           counterpartyUsername: borrower.username,
           actionType: 'PROPOSE_OR_APPLY',
@@ -1009,7 +1134,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         .post('/api/transactions/modify-debt')
         .set('Authorization', `Bearer ${borrower.token}`)
         .send({
-          transactionId: mirrorId,
+          transactionId: mirrorLendU,
           actorUsername: borrower.username,
           counterpartyUsername: lender.username,
           actionType: 'REJECT',
@@ -1017,45 +1142,333 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       expect(rejectMod.status).toBe(200);
       expect(rejectMod.body.transaction?.pendingAmountModification).toBeUndefined();
 
-      const preL = await fetchDomainSnapshot(lender);
-      const lBaseTx = (preL.restore.transactions || []).find((t: any) => t.id === txId);
+      const txLendD = `tx_mod_ld_${ts}`;
+      await createAndConfirm(lender, borrower, txLendD, {
+        signedAmount: -110,
+        originalAmount: 110,
+        flowType: 'YOU_PAID_THEM',
+        category: 'Loan & Repayment',
+        dueDate: dueIso,
+      });
+      const propLendD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: txLendD,
+          actorUsername: lender.username,
+          counterpartyUsername: borrower.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 155,
+          currency: 'USD',
+          reason: 'تعديل دين لك بأجل',
+        });
+      expect(propLendD.status).toBe(200);
+      expect(propLendD.body.requiresApproval).toBe(true);
+      const accLendD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${borrower.token}`)
+        .send({
+          transactionId: `tx_mirror_${txLendD}`,
+          actorUsername: borrower.username,
+          counterpartyUsername: lender.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accLendD.status).toBe(200);
+      expect(accLendD.body.transaction?.originalAmount).toBe(155);
 
+      const txExpD = `tx_mod_ed_${ts}`;
+      await createAndConfirm(lender, borrower, txExpD, {
+        signedAmount: -60,
+        originalAmount: 60,
+        flowType: 'EXPENSE',
+        isRequestCashflow: true,
+        requestCashflowKind: 'EXPENSE',
+        category: 'General',
+        dueDate: dueIso,
+      });
+      const propExpD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: txExpD,
+          actorUsername: lender.username,
+          counterpartyUsername: borrower.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 95,
+          currency: 'USD',
+          reason: 'تعديل مصروف بأجل',
+        });
+      expect(propExpD.status).toBe(200);
+      expect(propExpD.body.requiresApproval).toBe(true);
+      const accExpD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${borrower.token}`)
+        .send({
+          transactionId: `tx_mirror_${txExpD}`,
+          actorUsername: borrower.username,
+          counterpartyUsername: lender.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accExpD.status).toBe(200);
+      expect(accExpD.body.transaction?.originalAmount).toBe(95);
+
+      // Undated confirmed EXPENSE is immediately settled -> modify-debt rejects with 400
+      const txExpU = `tx_mod_eu_${ts}`;
+      await createAndConfirm(lender, borrower, txExpU, {
+        signedAmount: -30,
+        originalAmount: 30,
+        flowType: 'EXPENSE',
+        isRequestCashflow: true,
+        requestCashflowKind: 'EXPENSE',
+        category: 'General',
+      });
+      const rejExpU = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: txExpU,
+          actorUsername: lender.username,
+          counterpartyUsername: borrower.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 40,
+          currency: 'USD',
+        });
+      expect(rejExpU.status).toBe(400);
+
+      // --- Group 2 on peer2 (4 txs): bor_u, bor_d, inc_d, inc_u (settled 400 check) ---
+      const txBorU = `tx_mod_bu_${ts}`;
+      await createAndConfirm(peer2, lender, txBorU, {
+        signedAmount: 80,
+        originalAmount: 80,
+        flowType: 'THEY_GAVE_YOU',
+        category: 'Loan & Repayment',
+      });
+      const propBorU = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: `tx_mirror_${txBorU}`,
+          actorUsername: lender.username,
+          counterpartyUsername: peer2.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 125,
+          currency: 'USD',
+          reason: 'تعديل دين عليك دون أجل',
+        });
+      expect(propBorU.status).toBe(200);
+      expect(propBorU.body.requiresApproval).toBe(true);
+      const accBorU = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${peer2.token}`)
+        .send({
+          transactionId: txBorU,
+          actorUsername: peer2.username,
+          counterpartyUsername: lender.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accBorU.status).toBe(200);
+      expect(accBorU.body.transaction?.originalAmount).toBe(125);
+
+      const txBorD = `tx_mod_bd_${ts}`;
+      await createAndConfirm(peer2, lender, txBorD, {
+        signedAmount: 90,
+        originalAmount: 90,
+        flowType: 'THEY_GAVE_YOU',
+        category: 'Loan & Repayment',
+        dueDate: dueIso,
+      });
+      const propBorD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: `tx_mirror_${txBorD}`,
+          actorUsername: lender.username,
+          counterpartyUsername: peer2.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 135,
+          currency: 'USD',
+          reason: 'تعديل دين عليك بأجل',
+        });
+      expect(propBorD.status).toBe(200);
+      expect(propBorD.body.requiresApproval).toBe(true);
+      const accBorD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${peer2.token}`)
+        .send({
+          transactionId: txBorD,
+          actorUsername: peer2.username,
+          counterpartyUsername: lender.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accBorD.status).toBe(200);
+      expect(accBorD.body.transaction?.originalAmount).toBe(135);
+
+      const txIncD = `tx_mod_id_${ts}`;
+      await createAndConfirm(lender, peer2, txIncD, {
+        signedAmount: 70,
+        originalAmount: 70,
+        flowType: 'INCOME',
+        isRequestCashflow: true,
+        requestCashflowKind: 'INCOME',
+        category: 'General',
+        dueDate: dueIso,
+      });
+      const propIncD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: txIncD,
+          actorUsername: lender.username,
+          counterpartyUsername: peer2.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 115,
+          currency: 'USD',
+          reason: 'تعديل عائد بأجل',
+        });
+      expect(propIncD.status).toBe(200);
+      expect(propIncD.body.requiresApproval).toBe(true);
+      const accIncD = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${peer2.token}`)
+        .send({
+          transactionId: `tx_mirror_${txIncD}`,
+          actorUsername: peer2.username,
+          counterpartyUsername: lender.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accIncD.status).toBe(200);
+      expect(accIncD.body.transaction?.originalAmount).toBe(115);
+
+      // Undated confirmed INCOME is immediately settled -> modify-debt rejects with 400
+      const txIncU = `tx_mod_iu_${ts}`;
+      await createAndConfirm(lender, peer2, txIncU, {
+        signedAmount: 50,
+        originalAmount: 50,
+        flowType: 'INCOME',
+        isRequestCashflow: true,
+        requestCashflowKind: 'INCOME',
+        category: 'General',
+      });
+      const rejIncU = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: txIncU,
+          actorUsername: lender.username,
+          counterpartyUsername: peer2.username,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 65,
+          currency: 'USD',
+        });
+      expect(rejIncU.status).toBe(400);
+
+      const preL = await fetchDomainSnapshot(lender);
+      const lBaseTxs = preL.restore.transactions || [];
+      const lBaseLendU = lBaseTxs.find((t: any) => t.id === txLendU);
+      const lBaseExpD = lBaseTxs.find((t: any) => t.id === txExpD);
+
+      // Wallet math:
+      // lender: 2000 - 140 - 155 - 30 - 125 - 135 + 50 = 1465
+      // borrower: 2000 + 140 + 155 + 30 = 2325
+      // peer2: 2000 + 125 + 135 - 50 = 2210
       const finalSnaps = await verifyStability15s([
         {
           user: lender,
-          requiredTxIds: [txId],
-          expectedOriginalAmounts: { [txId]: 140 },
-          expectedRemainingAmounts: { [txId]: 140 },
-          expectedCleanPendingTxIds: [txId],
-          expectedMinHistoryLen: { [txId]: 3 },
+          expectedCash: 1465,
+          requiredTxIds: [txLendU, txLendD, txExpD, txExpU, txBorU, txBorD, txIncD, txIncU],
+          expectedOriginalAmounts: {
+            [txLendU]: 140,
+            [txLendD]: 155,
+            [txExpD]: 95,
+            [txExpU]: 30,
+            [txBorU]: 125,
+            [txBorD]: 135,
+            [txIncD]: 115,
+            [txIncU]: 50,
+          },
+          expectedRemainingAmounts: {
+            [txLendU]: 140,
+            [txLendD]: 155,
+            [txExpD]: 95,
+            [txBorU]: 125,
+            [txBorD]: 135,
+            [txIncD]: 115,
+          },
+          expectedSettled: {
+            [txLendU]: false,
+            [txLendD]: false,
+            [txExpD]: false,
+            [txExpU]: true,
+            [txBorU]: false,
+            [txBorD]: false,
+            [txIncD]: false,
+            [txIncU]: true,
+          },
+          expectedDueDates: { [txLendD]: dueIso, [txExpD]: dueIso, [txBorD]: dueIso, [txIncD]: dueIso },
+          expectedCleanPendingTxIds: [txLendU, txLendD, txExpD, txBorU, txBorD, txIncD],
+          expectedMinHistoryLen: { [txLendU]: 3, [txLendD]: 1, [txExpD]: 1, [txBorU]: 1, [txBorD]: 1, [txIncD]: 1 },
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
             txOverrides: [
               {
-                ...lBaseTx,
+                ...lBaseLendU,
                 originalAmount: 100,
                 remainingAmount: 100,
                 signedAmount: -100,
-                pendingAmountModification: {
-                  requestedAmount: 190,
-                  status: 'PENDING',
-                  requestedBy: lender.username,
-                },
+                pendingAmountModification: { requestedAmount: 190, status: 'PENDING', requestedBy: lender.username },
+              },
+              {
+                ...lBaseExpD,
+                originalAmount: 60,
+                remainingAmount: 60,
+                signedAmount: -60,
               },
             ],
+            walletCashOverride: 9999,
           },
         },
         {
           user: borrower,
-          requiredTxIds: [txId],
-          expectedOriginalAmounts: { [txId]: 140 },
-          expectedRemainingAmounts: { [txId]: 140 },
-          expectedCleanPendingTxIds: [txId],
-          expectedMinHistoryLen: { [txId]: 3 },
+          expectedCash: 2325,
+          requiredTxIds: [txLendU, txLendD, txExpD, txExpU],
+          expectedOriginalAmounts: { [txLendU]: 140, [txLendD]: 155, [txExpD]: 95, [txExpU]: 30 },
+          expectedRemainingAmounts: { [txLendU]: 140, [txLendD]: 155, [txExpD]: 95 },
+          expectedDueDates: { [txLendD]: dueIso, [txExpD]: dueIso },
+          expectedCleanPendingTxIds: [txLendU, txLendD, txExpD],
+          expectedMinHistoryLen: { [txLendU]: 3, [txLendD]: 1, [txExpD]: 1 },
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            txOverrides: [
+              {
+                ...lBaseLendU,
+                id: mirrorLendU,
+                originalTxId: txLendU,
+                originalAmount: 100,
+                remainingAmount: 100,
+                signedAmount: 100,
+                pendingAmountModification: { requestedAmount: 190, status: 'PENDING', requestedBy: lender.username },
+              },
+            ],
+            walletCashOverride: 9999,
+          },
+        },
+        {
+          user: peer2,
+          expectedCash: 2210,
+          requiredTxIds: [txBorU, txBorD, txIncD, txIncU],
+          expectedOriginalAmounts: { [txBorU]: 125, [txBorD]: 135, [txIncD]: 115, [txIncU]: 50 },
+          expectedRemainingAmounts: { [txBorU]: 125, [txBorD]: 135, [txIncD]: 115 },
+          expectedDueDates: { [txBorD]: dueIso, [txIncD]: dueIso },
+          expectedCleanPendingTxIds: [txBorU, txBorD, txIncD],
+          expectedMinHistoryLen: { [txBorU]: 1, [txBorD]: 1, [txIncD]: 1 },
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            walletCashOverride: 9999,
+          },
         },
       ]);
 
-      const lTxFinal = (finalSnaps.get(lender.username)!.restore.transactions || []).find((t: any) => t.id === txId);
+      const lTxFinal = (finalSnaps.get(lender.username)!.restore.transactions || []).find((t: any) => t.id === txLendU);
       expect((lTxFinal?.amountModificationHistory || []).map((m: any) => m.status)).toEqual([
         'ACCEPTED',
         'REJECTED',
@@ -1067,24 +1480,34 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
   );
 
   test(
-    '5. /api/transactions/extend-debt (REQUEST->ACCEPT, REQUEST->REJECT, REQUEST->CANCEL, DIRECT_EXTEND) resists stale revert across 15s (6x2.5s)',
+    '5. /api/transactions/extend-debt (REQUEST->ACCEPT, REQUEST->REJECT, REQUEST->CANCEL, DIRECT_EXTEND across all 4 dated bilateral types) resists stale revert across 15s (6x2.5s)',
     async () => {
       const lender = await registerVerifiedUser('ar_ext_l', 'Ext Lender');
       const borrower = await registerVerifiedUser('ar_ext_b', 'Ext Borrower');
+      const peer2 = await registerVerifiedUser('ar_ext_p2', 'Ext Peer 2');
       await linkMutualFriends(lender, borrower);
+      await linkMutualFriends(lender, peer2);
 
-      await request(app)
-        .post('/api/test/seed-wallet-cash')
-        .set('Authorization', `Bearer ${lender.token}`)
-        .send({ userId: lender.id, walletCash: 1000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
-      await request(app)
-        .post('/api/test/seed-wallet-cash')
-        .set('Authorization', `Bearer ${borrower.token}`)
-        .send({ userId: borrower.id, walletCash: 1000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      for (const u of [lender, borrower, peer2]) {
+        await request(app)
+          .post('/api/test/seed-wallet-cash')
+          .set('Authorization', `Bearer ${u.token}`)
+          .send({ userId: u.id, walletCash: 1500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      }
 
-      const txId = `tx_ext_${Date.now()}`;
-      const due0 = new Date(Date.now() + 2 * 86400000).toISOString();
+      const ts = Date.now();
+      const txId = `tx_ext_${ts}`;
+      const txBorD = `tx_ext_bd_${ts}`;
+      const txExpD = `tx_ext_ed_${ts}`;
+      const txIncD = `tx_ext_id_${ts}`;
 
+      const due0 = new Date(ts + 2 * 86400000).toISOString();
+      const due1 = new Date(ts + 5 * 86400000).toISOString();
+      const due2 = new Date(ts + 6 * 86400000).toISOString();
+      const due3 = new Date(ts + 10 * 86400000).toISOString();
+      const due4 = new Date(ts + 15 * 86400000).toISOString();
+
+      // 1) Dated YOU_PAID_THEM (lender -> borrower): full CANCEL, REJECT, ACCEPT, DIRECT_EXTEND
       const createExtRes = await request(app)
         .post('/api/transactions/create-online')
         .set('Authorization', `Bearer ${lender.token}`)
@@ -1124,7 +1547,6 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
         });
       expect(confExtRes.status).toBe(200);
 
-      const due1 = new Date(Date.now() + 5 * 86400000).toISOString();
       const req1 = await request(app)
         .post('/api/transactions/extend-debt')
         .set('Authorization', `Bearer ${borrower.token}`)
@@ -1151,7 +1573,6 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       expect(can1.status).toBe(200);
       expect(can1.body.transaction?.pendingExtension).toBeUndefined();
 
-      const due2 = new Date(Date.now() + 6 * 86400000).toISOString();
       await request(app)
         .post('/api/transactions/extend-debt')
         .set('Authorization', `Bearer ${borrower.token}`)
@@ -1176,7 +1597,6 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       expect(rej2.status).toBe(200);
       expect(rej2.body.transaction?.pendingExtension).toBeUndefined();
 
-      const due3 = new Date(Date.now() + 10 * 86400000).toISOString();
       await request(app)
         .post('/api/transactions/extend-debt')
         .set('Authorization', `Bearer ${borrower.token}`)
@@ -1202,7 +1622,6 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       expect(acc3.body.transaction?.pendingExtension).toBeUndefined();
       expect(acc3.body.transaction?.dueDate).toBe(due3);
 
-      const due4 = new Date(Date.now() + 15 * 86400000).toISOString();
       const dir4 = await request(app)
         .post('/api/transactions/extend-debt')
         .set('Authorization', `Bearer ${lender.token}`)
@@ -1217,15 +1636,239 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       expect(dir4.status).toBe(200);
       expect(dir4.body.transaction?.dueDate).toBe(due4);
 
+      // 2) Dated EXPENSE (lender -> borrower; borrower is CREDITOR, lender is DEBTOR)
+      txWriteRateLimitStore.delete(`txw:sub:${lender.id.toLowerCase()}`);
+      expect(
+        (
+          await request(app)
+            .post('/api/transactions/create-online')
+            .set('Authorization', `Bearer ${lender.token}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              senderUserId: lender.id,
+              senderUsername: lender.username,
+              targetUsername: borrower.username,
+              transaction: {
+                id: txExpD,
+                contactId: `c-online-${borrower.username}`,
+                contactName: `@${borrower.username}`,
+                senderUsername: lender.username,
+                targetUsername: borrower.username,
+                signedAmount: -55,
+                originalAmount: 55,
+                originalCurrency: 'USD',
+                flowType: 'EXPENSE',
+                isRequestCashflow: true,
+                requestCashflowKind: 'EXPENSE',
+                category: 'General',
+                dueDate: due0,
+                date: new Date().toISOString(),
+                settled: false,
+                status: 'PENDING_APPROVAL',
+                mode: 'ONLINE',
+              },
+            })
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await request(app)
+            .post('/api/transactions/respond-online')
+            .set('Authorization', `Bearer ${borrower.token}`)
+            .send({
+              responderUsername: borrower.username,
+              senderUsername: lender.username,
+              actionType: 'CONFIRM',
+              transactionId: txExpD,
+            })
+        ).status
+      ).toBe(200);
+      const reqExp = await request(app)
+        .post('/api/transactions/extend-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: txExpD,
+          requestedBy: lender.username,
+          counterpartyUsername: borrower.username,
+          actionType: 'REQUEST',
+          newDueDate: due3,
+          reason: 'طلب تمديد مصروف بأجل',
+        });
+      expect(reqExp.status).toBe(200);
+      const accExp = await request(app)
+        .post('/api/transactions/extend-debt')
+        .set('Authorization', `Bearer ${borrower.token}`)
+        .send({
+          transactionId: `tx_mirror_${txExpD}`,
+          requestedBy: borrower.username,
+          counterpartyUsername: lender.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accExp.status).toBe(200);
+      expect(accExp.body.transaction?.dueDate).toBe(due3);
+
+      // 3) Dated THEY_GAVE_YOU (peer2 -> lender; lender is CREDITOR, peer2 is DEBTOR)
+      txWriteRateLimitStore.delete(`txw:sub:${peer2.id.toLowerCase()}`);
+      expect(
+        (
+          await request(app)
+            .post('/api/transactions/create-online')
+            .set('Authorization', `Bearer ${peer2.token}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              senderUserId: peer2.id,
+              senderUsername: peer2.username,
+              targetUsername: lender.username,
+              transaction: {
+                id: txBorD,
+                contactId: `c-online-${lender.username}`,
+                contactName: `@${lender.username}`,
+                senderUsername: peer2.username,
+                targetUsername: lender.username,
+                signedAmount: 85,
+                originalAmount: 85,
+                originalCurrency: 'USD',
+                flowType: 'THEY_GAVE_YOU',
+                category: 'Loan & Repayment',
+                dueDate: due0,
+                date: new Date().toISOString(),
+                settled: false,
+                status: 'PENDING_APPROVAL',
+                mode: 'ONLINE',
+              },
+            })
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await request(app)
+            .post('/api/transactions/respond-online')
+            .set('Authorization', `Bearer ${lender.token}`)
+            .send({
+              responderUsername: lender.username,
+              senderUsername: peer2.username,
+              actionType: 'CONFIRM',
+              transactionId: txBorD,
+            })
+        ).status
+      ).toBe(200);
+      const reqBor = await request(app)
+        .post('/api/transactions/extend-debt')
+        .set('Authorization', `Bearer ${peer2.token}`)
+        .send({
+          transactionId: txBorD,
+          requestedBy: peer2.username,
+          counterpartyUsername: lender.username,
+          actionType: 'REQUEST',
+          newDueDate: due3,
+          reason: 'طلب تمديد دين عليك بأجل',
+        });
+      expect(reqBor.status).toBe(200);
+      const accBor = await request(app)
+        .post('/api/transactions/extend-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: `tx_mirror_${txBorD}`,
+          requestedBy: lender.username,
+          counterpartyUsername: peer2.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accBor.status).toBe(200);
+      const dirBor = await request(app)
+        .post('/api/transactions/extend-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: `tx_mirror_${txBorD}`,
+          requestedBy: lender.username,
+          counterpartyUsername: peer2.username,
+          actionType: 'DIRECT_EXTEND',
+          newDueDate: due4,
+          reason: 'تمديد مباشر دين عليك',
+        });
+      expect(dirBor.status).toBe(200);
+      expect(dirBor.body.transaction?.dueDate).toBe(due4);
+
+      // 4) Dated INCOME (lender -> peer2; lender is CREDITOR, peer2 is DEBTOR)
+      txWriteRateLimitStore.delete(`txw:sub:${lender.id.toLowerCase()}`);
+      expect(
+        (
+          await request(app)
+            .post('/api/transactions/create-online')
+            .set('Authorization', `Bearer ${lender.token}`)
+            .set('x-bypass-cooldown', 'true')
+            .send({
+              senderUserId: lender.id,
+              senderUsername: lender.username,
+              targetUsername: peer2.username,
+              transaction: {
+                id: txIncD,
+                contactId: `c-online-${peer2.username}`,
+                contactName: `@${peer2.username}`,
+                senderUsername: lender.username,
+                targetUsername: peer2.username,
+                signedAmount: 65,
+                originalAmount: 65,
+                originalCurrency: 'USD',
+                flowType: 'INCOME',
+                isRequestCashflow: true,
+                requestCashflowKind: 'INCOME',
+                category: 'General',
+                dueDate: due0,
+                date: new Date().toISOString(),
+                settled: false,
+                status: 'PENDING_APPROVAL',
+                mode: 'ONLINE',
+              },
+            })
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await request(app)
+            .post('/api/transactions/respond-online')
+            .set('Authorization', `Bearer ${peer2.token}`)
+            .send({
+              responderUsername: peer2.username,
+              senderUsername: lender.username,
+              actionType: 'CONFIRM',
+              transactionId: txIncD,
+            })
+        ).status
+      ).toBe(200);
+      const reqInc = await request(app)
+        .post('/api/transactions/extend-debt')
+        .set('Authorization', `Bearer ${peer2.token}`)
+        .send({
+          transactionId: `tx_mirror_${txIncD}`,
+          requestedBy: peer2.username,
+          counterpartyUsername: lender.username,
+          actionType: 'REQUEST',
+          newDueDate: due3,
+          reason: 'طلب تمديد عائد بأجل',
+        });
+      expect(reqInc.status).toBe(200);
+      const accInc = await request(app)
+        .post('/api/transactions/extend-debt')
+        .set('Authorization', `Bearer ${lender.token}`)
+        .send({
+          transactionId: txIncD,
+          requestedBy: lender.username,
+          counterpartyUsername: peer2.username,
+          actionType: 'ACCEPT',
+        });
+      expect(accInc.status).toBe(200);
+      expect(accInc.body.transaction?.dueDate).toBe(due3);
+
       const preL = await fetchDomainSnapshot(lender);
       const lBaseTx = (preL.restore.transactions || []).find((t: any) => t.id === txId);
+      const lBaseExpD = (preL.restore.transactions || []).find((t: any) => t.id === txExpD);
 
       await verifyStability15s([
         {
           user: lender,
-          requiredTxIds: [txId],
-          expectedDueDates: { [txId]: due4 },
-          expectedCleanPendingTxIds: [txId],
+          requiredTxIds: [txId, txExpD, txBorD, txIncD],
+          expectedDueDates: { [txId]: due4, [txExpD]: due3, [txBorD]: due4, [txIncD]: due3 },
+          expectedCleanPendingTxIds: [txId, txExpD, txBorD, txIncD],
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
             txOverrides: [
@@ -1234,14 +1877,41 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
                 dueDate: due0,
                 pendingExtension: { newDueDate: due1, status: 'PENDING', requestedBy: borrower.username },
               },
+              {
+                ...lBaseExpD,
+                dueDate: due0,
+              },
             ],
           },
         },
         {
           user: borrower,
-          requiredTxIds: [txId],
-          expectedDueDates: { [txId]: due4 },
-          expectedCleanPendingTxIds: [txId],
+          requiredTxIds: [txId, txExpD],
+          expectedDueDates: { [txId]: due4, [txExpD]: due3 },
+          expectedCleanPendingTxIds: [txId, txExpD],
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            txOverrides: [
+              {
+                ...lBaseTx,
+                id: `tx_mirror_${txId}`,
+                originalTxId: txId,
+                dueDate: due0,
+                pendingExtension: { newDueDate: due1, status: 'PENDING', requestedBy: borrower.username },
+              },
+            ],
+            walletCashOverride: 9999,
+          },
+        },
+        {
+          user: peer2,
+          requiredTxIds: [txBorD, txIncD],
+          expectedDueDates: { [txBorD]: due4, [txIncD]: due3 },
+          expectedCleanPendingTxIds: [txBorD, txIncD],
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            walletCashOverride: 9999,
+          },
         },
       ]);
     },
@@ -1464,9 +2134,14 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       expect(multiNetRes.body.isNetting).toBe(true);
       expect(multiNetRes.body.offsetAmount).toBe(50);
 
-      const [u1Pre, m1Pre] = await Promise.all([fetchDomainSnapshot(u1), fetchDomainSnapshot(m1)]);
+      const [u1Pre, u2Pre, m1Pre, m2Pre] = await Promise.all([
+        fetchDomainSnapshot(u1),
+        fetchDomainSnapshot(u2),
+        fetchDomainSnapshot(m1),
+        fetchDomainSnapshot(m2),
+      ]);
 
-      // Concurrent 15s (6x2.5s) verification across ALL 4 netting users (u1, u2, m1, m2) with stale un-settle backups
+      // Concurrent 15s (6x2.5s) verification across ALL 4 netting users (u1, u2, m1, m2) with stale un-settle backups on ALL 4 sides
       await verifyStability15s([
         {
           user: u1,
@@ -1491,6 +2166,14 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
           expectedSettled: { [sarAtoB]: false, [sarBtoA]: true },
           expectedCleanPendingTxIds: [sarAtoB, sarBtoA],
           expectedHasNettingTx: true,
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            txOverrides: (u2Pre.restore.transactions || []).map((t: any) => ({
+              ...t,
+              settled: false,
+              remainingAmount: t.originalAmount,
+            })),
+          },
         },
         {
           user: m1,
@@ -1515,6 +2198,14 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
           expectedSettled: { [usdDebt]: false, [sarDebt]: true },
           expectedCleanPendingTxIds: [usdDebt, sarDebt],
           expectedHasNettingTx: true,
+          staleBackupAttempt: {
+            updatedAt: '2020-01-01T00:00:00.000Z',
+            txOverrides: (m2Pre.restore.transactions || []).map((t: any) => ({
+              ...t,
+              settled: false,
+              remainingAmount: t.originalAmount,
+            })),
+          },
         },
       ]);
     },

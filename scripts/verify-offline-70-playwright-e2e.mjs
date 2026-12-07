@@ -606,27 +606,37 @@ async function verifyBrowserReloads3x(page, phaseLabel, isOnline, verifyRoundFn,
  *   6) Notifications (count, sorted IDs & unread count)
  */
 async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundFn, opts = {}) {
-  if (opts.staleBackupAttempt) {
+  const sendStaleBackup = async (targetAuth, staleSpec) => {
     const staleIso = '2020-01-01T00:00:00.000Z';
     const staleRes = await apiReq(
       '/api/sync/backup',
       'POST',
       {
-        userId: auth.user.id,
-        accountId: auth.user.id,
-        username: auth.user.username,
+        userId: targetAuth.user.id,
+        accountId: targetAuth.user.id,
+        username: targetAuth.user.username,
         mode: 'ONLINE',
-        walletCash: opts.staleBackupAttempt.walletCash ?? 999999,
-        contacts: (opts.staleBackupAttempt.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
-        transactions: (opts.staleBackupAttempt.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
+        walletCash: staleSpec.walletCash ?? 999999,
+        contacts: (staleSpec.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
+        transactions: (staleSpec.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
         clientUpdatedAt: staleIso,
       },
-      { token: auth.token }
+      { token: targetAuth.token }
     );
     assert([200, 400, 409, 429].includes(staleRes.status), `${phaseLabel}: stale backup attempt status=${staleRes.status}`);
+  };
+  if (opts.staleBackupAttempt) {
+    await sendStaleBackup(auth, opts.staleBackupAttempt);
+  }
+  const extraPeers = Array.isArray(opts.extraPeers) ? opts.extraPeers.filter((p) => p && p.auth) : [];
+  for (const ep of extraPeers) {
+    if (ep.staleBackupAttempt) {
+      await sendStaleBackup(ep.auth, ep.staleBackupAttempt);
+    }
   }
 
   let baseline = null;
+  const peerBaselines = new Map();
   for (let round = 1; round <= STABILITY_ROUNDS; round++) {
     if (STABILITY_INTERVAL_MS > 0) {
       await new Promise((r) => setTimeout(r, STABILITY_INTERVAL_MS));
@@ -776,6 +786,56 @@ async function verifyBrowserNoOscillation15s(page, auth, phaseLabel, extraRoundF
       assert(JSON.stringify(snap.incomingReqIds) === JSON.stringify(baseline.incomingReqIds) && JSON.stringify(snap.outgoingReqIds) === JSON.stringify(baseline.outgoingReqIds), `${phaseLabel} #${round}: friendRequests IDs no oscillation`);
       assert(JSON.stringify(snap.notifIds) === JSON.stringify(baseline.notifIds), `${phaseLabel} #${round}: notifications no oscillation`);
       assert(snap.notifUnreadCount === baseline.notifUnreadCount, `${phaseLabel} #${round}: unread notification count no oscillation`);
+    }
+
+    for (const ep of extraPeers) {
+      const [pSrv, pFrRes, pNotifs] = await Promise.all([
+        restoreLedger(ep.auth),
+        getServerFriendRequests(ep.auth),
+        getServerNotifs(ep.auth),
+      ]);
+      const pTxs = pSrv.body?.transactions || [];
+      const pContacts = pSrv.body?.contacts || [];
+      const pTxIdSet = new Set();
+      for (const t of pTxs) {
+        if (t.id) {
+          pTxIdSet.add(String(t.id));
+          pTxIdSet.add(String(t.id).replace(/^tx_mirror_/, ''));
+        }
+        if (t.originalTxId) pTxIdSet.add(String(t.originalTxId));
+      }
+      for (const reqId of ep.expectedPresentTxIds || []) {
+        assert(pTxIdSet.has(String(reqId)), `${phaseLabel} [peer:${ep.auth.user.username} #${round}]: required tx ${reqId} present`);
+      }
+      for (const absId of ep.expectedAbsentTxIds || []) {
+        assert(!pTxIdSet.has(String(absId)), `${phaseLabel} [peer:${ep.auth.user.username} #${round}]: deleted/isolated tx ${absId} absent`);
+      }
+      const pActiveContacts = pContacts.filter((c) => c && !c.isArchived);
+      const pOwedToYou = round2(pActiveContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) > 0 ? Number(c.netBalanceUSD) : 0), 0));
+      const pYouOwe = round2(pActiveContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) < 0 ? Math.abs(Number(c.netBalanceUSD)) : 0), 0));
+      const pSnap = {
+        walletCash: round2(Number(pSrv.body?.walletCash ?? 0)),
+        owedToYou: pOwedToYou,
+        youOwe: pYouOwe,
+        perContactNet: pContacts.map((c) => `${c.id || c.name}:${round2(Number(c.netBalanceUSD ?? 0))}:${Boolean(c.isArchived)}`).sort(),
+        txCount: pTxs.length,
+        txRemainingState: pTxs
+          .map((t) => `${t.id}:${String(t.status || 'CONFIRMED')}:${typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA'}:${Boolean(t.settled)}:${Boolean(t.isArchived)}:${String(t.dueDate || '')}:${Array.isArray(t.amountModificationHistory) ? t.amountModificationHistory.length : 0}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`)
+          .sort(),
+        archivedTxIds: pTxs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+        archivedContactIds: pContacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+        friendUsernames: (pFrRes.body?.friends || []).map((f) => String(typeof f === 'string' ? f : (f.username || f.name || '')).trim().toLowerCase()).sort(),
+        incomingReqIds: (pFrRes.body?.incoming || []).map((r) => String(r.id || '')).sort(),
+        outgoingReqIds: (pFrRes.body?.outgoing || []).map((r) => String(r.id || '')).sort(),
+        notifIds: pNotifs.map((n) => String(n.id || '')).sort(),
+        notifUnreadCount: pNotifs.filter((n) => !n.isRead && !n.read).length,
+      };
+      const pPrev = peerBaselines.get(ep.auth.user.username);
+      if (!pPrev) {
+        peerBaselines.set(ep.auth.user.username, pSnap);
+      } else {
+        assert(JSON.stringify(pSnap) === JSON.stringify(pPrev), `${phaseLabel} [peer:${ep.auth.user.username} #${round}]: 6-domain snapshot oscillated`);
+      }
     }
 
     if (extraRoundFn) {
@@ -1508,6 +1568,13 @@ async function runPlaywrightDirectScenario(browser, cfg) {
     expectedIOwe = round2(expectedIOwe + mixRes.iOweDelta);
     const expectedS1Ids = new Set([...keptTxIds, ...mixRes.friendTxIds]);
 
+    const directExtraPeers = bob
+      ? [
+          { auth: bob, expectedPresentTxIds: mixRes.f1Ids, expectedAbsentTxIds: keptTxIds, staleBackupAttempt: { walletCash: 29999 } },
+          ...(charlie ? [{ auth: charlie, expectedPresentTxIds: mixRes.f2Ids, expectedAbsentTxIds: keptTxIds, staleBackupAttempt: { walletCash: 29999 } }] : []),
+        ]
+      : [];
+
     // Batched Stage 1: 15s (6x2.5s) verification right after sync (+ Mix when present) + staleBackupAttempt anti-revert check
     const stage1Count = expectedSyncCount + (bob ? mixRes.totalAddedCount : 0);
     await verifyBrowserNoOscillation15s(
@@ -1538,6 +1605,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
         }
       },
       {
+        extraPeers: directExtraPeers,
         expectedPresentTxIds: expectedS1Ids,
         expectedAbsentTxIds: deletedOfflineTxIds,
         expectedDueDates: mixRes.dueDates,
@@ -1580,6 +1648,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
           assert((srvDebt?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: Debt has >=3 edits`);
         },
         {
+          extraPeers: directExtraPeers,
           expectedPresentTxIds: expectedS1Ids,
           staleBackupAttempt: {
             walletCash: 25000,
@@ -1606,6 +1675,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
           assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
         },
         {
+          extraPeers: directExtraPeers,
           expectedPresentTxIds: expectedS1Ids,
           expectedSettledTxIds: [uiIds.debtId].filter(Boolean),
           staleBackupAttempt: {
@@ -1630,6 +1700,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
           assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: UI owed=${bal.owedToYou} === ${expectedOwed}`);
         },
         {
+          extraPeers: directExtraPeers,
           expectedPresentTxIds: expectedS1Ids,
           expectedSettledTxIds: [uiIds.debtId].filter(Boolean),
           staleBackupAttempt: {
@@ -1680,6 +1751,7 @@ async function runPlaywrightDirectScenario(browser, cfg) {
           assert((srv.body?.transactions || []).length === expectedServerCount, `${name} S4 #${round}: Server tx count=${(srv.body?.transactions || []).length} === ${expectedServerCount}`);
         },
         {
+          extraPeers: directExtraPeers,
           expectedPresentTxIds: keptAfterPostDel,
           expectedAbsentTxIds: deletedPostIds,
           staleBackupAttempt: {
@@ -1899,6 +1971,13 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
     const activeDebtIdsNow = offlineContactDeleted ? remaining69DebtIds : all70DebtIds;
     const stage1PresentTxIds = new Set([...activeDebtIdsNow, ...mixRes.friendTxIds]);
 
+    const contactsExtraPeers = bob
+      ? [
+          { auth: bob, expectedPresentTxIds: mixRes.f1Ids, expectedAbsentTxIds: all70DebtIds, staleBackupAttempt: { walletCash: 29999 } },
+          ...(charlie ? [{ auth: charlie, expectedPresentTxIds: mixRes.f2Ids, expectedAbsentTxIds: all70DebtIds, staleBackupAttempt: { walletCash: 29999 } }] : []),
+        ]
+      : [];
+
     // Batched Stage 1: 15s (6x2.5s) verification after Contacts sync (+ Mix when present)
     const stage1Count = expectedSyncCount + (bob ? mixRes.totalAddedCount : 0);
     await verifyBrowserNoOscillation15s(
@@ -1920,6 +1999,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
         }
       },
       {
+        extraPeers: contactsExtraPeers,
         expectedPresentTxIds: stage1PresentTxIds,
         expectedAbsentTxIds: offlineContactDeleted ? [c1Ids.debtId] : [],
         expectedPresentContactIds: activeContactIdsNow,
@@ -1957,6 +2037,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
             assert((srvDebt?.amountModificationHistory || []).length >= 3, `${name} S2 #${round}: c1Debt has >=3 edits`);
           },
           {
+            extraPeers: contactsExtraPeers,
             expectedPresentTxIds: stage1PresentTxIds,
             expectedPresentContactIds: all70ContactIds,
             staleBackupAttempt: {
@@ -2011,6 +2092,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
             assert((srv.body?.transactions || []).length === expectedFinalTxCount, `${name} S3-7E #${round}: Server tx count=${expectedFinalTxCount}`);
           },
           {
+            extraPeers: contactsExtraPeers,
             expectedPresentTxIds: mixRes.friendTxIds,
             expectedAbsentTxIds: all70DebtIds,
             expectedPresentContactIds: all70ContactIds,
@@ -2086,6 +2168,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
             assert(Math.abs(bal.owedToYou - expectedOwed) <= 0.05, `${name} S3 #${round}: owed=${bal.owedToYou}`);
           },
           {
+            extraPeers: contactsExtraPeers,
             expectedPresentTxIds: stage1PresentTxIds,
             expectedSettledTxIds: all70DebtIds,
             expectedPresentContactIds: all70ContactIds,
@@ -2155,6 +2238,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
               await page.locator('div.rounded-3xl', { hasText: `${tag}_Contact_70` }).first().waitFor({ state: 'visible', timeout: 6000 });
             },
             {
+              extraPeers: contactsExtraPeers,
               expectedArchivedContactIds: all70ContactIds,
               expectedArchivedCount: 70,
               expectedArchivedTxIds: txsAlreadyDeleted ? [] : all70DebtIds,
@@ -2226,6 +2310,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
               await page.locator('div.rounded-2xl', { hasText: `${tag}_Contact_70` }).first().waitFor({ state: 'visible', timeout: 6000 });
             },
             {
+              extraPeers: contactsExtraPeers,
               expectedPresentContactIds: all70ContactIds,
               expectedArchivedCount: 0,
               expectedSettledTxIds: txsAlreadyDeleted ? [] : all70DebtIds,
@@ -2325,6 +2410,7 @@ async function runPlaywright70ContactsScenario(browser, cfg) {
           assert((srv.body?.transactions || []).length === expectedFinalTxCount, `${name} S5 #${round}: Server tx count === ${expectedFinalTxCount}`);
         },
         {
+          extraPeers: contactsExtraPeers,
           expectedPresentTxIds: mixRes.friendTxIds,
           expectedAbsentTxIds: txsAlreadyDeleted ? all70DebtIds : [],
           expectedPresentContactIds: contactsDeletedAll ? [] : all70ContactIds,
@@ -2380,8 +2466,8 @@ async function runPlaywrightOffline70Suite() {
       { id: 'PW-7D-SettleOnly-Mix', tag: 'pw7dsm', name: 'PW-7D-SettleOnly-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Partial+Full Settle Only -> Archive x2/Restore -> Delete TX then Contact + 15s Stability', variant: 'DELETE_TX_THEN_CONTACT', editBeforeSettle: false, settleMode: 'PARTIAL_FULL', withMix: true },
       { id: 'PW-7E', tag: 'pw7e', name: 'PW-7E (No Mix): 70 Contacts + 70 Debts -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 15s Stability', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: false },
       { id: 'PW-7E-Mix', tag: 'pw7em', name: 'PW-7E-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Delete Active TX -> Archive x2/Restore -> Delete Contact + 15s Stability', variant: 'DELETE_TX_BEFORE_ARCHIVE', editBeforeSettle: false, withMix: true },
-      { id: 'PW-7D-OfflineDelete', tag: 'pw7d', name: 'PW-7D-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt & Contact + 15s Stability', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: false },
-      { id: 'PW-7D-OfflineDelete-Mix', tag: 'pw7dm', name: 'PW-7D-OfflineDelete-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Offline Delete Debt & Contact + 15s Stability', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: true },
+      { id: 'PW-7E-OfflineDelete', tag: 'pw7eod', name: 'PW-7E-OfflineDelete (No Mix): 70 Contacts + 70 Debts -> Offline Delete Debt & Contact + 15s Stability', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: false },
+      { id: 'PW-7E-OfflineDelete-Mix', tag: 'pw7eodm', name: 'PW-7E-OfflineDelete-Mix (+3/+3 Mix): 70 Contacts + 70 Debts + Mix -> Offline Delete Debt & Contact + 15s Stability', variant: 'OFFLINE_DELETE_CONTACT_DEBT', editBeforeSettle: false, withMix: true },
     ];
 
     const filterRe = FILTER_ARG ? new RegExp(FILTER_ARG, 'i') : null;

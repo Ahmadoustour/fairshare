@@ -96,13 +96,13 @@ jobs:
           node scripts/verify-privacy-unfriend-deletion-live.mjs
 
   e2e-browser:
-    name: Chromium E2E Browser Verification (Part ${{ matrix.part }}/5)
+    name: Chromium E2E Browser Verification (Part ${{ matrix.part }}/6)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6]
 
     steps:
       - name: Checkout repository
@@ -126,11 +126,15 @@ jobs:
           npm install --no-save --legacy-peer-deps playwright
           npx playwright install chromium --with-deps
 
-      - name: Run Real Headless Chromium E2E Tests (Part ${{ matrix.part }}/5)
+      - name: Run Real Headless Chromium E2E Tests (Part ${{ matrix.part }}/6)
         env:
           LIVE_TEST_BOT_SECRET: ci-live-bot-${{ github.run_id }}-${{ github.run_attempt }}-secret-key
           MAIL_MODE: mock
         run: |
+          if [ "${{ matrix.part }}" = "6" ]; then
+            E2E_FORCE_SPAWN_SERVER=true node scripts/verify-floating-rate-compact-playwright-e2e.mjs
+            exit 0
+          fi
           npx tsx server.ts &
           SERVER_PID=$!
           trap "kill $SERVER_PID 2>/dev/null || true" EXIT
@@ -154,7 +158,7 @@ jobs:
           elif [ "${{ matrix.part }}" = "4" ]; then
             node scripts/verify-offline-70-playwright-e2e.mjs --group=contacts --filter='^PW-7D-SettleOnly(-Mix)?$|^PW-7E$'
           else
-            node scripts/verify-offline-70-playwright-e2e.mjs --group=contacts --filter='^PW-7E-Mix$|^PW-7D-OfflineDelete(-Mix)?$'
+            node scripts/verify-offline-70-playwright-e2e.mjs --group=contacts --filter='^PW-7E-Mix$|^PW-7E-OfflineDelete(-Mix)?$'
             node scripts/verify-bilateral-friends-playwright-e2e.mjs
             node scripts/verify-migrated-ui-e2e.mjs
           fi

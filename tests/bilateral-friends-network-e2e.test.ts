@@ -648,7 +648,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           await connectAsFriends(owner, f);
         }
 
-        // Verify friend lists & friend requests stability over 15s (6 reloads every 2.5s)
+        // Verify friend lists & friend requests stability over 15s (6 reloads every 2.5s) + staleBackupAttempt on all 6 sides
         await verifyNetworkStability15s([
           {
             user: owner,
@@ -657,6 +657,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedIOwe: 0,
             expectedFriendUsernames: friends.map((f) => f.username),
             absentFriendUsernames: [extraPeerCancel.username, extraPeerReject.username],
+            staleBackupAttempt: { walletCashOverride: owner.initialCash + 5000, contactOverrides: [] },
           },
           ...friends.map((f) => ({
             user: f,
@@ -664,6 +665,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedOwedToMe: 0,
             expectedIOwe: 0,
             expectedFriendUsernames: [owner.username],
+            staleBackupAttempt: { walletCashOverride: f.initialCash + 5000, contactOverrides: [] },
           })),
         ]);
 
@@ -1014,7 +1016,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect((ownAfterRej.body.notifications || []).some((n: any) => n.transactionId === rejTxId && n.type === 'TRANSACTION_REJECTED')).toBe(true);
         expect((f0AfterRej.body.notifications || []).some((n: any) => n.transactionId === rejTxId && n.type === 'TRANSACTION_REJECTED')).toBe(false);
 
-        // Dedicated 15s stability check after edit-pending >2x + REJECT
+        // Dedicated 15s stability check after edit-pending >2x + REJECT (+ staleBackupAttempt on both parties)
         const postRejSnaps = await verifyNetworkStability15s([
           {
             user: owner,
@@ -1022,12 +1024,14 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedPeerBalances: expectedPeerNetForOwner,
             requiredTxIds: [rejTxId],
             expectedTxStatuses: { [rejTxId]: 'REJECTED' },
+            staleBackupAttempt: { walletCashOverride: owner.initialCash + 7777 },
           },
           {
             user: friends[0],
             expectedCash: expectedFriendState.get(friends[0].username)!.cash,
             requiredTxIds: [rejTxId],
             expectedTxStatuses: { [rejTxId]: 'REJECTED' },
+            staleBackupAttempt: { walletCashOverride: friends[0].initialCash + 7777 },
           },
         ]);
         const ownRejModified = (postRejSnaps.get(owner.username)!.restore.transactions || []).find((t: any) => t.id === rejTxId);
@@ -1105,7 +1109,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           expect(cRes.status).toBe(200);
         }
 
-        // Dedicated 15s stability check after cancelling all 8 request types + stale backup attempt!
+        // Dedicated 15s stability check after cancelling all 8 request types + stale backup attempt on ALL 6 accounts!
         await verifyNetworkStability15s([
           {
             user: owner,
@@ -1113,7 +1117,19 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedPeerBalances: expectedPeerNetForOwner,
             requiredTxIds: batchCancelledIds,
             expectedTxStatuses: Object.fromEntries(batchCancelledIds.map((id) => [id, 'REJECTED'])),
-            staleBackupAttempt: { walletCashOverride: owner.initialCash },
+            staleBackupAttempt: {
+              walletCashOverride: owner.initialCash,
+              txOverrides: batchCancelledIds.map((id) => ({
+                id,
+                senderUsername: owner.username,
+                status: 'PENDING_APPROVAL',
+                originalAmount: 65,
+                signedAmount: -65,
+                originalCurrency: 'USD',
+                mode: 'ONLINE',
+                date: new Date().toISOString(),
+              })),
+            },
           },
           ...friends.map((f) => {
             const cancForFriend = batchCancelledEntries.filter((e) => e.target.username === f.username).map((e) => e.id);
@@ -1123,6 +1139,18 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
               expectedCash: expectedFriendState.get(f.username)!.cash,
               requiredTxIds: cancForFriend,
               expectedTxStatuses,
+              staleBackupAttempt: {
+                walletCashOverride: f.initialCash + 4321,
+                txOverrides: cancForFriend.map((id) => ({
+                  id: `tx_mirror_${id}`,
+                  originalTxId: id,
+                  status: 'PENDING_APPROVAL',
+                  originalAmount: 65,
+                  originalCurrency: 'USD',
+                  mode: 'ONLINE',
+                  date: new Date().toISOString(),
+                })),
+              },
             };
           }),
         ]);
@@ -1185,12 +1213,14 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedFriendUsernames: friends.map((f) => f.username),
             requiredTxIds: [...allCreatedIds, ...batchCancelledIds],
             expectedTxStatuses: Object.fromEntries(batchCancelledIds.map((id) => [id, 'REJECTED'])),
+            staleBackupAttempt: { walletCashOverride: owner.initialCash + 8888 },
           },
           ...friends.map((f) => ({
             user: f,
             expectedCash: f.username === friends[2].username || f.username === friends[3].username ? undefined : expectedFriendState.get(f.username)!.cash,
             expectedFriendUsernames: [owner.username],
             requiredTxIds: confirmedIdsByFriend.get(f.username),
+            staleBackupAttempt: { walletCashOverride: f.initialCash + 8888 },
           })),
         ]);
 
@@ -1332,7 +1362,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           expectedDatedDueDatesOwner[`tx_net_rev_${rsp.key}_${baseSeed}`] = futureDue;
         }
 
-        //   d) Final Scenario A 15s stability check: deleted REJECTED/CANCELLED stay absent on all sides, dated dueDates & settled/confirmed stay intact, stale backup fails!
+        //   d) Final Scenario A 15s stability check: deleted REJECTED/CANCELLED stay absent on all sides, dated dueDates & settled/confirmed stay intact, stale backup fails on ALL 6 accounts!
         await verifyNetworkStability15s([
           {
             user: owner,
@@ -1360,6 +1390,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
               requiredTxIds: confirmedIdsByFriend.get(f.username),
               absentTxIds: absIds,
               expectedDueDates: friendDatedDueDates,
+              staleBackupAttempt: { walletCashOverride: f.initialCash + 6543 },
               ...(f.username === f4.username ? { expectedTxSettled: all8TypesF4, staleBackupAttempt: { walletCashOverride: f4.initialCash } } : {}),
             };
           }),
@@ -1571,6 +1602,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedTxSettled: [txCounterId],
             expectedMinHistoryLen: { [txId]: 1, [txCounterId]: 1 },
             expectedCleanPendingTxIds: [txId, txCounterId],
+            staleBackupAttempt: { walletCashOverride: 10000 },
           },
         ]);
 
@@ -1892,6 +1924,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedCleanPendingTxIds: [txId],
             ...(readNotifId ? { expectedReadNotifIds: [readNotifId], expectedUnreadNotifCount: expectedDebUnreadCount } : {}),
             ...(deletedNotifId ? { expectedAbsentNotifIds: [deletedNotifId] } : {}),
+            staleBackupAttempt: { walletCashOverride: 10000 },
           },
         ]);
       } finally {
@@ -2140,6 +2173,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             requiredTxIds: [dAtoB1, dBtoA1, dAtoB2, dEurId, settleAccId, settleRejId, settleCancId],
             expectedTxSettled: [dAtoB1, dBtoA1, dAtoB2, dEurId, settleAccId],
             expectedTxStatuses: { [settleRejId]: 'REJECTED', [settleCancId]: 'REJECTED' },
+            staleBackupAttempt: { walletCashOverride: 20000 },
           },
         ]);
 
@@ -2210,6 +2244,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
                 expectedArchivedContactIds: [bobContactId],
                 expectedArchivedContactCount: 1,
                 absentTxIds: [settleRejId, settleCancId],
+                staleBackupAttempt: { walletCashOverride: 25000, contactOverrides: curAliceContacts },
               },
               {
                 user: bob,
@@ -2217,6 +2252,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
                 expectedOwedToMe: 0,
                 expectedIOwe: 0,
                 absentTxIds: [settleRejId, settleCancId],
+                staleBackupAttempt: { walletCashOverride: 25000 },
               },
             ]);
           }
@@ -2236,7 +2272,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           curAliceContacts = unarchContacts;
         }
 
-        // Dedicated 15s stability check AFTER Restore #2 and BEFORE Unfriend
+        // Dedicated 15s stability check AFTER Restore #2 and BEFORE Unfriend (with stale archived override!)
         await verifyNetworkStability15s([
           {
             user: alice,
@@ -2246,6 +2282,10 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedArchivedContactCount: 0,
             expectedFriendUsernames: [bob.username],
             absentTxIds: [settleRejId, settleCancId],
+            staleBackupAttempt: {
+              walletCashOverride: 25000,
+              contactOverrides: curAliceContacts.map((c: any) => (c.id === bobContactId ? { ...c, isArchived: true } : c)),
+            },
           },
           {
             user: bob,
@@ -2254,6 +2294,7 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedIOwe: 0,
             expectedFriendUsernames: [alice.username],
             absentTxIds: [settleRejId, settleCancId],
+            staleBackupAttempt: { walletCashOverride: 25000 },
           },
         ]);
 
@@ -2270,21 +2311,32 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
             expectedCash: aliceCashSettled,
             absentFriendUsernames: [bob.username],
             absentTxIds: [settleRejId, settleCancId],
-            staleBackupAttempt: { contactOverrides: curAliceContacts },
+            staleBackupAttempt: { walletCashOverride: 25000, contactOverrides: curAliceContacts },
           },
           {
             user: bob,
             expectedCash: bobCashSettled,
             absentFriendUsernames: [alice.username],
             absentTxIds: [settleRejId, settleCancId],
+            staleBackupAttempt: { walletCashOverride: 25000 },
           },
         ]);
 
-        // Re-friend Bob cleanly and verify zero oscillation over 15s
+        // Re-friend Bob cleanly and verify zero oscillation over 15s (+ staleBackupAttempt on BOTH parties!)
         await connectAsFriends(alice, bob);
         await verifyNetworkStability15s([
-          { user: alice, expectedCash: aliceCashSettled, expectedFriendUsernames: [bob.username] },
-          { user: bob, expectedCash: bobCashSettled, expectedFriendUsernames: [alice.username] },
+          {
+            user: alice,
+            expectedCash: aliceCashSettled,
+            expectedFriendUsernames: [bob.username],
+            staleBackupAttempt: { walletCashOverride: 25000, contactOverrides: [] },
+          },
+          {
+            user: bob,
+            expectedCash: bobCashSettled,
+            expectedFriendUsernames: [alice.username],
+            staleBackupAttempt: { walletCashOverride: 25000, contactOverrides: [] },
+          },
         ]);
       } finally {
         ls.restore();

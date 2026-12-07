@@ -846,12 +846,31 @@ async function runCompactFloatingPlaywrightSuite() {
         await f1Page.waitForTimeout(140);
       }
 
-      // F1 rejects R5 (Owner refunded exact 20 EUR prepaid!)
-      const cashOwnBeforeR5Rej = (await getDisplayedHeaderBalances(ownPage)).walletCash;
+      // F1 rejects R5 (Owner refunded exact 20 EUR prepaid + both-party notifications verified!)
+      const ownPreR5Snap = await restoreLedger(owner);
+      const cashOwnBeforeR5Rej = Number(ownPreR5Snap.body?.walletCash);
+      const r5TxObj = (ownPreR5Snap.body?.transactions || []).find((t) => String(t.note || '').includes(r5Note));
+      assert(Boolean(r5TxObj?.id), 'Found R5 transaction before reject');
       const r5Banner = f1Page.locator('section div.rounded-2xl', { hasText: r5Note }).first();
       await r5Banner.waitFor({ state: 'visible', timeout: 8000 });
       await r5Banner.getByRole('button', { name: 'رفض', exact: true }).click();
       await confirmVerificationModal(f1Page, 'REJECT');
+      const ownPostR5Snap = await restoreLedger(owner);
+      assert(
+        Math.abs(Number(ownPostR5Snap.body?.walletCash) - (cashOwnBeforeR5Rej + 20)) <= 0.25,
+        `R5 reject refunded exact 20 EUR to Owner (${ownPostR5Snap.body?.walletCash})`
+      );
+      const [ownR5Notifs, f1R5Notifs] = await Promise.all([getServerNotifs(owner), getServerNotifs(f1)]);
+      const r5IdRef = r5TxObj.originalTxId || r5TxObj.id;
+      assert(
+        ownR5Notifs.some((n) => n.type === 'TRANSACTION_REJECTED' && n.transactionId === r5IdRef),
+        'Owner received TRANSACTION_REJECTED notification for R5'
+      );
+      assert(
+        !ownR5Notifs.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === r5IdRef) &&
+          !f1R5Notifs.some((n) => n.type === 'TRANSACTION_PENDING' && n.transactionId === r5IdRef),
+        'Both Owner and Friend1 pending notifications cleared after R5 rejection'
+      );
 
       // Owner reloads & confirms R4 (100,000 LBP = 1 USD = 0.50 EUR at live rate)
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
@@ -899,12 +918,21 @@ async function runCompactFloatingPlaywrightSuite() {
       const secRateText = await ownPage.locator('header div', { hasText: '1 USD =' }).last().textContent();
       assert(String(secRateText || '').includes('٧٫٥') || String(secRateText || '').includes('7.5'), `Header secondary rate reflects shifted SAR=7.50 (${secRateText})`);
 
-      // Direct D5 UI edit (20 -> 35 EUR) then UI delete
+      // Direct D5 UI edit increase (20 -> 35 EUR) then decrease (35 -> 25 EUR) then UI delete
       const d5Card = await ensureFeedCardExpanded(ownPage, d5Note);
       await d5Card.getByRole('button', { name: 'تعديل المعاملة' }).first().click();
       let d5EditModal = ownPage.locator('div.fixed.inset-0').last();
       await d5EditModal.locator('input[inputmode="decimal"], input[type="number"]').first().fill('35');
       await triggerAndWaitApi(ownPage, '/api/transactions/edit-direct', () => d5EditModal.locator('button[type="submit"]').click());
+      await ownPage.waitForTimeout(160);
+
+      const d5CardDec = await ensureFeedCardExpanded(ownPage, d5Note);
+      await d5CardDec.getByRole('button', { name: 'تعديل المعاملة' }).first().click();
+      d5EditModal = ownPage.locator('div.fixed.inset-0').last();
+      await d5EditModal.locator('input[inputmode="decimal"], input[type="number"]').first().fill('25');
+      const d5DecResp = await triggerAndWaitApi(ownPage, '/api/transactions/edit-direct', () => d5EditModal.locator('button[type="submit"]').click());
+      const d5DecJson = await d5DecResp.json();
+      assert(d5DecJson?.success === true, 'D5 edit-direct decrease (35 -> 25 EUR) succeeded in UI');
       await ownPage.waitForTimeout(160);
 
       const d5DelCard = await ensureFeedCardExpanded(ownPage, d5Note);
@@ -930,7 +958,35 @@ async function runCompactFloatingPlaywrightSuite() {
       assert(d2AfterNet?.settled === true && Number(d2AfterNet?.remainingAmount) === 0, 'Local1 Stage 1 offset settled D2 (150 SAR)');
       assert(d1AfterNet?.settled === false && Math.abs(Number(d1AfterNet?.remainingAmount) - 82) <= 0.5, `Local1 Stage 1 offset reduced D1 to 82 EUR (${d1AfterNet?.remainingAmount})`);
 
-      // Settle D1 remaining 82 EUR + Local2 direct items via UI settle-direct
+      // Mark D3 overdue (past dueDate) to test overdue UI badge/filter + settle D3 in different currency (SAR)!
+      const preD3Snap = await restoreLedger(owner);
+      const d3Obj = (preD3Snap.body?.transactions || []).find((t) => String(t.note || '').includes(d3Note));
+      assert(Boolean(d3Obj?.id), 'Found D3 transaction before overdue edit');
+      const overdueD3Res = await apiReq(
+        '/api/transactions/edit-direct',
+        'POST',
+        {
+          userId: owner.user.id,
+          accountId: owner.user.id,
+          username: owner.user.username,
+          transactionId: d3Obj.id,
+          updates: { dueDate: new Date(Date.now() - 2 * 86400000).toISOString() },
+          modId: `mod_d3_overdue_${uid}`,
+        },
+        { token: owner.token, bypassCooldown: true }
+      );
+      assert(overdueD3Res.status === 200, 'Updated D3 dueDate to overdue (-2 days)');
+      await ownPage.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(ownPage);
+      await clickDesktopTab(ownPage, /سجل المعاملات/);
+      const datedFilterBtn = ownPage.getByRole('button', { name: /بأجل/ }).first();
+      await datedFilterBtn.click();
+      const overdueFilterBtn = ownPage.getByRole('button', { name: /متأخرة عن وقتها/ }).first();
+      await overdueFilterBtn.click();
+      await ownPage.locator('div.rounded-2xl', { hasText: d3Note }).first().waitFor({ state: 'visible', timeout: 8000 });
+      await datedFilterBtn.locator('xpath=preceding-sibling::button[2]').click();
+
+      // Settle D1 remaining 82 EUR + D3 overdue in SAR + Local2 direct items via UI settle-direct
       for (const sNote of [d1Note, d3Note, d4Note, d7Note, d8Note]) {
         await clickDesktopTab(ownPage, /سجل المعاملات/);
         const card = ownPage.locator('div.rounded-2xl', { hasText: sNote }).first();
@@ -943,10 +999,20 @@ async function runCompactFloatingPlaywrightSuite() {
         if (await sBtn.isVisible().catch(() => false)) {
           await sBtn.click();
           const modal = ownPage.locator('div.fixed.inset-0').last();
+          if (sNote === d3Note) {
+            await modal.locator('select').first().selectOption('SAR');
+            await ownPage.waitForTimeout(120);
+          }
           await triggerAndWaitApi(ownPage, '/api/transactions/settle-direct', () => modal.getByRole('button', { name: 'تأكيد السداد' }).click());
           await ownPage.waitForTimeout(140);
         }
       }
+      const postD3SettleSnap = await restoreLedger(owner);
+      const d3SettledObj = (postD3SettleSnap.body?.transactions || []).find((t) => String(t.note || '').includes(d3Note));
+      assert(
+        d3SettledObj?.settled === true && d3SettledObj?.repaymentHistory?.[0]?.paymentCurrency === 'SAR',
+        `D3 overdue expense settled in different currency SAR (${d3SettledObj?.repaymentHistory?.[0]?.paymentCurrency})`
+      );
 
       // =========================================================================
       // STEP 5: BILATERAL LIFECYCLE ON F1 (REMINDER, WAIVER, PARTIAL SAR->EUR, >2x NEGOTIATIONS, EXTENSION, NETTING UI, ARCHIVE x2, UNFRIEND)
@@ -1123,16 +1189,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ufCard.getByRole('button', { name: 'إلغاء الصداقة' }).click();
       await triggerAndWaitApi(ownPage, '/api/friends/remove', () => ownPage.getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click());
 
-      // =========================================================================
-      // STEP 6: 15-SECOND DUAL-BROWSER ANTI-OSCILLATION CHECK (6x REAL RELOADS)
-      // =========================================================================
-      console.log(boldGreenText('\n▶ Step 6: Running 15s (6x 2.5s) Real Chromium Reload Anti-Oscillation Check'));
-      await verifyDualBrowsersStability15s('Core 8+8 Floating-Rate Final State', [
-        { page: ownPage, auth: owner },
-        { page: f1Page, auth: f1 },
-      ]);
-
-      // Verify R7 auto-settled on confirm, settle R6 via tri-currency-settle & R8 via settle-multi-debt + concurrent 409 check!
+      // Verify R7 auto-settled on confirm, settle R6 via tri-currency-settle & R8 via settle-multi-debt + concurrent 409 check BEFORE final 15s check!
       const preF2SettleSnap = await restoreLedger(owner);
       const r6Tx = (preF2SettleSnap.body?.transactions || []).find((t) => String(t.note || '').includes(r6Note));
       const r7Tx = (preF2SettleSnap.body?.transactions || []).find((t) => String(t.note || '').includes(r7Note));
@@ -1175,6 +1232,27 @@ async function runCompactFloatingPlaywrightSuite() {
         ),
       ]);
       assert(JSON.stringify([r8A.status, r8B.status].sort()) === JSON.stringify([200, 409]), `R8 concurrent settle enforced 200+409 (${r8A.status}, ${r8B.status})`);
+
+      // =========================================================================
+      // STEP 6: 15-SECOND DUAL-BROWSER ANTI-OSCILLATION CHECK (6x REAL RELOADS ON COMPLETE CORE 16 FINAL STATE)
+      // =========================================================================
+      console.log(boldGreenText('\n▶ Step 6: Running 15s (6x 2.5s) Real Chromium Reload Anti-Oscillation Check'));
+      await verifyDualBrowsersStability15s('Core 8+8 Floating-Rate Final State', [
+        {
+          page: ownPage,
+          auth: owner,
+          verifyFn: async (round, _bal, srv) => {
+            const contacts = srv.body?.contacts || [];
+            const f2Contact = contacts.find((c) => String(c.username || c.name || '').toLowerCase().includes(f2.user.username.toLowerCase()));
+            const l1Contact = contacts.find((c) => String(c.name || '').includes(local1Name));
+            assert(Math.abs(Number(f2Contact?.netBalanceUSD || 0)) <= 0.1, `Core 15s (#${round}): Friend2 settled net=0.00 (${f2Contact?.netBalanceUSD})`);
+            assert(Math.abs(Number(l1Contact?.netBalanceUSD || 0)) <= 0.1, `Core 15s (#${round}): Local1 settled net=0.00 (${l1Contact?.netBalanceUSD})`);
+            const f1Immutable = (srv.body?.transactions || []).filter((t) => String(t.note || '').includes(r1Note) || String(t.note || '').includes(r2Note) || String(t.note || '').includes(r3Note));
+            assert(f1Immutable.length >= 2 && f1Immutable.every((t) => t.isImmutable || t.isFormerFriendTx), `Core 15s (#${round}): Friend1 unfriended history immutable`);
+          },
+        },
+        { page: f1Page, auth: f1 },
+      ]);
 
       // =========================================================================
       // STEP 7: SEPARATE APPENDIX (OUTSIDE 8+8 CORE) — COMPARISON + MIXED NETTING FOR BOTH REQUESTS AND DIRECT!

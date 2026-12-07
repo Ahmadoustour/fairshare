@@ -267,7 +267,16 @@ interface StabilityVerifyOpts {
   expectedDueDates?: Map<string, string>;
   expectedStatuses?: Map<string, string>;
   expectedMinNotifs?: number;
-  extraPeers?: Array<{ user: TestUser; expectedTxIds: string[]; expectedAbsentTxIds?: Set<string> }>;
+  extraPeers?: Array<{
+    user: TestUser;
+    expectedTxIds: string[];
+    expectedAbsentTxIds?: Set<string>;
+    staleBackupAttempt?: {
+      contacts?: Contact[];
+      transactions?: Transaction[];
+      walletCash?: number;
+    };
+  }>;
   staleBackupAttempt?: {
     contacts?: Contact[];
     transactions?: Transaction[];
@@ -297,22 +306,32 @@ async function restoreAndVerifyNoOscillation(
   intervalMs = OSCILLATION_INTERVAL_MS,
   opts: StabilityVerifyOpts = {}
 ) {
-  if (opts.staleBackupAttempt) {
+  const sendStaleBackup = async (target: TestUser, spec: { contacts?: Contact[]; transactions?: Transaction[]; walletCash?: number }) => {
     const staleIso = '2020-01-01T00:00:00.000Z';
     const staleRes = await apiReq()
       .post('/api/sync/backup')
-      .set('Authorization', `Bearer ${owner.token}`)
+      .set('Authorization', `Bearer ${target.token}`)
       .send({
-        userId: owner.user.id,
-        accountId: owner.user.id,
-        username: owner.username,
+        userId: target.user.id,
+        accountId: target.user.id,
+        username: target.username,
         mode: 'ONLINE',
-        walletCash: opts.staleBackupAttempt.walletCash ?? 999_999,
-        contacts: (opts.staleBackupAttempt.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
-        transactions: (opts.staleBackupAttempt.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
+        walletCash: spec.walletCash ?? 999_999,
+        contacts: (spec.contacts || []).map((c) => ({ ...c, updatedAt: staleIso })),
+        transactions: (spec.transactions || []).map((t) => ({ ...t, updatedAt: staleIso })),
         clientUpdatedAt: staleIso,
       });
     expect([200, 400, 409, 429]).toContain(staleRes.status);
+  };
+  if (opts.staleBackupAttempt) {
+    await sendStaleBackup(owner, opts.staleBackupAttempt);
+  }
+  if (opts.extraPeers && opts.extraPeers.length > 0) {
+    for (const peerSpec of opts.extraPeers) {
+      if (peerSpec.staleBackupAttempt) {
+        await sendStaleBackup(peerSpec.user, peerSpec.staleBackupAttempt);
+      }
+    }
   }
 
   const restores: any[] = [];
@@ -508,6 +527,7 @@ async function restoreAndVerifyNoOscillation(
       for (const peerSpec of opts.extraPeers) {
         const pFull = await fetchFullDomainSnapshot(peerSpec.user);
         const pTxs = (pFull.restore.transactions || []) as Transaction[];
+        const pContacts = (pFull.restore.contacts || []) as Contact[];
         const pIdSet = new Set<string>();
         for (const t of pTxs) {
           if (t.id) {
@@ -522,13 +542,36 @@ async function restoreAndVerifyNoOscillation(
         for (const absId of peerSpec.expectedAbsentTxIds || []) {
           expect(pIdSet.has(absId)).toBe(false);
         }
+        const pPeople = recalculateAndSummarizeContacts(pContacts, pTxs, peerSpec.user.username);
+        const pPerPersonNet: Array<[string, number]> = pContacts
+          .map((c) => {
+            const m = calculateContactDebtMetrics(c, pTxs, peerSpec.user.username);
+            return [String(c.id || c.username || c.name), round2(Number(m.netBalanceUSD || 0))] as [string, number];
+          })
+          .sort((a, b) => a[0].localeCompare(b[0]));
+        const pFriendUsernames = (pFull.requests.friends || [])
+          .map((f: any) => cleanUsername(typeof f === 'string' ? f : (f?.username || f?.name || f?.id)))
+          .filter(Boolean)
+          .sort();
+        const pIncomingReqIds = (pFull.requests.incoming || []).map((r: any) => String(r?.id || '')).sort();
+        const pOutgoingReqIds = (pFull.requests.outgoing || []).map((r: any) => String(r?.id || '')).sort();
+        const pNotifs = pFull.notifications || [];
         const pSnap = {
           walletCash: round2(Number(pFull.restore.walletCash ?? 0)),
+          owedToMe: round2(pPeople.owedToMe),
+          iOwe: round2(pPeople.iOwe),
+          perPersonNet: pPerPersonNet,
+          txCount: pTxs.length,
           txState: pTxs
-            .map((t) => `${t.id}:${t.status || ''}:${typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA'}:${Boolean(t.settled)}:${t.dueDate || ''}:${Boolean(t.isArchived)}`)
+            .map((t) => `${t.id}:${t.status || ''}:${typeof t.remainingAmount === 'number' ? round2(t.remainingAmount) : 'NA'}:${Boolean(t.settled)}:${t.dueDate || ''}:${Boolean(t.isArchived)}:${Boolean(t.pendingAmountModification)}:${Boolean(t.pendingExtension)}:${Boolean(t.pendingSettlement)}`)
             .sort(),
-          friendUsernames: (pFull.requests.friends || []).map((f: any) => cleanUsername(typeof f === 'string' ? f : (f?.username || f?.name || ''))).sort(),
-          notifIds: pFull.notifications.map((n: any) => String(n.id || '')).sort(),
+          archivedTxIds: pTxs.filter((t) => Boolean(t.isArchived)).map((t) => String(t.id)).sort(),
+          archivedContactIds: pContacts.filter((c) => Boolean(c.isArchived)).map((c) => String(c.id)).sort(),
+          friendUsernames: pFriendUsernames,
+          incomingReqIds: pIncomingReqIds,
+          outgoingReqIds: pOutgoingReqIds,
+          notifIds: pNotifs.map((n: any) => String(n.id || '')).sort(),
+          notifUnreadCount: pNotifs.filter((n: any) => !n.read && !n.isRead).length,
         };
         const pPrev = peerBaselines.get(peerSpec.user.username);
         if (!pPrev) {
@@ -1341,8 +1384,8 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       const extraPeers =
         friend && mixInfo
           ? [
-              { user: friend, expectedTxIds: mixInfo.friend1TxIds, expectedAbsentTxIds: offlineIds },
-              ...(friend2 ? [{ user: friend2, expectedTxIds: mixInfo.friend2TxIds, expectedAbsentTxIds: offlineIds }] : []),
+              { user: friend, expectedTxIds: mixInfo.friend1TxIds, expectedAbsentTxIds: offlineIds, staleBackupAttempt: { walletCash: friend.initialCash + 9999 } },
+              ...(friend2 ? [{ user: friend2, expectedTxIds: mixInfo.friend2TxIds, expectedAbsentTxIds: offlineIds, staleBackupAttempt: { walletCash: friend2.initialCash + 9999 } }] : []),
             ]
           : undefined;
 
@@ -1390,6 +1433,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           OSCILLATION_ROUNDS,
           OSCILLATION_INTERVAL_MS,
           {
+            extraPeers,
             expectedMinHistoryTxIds: minHistMap,
             staleBackupAttempt: {
               walletCash: owner.initialCash,
@@ -1424,6 +1468,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           OSCILLATION_ROUNDS,
           OSCILLATION_INTERVAL_MS,
           {
+            extraPeers,
             expectedSettledTxIds: new Set(settleable.map((t) => t.id)),
             staleBackupAttempt: {
               walletCash: owner.initialCash,
@@ -1453,6 +1498,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           OSCILLATION_ROUNDS,
           OSCILLATION_INTERVAL_MS,
           {
+            extraPeers,
             staleBackupAttempt: {
               walletCash: owner.initialCash + 5000,
               contacts: restored.contacts || [],
@@ -1619,8 +1665,8 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
       const archiveExtraPeers =
         friend && mixInfo
           ? [
-              { user: friend, expectedTxIds: mixInfo.friend1TxIds, expectedAbsentTxIds: localTxIds },
-              ...(friend2 ? [{ user: friend2, expectedTxIds: mixInfo.friend2TxIds, expectedAbsentTxIds: localTxIds }] : []),
+              { user: friend, expectedTxIds: mixInfo.friend1TxIds, expectedAbsentTxIds: localTxIds, staleBackupAttempt: { walletCash: friend.initialCash + 9999 } },
+              ...(friend2 ? [{ user: friend2, expectedTxIds: mixInfo.friend2TxIds, expectedAbsentTxIds: localTxIds, staleBackupAttempt: { walletCash: friend2.initialCash + 9999 } }] : []),
             ]
           : undefined;
 
@@ -1713,6 +1759,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           OSCILLATION_ROUNDS,
           OSCILLATION_INTERVAL_MS,
           {
+            extraPeers: archiveExtraPeers,
             expectedPresentContactIds: localContactIds,
             expectedMinHistoryTxIds: minHistMap,
             staleBackupAttempt: {
@@ -1809,6 +1856,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
             OSCILLATION_ROUNDS,
             OSCILLATION_INTERVAL_MS,
             {
+              extraPeers: archiveExtraPeers,
               expectedArchivedContactIds: localContactIds,
               expectedArchivedCount: 70,
               expectedArchivedTxIds: txsAlreadyDeleted ? undefined : localTxIds,
@@ -1863,6 +1911,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
             OSCILLATION_ROUNDS,
             OSCILLATION_INTERVAL_MS,
             {
+              extraPeers: archiveExtraPeers,
               expectedPresentContactIds: localContactIds,
               expectedArchivedCount: 0,
               expectedSettledTxIds: txsAlreadyDeleted ? undefined : localTxIds,
@@ -1899,6 +1948,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           OSCILLATION_ROUNDS,
           OSCILLATION_INTERVAL_MS,
           {
+            extraPeers: archiveExtraPeers,
             expectedPresentContactIds: localContactIds,
             expectedArchivedCount: 0,
             staleBackupAttempt: {
@@ -1962,6 +2012,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
           OSCILLATION_ROUNDS,
           OSCILLATION_INTERVAL_MS,
           {
+            extraPeers: archiveExtraPeers,
             expectedAbsentContactIds: localContactIds,
             expectedArchivedCount: 0,
             staleBackupAttempt: {
@@ -2104,6 +2155,14 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedIOwe = round2(expectedIOwe + mixInfo.friendIOweDelta);
       }
 
+      const odExtraPeers =
+        friend && mixInfo
+          ? [
+              { user: friend, expectedTxIds: mixInfo.friend1TxIds, expectedAbsentTxIds: offlineIds, staleBackupAttempt: { walletCash: friend.initialCash + 9999 } },
+              ...(friend2 ? [{ user: friend2, expectedTxIds: mixInfo.friend2TxIds, expectedAbsentTxIds: offlineIds, staleBackupAttempt: { walletCash: friend2.initialCash + 9999 } }] : []),
+            ]
+          : undefined;
+
       const postOffRest = await restoreAndVerifyNoOscillation(
         owner,
         expectedCash,
@@ -2115,6 +2174,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         OSCILLATION_ROUNDS,
         OSCILLATION_INTERVAL_MS,
         {
+          extraPeers: odExtraPeers,
           expectedPresentContactIds: new Set(built.localContacts.map((c) => c.id)),
           staleBackupAttempt: {
             walletCash: owner.initialCash + 7777,
@@ -2345,6 +2405,14 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         expectedIOwe = round2(expectedIOwe + mixInfo.friendIOweDelta);
       }
 
+      const c70OdExtraPeers =
+        friend && mixInfo
+          ? [
+              { user: friend, expectedTxIds: mixInfo.friend1TxIds, expectedAbsentTxIds: new Set([...deletedTxIds, ...keptTxIds]), staleBackupAttempt: { walletCash: friend.initialCash + 9999 } },
+              ...(friend2 ? [{ user: friend2, expectedTxIds: mixInfo.friend2TxIds, expectedAbsentTxIds: new Set([...deletedTxIds, ...keptTxIds]), staleBackupAttempt: { walletCash: friend2.initialCash + 9999 } }] : []),
+            ]
+          : undefined;
+
       const finalRestored = await restoreAndVerifyNoOscillation(
         owner,
         expectedCash,
@@ -2356,6 +2424,7 @@ describe('Comprehensive 70 Offline-Direct & 70 Contacts E2E Verification (With a
         OSCILLATION_ROUNDS,
         OSCILLATION_INTERVAL_MS,
         {
+          extraPeers: c70OdExtraPeers,
           expectedPresentContactIds: keptContactIds,
           expectedAbsentContactIds: deletedContactIds,
           staleBackupAttempt: {
