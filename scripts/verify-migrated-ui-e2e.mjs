@@ -2800,6 +2800,8 @@ async function runSuite() {
           alicePage.getByRole('button', { name: 'إنشاء الحساب' }).click()
         );
         assert(uiRegRes.status() === 201, 'M15 UI: Re-registered via AuthScreen with same newGmail & username');
+        const uiRegJson = await uiRegRes.json().catch(() => ({}));
+        const freshRegToken = uiRegJson?.token || '';
 
         await alicePage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
         await alicePage.reload({ waitUntil: 'domcontentloaded' });
@@ -2807,26 +2809,44 @@ async function runSuite() {
 
         const freshSession = await alicePage.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
         assert(Boolean(freshSession?.user?.id) && freshSession.user.id !== alice.user.id, 'M15 UI: Fresh account has distinct userId from deleted account');
-        const freshSrvRestore = await restoreLedger({ user: freshSession.user, token: freshSession.token });
+        const freshSrvRestore = await alicePage.evaluate(async ({ uid, tok }) => {
+          const headers = { 'Content-Type': 'application/json' };
+          if (tok) headers.Authorization = `Bearer ${tok}`;
+          const r = await fetch('/api/sync/restore', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify({ userId: uid, accountId: uid, mode: 'ONLINE' }),
+          });
+          const body = await r.json().catch(() => null);
+          return { status: r.status, body };
+        }, { uid: freshSession.user.id, tok: freshRegToken });
         assert(
-          (freshSrvRestore.body?.transactions || []).length === 0 && (freshSrvRestore.body?.contacts || []).length === 0,
-          'M15 UI: Re-registered account on newGmail has 0 transactions & 0 contacts across reload'
+          freshSrvRestore.status === 200 &&
+            (freshSrvRestore.body?.transactions || []).length === 0 &&
+            (freshSrvRestore.body?.contacts || []).length === 0,
+          `M15 UI: Re-registered account on newGmail has 0 transactions & 0 contacts across reload (status=${freshSrvRestore.status})`
         );
         const oldTxVisibleInFreshUi = await alicePage.getByText('M15_SETTLED_DEBT').count();
         assert(oldTxVisibleInFreshUi === 0, 'M15 UI: Zero old transactions rendered in freshly registered UI');
 
         // Verify zero notifications leaked from deleted account via API, localStorage, or NotificationCenterModal UI
-        const m15FreshNotifsRes = await apiReq(
-          `/api/notifications?username=${encodeURIComponent(uAlice)}&userId=${encodeURIComponent(freshSession.user.id)}`,
-          'GET',
-          null,
-          { token: freshSession.token }
-        );
+        const m15FreshNotifsRes = await alicePage.evaluate(async ({ uname, uid, tok }) => {
+          const headers = {};
+          if (tok) headers.Authorization = `Bearer ${tok}`;
+          const r = await fetch(`/api/notifications?username=${encodeURIComponent(uname)}&userId=${encodeURIComponent(uid)}`, {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+          });
+          const body = await r.json().catch(() => null);
+          return { status: r.status, body };
+        }, { uname: uAlice, uid: freshSession.user.id, tok: freshRegToken });
         assert(
           m15FreshNotifsRes.status === 200 &&
             (m15FreshNotifsRes.body?.notifications || []).length === 0 &&
             (m15FreshNotifsRes.body?.deletedIds || []).length === 0,
-          'M15 UI: Re-registered account receives 0 server notifications & 0 deletedIds from deleted account'
+          `M15 UI: Re-registered account receives 0 server notifications & 0 deletedIds from deleted account (got status=${m15FreshNotifsRes.status}, notifs=${JSON.stringify(m15FreshNotifsRes.body?.notifications)}, deletedIds=${JSON.stringify(m15FreshNotifsRes.body?.deletedIds)})`
         );
         const m15OldLocalKeys = await alicePage.evaluate(
           ({ oldId, oldU }) => ({
@@ -2886,15 +2906,30 @@ async function runSuite() {
           alicePage.getByRole('button', { name: 'إنشاء الحساب' }).click()
         );
         assert(uiOldRegRes.status() === 201, 'M15 UI: Re-registered fresh account via AuthScreen with oldGmail');
+        const uiOldRegJson = await uiOldRegRes.json().catch(() => ({}));
+        const oldFreshRegToken = uiOldRegJson?.token || '';
         await alicePage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
         await alicePage.reload({ waitUntil: 'domcontentloaded' });
         await alicePage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
         const oldFreshSession = await alicePage.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
         assert(Boolean(oldFreshSession?.user?.id) && oldFreshSession.user.id !== alice.user.id, 'M15 UI: Fresh oldGmail account has distinct userId');
-        const oldFreshRestore = await restoreLedger({ user: oldFreshSession.user, token: oldFreshSession.token });
+        const oldFreshRestore = await alicePage.evaluate(async ({ uid, tok }) => {
+          const headers = { 'Content-Type': 'application/json' };
+          if (tok) headers.Authorization = `Bearer ${tok}`;
+          const r = await fetch('/api/sync/restore', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify({ userId: uid, accountId: uid, mode: 'ONLINE' }),
+          });
+          const body = await r.json().catch(() => null);
+          return { status: r.status, body };
+        }, { uid: oldFreshSession.user.id, tok: oldFreshRegToken });
         assert(
-          (oldFreshRestore.body?.transactions || []).length === 0 && (oldFreshRestore.body?.contacts || []).length === 0,
-          'M15 UI: Fresh oldGmail account has 0 transactions & 0 contacts'
+          oldFreshRestore.status === 200 &&
+            (oldFreshRestore.body?.transactions || []).length === 0 &&
+            (oldFreshRestore.body?.contacts || []).length === 0,
+          `M15 UI: Fresh oldGmail account has 0 transactions & 0 contacts (status=${oldFreshRestore.status})`
         );
 
         // 7. Counterparty browser (peerPage) shows frozen snapshot "@uAlice" + "الحساب محذوف • مؤرشف ومقفل" in ArchiveView
@@ -3041,6 +3076,8 @@ async function runSuite() {
           page.getByRole('button', { name: 'إنشاء الحساب' }).click()
         );
         assert(reg2Res.status() === 201, `M16 UI: Created Account 2 with same Gmail, username, and display name (status=${reg2Res.status()})`);
+        const reg2Json = await reg2Res.json().catch(() => ({}));
+        const acc2RegToken = reg2Json?.token || '';
         await page.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
 
         // Wait for background /api/notifications polling & reload browser to verify zero restored notifications
@@ -3052,12 +3089,17 @@ async function runSuite() {
         const acc2Session = await page.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
         assert(Boolean(acc2Session?.user?.id) && acc2Session.user.id !== acc1.user.id, 'M16 UI: Account 2 received a brand-new distinct userId');
 
-        const acc2SrvNotifs = await apiReq(
-          `/api/notifications?username=${encodeURIComponent(sameUsername)}&userId=${encodeURIComponent(acc2Session.user.id)}`,
-          'GET',
-          null,
-          { token: acc2Session.token }
-        );
+        const acc2SrvNotifs = await page.evaluate(async ({ uname, uid, tok }) => {
+          const headers = {};
+          if (tok) headers.Authorization = `Bearer ${tok}`;
+          const r = await fetch(`/api/notifications?username=${encodeURIComponent(uname)}&userId=${encodeURIComponent(uid)}`, {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+          });
+          const body = await r.json().catch(() => null);
+          return { status: r.status, body };
+        }, { uname: sameUsername, uid: acc2Session.user.id, tok: acc2RegToken });
         assert(
           acc2SrvNotifs.status === 200 &&
             (acc2SrvNotifs.body?.notifications || []).length === 0 &&
@@ -3069,7 +3111,7 @@ async function runSuite() {
         const modalAfter = page.locator('div.fixed', { hasText: 'الإشعارات' }).last();
         await modalAfter.waitFor({ state: 'visible', timeout: 5000 });
         const afterNotifTxt = (await modalAfter.textContent()) || '';
-        const afterCardsCount = await modalAfter.locator('div.rounded-2xl.border').count();
+        const afterCardsCount = await modalAfter.locator('div.p-3\\.5.rounded-2xl.border').count();
         assert(
           afterCardsCount === 1 &&
             afterNotifTxt.includes('تم إنشاء حساب جديد') &&

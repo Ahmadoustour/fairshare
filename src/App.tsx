@@ -12647,6 +12647,17 @@ export default function App() {
     transactionsRef.current = localTxs;
     setContacts(localContacts);
     setTransactions(localTxs);
+    if (isNewRegistration) {
+      const regSettings = storageService.getSettings(targetAcc.id, targetAcc.mode);
+      const isRegArabic = (regSettings.language || settingsRef.current.language || 'ar') === 'ar';
+      notificationService.addNotification({
+        type: 'ACCOUNT_CREATED',
+        title: isRegArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
+        message: isRegArabic
+          ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
+          : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
+      }, user.id);
+    }
     setNotifications(notificationService.getNotifications(targetAcc.id));
     if (isNewRegistration && targetAcc.mode === 'ONLINE') {
       storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
@@ -12929,13 +12940,6 @@ export default function App() {
           ? `أهلاً بك يا ${user.name || user.username}! تم إنشاء حسابك الجديد بنجاح ✓`
           : `Welcome ${user.name || user.username}! Your new account was created successfully ✓`
       );
-      notificationService.addNotification({
-        type: 'ACCOUNT_CREATED',
-        title: isActivelyArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
-        message: isActivelyArabic
-          ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
-          : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
-      }, user.id);
     } else if (hasRestoredData) {
       showToast(
         isActivelyArabic
