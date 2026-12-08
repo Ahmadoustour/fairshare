@@ -518,12 +518,16 @@ async function getDisplayedHeaderBalances(page) {
   return { walletCash, netDebt, youOwe, owedToYou };
 }
 
+async function selectQuickInputType(form, optionLabel) {
+  await form.locator('button[aria-haspopup="listbox"]').first().click();
+  await form.locator('[role="listbox"]').getByRole('option', { name: optionLabel, exact: true }).click();
+}
+
 async function createDirectTxViaUI(page, spec, opts = {}) {
   await openDesktopQuickInput(page);
   const form = page.locator('form').last();
   if (spec.kind === 'EXPENSE' || spec.kind === 'INCOME') {
-    await form.getByRole('button', { name: 'معاملة عوائد او مصاريف', exact: true }).click();
-    await form.getByRole('button', { name: spec.kind === 'INCOME' ? 'عوائد' : 'مصاريف', exact: true }).click();
+    await selectQuickInputType(form, spec.kind === 'INCOME' ? 'عوائد' : 'مصاريف');
     const directCfBtn = form.getByRole('button', { name: spec.kind === 'INCOME' ? /عائد شخصي مباشر/ : /مصروف شخصي مباشر/ });
     if (await directCfBtn.isVisible().catch(() => false)) {
       await directCfBtn.click();
@@ -536,7 +540,7 @@ async function createDirectTxViaUI(page, spec, opts = {}) {
       }
     }
   } else {
-    await form.getByRole('button', { name: 'معاملة دين', exact: true }).click();
+    await selectQuickInputType(form, spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك');
     const directDebtBtn = form.getByRole('button', { name: /دين شخصي مباشر/ });
     if (await directDebtBtn.isVisible().catch(() => false)) {
       await directDebtBtn.click();
@@ -544,7 +548,6 @@ async function createDirectTxViaUI(page, spec, opts = {}) {
     const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
     await cIn.fill(spec.contactName);
     await cIn.locator('xpath=following-sibling::button[1]').click();
-    await form.getByRole('button', { name: spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك', exact: true }).click();
   }
 
   if (spec.dated) {
@@ -577,13 +580,11 @@ async function createBilateralTxViaUI(page, spec) {
   await openDesktopQuickInput(page);
   const form = page.locator('form').last();
   if (spec.kind === 'EXPENSE_REQ' || spec.kind === 'INCOME_REQ') {
-    await form.getByRole('button', { name: 'معاملة عوائد او مصاريف', exact: true }).click();
-    await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? 'عوائد' : 'مصاريف', exact: true }).click();
+    await selectQuickInputType(form, spec.kind === 'INCOME_REQ' ? 'عوائد' : 'مصاريف');
     await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? /طلب عائد من صديق/ : /طلب سداد المصروف/ }).click();
   } else {
-    await form.getByRole('button', { name: 'معاملة دين', exact: true }).click();
+    await selectQuickInputType(form, spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك');
     await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-    await form.getByRole('button', { name: spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك', exact: true }).click();
   }
 
   if (spec.dated) {

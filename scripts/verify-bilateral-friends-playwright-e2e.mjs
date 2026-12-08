@@ -578,12 +578,16 @@ async function verifyDualBrowsersStability15s(phaseLabel, entries) {
   console.log(greenText(`✅ [PW-BILATERAL 15s STABILITY (${STABILITY_ROUNDS}x2.5s) PASS]: ${phaseLabel}`));
 }
 
+async function selectQuickInputType(form, optionLabel) {
+  await form.locator('button[aria-haspopup="listbox"]').first().click();
+  await form.locator('[role="listbox"]').getByRole('option', { name: optionLabel, exact: true }).click();
+}
+
 async function createBilateralTxViaUI(page, spec) {
   await openDesktopQuickInput(page);
   const form = page.locator('form').last();
   if (spec.kind === 'EXPENSE_REQ' || spec.kind === 'INCOME_REQ') {
-    await form.getByRole('button', { name: 'معاملة عوائد او مصاريف', exact: true }).click();
-    await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? 'عوائد' : 'مصاريف', exact: true }).click();
+    await selectQuickInputType(form, spec.kind === 'INCOME_REQ' ? 'عوائد' : 'مصاريف');
     await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? /طلب عائد من صديق/ : /طلب سداد المصروف/ }).click();
     if (spec.dated) {
       if (spec.dueInput) {
@@ -595,9 +599,8 @@ async function createBilateralTxViaUI(page, spec) {
       await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
     }
   } else {
-    await form.getByRole('button', { name: 'معاملة دين', exact: true }).click();
+    await selectQuickInputType(form, spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك');
     await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-    await form.getByRole('button', { name: spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك', exact: true }).click();
     if (spec.dated) {
       if (spec.dueInput) {
         await form.locator('input[type="datetime-local"]').first().fill(spec.dueInput);

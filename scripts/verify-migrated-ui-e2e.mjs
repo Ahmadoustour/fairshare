@@ -442,6 +442,11 @@ async function openDesktopQuickInput(page) {
   await page.locator('form').last().waitFor({ state: 'visible', timeout: 5000 });
 }
 
+async function selectQuickInputType(form, optionLabel) {
+  await form.locator('button[aria-haspopup="listbox"]').first().click();
+  await form.locator('[role="listbox"]').getByRole('option', { name: optionLabel, exact: true }).click();
+}
+
 async function solveAntiBotChallenge(page, scope = page) {
   const shieldBox = scope.locator('div', { hasText: 'أنا لست روبوتًا' }).filter({ hasText: 'FairShare Shield' }).first();
   await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
@@ -577,8 +582,7 @@ async function runSuite() {
         // Add +$100 income via QuickInput -> wallet cash becomes $120 >= $100
         await openDesktopQuickInput(page);
         const form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'عوائد', exact: true }).click();
+        await selectQuickInputType(form, 'عوائد');
         await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
         await form.getByPlaceholder('0.00').fill('100');
         await form.getByPlaceholder(/حساب العشاء/).fill('M1 Wallet Topup');
@@ -644,11 +648,11 @@ async function runSuite() {
         // Create direct transaction with 'محمد علي'
         await openDesktopQuickInput(page);
         const qForm = page.locator('form').last();
+        await selectQuickInputType(qForm, 'دين لك');
         await qForm.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         const localInput = qForm.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await localInput.fill('محمد علي');
         await localInput.locator('xpath=following-sibling::button[1]').click();
-        await qForm.getByRole('button', { name: 'دين لك', exact: true }).click();
         await qForm.getByPlaceholder('0.00').fill('40');
         await qForm.getByPlaceholder(/حساب العشاء/).fill('M2_RenameCascadeTx');
         await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -718,11 +722,11 @@ async function runSuite() {
         await page.getByRole('button', { name: 'مسح المسودة' }).click();
 
         // 2. Multi-Tags & Custom Category persistence (both inside QuickInput across reload & on saved transaction)
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         const ccInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await ccInput.fill('CustomCatPerson');
         await ccInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('35');
         await form.getByRole('button', { name: /طعام ومطاعم/ }).click();
         await form.getByRole('button', { name: /مواصلات/ }).click();
@@ -756,11 +760,11 @@ async function runSuite() {
         // 3. Double-Tap Guard
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         const dtInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await dtInput.fill('DoubleTapPerson');
         await dtInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('12');
         await form.getByPlaceholder(/حساب العشاء/).fill('DoubleTapNote_M3');
         const submitBtn = form.locator('button[type="submit"]');
@@ -774,11 +778,11 @@ async function runSuite() {
         );
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         const friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await friendInput.fill(`@${bob.user.username}`);
         await friendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('44');
         await form.getByPlaceholder(/حساب العشاء/).fill('RetryErrorTx_M3');
         await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click(), { anyStatus: true });
@@ -859,11 +863,11 @@ async function runSuite() {
         await page.reload({ waitUntil: 'domcontentloaded' });
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         const rejFriendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await rejFriendInput.fill(`@${bob.user.username}`);
         await rejFriendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('20');
         const rejSubmit = form.locator('button[type="submit"]');
         if (!(await rejSubmit.isDisabled())) {
@@ -1565,11 +1569,11 @@ async function runSuite() {
 
         await openDesktopQuickInput(page);
         const qForm = page.locator('form').last();
+        await selectQuickInputType(qForm, 'دين لك');
         await qForm.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         const archInput = qForm.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await archInput.fill('ArchTest_M8');
         await archInput.locator('xpath=following-sibling::button[1]').click();
-        await qForm.getByRole('button', { name: 'دين لك', exact: true }).click();
         await qForm.getByPlaceholder('0.00').fill('15');
         await qForm.getByPlaceholder(/حساب العشاء/).fill('AutoUnarchiveTrigger_M8');
         await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -1756,11 +1760,11 @@ async function runSuite() {
         // Create transaction on Tab 1 -> Tab 2 must show it without reloading
         await openDesktopQuickInput(tab1);
         const form1 = tab1.locator('form').last();
+        await selectQuickInputType(form1, 'دين لك');
         await form1.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         const tab1Contact = form1.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await tab1Contact.fill('Tab2Partner');
         await tab1Contact.locator('xpath=following-sibling::button[1]').click();
-        await form1.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form1.getByPlaceholder('0.00').fill('33');
         await form1.getByPlaceholder(/حساب العشاء/).fill('LiveTabSyncNote_M10');
         await form1.locator('button[type="submit"]').click();
@@ -1875,11 +1879,11 @@ async function runSuite() {
         // Case 1: Debt WITHOUT Due Date (دين لك من دون أجل) -$100 cash
         await openDesktopQuickInput(page);
         let form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         let cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await cInput.fill('M12_Debt_Undated_Peer');
         await cInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('100');
         await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
         await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case1_Debt_Undated');
@@ -1891,11 +1895,11 @@ async function runSuite() {
         // Case 2: Debt WITH Due Date (دين عليك بأجل) +$50 cash
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين عليك');
         await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
         cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await cInput.fill('M12_Debt_Dated_Peer');
         await cInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين عليك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('50');
         await form.getByRole('button', { name: '+أسبوع', exact: true }).click();
         await form.getByPlaceholder(/حساب العشاء/).fill('M12_Case2_Debt_Dated');
@@ -1907,8 +1911,7 @@ async function runSuite() {
         // Case 3: Expense WITHOUT Due Date (مصاريف من دون أجل) -$60 cash immediately
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
+        await selectQuickInputType(form, 'مصاريف');
         await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
         cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await cInput.fill('M12_Exp_Undated_Place');
@@ -1924,8 +1927,7 @@ async function runSuite() {
         // Case 4: Expense WITH Due Date (مصاريف بأجل) $40 -> wallet MUST NOT drop yet; Net Debt increases owe by +$40
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
+        await selectQuickInputType(form, 'مصاريف');
         await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
         cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await cInput.fill('M12_Exp_Dated_Place');
@@ -1941,8 +1943,7 @@ async function runSuite() {
         // Case 5: Income WITHOUT Due Date (عوائد من دون أجل) +$120 cash immediately
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'عوائد', exact: true }).click();
+        await selectQuickInputType(form, 'عوائد');
         await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
         cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await cInput.fill('M12_Inc_Undated_Src');
@@ -1958,8 +1959,7 @@ async function runSuite() {
         // Case 6: Income WITH Due Date (عوائد بأجل) $80 -> wallet MUST NOT rise yet; Net Debt increases owed-to-you by $80
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
-        await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-        await form.getByRole('button', { name: 'عوائد', exact: true }).click();
+        await selectQuickInputType(form, 'عوائد');
         await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
         cInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
         await cInput.fill('M12_Inc_Dated_Src');
@@ -2423,11 +2423,11 @@ async function runSuite() {
         });
         await openDesktopQuickInput(page);
         let form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         const unregAInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await unregAInput.fill(`@unreg_reg_${u}`);
         await unregAInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('25');
 
         // 1st failed attempt -> organic increment to 1/7, button stays enabled
@@ -2506,11 +2506,11 @@ async function runSuite() {
         // WAY 1 (Reg Creditor -> Dynamic Reg Debtor): Submit succeeds & auto-resets fs_fail_user_online to 0
         await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         let friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await friendInput.fill(`@${dynRegW1.user.username}`);
         await friendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('45');
         await form.getByPlaceholder(/حساب العشاء/).fill('M14_W1_Reg_To_DynReg');
         const w1Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
@@ -2522,11 +2522,11 @@ async function runSuite() {
         // WAY 3 (Reg Creditor -> Dynamic Sub-Account Debtor): Submit succeeds (HTTP 200)
         await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await friendInput.fill(`@${dynSubW3User}`);
         await friendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('55');
         await form.getByPlaceholder(/حساب العشاء/).fill('M14_W3_Reg_To_DynSub');
         const w3Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
@@ -2545,11 +2545,11 @@ async function runSuite() {
 
         await openDesktopQuickInput(page);
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         const unregBInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await unregBInput.fill(`@unreg_sub_${u}`);
         await unregBInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('30');
 
         await form.locator('button[type="submit"]').click();
@@ -2580,11 +2580,11 @@ async function runSuite() {
         // WAY 4 (Sub-Account Creditor -> Dynamic Reg Debtor): Submit succeeds & auto-resets fs_fail_user_online
         await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await friendInput.fill(`@${dynRegW4.user.username}`);
         await friendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('35');
         await form.getByPlaceholder(/حساب العشاء/).fill('M14_W4_Sub_To_DynReg');
         const w4Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());
@@ -2596,11 +2596,11 @@ async function runSuite() {
         // WAY 2 (Sub-Account Creditor -> Dynamic Sub-Account Debtor): Submit succeeds (HTTP 200)
         await triggerAndWaitApi(page, '/api/friends/requests', () => openDesktopQuickInput(page));
         form = page.locator('form').last();
+        await selectQuickInputType(form, 'دين لك');
         await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
         friendInput = form.getByPlaceholder(/اختر من الأصدقاء المقبولين/);
         await friendInput.fill(`@${dynSubW2User}`);
         await friendInput.locator('xpath=following-sibling::button[1]').click();
-        await form.getByRole('button', { name: 'دين لك', exact: true }).click();
         await form.getByPlaceholder('0.00').fill('65');
         await form.getByPlaceholder(/حساب العشاء/).fill('M14_W2_Sub_To_DynSub');
         const w2Res = await triggerAndWaitApi(page, '/api/transactions/create-online', () => form.locator('button[type="submit"]').click());

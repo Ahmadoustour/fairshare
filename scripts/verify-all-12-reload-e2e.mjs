@@ -305,6 +305,11 @@ async function openDesktopQuickInput(page) {
   await page.locator('aside').getByRole('button', { name: /إضافة معاملة/ }).first().click();
 }
 
+async function selectQuickInputType(form, optionLabel) {
+  await form.locator('button[aria-haspopup="listbox"]').first().click();
+  await form.locator('[role="listbox"]').getByRole('option', { name: optionLabel, exact: true }).click();
+}
+
 async function solveAntiBotChallenge(page, scope = page) {
   const shieldBox = scope.locator('div', { hasText: 'أنا لست روبوتًا' }).filter({ hasText: 'FairShare Shield' }).first();
   await shieldBox.waitFor({ state: 'visible', timeout: 8000 });
@@ -775,10 +780,10 @@ async function main() {
           await page.getByText(`@${bob.user.username}`).first().waitFor({ state: 'visible', timeout: 15000 });
           await openDesktopQuickInput(page);
           const form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
           await form.getByPlaceholder('اختر من الأصدقاء المقبولين (@username)...').click();
           await form.getByRole('button', { name: new RegExp(`@${bob.user.username}`) }).first().click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('25');
           await form.getByRole('button', { name: '+أسبوع' }).click();
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S1_Friend_Debt');
@@ -823,11 +828,11 @@ async function main() {
         try {
           await openDesktopQuickInput(page);
           const form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
           const localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
           await localInput.fill('LocalS1');
           await localInput.locator('xpath=following-sibling::button[1]').click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('30');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S1_Local_Debt');
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -871,10 +876,10 @@ async function main() {
         try {
           await openDesktopQuickInput(page);
           const form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
           await form.getByPlaceholder('اختر من الأصدقاء المقبولين (@username)...').click();
           await form.getByRole('button', { name: new RegExp(`@${bob.user.username}`) }).first().click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('25');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S2a_Cancel_Pending');
           await triggerAndWaitApi(page, '/api/transactions/create-online', () =>
@@ -1082,10 +1087,10 @@ async function main() {
           await alicePage.bringToFront();
           await openDesktopQuickInput(alicePage);
           const form = alicePage.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
           await form.getByPlaceholder('اختر من الأصدقاء المقبولين (@username)...').click();
           await form.getByRole('button', { name: new RegExp(`@${bob.user.username}`) }).first().click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('15');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S2_409_Race');
           await triggerAndWaitApi(alicePage, '/api/transactions/create-online', () =>
@@ -1326,8 +1331,7 @@ async function main() {
           await clickDesktopTab(page2, /سجل المعاملات/);
           await openDesktopQuickInput(page1);
           const form = page1.locator('form').last();
-          await form.getByRole('button', { name: /معاملة عوائد او مصاريف|المصاريف والعوائد|مصاريف وعوائد/ }).click();
-          await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
+          await selectQuickInputType(form, 'مصاريف');
           await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
           await form.getByPlaceholder('0.00').fill('18');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S5_CrossDevice_Del');
@@ -1433,11 +1437,11 @@ async function main() {
           // Create & edit "لك"
           await openDesktopQuickInput(page);
           let form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
           let localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
           await localInput.fill('LocalEditPeer');
           await localInput.locator('xpath=following-sibling::button[1]').click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('30');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S6_Local_Lend');
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -1469,11 +1473,11 @@ async function main() {
           // Create & edit "عليك"
           await openDesktopQuickInput(page);
           form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين عليك');
           await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
           localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
           await localInput.fill('LocalEditPeer');
           await localInput.locator('xpath=following-sibling::button[1]').click();
-          await form.getByRole('button', { name: 'دين عليك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('20');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S6_Direct_Owe');
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -1521,8 +1525,7 @@ async function main() {
         try {
           await openDesktopQuickInput(page);
           const form = page.locator('form').last();
-          await form.getByRole('button', { name: /معاملة عوائد او مصاريف|المصاريف والعوائد|مصاريف وعوائد/ }).click();
-          await form.getByRole('button', { name: /^(عوائد|عائد \(\+\))$/ }).first().click();
+          await selectQuickInputType(form, 'عوائد');
           await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
           await form.getByPlaceholder('0.00').fill('250');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S7_Wallet_Inflow');
@@ -2159,8 +2162,7 @@ async function main() {
 
           await openDesktopQuickInput(page);
           const form = page.locator('form').last();
-          await form.getByRole('button', { name: /معاملة عوائد او مصاريف|المصاريف والعوائد|مصاريف وعوائد/ }).click();
-          await form.getByRole('button', { name: /^(عوائد|عائد \(\+\))$/ }).first().click();
+          await selectQuickInputType(form, 'عوائد');
           await form.getByRole('button', { name: /عائد شخصي مباشر/ }).click();
           await form.getByPlaceholder('0.00').fill('120');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S12_Offline_Recovery');
@@ -2291,11 +2293,11 @@ async function main() {
             if (i < BULK_TX_COUNT) {
               await openDesktopQuickInput(page);
               const form = page.locator('form').last();
+              await selectQuickInputType(form, 'دين لك');
               await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
               const localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
               await localInput.fill(cName);
               await localInput.locator('xpath=following-sibling::button[1]').click();
-              await form.getByRole('button', { name: 'دين لك', exact: true }).click();
               await form.getByPlaceholder('0.00').fill('10');
               await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill(`S13_Recreated_${i + 1}`);
               await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -2361,11 +2363,11 @@ async function main() {
           // 1. Add direct debt 55 USD in UI
           await openDesktopQuickInput(page);
           let form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
           let localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
           await localInput.fill('AhmadDirect14');
           await localInput.locator('xpath=following-sibling::button[1]').click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('55');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S14_Direct_Recreate');
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -2385,11 +2387,11 @@ async function main() {
           // 3. Immediately recreate identical direct debt in UI -> verify 6 reloads / 15s
           await openDesktopQuickInput(page);
           form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
           localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
           await localInput.fill('AhmadDirect14');
           await localInput.locator('xpath=following-sibling::button[1]').click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('55');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S14_Direct_Recreate');
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -2477,11 +2479,11 @@ async function main() {
           // Immediately re-add a new contact with the exact same name ArchiveSame15 in UI
           await openDesktopQuickInput(page);
           const form = page.locator('form').last();
+          await selectQuickInputType(form, 'دين لك');
           await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
           const localInput = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
           await localInput.fill('ArchiveSame15');
           await localInput.locator('xpath=following-sibling::button[1]').click();
-          await form.getByRole('button', { name: 'دين لك', exact: true }).click();
           await form.getByPlaceholder('0.00').fill('15');
           await form.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('S15_Fresh_SameName');
           await triggerAndWaitApi(page, '/api/sync/backup', () =>
@@ -2653,13 +2655,11 @@ async function main() {
           await openDesktopQuickInput(targetPage);
           const form = targetPage.locator('form').last();
           if (spec.kind === 'EXPENSE_REQ' || spec.kind === 'INCOME_REQ') {
-            await form.getByRole('button', { name: 'معاملة عوائد او مصاريف', exact: true }).click();
-            await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? 'عوائد' : 'مصاريف', exact: true }).click();
+            await selectQuickInputType(form, spec.kind === 'INCOME_REQ' ? 'عوائد' : 'مصاريف');
             await form.getByRole('button', { name: spec.kind === 'INCOME_REQ' ? /طلب عائد من صديق/ : /طلب سداد المصروف/ }).click();
           } else {
-            await form.getByRole('button', { name: 'معاملة دين', exact: true }).click();
+            await selectQuickInputType(form, spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك');
             await form.getByRole('button', { name: /طلب دين من صديق/ }).click();
-            await form.getByRole('button', { name: spec.flow === 'BORROW' ? 'دين عليك' : 'دين لك', exact: true }).click();
           }
           if (spec.dated) {
             await form.getByRole('button', { name: '+أسبوع', exact: true }).click();

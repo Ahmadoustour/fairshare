@@ -972,7 +972,8 @@ async function main() {
     await qiForm.getByRole('button', { name: /طلب دين من صديق/ }).click();
     await qiForm.getByPlaceholder('اختر من الأصدقاء المقبولين (@username)...').click();
     await qiForm.getByRole('button', { name: new RegExp(`@${bob.user.username}`) }).first().click();
-    await qiForm.getByRole('button', { name: 'دين لك', exact: true }).click();
+    await qiForm.locator('button[aria-haspopup="listbox"]').first().click();
+    await qiForm.locator('[role="listbox"]').getByRole('option', { name: 'دين لك', exact: true }).click();
     await qiForm.getByPlaceholder('0.00').fill('25');
     await qiForm.getByRole('button', { name: '+أسبوع' }).click();
     await qiForm.getByPlaceholder(/حساب العشاء، تاكسي المطار/).fill('UI Debt Dinner Split');

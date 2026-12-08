@@ -517,6 +517,11 @@ async function openDesktopQuickInput(page) {
   await page.locator('aside').getByRole('button', { name: /إضافة معاملة/ }).first().click();
 }
 
+async function selectQuickInputType(form, optionLabel) {
+  await form.locator('button[aria-haspopup="listbox"]').first().click();
+  await form.locator('[role="listbox"]').getByRole('option', { name: optionLabel, exact: true }).click();
+}
+
 async function getDisplayedHeaderBalances(page) {
   const walletCard = page.locator('header div.rounded-2xl', { hasText: 'محفظتك' }).first();
   if (!(await walletCard.isVisible().catch(() => false))) {
@@ -1012,14 +1017,13 @@ async function add3OnlineDirectTxsViaUI(page, tag) {
     await openDesktopQuickInput(page);
     const form = page.locator('form').last();
     if (spec.type === 'LEND') {
+      await selectQuickInputType(form, 'دين لك');
       await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
       const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
       await cIn.fill(spec.contact);
       await cIn.locator('xpath=following-sibling::button[1]').click();
-      await form.getByRole('button', { name: 'دين لك', exact: true }).click();
     } else {
-      await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-      await form.getByRole('button', { name: spec.type === 'INCOME' ? 'عوائد' : 'مصاريف', exact: true }).click();
+      await selectQuickInputType(form, spec.type === 'INCOME' ? 'عوائد' : 'مصاريف');
       await form.getByRole('button', { name: spec.type === 'INCOME' ? /عائد شخصي مباشر/ : /مصروف شخصي مباشر/ }).click();
       await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
     }
@@ -1259,8 +1263,7 @@ function buildDirectTxItem(id, kind, amt, opts = {}) {
 async function createUiDirectExpenseOffline(page, amt, note) {
   await openDesktopQuickInput(page);
   const form = page.locator('form').last();
-  await form.getByRole('button', { name: 'معاملة عوائد او مصاريف' }).click();
-  await form.getByRole('button', { name: 'مصاريف', exact: true }).click();
+  await selectQuickInputType(form, 'مصاريف');
   await form.getByRole('button', { name: /مصروف شخصي مباشر/ }).click();
   await form.getByPlaceholder('0.00').fill(String(amt));
   await form.getByRole('button', { name: 'بدون أجل', exact: true }).click();
@@ -1272,11 +1275,11 @@ async function createUiDirectExpenseOffline(page, amt, note) {
 async function createUiDirectDebtOffline(page, contactName, amt, note, flowLabel = 'دين لك') {
   await openDesktopQuickInput(page);
   const form = page.locator('form').last();
+  await selectQuickInputType(form, flowLabel);
   await form.getByRole('button', { name: /دين شخصي مباشر/ }).click();
   const cIn = form.getByPlaceholder('اختر أو اكتب اسم جهة الاتصال...');
   await cIn.fill(contactName);
   await cIn.locator('xpath=following-sibling::button[1]').click();
-  await form.getByRole('button', { name: flowLabel, exact: true }).click();
   await form.getByPlaceholder('0.00').fill(String(amt));
   await form.getByPlaceholder(/حساب العشاء/).fill(note);
   await form.locator('button[type="submit"]').click();
