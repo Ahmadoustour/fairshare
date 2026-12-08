@@ -139,23 +139,28 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   // Entry Mode: 'DEBT' (person debt) vs 'DIRECT' (direct expenses & income without debt!)
   const [entryMode, setEntryMode] = useState<'DEBT' | 'DIRECT'>('DEBT');
-  // Online Mode Cashflow Type: 'REQUEST' (Bilateral request to friend) vs 'LOCAL' (Local entry in online ledger)
-  const [onlineCashflowType, setOnlineCashflowType] = useState<'REQUEST' | 'LOCAL'>('REQUEST');
   // Online Mode Debt Type: 'DIRECT' (Direct local contact debt) vs 'REQUEST' (Bilateral request to friend)
-  const [onlineDebtType, setOnlineDebtType] = useState<'DIRECT' | 'REQUEST'>(() => {
+  const initialIsFriendScope = (() => {
     if (typeof initialIsFriend === 'boolean') {
-      return initialIsFriend ? 'REQUEST' : 'DIRECT';
+      return initialIsFriend;
     }
     if (initialContactId) {
       const byId = contacts.find((c) => c && c.id === initialContactId);
-      if (byId) return isFriendContact(byId) ? 'REQUEST' : 'DIRECT';
+      if (byId) return isFriendContact(byId);
     }
     if (initialContactName) {
       const byName = contacts.find((c) => c && c.name.toLowerCase() === initialContactName.toLowerCase());
-      if (byName && isFriendContact(byName)) return 'REQUEST';
+      if (byName && isFriendContact(byName)) return true;
     }
-    return 'DIRECT';
-  });
+    return false;
+  })();
+  // Online Mode Cashflow Type: 'REQUEST' (Bilateral request to friend) vs 'LOCAL' (Local entry in online ledger)
+  const [onlineCashflowType, setOnlineCashflowType] = useState<'REQUEST' | 'LOCAL'>(
+    initialIsFriendScope ? 'REQUEST' : 'LOCAL'
+  );
+  const [onlineDebtType, setOnlineDebtType] = useState<'DIRECT' | 'REQUEST'>(
+    initialIsFriendScope ? 'REQUEST' : 'DIRECT'
+  );
   const [contactInput, setContactInput] = useState(initialContactName);
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [amountSign, setAmountSign] = useState<'+' | '-'>(initialSign);
@@ -253,10 +258,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       const matchIsFriend = match ? isFriendContact(match) : Boolean(initialIsFriend);
       if (matchIsFriend) {
         setOnlineDebtType('REQUEST');
+        setOnlineCashflowType('REQUEST');
         const cleanF = (match?.username || initialContactName).replace(/^@+/, '').trim();
         setContactInput(cleanF ? `@${cleanF}` : initialContactName);
       } else {
         setOnlineDebtType('DIRECT');
+        setOnlineCashflowType('LOCAL');
         setContactInput(match?.name || initialContactName);
       }
       setAmountSign(initialSign);
@@ -278,12 +285,17 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
           if (draftOwner && curDraftOwner && draftOwner !== curDraftOwner) {
             try { localStorage.removeItem(draftKey); } catch {}
           } else if (parsed && (parsed.contactInput || parsed.rawAmountValue || parsed.note)) {
-            setEntryMode(parsed.entryMode || 'DEBT');
-            if (parsed.onlineCashflowType === 'REQUEST' || parsed.onlineCashflowType === 'LOCAL') {
+            const restoredEntryMode = parsed.entryMode === 'DIRECT' ? 'DIRECT' : 'DEBT';
+            setEntryMode(restoredEntryMode);
+            if (restoredEntryMode === 'DIRECT' && (parsed.onlineCashflowType === 'REQUEST' || parsed.onlineCashflowType === 'LOCAL')) {
               setOnlineCashflowType(parsed.onlineCashflowType);
-            }
-            if (parsed.onlineDebtType === 'REQUEST' || parsed.onlineDebtType === 'DIRECT') {
+              setOnlineDebtType(parsed.onlineCashflowType === 'REQUEST' ? 'REQUEST' : 'DIRECT');
+            } else if (parsed.onlineDebtType === 'REQUEST' || parsed.onlineDebtType === 'DIRECT') {
               setOnlineDebtType(parsed.onlineDebtType);
+              setOnlineCashflowType(parsed.onlineDebtType === 'REQUEST' ? 'REQUEST' : 'LOCAL');
+            } else if (parsed.onlineCashflowType === 'REQUEST' || parsed.onlineCashflowType === 'LOCAL') {
+              setOnlineCashflowType(parsed.onlineCashflowType);
+              setOnlineDebtType(parsed.onlineCashflowType === 'REQUEST' ? 'REQUEST' : 'DIRECT');
             }
             const draftTarget = (parsed.contactInput || '').trim().toLowerCase().replace(/^@+/, '');
             const isFriendInDraft =
@@ -313,9 +325,10 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       } catch {}
 
       if (!draftFound) {
+        setEntryMode('DEBT');
         setContactInput('');
         setSelectedContact(null);
-        setOnlineCashflowType(effectiveNetworkOnline ? 'REQUEST' : 'LOCAL');
+        setOnlineCashflowType('LOCAL');
         setOnlineDebtType('DIRECT');
         setAmountSign(initialSign);
         setRawAmountValue('');
@@ -1064,6 +1077,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => {
                     if (!effectiveNetworkOnline) return;
                     setOnlineCashflowType('REQUEST');
+                    setOnlineDebtType('REQUEST');
                     setDuplicateWarning(null);
                     if (selectedContact && !isFriendContact(selectedContact)) {
                       setSelectedContact(null);
@@ -1090,6 +1104,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   type="button"
                   onClick={() => {
                     setOnlineCashflowType('LOCAL');
+                    setOnlineDebtType('DIRECT');
                     setDuplicateWarning(null);
                     if (selectedContact && isFriendContact(selectedContact)) {
                       setSelectedContact(null);
@@ -1171,6 +1186,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   onClick={() => {
                     if (!effectiveNetworkOnline) return;
                     setOnlineDebtType('REQUEST');
+                    setOnlineCashflowType('REQUEST');
                     setDuplicateWarning(null);
                     if (selectedContact && !isFriendContact(selectedContact)) {
                       setSelectedContact(null);
@@ -1203,6 +1219,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   type="button"
                   onClick={() => {
                     setOnlineDebtType('DIRECT');
+                    setOnlineCashflowType('LOCAL');
                     setDuplicateWarning(null);
                     if (selectedContact && isFriendContact(selectedContact)) {
                       setSelectedContact(null);
@@ -1383,6 +1400,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                 setShowDropdown(false);
                                 if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT') {
                                   setOnlineDebtType('REQUEST');
+                                  setOnlineCashflowType('REQUEST');
                                 }
                               }}
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
@@ -1437,6 +1455,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                 setDuplicateWarning(null);
                                 if (activeSyncMode === 'ONLINE' && entryMode === 'DEBT') {
                                   setOnlineDebtType('DIRECT');
+                                  setOnlineCashflowType('LOCAL');
                                 }
                               }}
                               className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer"
@@ -1659,7 +1678,8 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                     type="button"
                     aria-haspopup="listbox"
                     aria-expanded={showTxTypeDropdown}
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       const nextOpen = !showTxTypeDropdown;
                       setShowTxTypeDropdown(nextOpen);
                       if (nextOpen) {
@@ -1695,7 +1715,15 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                             type="button"
                             role="option"
                             aria-selected={isSelected}
-                            onClick={() => {
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (opt.mode !== entryMode) {
+                                if (opt.mode === 'DIRECT') {
+                                  setOnlineCashflowType(onlineDebtType === 'REQUEST' ? 'REQUEST' : 'LOCAL');
+                                } else {
+                                  setOnlineDebtType(onlineCashflowType === 'REQUEST' ? 'REQUEST' : 'DIRECT');
+                                }
+                              }
                               setEntryMode(opt.mode);
                               setAmountSign(opt.sign);
                               setDuplicateWarning(null);
