@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   XCircle,
-  Lock,
   Calendar,
   User,
   FileText,
@@ -12,7 +11,12 @@ import {
 } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatTransactionInCurrency, convertForTransaction, formatRawInCurrency } from '../utils/currencyRates';
-import { isConfirmOutflowTransaction, getRecordedTransactionNoteText } from '../utils/debtMatching';
+import {
+  isConfirmOutflowTransaction,
+  getRecordedTransactionNoteText,
+  hasTransactionDueDate,
+  isSettlementTransaction,
+} from '../utils/debtMatching';
 import { Language, translateServerMessage } from '../utils/translations';
 
 interface VerificationConfirmModalProps {
@@ -64,6 +68,49 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
     : 0;
   const isInsufficientFunds = isOutflow && typeof currentWalletCash === 'number' && (currentWalletCash - outflowInWallet) < -0.001;
 
+  const isDatedTx = hasTransactionDueDate(transaction);
+  const termSuffixAr = isDatedTx ? 'بأجل' : 'بدون أجل';
+  const termSuffixEn = isDatedTx ? 'Dated' : 'Undated';
+  const isSettlementClaim = Boolean(
+    isSettlementTransaction(transaction) ||
+    (transaction.category === 'Loan & Repayment' && transaction.note && /سداد|تصفية|settle|repay/i.test(transaction.note)) ||
+    (transaction.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب|repayment confirmation|settle|repay/i.test(transaction.note))
+  );
+  const isLoanGiven =
+    transaction.flowType === 'YOU_PAID_THEM' ||
+    transaction.type === 'GIVE' ||
+    (transaction.signedAmount ?? 0) < 0;
+  const isExpenseReq =
+    transaction.flowType === 'EXPENSE' ||
+    transaction.requestCashflowKind === 'EXPENSE';
+
+  const getModalHeaderTitle = () => {
+    if (isConfirm) {
+      if (isSettlementClaim) {
+        return isArabic ? 'الموافقة على طلب سداد الدين' : 'Approve Debt Repayment Request';
+      }
+      if (transaction.isRequestCashflow) {
+        return isExpenseReq
+          ? isArabic ? `الموافقة على طلب سداد المصروف ${termSuffixAr}` : `Approve Expense Request (${termSuffixEn})`
+          : isArabic ? `الموافقة على طلب العائد ${termSuffixAr}` : `Approve Income Request (${termSuffixEn})`;
+      }
+      return isLoanGiven
+        ? isArabic ? `الموافقة على طلب القرض ${termSuffixAr}` : `Approve Loan Request (${termSuffixEn})`
+        : isArabic ? `الموافقة على طلب الإقراض ${termSuffixAr}` : `Approve Borrowing Request (${termSuffixEn})`;
+    }
+    if (isSettlementClaim) {
+      return isArabic ? 'رفض طلب سداد الدين' : 'Reject Debt Repayment Request';
+    }
+    if (transaction.isRequestCashflow) {
+      return isExpenseReq
+        ? isArabic ? `رفض طلب سداد المصروف ${termSuffixAr}` : `Reject Expense Request (${termSuffixEn})`
+        : isArabic ? `رفض طلب العائد ${termSuffixAr}` : `Reject Income Request (${termSuffixEn})`;
+    }
+    return isLoanGiven
+      ? isArabic ? `رفض طلب القرض ${termSuffixAr}` : `Reject Loan Request (${termSuffixEn})`
+      : isArabic ? `رفض طلب الإقراض ${termSuffixAr}` : `Reject Borrowing Request (${termSuffixEn})`;
+  };
+
   const handleFinalSubmit = () => {
     if (isConfirm && isInsufficientFunds) return;
     onExecute(transaction.id, actionType, rejectReason);
@@ -91,17 +138,8 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                {isConfirm
-                  ? isArabic
-                    ? 'تأكيد صحة المعلومات (أونلاين)'
-                    : 'Confirm Information Accuracy (Online)'
-                  : isArabic
-                  ? 'رفض وإلغاء المعاملة'
-                  : 'Reject & Cancel Transaction'}
+                {getModalHeaderTitle()}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isArabic ? 'تأكيد إضافي قبل اعتماد القيد المالي' : 'Additional confirmation before approving the financial entry'}
-              </p>
             </div>
           </div>
           <button
@@ -151,42 +189,23 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
               );
             })()}
 
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 flex items-center gap-1">
-              <Calendar className="w-3 h-3" />
-              <span>{new Date(transaction.date).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US')}</span>
-            </div>
-          </div>
-
-          {/* Prominent Warning / Explanation */}
-          <div
-            className={`p-3.5 rounded-2xl border text-xs leading-relaxed space-y-1.5 ${
-              isConfirm
-                ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
-                : 'bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-300'
-            }`}
-          >
-            <div className="flex items-center gap-1.5 font-bold">
-              {isConfirm ? (
-                <>
-                  <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
-                  <span>{isArabic ? 'سجل غير قابل للحذف (أمان مالي):' : 'Non-Deletable Record (Financial Security):'}</span>
-                </>
-              ) : (
-                <>
-                  <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-                  <span>{isArabic ? 'تنبيه الرفض والإلغاء:' : 'Rejection & Cancellation Warning:'}</span>
-                </>
-              )}
-            </div>
-            <p className="text-[11px] opacity-90">
-              {isConfirm
-                ? isArabic
-                  ? 'بمجرد التأكيد، سيتم اعتماد هذا السجل رسميًا بين الطرفين ولن يتمكن أي طرف من حذف السجل نهائيًا لمنع التلاعب.'
-                  : 'Once confirmed, this record will be officially verified between both parties and neither party will be able to permanently delete the record to prevent tampering.'
-                : isArabic
-                ? 'عند الرفض، سيتم إلغاء تأثير هذه الحركة ولن يتم احتسابها في الرصيد الصافي بين الطرفين.'
-                : 'Upon rejection, the impact of this transaction will be cancelled and it will not be counted in the net balance between both parties.'}
-            </p>
+            {isDatedTx && transaction.dueDate && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800">
+                <Calendar className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
+                <span>
+                  {isArabic ? 'مهلة سداد الدين:' : 'Debt Due Date:'}{' '}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    {new Date(transaction.dueDate).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US', {
+                      weekday: 'short',
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </span>
+              </div>
+            )}
           </div>
 
           {/* If Rejecting: optional reason */}
@@ -231,22 +250,22 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
             <span className="text-xs text-slate-700 dark:text-slate-300 font-medium leading-snug">
               {isConfirm
                 ? isArabic
-                  ? 'أؤكد بصفتي الشخصية صحة تفاصيل هذا القيد والمبلغ المذكور.'
-                  : 'I personally confirm the accuracy of this entry’s details and the stated amount.'
+                  ? 'أوافق على هذا الطلب وعلى عدم السماح بحذف المعاملة نهائيا'
+                  : 'I approve this request and agree that the transaction cannot be permanently deleted'
                 : isArabic
-                ? 'أؤكد رغبتي في إلغاء ورفض هذه المعاملة وعدم احتسابها.'
-                : 'I confirm my wish to cancel and reject this transaction and exclude it from calculations.'}
+                ? 'أؤكد رغبتي في رفض هذه المعاملة'
+                : 'I confirm my wish to reject this transaction'}
             </span>
           </label>
         </div>
 
         {/* Footer Actions */}
-        <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
+        <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled={!isDoubleConfirmed || (isConfirm && isInsufficientFunds)}
             onClick={handleFinalSubmit}
-            className={`flex-1 py-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all active:scale-[0.98] ${
+            className={`w-full py-3 px-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all active:scale-[0.98] whitespace-nowrap ${
               !isDoubleConfirmed || (isConfirm && isInsufficientFunds)
                 ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                 : isConfirm
@@ -256,13 +275,13 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
           >
             {isConfirm ? (
               <>
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{isArabic ? 'نعم، أؤكد واعتمد السجل' : 'Yes, Confirm & Approve Record'}</span>
+                <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                <span>{isArabic ? 'الموافقة على الطلب' : 'Approve Request'}</span>
               </>
             ) : (
               <>
-                <XCircle className="w-4 h-4" />
-                <span>{isArabic ? 'نعم، رفض القيد نهائياً' : 'Yes, Reject Entry Permanently'}</span>
+                <XCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{isArabic ? 'رفض الطلب' : 'Reject Request'}</span>
               </>
             )}
           </button>
@@ -270,9 +289,9 @@ export const VerificationConfirmModal: React.FC<VerificationConfirmModalProps> =
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold text-xs transition-colors cursor-pointer"
+            className="w-full py-3 px-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold text-xs flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap"
           >
-            {isArabic ? 'إلغاء' : 'Cancel'}
+            {isArabic ? 'إغلاق' : 'Close'}
           </button>
         </div>
       </div>

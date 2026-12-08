@@ -93,13 +93,6 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
   const isAmountBelowSettled = actualRepaid > 0 && !isNaN(parsedProposedAmt) && parsedProposedAmt < actualRepaid - 0.0001;
   const isSubmitDisabled = isLimitReached || isAmountBelowSettled || isInsufficientWallet || isNaN(parsedProposedAmt) || parsedProposedAmt < 0.05;
 
-  const cleanMyUser = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
-  const otherParty = (
-    transaction.senderUsername && transaction.senderUsername.toLowerCase().replace(/^@+/, '') !== cleanMyUser
-      ? transaction.senderUsername
-      : transaction.targetUsername || transaction.contactName
-  ).replace(/^@+/, '');
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
@@ -175,13 +168,8 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {isArabic
-                  ? (transaction.isRequestCashflow ? 'مفاوضة على مبلغ المعاملة بأجل' : 'مفاوضة على مبلغ الدين')
-                  : (transaction.isRequestCashflow ? 'Negotiate Dated Transaction Amount' : 'Negotiate Debt Amount')}
+                {isArabic ? 'مفاوضة على المبلغ' : 'Negotiate Amount'}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isArabic ? `اقتراح تعديل المبلغ مع @${otherParty}` : `Propose amount change with @${otherParty}`}
-              </p>
             </div>
           </div>
           <button
@@ -286,17 +274,17 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
           )}
 
           {/* Action Buttons */}
-          <div className="pt-2 flex items-center gap-2">
+          <div className="pt-2 grid grid-cols-2 gap-2">
             <button
               type="submit"
               disabled={isSubmitDisabled}
-              className={`flex-1 py-2.5 px-4 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all ${
+              className={`w-full py-2.5 px-3 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md transition-all whitespace-nowrap ${
                 isSubmitDisabled
                   ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
                   : 'bg-blue-600 hover:bg-blue-500 active:scale-[0.98] shadow-blue-600/20 cursor-pointer'
               }`}
             >
-              <ArrowRightLeft className="w-4 h-4" />
+              <ArrowRightLeft className="w-4 h-4 flex-shrink-0" />
               <span>
                 {isArabic ? 'إرسال عرض التفاوض' : 'Send Negotiation Proposal'}
               </span>
@@ -304,7 +292,7 @@ export const NegotiateDebtModal: React.FC<NegotiateDebtModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-300 font-bold text-xs transition-all cursor-pointer"
+              className="w-full py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-300 font-bold text-xs flex items-center justify-center transition-all cursor-pointer whitespace-nowrap"
             >
               {isArabic ? 'إغلاق' : 'Close'}
             </button>

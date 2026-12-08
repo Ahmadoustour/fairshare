@@ -2758,7 +2758,7 @@ async function main() {
             const cb = modal.locator('input[type="checkbox"]').first();
             if ((await cb.count()) > 0 && !(await cb.isChecked())) await cb.check();
             await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
-              modal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click()
+              modal.getByRole('button', { name: 'الموافقة على الطلب' }).click()
             );
           }
 

@@ -165,7 +165,10 @@ describe('UI Components Render & Guard Verification Suite', () => {
         walletCurrency: 'USD',
       })
     );
-    expect(openHtml).toContain('peer_neg');
+    expect(openHtml).toContain('مفاوضة على المبلغ');
+    expect(openHtml).toContain('إرسال عرض التفاوض');
+    expect(openHtml).toContain('إغلاق');
+    expect(openHtml).not.toContain('اقتراح تعديل المبلغ');
     expect(openHtml).toContain('100');
 
     // Limit reached state (3/3 rounds in last 24h) must disable submission & show unified Arabic limit message
@@ -320,7 +323,9 @@ describe('UI Components Render & Guard Verification Suite', () => {
         walletCurrency: 'USD',
       })
     );
-    expect(verConfirmBlockedHtml).toContain('تأكيد صحة المعلومات');
+    expect(verConfirmBlockedHtml).toContain('الموافقة على طلب القرض');
+    expect(verConfirmBlockedHtml).toContain('الموافقة على الطلب');
+    expect(verConfirmBlockedHtml).toContain('إغلاق');
     expect(verConfirmBlockedHtml).toContain('disabled');
 
     const verRejectHtml = renderToStaticMarkup(
@@ -336,7 +341,9 @@ describe('UI Components Render & Guard Verification Suite', () => {
         walletCurrency: 'USD',
       })
     );
-    expect(verRejectHtml).toContain('Reject &amp; Cancel Transaction');
+    expect(verRejectHtml).toContain('Reject Loan Request');
+    expect(verRejectHtml).toContain('Reject Request');
+    expect(verRejectHtml).toContain('Close');
 
     // LogoutConfirmModal
     const logoutHtml = renderToStaticMarkup(

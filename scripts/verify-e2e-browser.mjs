@@ -1018,7 +1018,7 @@ async function main() {
     await bobVerifyModal.locator('input[type="checkbox"]').waitFor({ state: 'visible', timeout: 5000 });
     await bobVerifyModal.locator('input[type="checkbox"]').check();
     await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
-      bobVerifyModal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click()
+      bobVerifyModal.getByRole('button', { name: 'الموافقة على الطلب' }).click()
     );
 
     // Spec 1 Check B: With USD balance != 0.00 on Alice, Unfriend MUST be hidden!
@@ -1071,7 +1071,7 @@ async function main() {
     await aliceVerifyModal.locator('input[type="checkbox"]').waitFor({ state: 'visible', timeout: 5000 });
     await aliceVerifyModal.locator('input[type="checkbox"]').check();
     await triggerAndWaitApi(alicePage, '/api/transactions/respond-online', () =>
-      aliceVerifyModal.getByRole('button', { name: 'نعم، أؤكد واعتمد السجل' }).click()
+      aliceVerifyModal.getByRole('button', { name: 'الموافقة على الطلب' }).click()
     );
 
     // Spec 7 (UI DebtReductionModal -> tx-waiver-<UUIDv4>): Alice gives Bob $20 USD, Bob accepts, Alice waives full in UI!

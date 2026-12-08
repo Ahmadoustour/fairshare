@@ -500,7 +500,7 @@ async function confirmVerificationModal(page, actionType = 'CONFIRM') {
   if ((await checkbox.count()) > 0 && !(await checkbox.isChecked())) {
     await checkbox.check();
   }
-  const btnName = actionType === 'REJECT' ? 'نعم، رفض القيد نهائياً' : 'نعم، أؤكد واعتمد السجل';
+  const btnName = actionType === 'REJECT' ? 'رفض الطلب' : 'الموافقة على الطلب';
   await triggerAndWaitApi(page, '/api/transactions/respond-online', () => modal.getByRole('button', { name: btnName }).click());
 }
 
