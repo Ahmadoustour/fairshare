@@ -404,15 +404,17 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenNotifications}
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border transition-all active:scale-95 cursor-pointer relative flex-shrink-0 flex items-center justify-center ${
-                unreadNotificationsCount > 0
-                  ? 'bg-yellow-500/15 text-yellow-600 dark:text-yellow-400 border-yellow-500/35'
-                  : 'bg-white dark:bg-[#121721] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 border-slate-200/90 dark:border-slate-800'
-              }`}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border bg-white dark:bg-[#121721] hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/90 dark:border-slate-800 transition-all active:scale-95 cursor-pointer relative flex-shrink-0 flex items-center justify-center"
               title={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications & Alerts'}
               aria-label={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications & Alerts'}
             >
-              <Bell className="w-4.5 h-4.5 sm:w-5 sm:h-5 stroke-[2]" />
+              <Bell
+                className={`w-4.5 h-4.5 sm:w-5 sm:h-5 stroke-[2] ${
+                  unreadNotificationsCount > 0
+                    ? 'text-yellow-500 dark:text-yellow-400'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
+              />
               {unreadNotificationsCount > 0 && (
                 <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-white font-mono text-[9px] font-bold flex items-center justify-center shadow-xs">
                   {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
@@ -509,11 +511,12 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
 
               {/* Direct Currency Selector for Wallet */}
-              <div className="flex items-center gap-1.5">
+              <div className="relative flex items-center flex-shrink-0">
                 <select
                   value={walletCurrency}
                   onChange={(e) => onWalletCurrencyChange(e.target.value as CurrencyCode)}
-                  className="bg-slate-50 dark:bg-[#0D1118]/80 border border-slate-200 dark:border-slate-800 text-[10px] sm:text-[11px] font-mono font-semibold text-slate-800 dark:text-slate-300 py-0.5 px-1.5 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
+                  dir="ltr"
+                  className="w-[68px] appearance-none bg-slate-50 dark:bg-[#0D1118]/80 border border-slate-200 dark:border-slate-800 text-[10px] sm:text-[11px] font-mono font-semibold text-slate-800 dark:text-slate-300 py-0.5 pl-1 pr-3.5 rtl:pl-3.5 rtl:pr-1 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors text-center truncate"
                   title={isArabic ? 'تغيير عملة المحفظة' : 'Change wallet currency'}
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
@@ -522,6 +525,9 @@ export const Header: React.FC<HeaderProps> = ({
                     </option>
                   ))}
                 </select>
+                <span className="pointer-events-none absolute right-1 rtl:right-auto rtl:left-1 top-1/2 -translate-y-1/2 text-[6px] text-slate-400">
+                  ▼
+                </span>
               </div>
             </div>
 

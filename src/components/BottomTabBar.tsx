@@ -25,9 +25,11 @@ const ContactsDualIcon: React.FC<{ className?: string; active?: boolean }> = ({
     aria-hidden="true"
     className={className}
   >
-    {/* Back person keeps existing/inherited color */}
-    <path d="M22 21v-2a4 4 0 0 0-3-3.87" stroke="currentColor" />
-    <path d="M16 3.13a4 4 0 0 1 0 7.75" stroke="currentColor" />
+    {/* Back person in green */}
+    <g className="text-emerald-500 dark:text-emerald-400">
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" stroke="currentColor" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" stroke="currentColor" />
+    </g>
     {/* Front person in blue */}
     <g className="text-blue-500 dark:text-blue-400">
       <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" stroke="currentColor" />
@@ -96,11 +98,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
         >
           <ContactsDualIcon
             active={activeTab === 'CONTACTS'}
-            className={`w-5 h-5 ${
-              activeTab === 'CONTACTS'
-                ? 'text-slate-700 dark:text-zinc-200'
-                : 'text-slate-400 dark:text-zinc-500'
-            }`}
+            className="w-5 h-5"
           />
           <span className="text-[10px] sm:text-[11px] tracking-tight whitespace-nowrap">{t.contactsAndNet}</span>
         </button>
@@ -357,9 +355,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             <span className="flex items-center gap-2.5 min-w-0">
               <ContactsDualIcon
                 active={activeTab === 'CONTACTS'}
-                className={`w-4.5 h-4.5 flex-shrink-0 ${
-                  activeTab === 'CONTACTS' ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'
-                }`}
+                className="w-4.5 h-4.5 flex-shrink-0"
               />
               <span className="truncate">{t.contactsAndNet}</span>
             </span>
