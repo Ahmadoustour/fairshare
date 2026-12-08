@@ -9,9 +9,6 @@ import {
   Check,
   AlertCircle,
   PenTool,
-  Coins,
-  ArrowDownLeft,
-  ArrowUpRight,
   Calendar,
   AlertTriangle,
   Plus,
@@ -1015,41 +1012,6 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           )}
 
-          {/* Segmented Mode Selector: Person Debt vs Direct Cashflow (Requirement 4) */}
-          <div className="p-1 rounded-xl bg-slate-100 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setEntryMode('DEBT');
-                setDuplicateWarning(null);
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                entryMode === 'DEBT'
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200 dark:bg-zinc-800 dark:text-white dark:border-zinc-700/80'
-                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
-              }`}
-            >
-              <User className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400" />
-              <span>{t.tabDebt}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setEntryMode('DIRECT');
-                setDuplicateWarning(null);
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                entryMode === 'DIRECT'
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200 dark:bg-zinc-800 dark:text-white dark:border-zinc-700/80'
-                  : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
-              }`}
-            >
-              <Coins className={`w-3.5 h-3.5 ${entryMode === 'DIRECT' && isRequestMode ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`} />
-              <span>{t.tabDirect}</span>
-            </button>
-          </div>
-
           {/* Sub-selector for Online Expenses & Incomes: Request to Friend vs Local Online Entry */}
           {activeSyncMode === 'ONLINE' && entryMode === 'DIRECT' && (
             <div className="space-y-1.5 p-2.5 rounded-xl bg-slate-100/80 dark:bg-zinc-900/80 border border-slate-200 dark:border-zinc-800 animate-in fade-in-50 duration-150">
@@ -1498,72 +1460,12 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             );
           })()}
 
-          {/* Direction Toggle Buttons (Adapted for Person Debts vs Expenses & Income) */}
+          {/* Amount Input Section */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
                 {t.signedAmount}
               </label>
-              <span className="text-xs text-slate-500 dark:text-zinc-400 font-mono">
-                {entryMode === 'DIRECT'
-                  ? (amountSign === '+' ? t.incomePlus : t.expenseMinus)
-                  : (amountSign === '+' ? t.theyGaveYou : t.youPaidThem)}
-              </span>
-            </div>
-
-            {/* Direction Toggle */}
-            <div className="grid grid-cols-2 gap-2 mb-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setAmountSign('+');
-                  setDuplicateWarning(null);
-                }}
-                className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold transition-all border ${
-                  amountSign === '+'
-                    ? entryMode === 'DEBT'
-                      ? 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30 shadow-xs'
-                      : isRequestMode
-                      ? 'bg-blue-50 text-blue-700 border-blue-300 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30 shadow-xs'
-                      : 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
-                    : 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <ArrowDownLeft
-                  className={`w-4 h-4 stroke-[2.2] ${
-                    entryMode === 'DEBT'
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : isRequestMode
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                  }`}
-                />
-                <span>{entryMode === 'DIRECT' ? t.incomePlus : t.theyGaveYou}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setAmountSign('-');
-                  setDuplicateWarning(null);
-                }}
-                className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs font-semibold transition-all border ${
-                  amountSign === '-'
-                    ? entryMode === 'DEBT'
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
-                      : 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/30 shadow-xs'
-                    : 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <ArrowUpRight
-                  className={`w-4 h-4 stroke-[2.2] ${
-                    entryMode === 'DEBT'
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-rose-600 dark:text-rose-400'
-                  }`}
-                />
-                <span>{entryMode === 'DIRECT' ? t.expenseMinus : t.youPaidThem}</span>
-              </button>
             </div>
 
             {/* Amount Input with Integrated Transaction Currency Selector */}
@@ -1705,6 +1607,51 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                   {val.toLocaleString(isArabic ? 'ar-SA' : 'en-US')} {CURRENCY_CONFIG[txCurrency]?.[isArabic ? 'symbolAr' : 'symbolEn']}
                 </button>
               ))}
+            </div>
+          </div>
+
+          {/* Unified 4-Option Transaction Type Dropdown (between quick amount chips and reasons) */}
+          <div>
+            <label
+              htmlFor="quick-input-tx-type"
+              className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5"
+            >
+              {isArabic ? 'نوع المعاملة' : 'Transaction Type'}
+            </label>
+            <div className="relative flex items-center">
+              <select
+                id="quick-input-tx-type"
+                value={`${entryMode}_${amountSign}`}
+                onChange={(e) => {
+                  const [nextMode, nextSign] = e.target.value.split('_') as ['DEBT' | 'DIRECT', '+' | '-'];
+                  setEntryMode(nextMode);
+                  setAmountSign(nextSign);
+                  setDuplicateWarning(null);
+                }}
+                className={`w-full appearance-none ${isArabic ? 'pr-3.5 pl-10 text-right' : 'pl-3.5 pr-10 text-left'} py-2.5 bg-slate-50 dark:bg-zinc-950 border rounded-xl text-sm font-bold focus:outline-none transition-all cursor-pointer ${
+                  entryMode === 'DIRECT' && amountSign === '+' && isRequestMode
+                    ? 'border-blue-300 dark:border-blue-500/40 text-blue-700 dark:text-blue-300 focus:border-blue-500'
+                    : (entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+')
+                    ? 'border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 focus:border-emerald-500'
+                    : 'border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 focus:border-rose-500'
+                }`}
+              >
+                <option value="DEBT_+" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {t.theyGaveYou}
+                </option>
+                <option value="DEBT_-" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {t.youPaidThem}
+                </option>
+                <option value="DIRECT_+" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {t.incomePlus}
+                </option>
+                <option value="DIRECT_-" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {t.expenseMinus}
+                </option>
+              </select>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 dark:text-zinc-400 pointer-events-none absolute ${isArabic ? 'left-3.5' : 'right-3.5'}`}
+              />
             </div>
           </div>
 
