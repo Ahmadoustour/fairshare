@@ -1,7 +1,5 @@
 import React from 'react';
 import {
-  Receipt,
-  Users2,
   Plus,
   ShieldCheck,
   Archive,
@@ -13,6 +11,57 @@ import { Language, TRANSLATIONS, formatAccountName } from '../utils/translations
 import { getAvatarBgClass } from '../utils/avatarColors';
 
 export type MainTab = 'CONTACTS' | 'FEED' | 'ARCHIVE' | 'ACCOUNT_SECURITY';
+
+const ContactsDualIcon: React.FC<{ className?: string; active?: boolean }> = ({
+  className = 'w-5 h-5',
+  active = false,
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    strokeWidth={active ? 2.4 : 2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    {/* Back person keeps existing/inherited color */}
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" stroke="currentColor" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" stroke="currentColor" />
+    {/* Front person in blue */}
+    <g className="text-blue-500 dark:text-blue-400">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" stroke="currentColor" />
+      <circle cx="9" cy="7" r="4" stroke="currentColor" />
+    </g>
+  </svg>
+);
+
+const ActivityReceiptIcon: React.FC<{ className?: string; active?: boolean }> = ({
+  className = 'w-5 h-5',
+  active = false,
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    strokeWidth={active ? 2.4 : 2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    {/* Surrounding box/receipt in blue */}
+    <path
+      d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"
+      className="text-blue-500 dark:text-blue-400"
+      stroke="currentColor"
+    />
+    {/* Dollar sign kept green */}
+    <g className="text-emerald-500 dark:text-emerald-400">
+      <path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8" stroke="currentColor" />
+      <path d="M12 17.5v-11" stroke="currentColor" />
+    </g>
+  </svg>
+);
 
 interface BottomTabBarProps {
   activeTab: MainTab;
@@ -41,14 +90,15 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           onClick={() => onTabChange('CONTACTS')}
           className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
             activeTab === 'CONTACTS'
-              ? 'text-slate-950 dark:text-white font-bold'
+              ? 'text-slate-950 dark:text-white font-bold bg-emerald-500/10 dark:bg-emerald-500/15'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
         >
-          <Users2
+          <ContactsDualIcon
+            active={activeTab === 'CONTACTS'}
             className={`w-5 h-5 ${
               activeTab === 'CONTACTS'
-                ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
+                ? 'text-slate-700 dark:text-zinc-200'
                 : 'text-slate-400 dark:text-zinc-500'
             }`}
           />
@@ -61,17 +111,14 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           onClick={() => onTabChange('FEED')}
           className={`relative flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
             activeTab === 'FEED'
-              ? 'text-slate-950 dark:text-white font-bold'
+              ? 'text-slate-950 dark:text-white font-bold bg-emerald-500/10 dark:bg-emerald-500/15'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
         >
           <div className="relative">
-            <Receipt
-              className={`w-5 h-5 ${
-                activeTab === 'FEED'
-                  ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
-                  : 'text-slate-400 dark:text-zinc-500'
-              }`}
+            <ActivityReceiptIcon
+              active={activeTab === 'FEED'}
+              className="w-5 h-5"
             />
             {pendingCount > 0 && (
               <span className="absolute -top-1.5 -right-2 px-1.5 py-0.2 min-w-4.5 h-4.5 rounded-full bg-amber-500 text-[10px] font-bold text-slate-950 flex items-center justify-center border-2 border-white dark:border-[#0E1117] animate-pulse">
@@ -88,9 +135,9 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
             type="button"
             onClick={onOpenQuickInput}
             title={t.quickInput}
-            className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center shadow-lg shadow-emerald-500/30 dark:shadow-xl dark:shadow-black/50 hover:scale-105 active:scale-95 transition-all cursor-pointer group"
+            className="w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] text-white flex items-center justify-center shadow-lg shadow-blue-600/25 dark:shadow-xl dark:shadow-black/50 hover:scale-105 active:scale-95 transition-all cursor-pointer group"
           >
-            <Plus className="w-5 h-5 sm:w-6 sm:h-6 stroke-[3] transition-transform group-hover:rotate-90 duration-200" />
+            <Plus className="w-5 h-5 sm:w-6 sm:h-6 stroke-[3] transition-transform group-hover:rotate-90 duration-200 drop-shadow-[0_1px_1.5px_rgba(15,23,42,0.45)]" />
           </button>
           <span className="absolute -bottom-4 left-1/2 -translate-x-1/2 text-[9px] font-bold text-slate-600 dark:text-zinc-400 tracking-tight whitespace-nowrap">
             {t.quickInput}
@@ -103,17 +150,15 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           onClick={() => onTabChange('ARCHIVE')}
           className={`relative flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
             activeTab === 'ARCHIVE'
-              ? 'text-slate-950 dark:text-white font-bold'
+              ? 'text-slate-950 dark:text-white font-bold bg-emerald-500/10 dark:bg-emerald-500/15'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
           title={isArabic ? 'غرفة الأرشيف' : 'Archive Room'}
         >
           <div className="relative">
             <Archive
-              className={`w-5 h-5 ${
-                activeTab === 'ARCHIVE'
-                  ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
-                  : 'text-slate-400 dark:text-zinc-500'
+              className={`w-5 h-5 text-yellow-500 dark:text-yellow-400 ${
+                activeTab === 'ARCHIVE' ? 'stroke-[2.4]' : ''
               }`}
             />
           </div>
@@ -128,15 +173,13 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
           onClick={() => onTabChange('ACCOUNT_SECURITY')}
           className={`flex flex-col items-center gap-1 py-1 px-1.5 sm:px-2.5 rounded-xl transition-all cursor-pointer ${
             activeTab === 'ACCOUNT_SECURITY'
-              ? 'text-slate-950 dark:text-white font-bold'
+              ? 'text-slate-950 dark:text-white font-bold bg-emerald-500/10 dark:bg-emerald-500/15'
               : 'text-slate-500 dark:text-zinc-500 hover:text-slate-800 dark:hover:text-zinc-300 font-medium'
           }`}
         >
           <ShieldCheck
-            className={`w-5 h-5 ${
-              activeTab === 'ACCOUNT_SECURITY'
-                ? 'text-emerald-600 dark:text-emerald-400 stroke-[2.4]'
-                : 'text-slate-400 dark:text-zinc-500'
+            className={`w-5 h-5 text-red-500 dark:text-red-400 ${
+              activeTab === 'ACCOUNT_SECURITY' ? 'stroke-[2.4]' : ''
             }`}
           />
           <span className="text-[10px] sm:text-[11px] tracking-tight whitespace-nowrap">
@@ -178,7 +221,7 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
             : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-zinc-200 border border-transparent'
         }`}
       >
-        <Users2 className="w-4 h-4 flex-shrink-0" />
+        <ContactsDualIcon active={activeTab === 'CONTACTS'} className="w-4 h-4 flex-shrink-0" />
         <span>{t.contactsAndNet}</span>
       </button>
 
@@ -192,7 +235,7 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
             : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-zinc-200 border border-transparent'
         }`}
       >
-        <Receipt className="w-4 h-4 flex-shrink-0" />
+        <ActivityReceiptIcon active={activeTab === 'FEED'} className="w-4 h-4 flex-shrink-0" />
         <span>{t.activityLog}</span>
         {pendingCount > 0 && (
           <span className="px-1.5 py-0.2 min-w-4.5 h-4.5 rounded-full bg-amber-500 text-[10px] font-bold text-slate-950 flex items-center justify-center font-mono">
@@ -205,7 +248,7 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
       <button
         type="button"
         onClick={onOpenQuickInput}
-        className="flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 font-bold text-xs shadow-sm shadow-emerald-500/25 transition-all cursor-pointer whitespace-nowrap flex-shrink-0"
+        className="flex items-center justify-center gap-1.5 py-2 px-3.5 rounded-xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] hover:brightness-105 active:scale-95 text-white font-bold text-xs shadow-sm shadow-blue-600/25 transition-all cursor-pointer whitespace-nowrap flex-shrink-0"
       >
         <Plus className="w-4 h-4 stroke-[2.8]" />
         <span>{t.quickInput}</span>
@@ -221,7 +264,7 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
             : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-zinc-200 border border-transparent'
         }`}
       >
-        <Archive className="w-4 h-4 flex-shrink-0" />
+        <Archive className="w-4 h-4 flex-shrink-0 text-yellow-500 dark:text-yellow-400" />
         <span>{isArabic ? 'الأرشيف' : 'Archive'}</span>
       </button>
 
@@ -235,7 +278,7 @@ export const TabletNavBar: React.FC<BottomTabBarProps> = ({
             : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-zinc-200 border border-transparent'
         }`}
       >
-        <ShieldCheck className="w-4 h-4 flex-shrink-0" />
+        <ShieldCheck className="w-4 h-4 flex-shrink-0 text-red-500 dark:text-red-400" />
         <span>{isArabic ? 'الحساب والأمان' : 'Account & Security'}</span>
       </button>
     </nav>
@@ -294,7 +337,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
         <button
           type="button"
           onClick={onOpenQuickInput}
-          className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-500/20 transition-all cursor-pointer group"
+          className="w-full py-2.5 px-4 rounded-xl bg-[linear-gradient(135deg,#3b82f6_0%,#1d4ed8_50%,#10b981_50%,#047857_100%)] hover:brightness-105 active:scale-[0.98] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-blue-600/20 transition-all cursor-pointer group"
         >
           <Plus className="w-4.5 h-4.5 stroke-[2.8] transition-transform group-hover:rotate-90 duration-200" />
           <span>{t.quickInput}</span>
@@ -312,9 +355,10 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <Users2
+              <ContactsDualIcon
+                active={activeTab === 'CONTACTS'}
                 className={`w-4.5 h-4.5 flex-shrink-0 ${
-                  activeTab === 'CONTACTS' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-zinc-500'
+                  activeTab === 'CONTACTS' ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'
                 }`}
               />
               <span className="truncate">{t.contactsAndNet}</span>
@@ -331,10 +375,9 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <Receipt
-                className={`w-4.5 h-4.5 flex-shrink-0 ${
-                  activeTab === 'FEED' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-zinc-500'
-                }`}
+              <ActivityReceiptIcon
+                active={activeTab === 'FEED'}
+                className="w-4.5 h-4.5 flex-shrink-0"
               />
               <span className="truncate">{t.activityLog}</span>
             </span>
@@ -355,11 +398,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <Archive
-                className={`w-4.5 h-4.5 flex-shrink-0 ${
-                  activeTab === 'ARCHIVE' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-zinc-500'
-                }`}
-              />
+              <Archive className="w-4.5 h-4.5 flex-shrink-0 text-yellow-500 dark:text-yellow-400" />
               <span className="truncate">{isArabic ? 'الأرشيف' : 'Archive'}</span>
             </span>
           </button>
@@ -374,13 +413,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <ShieldCheck
-                className={`w-4.5 h-4.5 flex-shrink-0 ${
-                  activeTab === 'ACCOUNT_SECURITY'
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-slate-400 dark:text-zinc-500'
-                }`}
-              />
+              <ShieldCheck className="w-4.5 h-4.5 flex-shrink-0 text-red-500 dark:text-red-400" />
               <span className="truncate">{isArabic ? 'الحساب والأمان' : 'Account & Security'}</span>
             </span>
           </button>

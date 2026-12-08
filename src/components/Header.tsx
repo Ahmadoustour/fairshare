@@ -406,7 +406,7 @@ export const Header: React.FC<HeaderProps> = ({
               onClick={onOpenNotifications}
               className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border transition-all active:scale-95 cursor-pointer relative flex-shrink-0 flex items-center justify-center ${
                 unreadNotificationsCount > 0
-                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                  ? 'bg-yellow-500/15 text-yellow-600 dark:text-yellow-400 border-yellow-500/35'
                   : 'bg-white dark:bg-[#121721] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 border-slate-200/90 dark:border-slate-800'
               }`}
               title={isArabic ? 'الإشعارات والتنبيهات' : 'Notifications & Alerts'}
@@ -478,7 +478,7 @@ export const Header: React.FC<HeaderProps> = ({
               onChange={(e) => onCurrencyChange(e.target.value as CurrencyCode)}
               aria-label={isArabic ? 'اختيار العملة' : 'Select currency'}
               dir="ltr"
-              className="h-8 sm:h-9 appearance-none bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800 text-[11px] sm:text-xs font-mono font-bold text-slate-800 dark:text-slate-200 pl-2 pr-5 rtl:pl-5 rtl:pr-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus:border-slate-400 dark:focus:border-slate-600 shadow-xs cursor-pointer text-center"
+              className="h-7 sm:h-8 appearance-none bg-white dark:bg-[#121721] border border-slate-200/90 dark:border-slate-800 text-[10px] sm:text-[11px] font-mono font-bold text-slate-800 dark:text-slate-200 pl-1.5 pr-4 rtl:pl-4 rtl:pr-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus:border-slate-400 dark:focus:border-slate-600 shadow-xs cursor-pointer text-center"
             >
               {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                 <option key={code} value={code} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-mono">
@@ -486,7 +486,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </option>
               ))}
             </select>
-            <span className="pointer-events-none absolute right-1.5 rtl:right-auto rtl:left-1.5 top-1/2 -translate-y-1/2 text-[7px] sm:text-[8px] text-slate-400">
+            <span className="pointer-events-none absolute right-1 rtl:right-auto rtl:left-1 top-1/2 -translate-y-1/2 text-[7px] text-slate-400">
               ▼
             </span>
           </div>
@@ -513,7 +513,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <select
                   value={walletCurrency}
                   onChange={(e) => onWalletCurrencyChange(e.target.value as CurrencyCode)}
-                  className="bg-slate-50 dark:bg-[#0D1118]/80 border border-slate-200 dark:border-slate-800 text-xs font-mono font-semibold text-slate-800 dark:text-slate-300 py-1 px-2 rounded-lg focus:outline-none focus:border-slate-400 dark:focus:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
+                  className="bg-slate-50 dark:bg-[#0D1118]/80 border border-slate-200 dark:border-slate-800 text-[10px] sm:text-[11px] font-mono font-semibold text-slate-800 dark:text-slate-300 py-0.5 px-1.5 rounded-md focus:outline-none focus:border-slate-400 dark:focus:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
                   title={isArabic ? 'تغيير عملة المحفظة' : 'Change wallet currency'}
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
@@ -553,7 +553,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <select
                   value={secondaryCurrency}
                   onChange={(e) => onSecondaryCurrencyChange(e.target.value as CurrencyCode)}
-                  className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-[10px] font-mono font-bold text-slate-800 dark:text-zinc-300 py-0.5 px-1.5 rounded-md focus:outline-none cursor-pointer shadow-xs"
+                  className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-[9px] sm:text-[10px] font-mono font-bold text-slate-800 dark:text-zinc-300 py-0.5 px-1 rounded-md focus:outline-none cursor-pointer shadow-xs"
                 >
                   {Object.entries(CURRENCY_CONFIG).map(([code, meta]) => (
                     <option key={code} value={code} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">

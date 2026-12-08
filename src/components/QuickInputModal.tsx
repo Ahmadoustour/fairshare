@@ -1604,7 +1604,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 <select
                   value={txCurrency}
                   onChange={(e) => setTxCurrency(e.target.value as CurrencyCode)}
-                  className={`bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-xs font-mono font-bold text-slate-800 dark:text-zinc-200 py-1.5 px-2 rounded-xl focus:outline-none cursor-pointer shadow-xs ${
+                  className={`bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-[11px] font-mono font-bold text-slate-800 dark:text-zinc-200 py-1 px-1.5 rounded-lg focus:outline-none cursor-pointer shadow-xs ${
                     isRequestMode ? 'focus:border-blue-500' : 'focus:border-emerald-500'
                   }`}
                   title={t.txCurrencyLabel}

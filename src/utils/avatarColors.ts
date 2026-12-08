@@ -145,6 +145,42 @@ export function getAvatarBgClass(
   return candidate;
 }
 
+const AVATAR_BORDER_MAP: Record<string, string> = {
+  emerald: 'border-emerald-500/80 hover:border-emerald-400',
+  teal: 'border-teal-600/80 hover:border-teal-500',
+  cyan: 'border-cyan-500/80 hover:border-cyan-400',
+  blue: 'border-blue-500/80 hover:border-blue-400',
+  indigo: 'border-indigo-500/80 hover:border-indigo-400',
+  violet: 'border-violet-500/80 hover:border-violet-400',
+  rose: 'border-rose-500/80 hover:border-rose-400',
+  orange: 'border-orange-500/80 hover:border-orange-400',
+  amber: 'border-amber-500/80 hover:border-amber-400',
+};
+
+export function getAvatarBorderClass(
+  color?: string,
+  fallback: string = DEFAULT_AVATAR_COLOR
+): string {
+  const candidate = normalizeAvatarColorToken(color) || normalizeAvatarColorToken(fallback);
+  const matched = UNIFIED_AVATAR_COLORS.find(
+    (opt) => opt.bg === candidate || opt.aliases.includes(candidate)
+  );
+  if (matched && AVATAR_BORDER_MAP[matched.id]) {
+    return AVATAR_BORDER_MAP[matched.id];
+  }
+  const colorTokenMatch = candidate.match(/\b(?:from|bg)-(emerald|teal|cyan|sky|blue|indigo|violet|purple|rose|pink|orange|red|amber|yellow)-/);
+  if (colorTokenMatch) {
+    const hue = colorTokenMatch[1];
+    if (hue === 'sky') return AVATAR_BORDER_MAP.cyan;
+    if (hue === 'purple') return AVATAR_BORDER_MAP.violet;
+    if (hue === 'pink') return AVATAR_BORDER_MAP.rose;
+    if (hue === 'red') return AVATAR_BORDER_MAP.orange;
+    if (hue === 'yellow') return AVATAR_BORDER_MAP.amber;
+    if (AVATAR_BORDER_MAP[hue]) return AVATAR_BORDER_MAP[hue];
+  }
+  return AVATAR_BORDER_MAP.emerald;
+}
+
 export type ProfileLookupFn = (
   username: string
 ) => { avatarColor?: string; avatarImage?: string } | null;

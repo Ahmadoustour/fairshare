@@ -958,7 +958,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           ) : (
             <div className="flex items-center justify-center gap-2 mt-4 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-bold">
-              <Mail className="w-4 h-4" />
+              <span className="p-0.5 rounded bg-slate-800 dark:bg-transparent dark:p-0 inline-flex items-center justify-center">
+                <Mail className="w-4 h-4 text-white" />
+              </span>
               <span>{isArabic ? 'خطوة التحقق من البريد الإلكتروني' : 'Email Verification Step'}</span>
             </div>
           )}
@@ -1172,8 +1174,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           {authMode === 'FORGOT_PASSWORD' && (
             <div className="space-y-4 animate-in fade-in">
               <div className="text-center space-y-1">
-                <div className="w-10 h-10 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center mb-1">
-                  <KeyRound className="w-5 h-5" />
+                <div className="w-10 h-10 rounded-2xl bg-red-500/10 text-red-500 mx-auto flex items-center justify-center mb-1">
+                  <KeyRound className="w-5 h-5 text-red-500" />
                 </div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                   {isArabic ? 'تغيير كلمة المرور' : 'Change Password'}
@@ -1192,7 +1194,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       {isArabic ? 'البريد الإلكتروني' : 'Email Address'}
                     </label>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <span className="w-5 h-5 rounded bg-slate-700 dark:bg-transparent dark:w-auto dark:h-auto inline-flex items-center justify-center absolute left-2.5 dark:left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                        <Mail className="w-3.5 h-3.5 dark:w-4 dark:h-4 text-white" />
+                      </span>
                       <input
                         type="email"
                         required
@@ -1210,7 +1214,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     disabled={loading || forgotCooldown > 0 || !forgotIdentifier.trim()}
                     className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs shadow-md shadow-emerald-600/25 transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 mt-2"
                   >
-                    <Mail className="w-4 h-4" />
+                    <Mail className="w-4 h-4 text-white" />
                     <span>
                       {loading
                         ? (isArabic ? 'جارٍ الإرسال...' : 'Sending...')
@@ -1239,7 +1243,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       {isArabic ? 'رمز التحقق (6 أرقام)' : 'Verification Code (6 digits)'}
                     </label>
                     <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <KeyRound className="w-4 h-4 text-red-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         inputMode="numeric"
@@ -1349,7 +1353,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       <span>{isArabic ? 'جارٍ تغيير كلمة المرور...' : 'Changing password...'}</span>
                     ) : (
                       <>
-                        <KeyRound className="w-4 h-4" />
+                        <KeyRound className="w-4 h-4 text-red-500 drop-shadow-[0_0_1.5px_rgba(255,255,255,0.5)]" />
                         <span>{isArabic ? 'تغيير كلمة المرور والدخول' : 'Change Password & Sign In'}</span>
                       </>
                     )}
@@ -1489,7 +1493,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <span className="text-[10px] text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
+                  <span className="w-5 h-5 rounded bg-slate-700 dark:bg-transparent dark:w-auto dark:h-auto inline-flex items-center justify-center absolute left-2.5 dark:left-3 top-1/2 -translate-y-1/2 pointer-events-none z-10">
+                    <Mail className="w-3.5 h-3.5 dark:w-4 dark:h-4 text-white" />
+                  </span>
                   <input
                     type="email"
                     required
@@ -1758,7 +1764,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               <div className="space-y-1.5">
                 <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <KeyRound className="w-4 h-4 text-red-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     inputMode="numeric"

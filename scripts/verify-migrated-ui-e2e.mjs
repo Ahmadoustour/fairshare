@@ -2744,27 +2744,35 @@ async function runSuite() {
         assert(!clearedSession, 'M15 UI: localStorage fairshare_auth_session_v1 cleared after deletion');
 
         // 3. Before re-registering: UI login with oldGmail or newGmail + oldPass MUST fail (401)
-        await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').fill(oldGmail);
-        await alicePage.locator('form input[type="password"]').first().fill(oldPass);
-        await solveAntiBotChallenge(alicePage);
-        const uiLoginOldBefore = await triggerAndWaitApi(
-          alicePage,
-          '/api/auth/login',
-          () => alicePage.locator('form button[type="submit"]').first().click(),
-          { statuses: [401] }
-        );
+        const submitUiLoginExpecting401 = async (ident, pwd, preDelayMs = 0) => {
+          for (let retry = 0; retry < 3; retry++) {
+            await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').fill(ident);
+            await alicePage.locator('form input[type="password"]').first().fill(pwd);
+            await solveAntiBotChallenge(alicePage);
+            if (preDelayMs > 0 && retry === 0) {
+              await alicePage.waitForTimeout(preDelayMs);
+            }
+            const res = await triggerAndWaitApi(
+              alicePage,
+              '/api/auth/login',
+              () => alicePage.locator('form button[type="submit"]').first().click(),
+              { statuses: [401, 429] }
+            );
+            if (res.status() === 401) {
+              return res;
+            }
+            const body = await res.json().catch(() => ({}));
+            const waitMs = Math.min(Math.max(Number(body?.remainingSeconds || 2) * 1000 + 500, 1500), 20000);
+            await alicePage.waitForTimeout(waitMs);
+          }
+          throw new Error(`Expected 401 for ${ident} after backoff retries, but kept receiving 429`);
+        };
+
+        const uiLoginOldBefore = await submitUiLoginExpecting401(oldGmail, oldPass);
         assert(uiLoginOldBefore.status() === 401, 'M15 UI: Login with oldGmail rejected (401) before re-registration');
 
         await alicePage.reload({ waitUntil: 'domcontentloaded' });
-        await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').fill(newGmail);
-        await alicePage.locator('form input[type="password"]').first().fill(oldPass);
-        await solveAntiBotChallenge(alicePage);
-        const uiLoginNewBefore = await triggerAndWaitApi(
-          alicePage,
-          '/api/auth/login',
-          () => alicePage.locator('form button[type="submit"]').first().click(),
-          { statuses: [401] }
-        );
+        const uiLoginNewBefore = await submitUiLoginExpecting401(newGmail, oldPass);
         assert(uiLoginNewBefore.status() === 401, 'M15 UI: Login with deleted newGmail rejected (401) before re-registration');
 
         // 4. Re-register brand-new account via REAL AuthScreen UI with SAME newGmail & SAME username
@@ -2813,26 +2821,14 @@ async function runSuite() {
 
         // Deleted account old password MUST fail for newGmail, uAlice, and oldGmail in UI
         const step5Attempts = [
-          ['newGmail + oldPass', newGmail, oldPass],
-          ['username + oldPass', uAlice, oldPass],
-          ['oldGmail + newPassA', oldGmail, newPassA],
+          ['newGmail + oldPass', newGmail, oldPass, 0],
+          ['username + oldPass', uAlice, oldPass, 1500],
+          ['oldGmail + newPassA', oldGmail, newPassA, 4500],
         ];
         for (let idx = 0; idx < step5Attempts.length; idx++) {
-          const [label, ident, pwd] = step5Attempts[idx];
+          const [label, ident, pwd, delayMs] = step5Attempts[idx];
           await alicePage.reload({ waitUntil: 'domcontentloaded' });
-          await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').fill(ident);
-          await alicePage.locator('form input[type="password"]').first().fill(pwd);
-          await solveAntiBotChallenge(alicePage);
-          if (idx === 2) {
-            // Respect 4-failure progressive login backoff (4s) on localhost without header bypass
-            await alicePage.waitForTimeout(3500);
-          }
-          const attempt = await triggerAndWaitApi(
-            alicePage,
-            '/api/auth/login',
-            () => alicePage.locator('form button[type="submit"]').first().click(),
-            { statuses: [401] }
-          );
+          const attempt = await submitUiLoginExpecting401(ident, pwd, delayMs);
           assert(attempt.status() === 401, `M15 UI: Blocked deleted-account credential attempt (${label}) after re-registration`);
         }
 
