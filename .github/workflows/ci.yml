@@ -133,6 +133,7 @@ jobs:
         run: |
           if [ "${{ matrix.part }}" = "6" ]; then
             E2E_FORCE_SPAWN_SERVER=true node scripts/verify-floating-rate-compact-playwright-e2e.mjs
+            E2E_FORCE_SPAWN_SERVER=true node scripts/verify-batch5-15s-stability-e2e.mjs
             exit 0
           fi
           npx tsx server.ts &

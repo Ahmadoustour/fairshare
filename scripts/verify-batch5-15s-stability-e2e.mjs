@@ -561,6 +561,25 @@ async function waitForAuthenticatedShell(page) {
   await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
 }
 
+async function unlockPinIfLocked(page, pinCode) {
+  if (!pinCode) return;
+  const lockHeading = page.getByText('حسابك مقفل بأمان').first();
+  await lockHeading.waitFor({ state: 'visible', timeout: 6000 }).catch(() => {});
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const isLocked = await lockHeading.isVisible().catch(() => false);
+    if (!isLocked) {
+      await page.waitForTimeout(350);
+      if (!(await lockHeading.isVisible().catch(() => false))) break;
+    }
+    for (const d of String(pinCode)) {
+      await page.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+      await page.waitForTimeout(45);
+    }
+    await page.locator('aside').waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(300);
+  }
+}
+
 async function triggerAndWaitApi(page, urlPart, triggerFn, opts = {}) {
   const expectedStatuses = opts.statuses || [200, 201];
   const matchesUrl = (u) =>
@@ -994,6 +1013,10 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
     }).catch(() => {});
     await restoreWait;
 
+    if (opts.pinCode) {
+      await unlockPinIfLocked(page, opts.pinCode);
+    }
+
     if (opts.auth) {
       await waitForAuthenticatedShell(page);
 
@@ -1333,6 +1356,17 @@ async function main() {
               assert(d.status === 403, `U3: confirmed tx ${cid} delete locked with 403`);
             }
 
+            // Wait for Alice's live no-reload page to receive all 5 confirmed transactions via pollLedger before starting 15s window
+            await aliceObj.page.waitForFunction(
+              () => {
+                const txt = document.body?.textContent || '';
+                return !txt.includes('بانتظار رد الطرف الآخر');
+              },
+              null,
+              { timeout: 15000 }
+            ).catch(() => {});
+            await aliceObj.page.waitForTimeout(1650);
+
             // Alice cash: 5000 - 50 (App1) - 60 (App2) + 30 (App3) - 20 (App4) + 10 (App5) = 4910
             // Bob cash:   5000 + 50 (App1) + 60 (App2) - 30 (App3) + 20 (App4) - 10 (App5) = 5090
             await verifyDeepBatch15s(bobObj.page, async () => {
@@ -1372,9 +1406,16 @@ async function main() {
           const aliceObj = await openAuthenticatedPage(browser, alice, `${uid}-a`, { injectTestHeaders: false });
           const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-b`, { injectTestHeaders: false });
           try {
-            const notes = [`${uid}_Rej1`, `${uid}_Rej2`, `${uid}_Rej3`, `${uid}_Rej4`, `${uid}_Rej5`];
-            for (const n of notes) {
-              await createBilateralViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, friendUsername: bob.user.username, amount: '25', note: n });
+            const rejSpecs = [
+              { kind: 'DEBT', flow: 'LEND', dated: false, amount: '25', note: `${uid}_Rej1` },
+              { kind: 'DEBT', flow: 'LEND', dated: true, amount: '26', note: `${uid}_Rej2` },
+              { kind: 'DEBT', flow: 'BORROW', dated: false, amount: '27', note: `${uid}_Rej3` },
+              { kind: 'EXPENSE_REQ', dated: false, amount: '28', note: `${uid}_Rej4` },
+              { kind: 'INCOME_REQ', dated: false, amount: '29', note: `${uid}_Rej5` },
+            ];
+            const notes = rejSpecs.map((s) => s.note);
+            for (const sp of rejSpecs) {
+              await createBilateralViaUI(aliceObj.page, { ...sp, friendUsername: bob.user.username });
             }
 
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
@@ -1556,7 +1597,36 @@ async function main() {
             await createDirectViaUI(dev1Obj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'LocalU6', amount: '30', note: notes[3] });
             await createDirectViaUI(dev1Obj.page, { kind: 'DEBT', flow: 'BORROW', dated: false, contactName: 'LocalU6_B', amount: '40', note: notes[4] });
 
-            // Keep 1 direct tx to prove kept items are untouched
+            const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob U6', `${uid}_d3`);
+            await makeFriends(alice, bob);
+            const lockedNotes = [`${uid}_Lock1`, `${uid}_Lock2`, `${uid}_Lock3`, `${uid}_Lock4`, `${uid}_Lock5`];
+            const lockedIds = [];
+            for (const ln of lockedNotes) {
+              const tid = `tx-${crypto.randomUUID()}`;
+              lockedIds.push(tid);
+              await apiReq('/api/transactions/create-online', 'POST', {
+                senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+                transaction: { id: tid, contactName: `@${bob.user.username}`, signedAmount: -10, originalAmount: 10, remainingAmount: 10, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: ln },
+              }, { token: alice.token, bypassCooldown: true });
+              await apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: tid,
+              }, { token: bob.token });
+            }
+            await dev1Obj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(dev1Obj.page);
+            dev1Obj.controller.allow403Or409 = true;
+            for (let i = 0; i < lockedNotes.length; i++) {
+              const lCard = await ensureFeedCardExpanded(dev1Obj.page, lockedNotes[i]);
+              const delBtn = lCard.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first();
+              assert(await delBtn.isDisabled(), `U6: confirmed friend tx ${lockedNotes[i]} delete button is disabled in UI`);
+              const delApi = await apiReq('/api/transactions/delete-direct', 'POST', {
+                userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, transactionId: lockedIds[i],
+              }, { token: alice.token });
+              assert(delApi.status === 403, `U6: confirmed friend tx ${lockedIds[i]} delete blocked with 403`);
+            }
+            dev1Obj.controller.allow403Or409 = false;
+
+            // Keep 1 direct tx to prove kept items are untouched (5000 - 50 locked + 100 KeepMe = 5050)
             await createDirectViaUI(dev1Obj.page, { kind: 'INCOME', dated: false, amount: '100', note: `${uid}_KeepMe` });
 
             await clickDesktopTab(dev2Obj.page, /سجل المعاملات/);
@@ -1577,18 +1647,18 @@ async function main() {
               { timeout: 15000 }
             );
 
-            // Expected cash = 5000 + 100 (KeepMe) = 5100
+            // Expected cash = 5000 - 50 (5 confirmed friend debts * 10) + 100 (KeepMe) = 5050
             await verifyDeepBatch15s(dev1Obj.page, async () => {
               await clickDesktopTab(dev1Obj.page, /سجل المعاملات/);
               await dev1Obj.page.getByText(`${uid}_KeepMe`).first().waitFor({ state: 'visible', timeout: 8000 });
-            }, 'U6: 5 deleted direct txs absent & KeepMe intact across 15s', {
+            }, 'U6: 5 deleted direct txs absent, 5 confirmed friend txs locked (403+disabled) & KeepMe intact across 15s', {
               auth: alice,
-              requiredTxIds: [keepId],
+              requiredTxIds: [keepId, ...lockedIds],
               absentTxIds: delIds,
               absentNotes: notes,
-              expectedWalletCash: 5100,
+              expectedWalletCash: 5050,
               staleBackupAttempt: { walletCash: 5030, transactions: preSrv.body?.transactions || [] },
-              liveNoReloadPages: [{ page: dev2Obj.page, absentNotes: notes, requiredNotes: [`${uid}_KeepMe`], expectedWalletCash: 5100 }],
+              liveNoReloadPages: [{ page: dev2Obj.page, absentNotes: notes, requiredNotes: [`${uid}_KeepMe`, ...lockedNotes], expectedWalletCash: 5050 }],
             });
           } finally {
             await dev1Obj.context.close();
@@ -1682,33 +1752,43 @@ async function main() {
           await seedWalletCash(alice, 5000);
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
           try {
-            // 5 Direct txs
+            // 5 Direct txs (distinct amounts 20..24 avoid 10s duplicate guard)
             const dirNotes = [`${uid}_ED1`, `${uid}_ED2`, `${uid}_ED3`, `${uid}_ED4`, `${uid}_ED5`];
             await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'LocalU8', amount: '20', note: dirNotes[0] });
-            await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'BORROW', dated: false, contactName: 'LocalU8', amount: '20', note: dirNotes[1] });
-            await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: false, amount: '20', note: dirNotes[2] });
-            await createDirectViaUI(aliceObj.page, { kind: 'INCOME', dated: false, amount: '20', note: dirNotes[3] });
-            await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: true, contactName: 'LocalU8', amount: '20', note: dirNotes[4] });
+            await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'BORROW', dated: false, contactName: 'LocalU8', amount: '21', note: dirNotes[1] });
+            await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: false, amount: '22', note: dirNotes[2] });
+            await createDirectViaUI(aliceObj.page, { kind: 'INCOME', dated: false, amount: '23', note: dirNotes[3] });
+            await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: true, contactName: 'LocalU8', amount: '24', note: dirNotes[4] });
 
-            // Edit all 5 direct txs twice (20 -> 30 -> 50)
-            for (const dn of dirNotes) {
-              for (const nextAmt of ['30', '50']) {
-                const card = await ensureFeedCardExpanded(aliceObj.page, dn);
+            // Edit all 5 direct txs 3 times each (changing amount + note + reason)
+            const editedDirNotes = dirNotes.map((n) => `${n}_v3`);
+            for (let idx = 0; idx < dirNotes.length; idx++) {
+              const baseNote = dirNotes[idx];
+              const steps = [
+                { amt: '30', note: `${baseNote}_v1` },
+                { amt: '40', note: `${baseNote}_v2` },
+                { amt: '50', note: `${baseNote}_v3` },
+              ];
+              let curNote = baseNote;
+              for (const st of steps) {
+                const card = await ensureFeedCardExpanded(aliceObj.page, curNote);
                 await card.getByRole('button', { name: 'تعديل المعاملة' }).click();
                 const modal = aliceObj.page.locator('div.fixed.inset-0').last();
-                await modal.locator('input[inputmode="decimal"], input[type="number"]').first().fill(nextAmt);
+                await modal.locator('input[inputmode="decimal"], input[type="number"]').first().fill(st.amt);
+                await modal.locator('input[type="text"]').last().fill(st.note);
                 await triggerAndWaitApi(aliceObj.page, ['/api/transactions/edit-direct', '/api/transactions/modify-debt'], () =>
                   modal.locator('button[type="submit"]').click()
                 );
                 await modal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+                curNote = st.note;
                 await aliceObj.page.waitForTimeout(80);
               }
             }
 
-            // 5 Pending friend requests -> edit all 5 via PendingOnlineBanner (`edit-pending`: 10 -> 25)
+            // 5 Pending friend requests -> edit all 5 via PendingOnlineBanner (`edit-pending`: 10..14 -> 25)
             const pendNotes = [`${uid}_EP1`, `${uid}_EP2`, `${uid}_EP3`, `${uid}_EP4`, `${uid}_EP5`];
-            for (const pn of pendNotes) {
-              await createBilateralViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, friendUsername: bob.user.username, amount: '10', note: pn });
+            for (let i = 0; i < pendNotes.length; i++) {
+              await createBilateralViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, friendUsername: bob.user.username, amount: String(10 + i), note: pendNotes[i] });
             }
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             for (const pn of pendNotes) {
@@ -1724,12 +1804,12 @@ async function main() {
               await aliceObj.page.waitForTimeout(80);
             }
 
-            // Direct cash impact: 5000 -50 (ED1) +50 (ED2) -50 (ED3) +20 (ED4 INCOME anti-minting cap) -50 (ED5 dated debt) = 4920; Pending 5*25 = -125 -> 4795!
+            // Direct cash impact: 5000 -50 (ED1) +50 (ED2) -50 (ED3) +23 (ED4 INCOME anti-minting cap) -50 (ED5 dated debt) = 4923; Pending 5*25 = -125 -> 4798!
             const srvA = await restoreLedger(alice);
-            const allIds = [...dirNotes, ...pendNotes].map((n) => srvA.body.transactions.find((t) => t.note === n).id);
+            const allIds = [...editedDirNotes, ...pendNotes].map((n) => srvA.body.transactions.find((t) => t.note === n).id);
             await verifyDeepBatch15s(aliceObj.page, async () => {
               const s = await restoreLedger(alice);
-              for (const n of dirNotes) {
+              for (const n of editedDirNotes) {
                 const tx = s.body.transactions.find((t) => t.note === n);
                 assert(Math.abs(Number(tx?.originalAmount) - 50) <= 0.01, `U8: direct ${n} amount=50`);
               }
@@ -1737,10 +1817,10 @@ async function main() {
                 const tx = s.body.transactions.find((t) => t.note === n);
                 assert(Math.abs(Number(tx?.originalAmount) - 25) <= 0.01, `U8: pending ${n} amount=25`);
               }
-            }, 'U8: 5 direct edits + 5 pending edits persisted across 15s', {
+            }, 'U8: 5 direct edits (3x amt+note) + 5 pending edits persisted across 15s', {
               auth: alice,
               requiredTxIds: allIds,
-              expectedWalletCash: 4795,
+              expectedWalletCash: 4798,
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
               counterparties: [{ auth: bob, requiredTxIds: allIds.slice(5), staleBackupAttempt: true }],
             });
@@ -1781,32 +1861,56 @@ async function main() {
 
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
-            // Propose +20 (to 70) on all 5 from Alice UI
-            for (let i = 0; i < 5; i++) {
-              const card = await ensureFeedCardExpanded(aliceObj.page, notes[i]);
+            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(bobObj.page);
+
+            // Creditor (Alice) proposes on Neg1 (70, Bob accepts), Neg3 (72, Bob rejects), Neg5 (74, Alice withdraws)
+            for (const [idx, amtStr] of [[0, '70'], [2, '72'], [4, '74']]) {
+              const card = await ensureFeedCardExpanded(aliceObj.page, notes[idx]);
               await card.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
               const modal = aliceObj.page.locator('div.fixed.inset-0').last();
-              await modal.locator('input[type="number"]').fill(String(70 + i));
+              await modal.locator('input[type="number"]').fill(amtStr);
               await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => modal.locator('button[type="submit"]').click());
               await aliceObj.page.waitForTimeout(80);
             }
 
-            // Withdraw #5 on Alice UI
+            // Debtor (Bob) proposes on Neg2 (71, Alice accepts) and Neg4 (73, Alice rejects)
+            for (const [idx, amtStr] of [[1, '71'], [3, '73']]) {
+              const card = await ensureFeedCardExpanded(bobObj.page, notes[idx]);
+              await card.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
+              const modal = bobObj.page.locator('div.fixed.inset-0').last();
+              await modal.locator('input[type="number"]').fill(amtStr);
+              await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => modal.locator('button[type="submit"]').click());
+              await bobObj.page.waitForTimeout(80);
+            }
+
+            // Withdraw #5 (74) on Alice UI
             const cancBanner = aliceObj.page.locator('section div.rounded-2xl', { hasText: '74' }).first();
             await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () =>
               cancBanner.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }).click()
             );
 
-            // Bob reloads & Accepts #1, #2 and Rejects #3, #4
+            // Bob reloads & Accepts #1 (70) and Rejects #3 (72)
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            for (const [amtStr, act] of [['70', 'قبول'], ['71', 'قبول'], ['72', 'رفض'], ['73', 'رفض']]) {
+            for (const [amtStr, act] of [['70', 'قبول'], ['72', 'رفض']]) {
               const b = bobObj.page.locator('section div.rounded-2xl', { hasText: 'طلب منك زيادة مبلغ الدين' }).filter({ hasText: amtStr }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
               await bobObj.page.waitForTimeout(80);
+            }
+
+            // Alice reloads & Accepts #2 (71) and Rejects #4 (73)
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
+            for (const [amtStr, act] of [['71', 'قبول'], ['73', 'رفض']]) {
+              const b = aliceObj.page.locator('section div.rounded-2xl', { hasText: 'طلب منك زيادة مبلغ الدين' }).filter({ hasText: amtStr }).first();
+              await b.waitFor({ state: 'visible', timeout: 8000 });
+              await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
+              await aliceObj.page.waitForTimeout(80);
             }
 
             // Expected owed: 70 + 71 + 50 + 50 + 50 = 291; Alice cash = 5000 - 291 = 4709
@@ -1814,10 +1918,11 @@ async function main() {
             const txIds = notes.map((n) => srvA.body.transactions.find((t) => t.note === n).id);
             await verifyDeepBatch15s(aliceObj.page, async () => {
               const s = await restoreLedger(alice);
-              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[0]).originalAmount) - 70) <= 0.01, 'U9: Neg1=70');
-              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[1]).originalAmount) - 71) <= 0.01, 'U9: Neg2=71');
-              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[2]).originalAmount) - 50) <= 0.01, 'U9: Neg3=50');
-            }, 'U9: 5 negotiations (accept/reject/withdraw) stable across 15s', {
+              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[0]).originalAmount) - 70) <= 0.01, 'U9: Neg1=70 (creditor->debtor accept)');
+              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[1]).originalAmount) - 71) <= 0.01, 'U9: Neg2=71 (debtor->creditor accept)');
+              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[2]).originalAmount) - 50) <= 0.01, 'U9: Neg3=50 (rejected)');
+              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[3]).originalAmount) - 50) <= 0.01, 'U9: Neg4=50 (rejected)');
+            }, 'U9: 5 mixed-direction negotiations (accept/reject/withdraw) stable across 15s', {
               auth: alice,
               requiredTxIds: txIds,
               expectedWalletCash: 4709,
@@ -1863,23 +1968,45 @@ async function main() {
           const aliceObj = await openAuthenticatedPage(browser, alice, `${uid}-a`);
           const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-b`);
           try {
-            // Concurrent 409 conflict race: Bob requests extension while Alice simultaneously triggers conflicting modify-debt on all 5 -> at least 409 handled cleanly, then send clean UI extensions!
-            await Promise.all(
+            // Concurrent 409 conflict race: Bob and Alice simultaneously fire conflicting extend-debt REQUEST calls on all 5 -> assert [200, 409] on every tx!
+            const raceResults = await Promise.all(
               txIds.map((tid) =>
                 Promise.all([
                   apiReq('/api/transactions/extend-debt', 'POST', {
-                    transactionId: tid, action: 'PROPOSE', requesterUsername: bob.user.username, proposedDueDate: new Date(Date.now() + 14 * 86400000).toISOString(),
+                    transactionId: tid,
+                    actionType: 'REQUEST',
+                    requestedBy: bob.user.username,
+                    counterpartyUsername: alice.user.username,
+                    newDueDate: new Date(Date.now() + 14 * 86400000).toISOString(),
+                    reason: 'Bob concurrent race',
                   }, { token: bob.token }),
-                  apiReq('/api/transactions/modify-debt', 'POST', {
-                    transactionId: tid, action: 'PROPOSE', requesterUsername: alice.user.username, newAmount: 45,
+                  apiReq('/api/transactions/extend-debt', 'POST', {
+                    transactionId: tid,
+                    actionType: 'REQUEST',
+                    requestedBy: alice.user.username,
+                    counterpartyUsername: bob.user.username,
+                    newDueDate: new Date(Date.now() + 21 * 86400000).toISOString(),
+                    reason: 'Alice concurrent race',
                   }, { token: alice.token }),
                 ])
               )
             );
-            // Clear any pending items so UI extension tests are deterministic
-            for (const tid of txIds) {
-              await apiReq('/api/transactions/extend-debt', 'POST', { transactionId: tid, action: 'CANCEL', responderUsername: bob.user.username }, { token: bob.token }).catch(() => {});
-              await apiReq('/api/transactions/modify-debt', 'POST', { transactionId: tid, action: 'CANCEL', responderUsername: alice.user.username }, { token: alice.token }).catch(() => {});
+            for (let ri = 0; ri < raceResults.length; ri++) {
+              const statuses = raceResults[ri].map((r) => r.status).sort((a, b) => a - b);
+              assert(statuses[0] === 200 && statuses[1] === 409, `U10: concurrent race #${ri + 1} expected [200, 409], got ${JSON.stringify(statuses)}`);
+            }
+            // Clear pending extensions cleanly from whichever party won each race
+            for (let ri = 0; ri < txIds.length; ri++) {
+              const tid = txIds[ri];
+              const winnerAuth = raceResults[ri][0].status === 200 ? bob : alice;
+              const loserAuth = winnerAuth === bob ? alice : bob;
+              const cRes = await apiReq('/api/transactions/extend-debt', 'POST', {
+                transactionId: tid,
+                actionType: 'CANCEL',
+                requestedBy: winnerAuth.user.username,
+                counterpartyUsername: loserAuth.user.username,
+              }, { token: winnerAuth.token });
+              assert(cRes.status === 200, `U10: cleared race pending extension on ${tid}`);
             }
 
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
@@ -1951,24 +2078,28 @@ async function main() {
             for (let i = 0; i < fifoNotes.length; i++) {
               await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'FifoPeerU11', amount: fifoAmts[i], note: fifoNotes[i] });
             }
-            // Partial repay #1 ($10 -> remaining 100 total) via UI (direct single settle calls /api/transactions/settle-direct)
-            const fCard1 = await ensureFeedCardExpanded(aliceObj.page, fifoNotes[0]);
-            await fCard1.getByRole('button', { name: 'تأكيد السداد' }).click();
-            let sModal = aliceObj.page.locator('div.fixed.inset-0').last();
-            await sModal.locator('input[type="number"]').fill('10');
-            await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => sModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+            // Partial repay $5 on ALL 5 direct debts (110 -> 85 total) via UI (direct single settle calls /api/transactions/settle-direct)
+            for (const fn of fifoNotes) {
+              const fCard = await ensureFeedCardExpanded(aliceObj.page, fn);
+              await fCard.getByRole('button', { name: 'تأكيد السداد' }).click();
+              const pModal = aliceObj.page.locator('div.fixed.inset-0').last();
+              await pModal.locator('input[type="number"]').fill('5');
+              await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => pModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+              await pModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+              await aliceObj.page.waitForTimeout(80);
+            }
 
-            // Full FIFO settle remaining $100 on FifoPeerU11 via ContactCardList `تصفية الحساب`
+            // Full FIFO settle remaining $85 across all 5 debts on FifoPeerU11 via ContactCardList `تصفية الحساب`
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
             const fPeerCard = aliceObj.page.locator('div.rounded-2xl', { hasText: 'FifoPeerU11' }).first();
             await fPeerCard.waitFor({ state: 'visible', timeout: 8000 });
             await fPeerCard.click();
             await fPeerCard.getByRole('button', { name: 'تصفية الحساب' }).click();
-            sModal = aliceObj.page.locator('div.fixed.inset-0').last();
-            await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => sModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+            const fifoModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => fifoModal.getByRole('button', { name: 'تأكيد السداد' }).click());
 
-            // 5 Confirmed bilateral debts -> Bob sends 5 settlement claims (2 accept, 2 reject, 1 cancel)
+            // 5 Confirmed bilateral debts -> Bob sends partial then full settlement claims (PS1 & PS2 partial $10 -> full $20; PS3 & PS4 rejected; PS5 cancelled)
             const peerNotes = [`${uid}_PS1`, `${uid}_PS2`, `${uid}_PS3`, `${uid}_PS4`, `${uid}_PS5`];
             const peerTxIds = [];
             for (const pn of peerNotes) {
@@ -1988,8 +2119,10 @@ async function main() {
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
 
             const claimPlan = [
-              { note: peerNotes[0], amt: '30', outcome: 'CONFIRM' },
-              { note: peerNotes[1], amt: '30', outcome: 'CONFIRM' },
+              { note: peerNotes[0], amt: '10', outcome: 'CONFIRM' },
+              { note: peerNotes[0], amt: '20', outcome: 'CONFIRM' },
+              { note: peerNotes[1], amt: '10', outcome: 'CONFIRM' },
+              { note: peerNotes[1], amt: '20', outcome: 'CONFIRM' },
               { note: peerNotes[2], amt: '12', outcome: 'REJECT' },
               { note: peerNotes[3], amt: '13', outcome: 'REJECT' },
               { note: peerNotes[4], amt: '14', outcome: 'CANCEL' },
@@ -2031,7 +2164,7 @@ async function main() {
               }
               assert(s.body.transactions.find((t) => t.note === peerNotes[0])?.settled === true, 'U11: PS1 settled');
               assert(s.body.transactions.find((t) => t.note === peerNotes[1])?.settled === true, 'U11: PS2 settled');
-            }, 'U11: FIFO 5-debt settle + 5 settlement claims stable across 15s', {
+            }, 'U11: 5 partial+FIFO settles + partial-then-full settlement claims stable across 15s', {
               auth: alice,
               requiredTxIds: peerTxIds,
               expectedWalletCash: 4910,
@@ -2139,12 +2272,16 @@ async function main() {
       // =======================================================================
       {
         id: 'U13',
-        name: 'U13: 5 multi-currency FX txs (FIXED vs FLOATING, EUR/SAR/LBP) + rate shift -> 15s',
+        name: 'U13: 5 multi-currency FX txs + live rate shift + wallet switch + repay + netting -> 15s',
         run: async () => {
           const uid = nextUid('u13');
           const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice U13', `${uid}_d1`);
+          const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob U13', `${uid}_d2`);
+          await makeFriends(alice, bob);
           await seedWalletCash(alice, 5000);
-          await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rateFromUSD: 0.92 }).catch(() => {});
+          await seedWalletCash(bob, 5000);
+          await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 0.92 }).catch(() => {});
+          await apiReq('/api/test/set-rate', 'POST', { currency: 'SAR', rate: 3.75 }).catch(() => {});
 
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
           try {
@@ -2158,6 +2295,53 @@ async function main() {
             for (const sp of specs) {
               await createDirectViaUI(aliceObj.page, sp);
             }
+            // Add bilateral EUR floating pair for netting test
+            const bilIdA = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+              transaction: { id: bilIdA, contactName: `@${bob.user.username}`, signedAmount: -92, originalAmount: 92, remainingAmount: 92, originalCurrency: 'EUR', settlementRateType: 'FLOATING_MARKET_RATE', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_BilEurA` },
+            }, { token: alice.token, bypassCooldown: true });
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: bilIdA,
+            }, { token: bob.token });
+            const bilIdB = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: bob.user.id, senderUsername: bob.user.username, senderName: bob.user.name, targetUsername: alice.user.username,
+              transaction: { id: bilIdB, contactName: `@${alice.user.username}`, signedAmount: -46, originalAmount: 46, remainingAmount: 46, originalCurrency: 'EUR', settlementRateType: 'FLOATING_MARKET_RATE', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_BilEurB` },
+            }, { token: bob.token, bypassCooldown: true });
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: alice.user.username, senderUsername: bob.user.username, actionType: 'CONFIRM', transactionId: bilIdB,
+            }, { token: alice.token });
+
+            // Shift live exchange rate mid-test! (EUR: 0.92 -> 1.05) + refresh rates + switch wallet currency USD -> EUR -> USD
+            await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 1.05 });
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
+            const walletCurrSel = aliceObj.page.locator('select[title="تغيير عملة المحفظة"]').first();
+            await walletCurrSel.waitFor({ state: 'visible', timeout: 8000 });
+            await triggerAndWaitApi(aliceObj.page, '/api/sync/wallet-cash', () => walletCurrSel.selectOption('EUR'));
+            await aliceObj.page.waitForTimeout(150);
+            await triggerAndWaitApi(aliceObj.page, '/api/sync/wallet-cash', () => walletCurrSel.selectOption('USD'));
+            await aliceObj.page.waitForTimeout(150);
+
+            // Partial repayment on FxEurFix via UI + bilateral netting on Bob FX pair
+            const fixCard = await ensureFeedCardExpanded(aliceObj.page, `${uid}_FxEurFix`);
+            await fixCard.getByRole('button', { name: 'تأكيد السداد' }).click();
+            const repModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await repModal.locator('input[type="number"]').fill('46');
+            await triggerAndWaitApi(aliceObj.page, '/api/transactions/settle-direct', () => repModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+            await repModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+
+            await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
+            await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
+            const bCard = aliceObj.page.locator('div.rounded-2xl', { hasText: bob.user.username }).first();
+            await bCard.waitFor({ state: 'visible', timeout: 8000 });
+            if ((await bCard.getByRole('button', { name: 'تصفية المقاصة' }).count()) === 0) await bCard.locator('h4').first().click();
+            await bCard.getByRole('button', { name: 'تصفية المقاصة' }).click();
+            const netModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await triggerAndWaitApi(aliceObj.page, '/api/debts/netting', () => netModal.getByRole('button', { name: /إجراء المقاصة/ }).click());
+
             const srv = await restoreLedger(alice);
             const ids = specs.map((sp) => srv.body.transactions.find((t) => t.note === sp.note).id);
 
@@ -2165,15 +2349,17 @@ async function main() {
               const s = await restoreLedger(alice);
               const eurFix = s.body.transactions.find((t) => t.note === `${uid}_FxEurFix`);
               const lbpExp = s.body.transactions.find((t) => t.note === `${uid}_FxLbpExp`);
-              assert(eurFix?.originalCurrency === 'EUR' && Number(eurFix?.originalAmount) === 92, 'U13: EUR original preserved');
+              const bilB = s.body.transactions.find((t) => t.id === bilIdB || t.originalTxId === bilIdB);
+              assert(eurFix?.originalCurrency === 'EUR' && Number(eurFix?.originalAmount) === 92 && Math.abs(Number(eurFix?.remainingAmount) - 46) <= 0.1, 'U13: EUR fixed partially repaid 92->46');
               assert(lbpExp?.originalCurrency === 'LBP' && Number(lbpExp?.originalAmount) === 900000, 'U13: LBP zero-decimal preserved');
-            }, 'U13: 5 multi-currency FX txs stable across 15s', {
+              assert(bilB?.settled === true, 'U13: opposing FX bilateral debt settled via netting');
+            }, 'U13: 5 multi-currency FX txs + rate shift + wallet switch + repay + netting stable across 15s', {
               auth: alice,
               requiredTxIds: ids,
               staleBackupAttempt: { walletCash: 9999, transactions: [] },
             });
           } finally {
-            await apiReq('/api/test/set-rate', 'POST', { reset: true }).catch(() => {});
+            await apiReq('/api/test/set-rate', 'POST', { resetAll: true }).catch(() => {});
             await aliceObj.context.close();
           }
         },
@@ -2184,13 +2370,14 @@ async function main() {
       // =======================================================================
       {
         id: 'U14',
-        name: 'U14: 5 wallet cash inflows/outflows + 5 explicit "" field clears -> 15s',
+        name: 'U14: 5 wallet cash inflows/outflows + 5 explicit "" clears (5 txs & 5 contacts) -> 15s',
         run: async () => {
           const uid = nextUid('u14');
           const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice U14', `${uid}_d1`);
           const preContacts = Array.from({ length: 5 }, (_, i) => ({
             id: `c-online-local-${crypto.randomUUID()}`,
             name: `${uid}_ClearC${i + 1}`,
+            email: `clearc${i + 1}@example.com`,
             phone: `+9617000000${i}`,
             notes: `ClearNote${i}`,
             avatarImage: buildLargeDataUrl(1024),
@@ -2211,14 +2398,32 @@ async function main() {
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
           try {
             // 5 Wallet cash movements (3 inflows + 2 outflows = +300 - 100 = +200 -> 5200, distinct amounts avoid 10s dup-guard)
-            for (const [kind, amt, note] of [
+            const cashSpecs = [
               ['INCOME', '101', `${uid}_Cash1`],
               ['INCOME', '102', `${uid}_Cash2`],
               ['INCOME', '97', `${uid}_Cash3`],
               ['EXPENSE', '49', `${uid}_Cash4`],
               ['EXPENSE', '51', `${uid}_Cash5`],
-            ]) {
+            ];
+            for (const [kind, amt, note] of cashSpecs) {
               await createDirectViaUI(aliceObj.page, { kind, dated: false, amount: amt, note });
+            }
+            const preTxSrv = await restoreLedger(alice);
+            const cashTxIds = cashSpecs.map(([, , note]) => preTxSrv.body.transactions.find((t) => t.note === note).id);
+
+            // Explicit "" clear of note & reasons on all 5 transactions via UI
+            for (const [, , note] of cashSpecs) {
+              const txCard = await ensureFeedCardExpanded(aliceObj.page, note);
+              await txCard.getByRole('button', { name: 'تعديل المعاملة' }).click();
+              const modal = aliceObj.page.locator('div.fixed.inset-0').last();
+              // Remove any selected reason chip & clear note input to ""
+              while ((await modal.locator('button', { hasText: '×' }).count()) > 0) {
+                await modal.locator('button', { hasText: '×' }).first().click();
+              }
+              await modal.locator('input[type="text"]').last().fill('');
+              await triggerAndWaitApi(aliceObj.page, '/api/transactions/edit-direct', () => modal.locator('button[type="submit"]').click());
+              await modal.waitFor({ state: 'hidden', timeout: 8000 });
+              await aliceObj.page.waitForTimeout(60);
             }
 
             // Explicit "" clear on all 5 contacts via UI
@@ -2244,10 +2449,15 @@ async function main() {
                 const found = s.body.contacts.find((x) => x.id === c.id);
                 assert(found && found.phone === '' && (found.notes ?? '') === '' && (found.avatarImage ?? '') === '', `U14: ${c.name} fields stayed cleared`);
               }
-            }, 'U14: 5 wallet cash ops + 5 explicit "" clears persisted across 15s', {
+              for (const tid of cashTxIds) {
+                const tx = s.body.transactions.find((x) => x.id === tid);
+                assert(tx && (tx.note ?? '') === '', `U14: tx ${tid} cleared note stayed ""`);
+              }
+            }, 'U14: 5 wallet cash ops + 5 explicit "" clears (txs & contacts) persisted across 15s', {
               auth: alice,
+              requiredTxIds: cashTxIds,
               expectedWalletCash: 5200,
-              staleBackupAttempt: { walletCash: 5000, contacts: preContacts, transactions: [] },
+              staleBackupAttempt: { walletCash: 5000, contacts: preContacts, transactions: preTxSrv.body?.transactions || [] },
             });
           } finally {
             await aliceObj.context.close();
@@ -2260,7 +2470,7 @@ async function main() {
       // =======================================================================
       {
         id: 'U15',
-        name: 'U15: Archive 5 (>60KB avatars) & Restore + Unfriend 5 & Re-friend (zero-duplicate) -> 15s',
+        name: 'U15: Archive x2/Restore x2 (5 >60KB contacts + 5 friends) + Unfriend 5 & Re-friend + Delete 5 -> 15s',
         run: async () => {
           const uid = nextUid('u15');
           const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice U15', `${uid}_d1`);
@@ -2293,27 +2503,47 @@ async function main() {
 
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
           try {
-            // Archive all 5 local contacts via UI
-            await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
-            await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            for (const lc of local5) {
-              const card = aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: lc.name }) }).first();
-              await card.waitFor({ state: 'visible', timeout: 8000 });
-              await card.click();
-              await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => card.getByRole('button', { name: 'أرشفة' }).click());
-              await aliceObj.page.waitForTimeout(80);
-            }
-            // Restore all 5 from Archive -> Contacts sub-tab via UI
-            await clickDesktopTab(aliceObj.page, /الأرشيف/);
-            await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            for (const lc of local5) {
-              const ac = aliceObj.page.locator('div.rounded-3xl', { hasText: lc.name }).first();
-              await ac.waitFor({ state: 'visible', timeout: 8000 });
-              await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => ac.getByRole('button', { name: 'استعادة' }).click());
-              await aliceObj.page.waitForTimeout(80);
+            // Archive x2 & Restore x2 for all 5 >60KB local contacts via UI
+            for (let cycle = 1; cycle <= 2; cycle++) {
+              await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
+              await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              for (const lc of local5) {
+                const card = aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: lc.name }) }).first();
+                await card.waitFor({ state: 'visible', timeout: 8000 });
+                await card.click();
+                await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => card.getByRole('button', { name: 'أرشفة' }).click());
+                await aliceObj.page.waitForTimeout(60);
+              }
+              await clickDesktopTab(aliceObj.page, /الأرشيف/);
+              await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+              for (const lc of local5) {
+                const ac = aliceObj.page.locator('div.rounded-3xl', { hasText: lc.name }).first();
+                await ac.waitFor({ state: 'visible', timeout: 8000 });
+                await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => ac.getByRole('button', { name: 'استعادة' }).click());
+                await aliceObj.page.waitForTimeout(60);
+              }
             }
 
-            // Unfriend all 5 friends via UI, then Re-friend first 2 via API & verify zero duplicate cards
+            // Archive & Restore all 5 zero-balance friends via UI
+            await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
+            await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
+            for (const p of peers) {
+              const fc = aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: `@${p.user.username}` }) }).first();
+              await fc.waitFor({ state: 'visible', timeout: 8000 });
+              await fc.click();
+              await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => fc.getByRole('button', { name: 'أرشفة' }).click());
+              await aliceObj.page.waitForTimeout(60);
+            }
+            await clickDesktopTab(aliceObj.page, /الأرشيف/);
+            await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
+            for (const p of peers) {
+              const af = aliceObj.page.locator('div.rounded-3xl', { hasText: `@${p.user.username}` }).first();
+              await af.waitFor({ state: 'visible', timeout: 8000 });
+              await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => af.getByRole('button', { name: 'استعادة' }).click());
+              await aliceObj.page.waitForTimeout(60);
+            }
+
+            // Unfriend all 5 friends via UI -> Re-friend first 2 via API -> verify ZERO duplicate cards!
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
             for (const p of peers) {
@@ -2327,16 +2557,49 @@ async function main() {
               await aliceObj.page.waitForTimeout(80);
             }
 
+            // Re-friend first 2 peers & verify zero-duplicate friend card rendering
+            for (const rp of peers.slice(0, 2)) {
+              await makeFriends(alice, rp);
+            }
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
+            await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
+            for (const rp of peers.slice(0, 2)) {
+              const dupCount = await aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: `@${rp.user.username}` }) }).count();
+              assert(dupCount === 1, `U15: zero-duplicate check for re-friended @${rp.user.username} (count=${dupCount})`);
+            }
+
+            // Verify >60KB avatars survived Archive/Restore x2, then delete the 5 local contacts via UI
+            const midSrv = await restoreLedger(alice);
+            for (const lc of local5) {
+              const c = midSrv.body.contacts.find((x) => x.id === lc.id);
+              assert(c && !c.isArchived && (c.avatarImage || '').length > 60000, `U15: ${lc.name} survived x2 archive/restore with >60KB avatar`);
+            }
+            await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+            for (const lc of local5) {
+              const card = aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: lc.name }) }).first();
+              await card.waitFor({ state: 'visible', timeout: 8000 });
+              await card.click();
+              await card.getByRole('button', { name: 'حذف' }).click();
+              await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () =>
+                aliceObj.page.locator('div.fixed.inset-0').last().getByRole('button', { name: /حذف نهائياً|نعم|تأكيد الحذف|حذف/ }).last().click()
+              );
+              await aliceObj.page.waitForTimeout(60);
+            }
+
             await verifyDeepBatch15s(aliceObj.page, async () => {
-              const s = await restoreLedger(alice);
-              for (const lc of local5) {
-                const c = s.body.contacts.find((x) => x.id === lc.id);
-                assert(c && !c.isArchived && (c.avatarImage || '').length > 60000, `U15: ${lc.name} restored with >60KB avatar`);
+              await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
+              await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
+              for (const rp of peers.slice(0, 2)) {
+                const cnt = await aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: `@${rp.user.username}` }) }).count();
+                assert(cnt === 1, `U15: re-friended @${rp.user.username} zero-duplicate count=${cnt}`);
               }
-            }, 'U15: 5 archived/restored >60KB contacts + 5 unfriended peers stable across 15s', {
+            }, 'U15: Archive x2/Restore x2 + Unfriend 5/Re-friend 2 + Delete 5 local contacts stable across 15s', {
               auth: alice,
-              requiredContactIds: local5.map((x) => x.id),
-              absentFriendUsernames: peers.map((p) => p.user.username),
+              absentContactIds: local5.map((x) => x.id),
+              requiredFriendUsernames: peers.slice(0, 2).map((p) => p.user.username),
+              absentFriendUsernames: peers.slice(2).map((p) => p.user.username),
               staleBackupAttempt: { walletCash: 5000, contacts: local5.map((x) => ({ ...x, isArchived: true })) },
             });
           } finally {
@@ -2365,11 +2628,21 @@ async function main() {
 
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
           try {
-            // Open NotificationCenterModal, mark read & delete 5 FRIEND_REQUEST_RECEIVED notifications BEFORE resolving requests (resolving auto-cleans them)!
+            // Test Deep-Link by clicking a notification item (opens FriendRequestsModal), close, then open Notif center to mark read & delete 5
             const preNotifs = await getServerNotifs(alice);
             assert(preNotifs.length >= 5, `U16: expected >=5 notifications, got ${preNotifs.length}`);
             await aliceObj.page.getByRole('button', { name: 'الإشعارات والتنبيهات' }).click();
-            const nModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            let nModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await nModal.waitFor({ state: 'visible', timeout: 8000 });
+            await nModal.locator('div.rounded-2xl', { hasText: /طلب صداقتك|طلب صداقة|صداق/ }).first().click();
+            const deepFriendModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await deepFriendModal.getByText(/طلبات الصداقة/).first().waitFor({ state: 'visible', timeout: 8000 });
+            await deepFriendModal.locator('button').first().click();
+            await deepFriendModal.waitFor({ state: 'hidden', timeout: 5000 });
+
+            // Re-open NotificationCenterModal, mark all read & delete 5 notifications BEFORE resolving requests
+            await aliceObj.page.getByRole('button', { name: 'الإشعارات والتنبيهات' }).click();
+            nModal = aliceObj.page.locator('div.fixed.inset-0').last();
             await nModal.waitFor({ state: 'visible', timeout: 8000 });
             const markBtn = nModal.locator('button[title="تحديد الكل كمقروء"]');
             if ((await markBtn.count()) > 0) {
@@ -2442,63 +2715,100 @@ async function main() {
       // =======================================================================
       {
         id: 'U17',
-        name: 'U17: Multi-account isolation (5 txs each) + 2-tab cross-tab live delete/edit sync -> 15s',
+        name: 'U17: Sub-account acc_sub- isolation (5 txs each) + 2-tab cross-tab edit/settle/delete sync -> 15s',
         run: async () => {
           const uid = nextUid('u17');
           const accA = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'AccA U17', `${uid}_d1`);
-          const accB = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'AccB U17', `${uid}_d1`);
           await seedWalletCash(accA, 5000);
-          await seedWalletCash(accB, 9000);
+
+          const subId = `acc_sub-${uid}`;
+          const subUsername = `${uid}_sub`;
+          const syncSub = await apiReq('/api/sync/accounts', 'POST', {
+            userId: accA.user.id,
+            accounts: [{ id: subId, username: subUsername, name: 'Sub U17', mode: 'ONLINE' }],
+          }, { token: accA.token, bypassCooldown: true, headers: { 'x-device-id': `${uid}_d1` } });
+          assert(syncSub.status === 200, `U17: synced sub-account ${subId}`);
+          const actualSubId = (syncSub.body?.accounts || []).find((a) => a.username === subUsername)?.id || subId;
 
           const accAObj = await openAuthenticatedPage(browser, accA, `${uid}-tab1`);
           try {
-            // Create 5 direct txs on AccA (distinct amounts 10..14)
+            // Create 5 direct debts on Main accA (amounts 10..14)
             const notesA = [`${uid}_A1`, `${uid}_A2`, `${uid}_A3`, `${uid}_A4`, `${uid}_A5`];
             for (let i = 0; i < notesA.length; i++) {
-              await createDirectViaUI(accAObj.page, { kind: 'EXPENSE', dated: false, amount: String(10 + i), note: notesA[i] });
+              await createDirectViaUI(accAObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'LocalU17', amount: String(10 + i), note: notesA[i] });
             }
 
-            // Open second tab in the SAME browser context for Cross-Tab live sync check!
+            // Open second tab in the SAME browser context for Cross-Tab live edit + settle + delete sync!
             const tab2 = await accAObj.context.newPage();
             await tab2.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(tab2);
             await clickDesktopTab(tab2, /سجل المعاملات/);
             await tab2.getByText(notesA[4]).first().waitFor({ state: 'visible', timeout: 10000 });
 
-            // Delete all 5 txs on Tab 1 and verify Tab 2 updates live via BroadcastChannel/storage without reload!
-            for (const n of notesA) {
-              await deleteDirectTxUI(accAObj.page, n, true);
+            // Tab 1: Edit A1 (10 -> 15), Settle A2 (11), Delete A3, A4, A5!
+            const eCard = await ensureFeedCardExpanded(accAObj.page, notesA[0]);
+            await eCard.getByRole('button', { name: 'تعديل المعاملة' }).click();
+            const eModal = accAObj.page.locator('div.fixed.inset-0').last();
+            await eModal.locator('input[inputmode="decimal"], input[type="number"]').first().fill('15');
+            await triggerAndWaitApi(accAObj.page, '/api/transactions/modify-debt', () => eModal.locator('button[type="submit"]').click());
+            await eModal.waitFor({ state: 'hidden', timeout: 8000 });
+
+            const sCard = await ensureFeedCardExpanded(accAObj.page, notesA[1]);
+            await sCard.getByRole('button', { name: 'تأكيد السداد' }).click();
+            const sModal = accAObj.page.locator('div.fixed.inset-0').last();
+            await triggerAndWaitApi(accAObj.page, '/api/transactions/settle-direct', () => sModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+            await sModal.waitFor({ state: 'hidden', timeout: 8000 });
+
+            for (const dn of notesA.slice(2)) {
+              await deleteDirectTxUI(accAObj.page, dn, true);
             }
-            await tab2.waitForFunction((arr) => arr.every((x) => !(document.body.textContent || '').includes(x)), notesA, { timeout: 12000 });
+            // Verify Tab 2 reflects deleted A3..A5 disappearance live without reload
+            await tab2.waitForFunction((arr) => arr.every((x) => !(document.body.textContent || '').includes(x)), notesA.slice(2), { timeout: 12000 });
             await tab2.close();
 
-            // Sign in AccB in Account Switcher -> create 5 txs on AccB (20..24 = +110 -> 9110) -> verify complete isolation!
+            // Inject/Sync sub-account into UI accounts list & switch to `acc_sub-` via AccountSecurityView!
+            await accAObj.page.evaluate(async ({ sid, su, pid }) => {
+              const { storageService } = await import('/src/services/storageService.ts');
+              const existing = storageService.getAccounts();
+              if (!existing.some((a) => a.id === sid)) {
+                storageService.saveAccounts([
+                  ...existing,
+                  { id: sid, name: 'Sub U17', username: su, parentUserId: pid, mode: 'ONLINE', createdAt: new Date().toISOString() },
+                ]);
+              }
+            }, { sid: actualSubId, su: subUsername, pid: accA.user.id });
+            await accAObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(accAObj.page);
             await clickDesktopTab(accAObj.page, /الحساب والأمان/);
             await accAObj.page.getByRole('button', { name: /الحسابات/ }).first().click();
-            await accAObj.page.getByRole('button', { name: 'تسجيل الدخول' }).first().click();
-            const swModal = accAObj.page.locator('div.fixed.inset-0').last();
-            await swModal.getByPlaceholder('أدخل اسمك أو بريدك...').fill(accB.user.username);
-            await swModal.getByPlaceholder('••••••••').fill(TEST_PASSWORD);
-            await solveAntiBotChallenge(accAObj.page, swModal);
-            await triggerAndWaitApi(accAObj.page, '/api/auth/login', () => swModal.locator('form button[type="submit"]').click());
-            await swModal.waitFor({ state: 'hidden', timeout: 12000 });
-            await accAObj.page.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, accB.user.id, { timeout: 10000 });
+            const subRow = accAObj.page.locator('div.rounded-2xl.border', { hasText: `@${subUsername}` }).first();
+            await subRow.waitFor({ state: 'visible', timeout: 8000 });
+            await subRow.locator('button').first().click();
+            await accAObj.page.waitForFunction((id) => localStorage.getItem('fairshare_active_account_id_v1') === id, actualSubId, { timeout: 10000 });
 
-            const notesB = [`${uid}_B1`, `${uid}_B2`, `${uid}_B3`, `${uid}_B4`, `${uid}_B5`];
-            for (let i = 0; i < notesB.length; i++) {
-              await createDirectViaUI(accAObj.page, { kind: 'INCOME', dated: false, amount: String(20 + i), note: notesB[i] });
+            // Create 5 txs inside sub-account `acc_sub-` (amounts 20..24 = +110 cash) -> verify strict isolation!
+            const notesSub = [`${uid}_S1`, `${uid}_S2`, `${uid}_S3`, `${uid}_S4`, `${uid}_S5`];
+            for (let i = 0; i < notesSub.length; i++) {
+              await createDirectViaUI(accAObj.page, { kind: 'INCOME', dated: false, amount: String(20 + i), note: notesSub[i] });
             }
 
+            const subAuth = { token: accA.token, user: { ...accA.user, id: actualSubId, username: subUsername, name: 'Sub U17' } };
             await verifyDeepBatch15s(accAObj.page, async () => {
-              const [sA, sB] = await Promise.all([restoreLedger(accA), restoreLedger(accB)]);
-              assert(notesB.every((n) => sB.body.transactions.some((t) => t.note === n)), 'U17: AccB kept all 5 txs');
-              assert(!notesA.some((n) => sB.body.transactions.some((t) => t.note === n)), 'U17: zero AccA leakage into AccB');
-              assert(!notesB.some((n) => sA.body.transactions.some((t) => t.note === n)), 'U17: zero AccB leakage into AccA');
-            }, 'U17: Cross-tab 5 deletes + multi-account 5-tx isolation stable across 15s', {
-              auth: accB,
-              expectedWalletCash: 9110,
+              const [sMain, sSub] = await Promise.all([
+                restoreLedger(accA),
+                restoreLedger(subAuth),
+              ]);
+              assert(notesSub.every((n) => (sSub.body?.transactions || []).some((t) => t.note === n)), `U17: sub-account kept all 5 txs (got ${(sSub.body?.transactions || []).map((t) => t.note).join(',')})`);
+              assert(!notesA.some((n) => (sSub.body?.transactions || []).some((t) => t.note === n)), 'U17: zero main->sub leakage');
+              assert(!notesSub.some((n) => (sMain.body?.transactions || []).some((t) => t.note === n)), 'U17: zero sub->main leakage');
+              assert(Math.abs((sMain.body?.walletCash ?? 0) - 4985) <= 0.1, `U17: main walletCash=4985 intact (got ${sMain.body?.walletCash})`);
+            }, 'U17: Cross-tab edit/settle/delete + acc_sub- 5-tx isolation stable across 15s', {
+              auth: subAuth,
+              skipVaultCheck: true,
+              requiredNotes: notesSub,
               absentNotes: notesA,
-              staleBackupAttempt: { walletCash: 5000, transactions: [] },
+              expectedWalletCash: 110,
+              staleBackupAttempt: { walletCash: 9999, transactions: [] },
             });
           } finally {
             await accAObj.context.close();
@@ -2507,11 +2817,11 @@ async function main() {
       },
 
       // =======================================================================
-      // UNIT 18: Offline Batch 5+ (Create/Edit/Settle/Delete + 3x Reloads) + 7-Day Silent Expiry -> 15s
+      // UNIT 18: Offline Batch 5+ (Create/Edit-Guard/Settle/Delete + 3x Reloads + Step-Up + UNLOAD_BACKUP) + 7-Day Silent Expiry (4 kinds) -> 15s
       // =======================================================================
       {
         id: 'U18',
-        name: 'U18: Offline 5+ batch (create/edit/settle/delete + 3x offline reloads) + 7-day expiry -> 15s',
+        name: 'U18: Offline 5+ batch (create/settle/delete/3x-reloads/Step-Up) + 7-day expiry (4 pending kinds) -> 15s',
         run: async () => {
           const uid = nextUid('u18');
           const alice = await registerVerifyAndLogin(`${uid}_a`, `${uid}_a@fairshare-test.org`, TEST_PASSWORD, 'Alice U18', `${uid}_d1`);
@@ -2520,36 +2830,129 @@ async function main() {
           await seedWalletCash(alice, 5000);
           await seedWalletCash(bob, 5000);
 
-          // Seed 5 pending items and backdate them 8 days -> verify 7-day silent expiry (0 notifs)
-          const expiredNotes = [`${uid}_ExpOld1`, `${uid}_ExpOld2`, `${uid}_ExpOld3`, `${uid}_ExpOld4`, `${uid}_ExpOld5`];
-          const expiredIds = [];
-          for (const en of expiredNotes) {
+          // Seed 5+ pending items across ALL 4 kinds (2 new requests + 1 settlement claim + 1 modification + 1 extension) and backdate 8 days
+          const expiredNewNotes = [`${uid}_ExpNew1`, `${uid}_ExpNew2`];
+          const expiredNewIds = [];
+          for (const en of expiredNewNotes) {
             const tid = `tx-${crypto.randomUUID()}`;
-            expiredIds.push(tid);
+            expiredNewIds.push(tid);
             await apiReq('/api/transactions/create-online', 'POST', {
               senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
               transaction: { id: tid, contactName: `@${bob.user.username}`, signedAmount: -15, originalAmount: 15, remainingAmount: 15, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: en },
             }, { token: alice.token, bypassCooldown: true });
-            await apiReq('/api/test/backdate-pending-request', 'POST', {
-              transactionId: tid, username: alice.user.username, targetUsername: bob.user.username, daysAgo: 8,
-            }, { token: alice.token });
+            await apiReq('/api/test/backdate-pending-request', 'POST', { transactionId: tid, targetKind: 'TRANSACTION', daysAgo: 8 }, { token: alice.token });
           }
+
+          // 3 Confirmed debts to hold pending settlement claim, pending modification, and pending extension (all backdated 8 days!)
+          const dueIso = new Date(Date.now() + 14 * 86400000).toISOString();
+          const expDebtIds = [];
+          for (const en of [`${uid}_ExpSettle`, `${uid}_ExpMod`, `${uid}_ExpExt`]) {
+            const tid = `tx-${crypto.randomUUID()}`;
+            expDebtIds.push(tid);
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+              transaction: { id: tid, contactName: `@${bob.user.username}`, signedAmount: -20, originalAmount: 20, remainingAmount: 20, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), dueDate: dueIso, note: en },
+            }, { token: alice.token, bypassCooldown: true });
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: tid,
+            }, { token: bob.token });
+          }
+          // Pending Settlement claim
+          const settleClaimId = `tx-${crypto.randomUUID()}`;
+          await apiReq('/api/transactions/create-online', 'POST', {
+            senderUserId: bob.user.id, senderUsername: bob.user.username, senderName: bob.user.name, targetUsername: alice.user.username,
+            transaction: { id: settleClaimId, contactName: `@${alice.user.username}`, subType: 'SETTLEMENT', debtTransactionId: expDebtIds[0], signedAmount: -20, originalAmount: 20, remainingAmount: 20, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_SettleClaim` },
+          }, { token: bob.token, bypassCooldown: true });
+          await apiReq('/api/test/backdate-pending-request', 'POST', { transactionId: settleClaimId, targetKind: 'SETTLEMENT', daysAgo: 8 }, { token: bob.token });
+          // Pending Modification
+          await apiReq('/api/transactions/modify-debt', 'POST', {
+            transactionId: expDebtIds[1], actorUsername: alice.user.username, counterpartyUsername: bob.user.username, actionType: 'PROPOSE_OR_APPLY', newAmount: 35, reason: 'old mod',
+          }, { token: alice.token });
+          await apiReq('/api/test/backdate-pending-request', 'POST', { transactionId: expDebtIds[1], targetKind: 'MODIFICATION', daysAgo: 8 }, { token: alice.token });
+          // Pending Extension
+          await apiReq('/api/transactions/extend-debt', 'POST', {
+            transactionId: expDebtIds[2], actionType: 'REQUEST', requestedBy: bob.user.username, counterpartyUsername: alice.user.username, newDueDate: new Date(Date.now() + 21 * 86400000).toISOString(), reason: 'old ext',
+          }, { token: bob.token });
+          await apiReq('/api/test/backdate-pending-request', 'POST', { transactionId: expDebtIds[2], targetKind: 'EXTENSION', daysAgo: 8 }, { token: alice.token });
 
           const aliceObj = await openAuthenticatedPage(browser, alice, uid, { offlineCapable: true });
           try {
-            // Verify 7-day expired items vanished silently
             const postExpSrv = await restoreLedger(alice);
-            for (const eid of expiredIds) {
+            for (const eid of [...expiredNewIds, settleClaimId]) {
               assert(!(postExpSrv.body?.transactions || []).some((t) => t.id === eid), `U18: 8-day pending tx ${eid} silently expired`);
             }
+            const expModTx = (postExpSrv.body?.transactions || []).find((t) => t.id === expDebtIds[1]);
+            const expExtTx = (postExpSrv.body?.transactions || []).find((t) => t.id === expDebtIds[2]);
+            assert(!expModTx?.pendingAmountModification, 'U18: 8-day pending modification silently expired');
+            assert(!expExtTx?.pendingExtension, 'U18: 8-day pending extension silently expired');
 
-            // Go OFFLINE -> create 5 direct txs (20..24 = 110) -> verify offline-in-ONLINE edit guard blocks edit cleanly -> delete 2 queued offline txs (23+24=47, leaving 20+21+22=63 -> 5000-63=4937) -> 3x offline reloads!
+            // Configure PIN (1357) via AccountSecurityView UI so both client pinHash & server hasPinCode are populated!
+            aliceObj.controller.allow403Or409 = true;
+            await clickDesktopTab(aliceObj.page, /الحساب والأمان/);
+            await aliceObj.page.getByRole('button', { name: /أمان وقفل الحساب/ }).first().click();
+            const lockRow = aliceObj.page.locator('div.flex.items-center.justify-between', { has: aliceObj.page.locator('h4', { hasText: 'قفل التطبيق' }) }).first();
+            await lockRow.waitFor({ state: 'visible', timeout: 8000 });
+            await lockRow.locator('label').first().click();
+            await aliceObj.page.getByText(/أدخل رمز PIN الجديد/).first().waitFor({ state: 'visible', timeout: 8000 });
+            for (const d of ['1', '3', '5', '7']) {
+              await aliceObj.page.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+            }
+            await aliceObj.page.getByText(/أعد إدخال رمز PIN للتأكيد/).first().waitFor({ state: 'visible', timeout: 8000 });
+            const pinUpdatePromise = aliceObj.page
+              .waitForResponse((r) => r.url().includes('/api/auth/update-profile'), { timeout: 10000 })
+              .catch(() => null);
+            for (const d of ['1', '3', '5', '7']) {
+              await aliceObj.page.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+            }
+            const firstPinResp = await pinUpdatePromise;
+            if (firstPinResp && firstPinResp.status() !== 200) {
+              const pwInput = aliceObj.page.getByPlaceholder('كلمة المرور الحالية');
+              await pwInput.waitFor({ state: 'visible', timeout: 6000 });
+              await pwInput.fill(TEST_PASSWORD);
+              await triggerAndWaitApi(aliceObj.page, '/api/auth/update-profile', () =>
+                aliceObj.page.getByRole('button', { name: 'تأكيد', exact: true }).click()
+              );
+            }
+            aliceObj.controller.allow403Or409 = false;
+            await aliceObj.page.getByText(/مفعل \(رمز PIN\)/).first().waitFor({ state: 'visible', timeout: 8000 });
+
+            // Verify PENDING_UNLOAD_BACKUP recovery: abort /api/sync/backup once while adding a zero-balance contact, trigger beforeunload, verify fairshare_pending_unload_backup_v1 is saved, then reload online & verify server recovery!
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            await aliceObj.page.route('**/api/sync/backup', (route) => route.abort('failed'));
+            await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
+            await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+            await aliceObj.page.getByRole('button', { name: /إضافة جهة اتصال/ }).first().click();
+            const addCModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await addCModal.locator('input[type="text"]').first().fill(`${uid}_UnloadPeer`);
+            await addCModal.locator('button[type="submit"]').click();
+            await addCModal.waitFor({ state: 'hidden', timeout: 8000 });
+            await aliceObj.page.waitForTimeout(300);
+            const hasUnloadBackup = await aliceObj.page.evaluate(() => {
+              window.dispatchEvent(new Event('beforeunload'));
+              return Boolean(localStorage.getItem('fairshare_pending_unload_backup_v1'));
+            });
+            assert(hasUnloadBackup, 'U18: PENDING_UNLOAD_BACKUP stored on failed backup / unload');
+            await aliceObj.page.unroute('**/api/sync/backup');
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await unlockPinIfLocked(aliceObj.page, '1357');
+            await waitForAuthenticatedShell(aliceObj.page);
+            await aliceObj.page.waitForTimeout(1200);
+            const postUnloadSrv = await restoreLedger(alice);
+            assert((postUnloadSrv.body?.contacts || []).some((c) => c.name === `${uid}_UnloadPeer`), 'U18: PENDING_UNLOAD_BACKUP flushed to server on recovery');
+            const baseOnlineWallet = Number(postUnloadSrv.body?.walletCash);
+            assert(Number.isFinite(baseOnlineWallet) && baseOnlineWallet >= 4900 && baseOnlineWallet <= 5000, `U18: valid post-unload walletCash=${baseOnlineWallet}`);
+
+            // Go OFFLINE -> create 5 direct txs (3 expenses 20..22 + 2 direct debts 23..24) -> verify edit & settle guards -> delete Off3 (22) & Off5 (24) -> verify offline direct outbox -> 3x offline reloads!
             await aliceObj.setOfflineMode(true);
             const offNotes = [`${uid}_Off1`, `${uid}_Off2`, `${uid}_Off3`, `${uid}_Off4`, `${uid}_Off5`];
-            for (let i = 0; i < offNotes.length; i++) {
-              await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: false, amount: String(20 + i), note: offNotes[i], isOffline: true });
-            }
-            // Verify offline-in-ONLINE edit guard blocks modification without mutating wallet cash
+            await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: false, amount: '20', note: offNotes[0], isOffline: true });
+            await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: false, amount: '21', note: offNotes[1], isOffline: true });
+            await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: false, amount: '22', note: offNotes[2], isOffline: true });
+            await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'OffPeerU18', amount: '23', note: offNotes[3], isOffline: true });
+            await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'OffPeerU18', amount: '24', note: offNotes[4], isOffline: true });
+
+            // Verify offline-in-ONLINE edit guard blocks modification cleanly
             const guardCard = await ensureFeedCardExpanded(aliceObj.page, offNotes[0]);
             await guardCard.getByRole('button', { name: 'تعديل المعاملة' }).click();
             const gModal = aliceObj.page.locator('div.fixed.inset-0').last();
@@ -2559,39 +2962,67 @@ async function main() {
             await gModal.locator('button').first().click().catch(() => {});
             await gModal.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
-            for (const dn of [offNotes[3], offNotes[4]]) {
+            // Verify offline-in-ONLINE settle guard blocks unilateral settlement while offline
+            const offSettleCard = await ensureFeedCardExpanded(aliceObj.page, offNotes[3]);
+            await offSettleCard.getByRole('button', { name: 'تأكيد السداد' }).click();
+            const osModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await osModal.getByRole('button', { name: 'تأكيد السداد' }).click();
+            await aliceObj.page.getByText(/تتطلب اتصالاً بالإنترنت|يتطلب وضع الأونلاين اتصالاً بالإنترنت/).first().waitFor({ state: 'visible', timeout: 6000 });
+            await osModal.locator('button').first().click().catch(() => {});
+            await osModal.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+
+            // Delete Off3 ($22) & Off5 ($24) while OFFLINE (cancelling queued offline direct ops)!
+            for (const dn of [offNotes[2], offNotes[4]]) {
               await deleteDirectTxUI(aliceObj.page, dn, false);
             }
 
-            // 3x Real Browser Reloads WHILE STILL OFFLINE (cash = 5000 - (20+21+22) = 4937)
+            // Verify fairshare_offline_direct_outbox_v1 is populated before 3x offline reloads
+            const hasOutbox = await aliceObj.page.evaluate(() => Boolean(localStorage.getItem('fairshare_offline_direct_outbox_v1')));
+            assert(hasOutbox, 'U18: fairshare_offline_direct_outbox_v1 populated during offline batch');
+
+            // 3x Real Browser Reloads WHILE STILL OFFLINE (unlock SecurityLockScreen with PIN 1357 each reload)
+            const expectedOfflineWallet = baseOnlineWallet - 20 - 21 - 23;
             for (let r = 1; r <= 3; r++) {
               await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+              await unlockPinIfLocked(aliceObj.page, '1357');
               await waitForAuthenticatedShell(aliceObj.page);
               await aliceObj.page.waitForTimeout(200);
               const bal = await getDisplayedHeaderBalances(aliceObj.page);
-              assert(Math.abs(bal.walletCash - 4937) <= 0.1, `U18 Offline Reload #${r}: wallet=${bal.walletCash} vs 4937`);
+              assert(Math.abs(bal.walletCash - expectedOfflineWallet) <= 0.1, `U18 Offline Reload #${r}: wallet=${bal.walletCash} vs ${expectedOfflineWallet}`);
             }
 
-            // Reconnect -> Auto-flush batch -> verify 15s deep stability!
-            const batchP = aliceObj.page.waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 }).catch(() => null);
+            // Reconnect -> StepUpBatchSyncModal opens -> enter PIN 1357 -> sync-direct-batch flushes!
+            aliceObj.controller.allow403Or409 = true;
+            const batchP = aliceObj.page.waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 });
             await aliceObj.setOfflineMode(false);
+            const stepModal = aliceObj.page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأكيد الهوية|رمز PIN|Security Check/ }).last();
+            await stepModal.waitFor({ state: 'visible', timeout: 12000 }).catch(() => {});
+            if ((await stepModal.count()) > 0 && (await stepModal.isVisible().catch(() => false))) {
+              for (const d of ['1', '3', '5', '7']) {
+                await stepModal.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+              }
+            }
             await batchP;
+            aliceObj.controller.allow403Or409 = false;
             await aliceObj.page.waitForTimeout(500);
 
             const postRec = await restoreLedger(alice);
-            const keptIds = offNotes.slice(0, 3).map((n) => postRec.body.transactions.find((t) => t.note === n).id);
+            const keptIds = [offNotes[0], offNotes[1], offNotes[3]].map((n) => postRec.body.transactions.find((t) => t.note === n).id);
 
             await verifyDeepBatch15s(aliceObj.page, async () => {
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-              for (const kn of offNotes.slice(0, 3)) {
+              for (const kn of [offNotes[0], offNotes[1], offNotes[3]]) {
                 await aliceObj.page.getByText(kn).first().waitFor({ state: 'visible', timeout: 8000 });
               }
-            }, 'U18: Offline 5-tx batch (edit-guard/delete/3x-reload/flush) + 7d expiry stable across 15s', {
+              const s = await restoreLedger(alice);
+              assert((s.body?.contacts || []).some((c) => c.name === `${uid}_UnloadPeer`), 'U18: UnloadPeer stayed persisted online');
+            }, 'U18: Offline 5-tx batch (edit/settle-guard/delete/3x-reload/UNLOAD_BACKUP/Step-Up/flush) + 7d 4-kind expiry stable across 15s', {
               auth: alice,
+              pinCode: '1357',
               requiredTxIds: keptIds,
-              absentTxIds: expiredIds,
-              absentNotes: [...offNotes.slice(3), ...expiredNotes],
-              expectedWalletCash: 4937,
+              absentTxIds: [...expiredNewIds, settleClaimId],
+              absentNotes: [offNotes[2], offNotes[4], ...expiredNewNotes, `${uid}_SettleClaim`],
+              expectedWalletCash: expectedOfflineWallet,
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
             });
           } finally {
