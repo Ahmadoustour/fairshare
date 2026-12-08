@@ -12658,6 +12658,17 @@ export default function App() {
           : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
       }, user.id);
     }
+    if (isNewRegistration) {
+      const regSettings = storageService.getSettings(targetAcc.id, targetAcc.mode);
+      const isRegArabic = (regSettings.language || settingsRef.current.language || 'ar') === 'ar';
+      notificationService.addNotification({
+        type: 'ACCOUNT_CREATED',
+        title: isRegArabic ? '✨ تم إنشاء حساب جديد' : '✨ New Account Created',
+        message: isRegArabic
+          ? `مرحباً بك! تم تسجيل حسابك الجديد "${user.name || user.username}" بنجاح في تطبيق FairShare.`
+          : `Welcome! Your new account "${user.name || user.username}" was registered successfully in FairShare.`,
+      }, user.id);
+    }
     setNotifications(notificationService.getNotifications(targetAcc.id));
     if (isNewRegistration && targetAcc.mode === 'ONLINE') {
       storageService.saveWalletCash(0, targetAcc.id, 'ONLINE');
