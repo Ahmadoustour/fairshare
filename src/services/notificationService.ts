@@ -839,6 +839,26 @@ class NotificationService {
       if (storage) {
         storage.removeItem(this.getStorageKey(accountId));
         storage.removeItem(this.getDeletedStorageKey(accountId));
+        storage.removeItem(`fairshare_notifications_${accountId}`);
+        const deadlineRaw = storage.getItem(NOTIFIED_CACHE_KEY);
+        if (deadlineRaw) {
+          try {
+            const parsed = JSON.parse(deadlineRaw);
+            if (parsed && typeof parsed === 'object') {
+              const prefix = `deadline_${accountId}_`;
+              let changed = false;
+              for (const k of Object.keys(parsed)) {
+                if (k.startsWith(prefix)) {
+                  delete parsed[k];
+                  changed = true;
+                }
+              }
+              if (changed) {
+                storage.setItem(NOTIFIED_CACHE_KEY, JSON.stringify(parsed));
+              }
+            }
+          } catch {}
+        }
       }
     } catch {}
     this.dispatchUpdateEvent();

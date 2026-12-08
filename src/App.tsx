@@ -12343,8 +12343,17 @@ export default function App() {
     storageService.clearOfflineDirectOutbox(id);
     storageService.clearOfflineDirectQuarantine(id);
     if (serverUserId && serverUserId !== id) {
+      notificationService.clearAccountNotifications(serverUserId);
       storageService.clearOfflineDirectOutbox(serverUserId);
       storageService.clearOfflineDirectQuarantine(serverUserId);
+      storageService.purgeOnlineVault(serverUserId);
+    }
+    if (targetUsername) {
+      notificationService.clearAccountNotifications(targetUsername);
+      const cleanU = cleanUsername(targetUsername);
+      if (cleanU && cleanU !== targetUsername) {
+        notificationService.clearAccountNotifications(cleanU);
+      }
     }
     refreshOfflineDirectOutboxCount();
     storageService.purgeOnlineVault(id);
@@ -12428,6 +12437,9 @@ export default function App() {
         clearPendingUnloadBackup();
         setAuthUser(null);
         apiService.clearSession();
+        notificationService.clearAccountNotifications('acc_current');
+        notificationService.clearAccountNotifications('acc_main');
+        notificationService.clearAccountNotifications('default');
         storageService.purgeOnlineVault('acc_current');
         storageService.purgeOnlineVault('acc_main');
         setContacts([]);
@@ -12437,6 +12449,8 @@ export default function App() {
         setAcceptedFriends([]);
         setUnfriendedPeers([]);
         unfriendedPeersRef.current = [];
+        setFriendRequestsCount(0);
+        setNotifications([]);
         currentWalletCashRef.current = 0;
         const nextDelCashSettings = { ...settingsRef.current, currentWalletCash: 0 };
         settingsRef.current = nextDelCashSettings;
@@ -12473,6 +12487,20 @@ export default function App() {
     transactionsRef.current = [];
     setContacts([]);
     setTransactions([]);
+    setNotifications([]);
+    if (isNewRegistration) {
+      notificationService.clearAccountNotifications(user.id);
+      if (user.username) {
+        notificationService.clearAccountNotifications(user.username);
+        const cleanRegU = cleanUsername(user.username);
+        if (cleanRegU && cleanRegU !== user.username) {
+          notificationService.clearAccountNotifications(cleanRegU);
+        }
+      }
+      notificationService.clearAccountNotifications('acc_current');
+      notificationService.clearAccountNotifications('acc_main');
+      notificationService.clearAccountNotifications('default');
+    }
     const initialCash = typeof user.walletCash === 'number' ? user.walletCash : 0;
     const nextAuthInitSettings = { ...settingsRef.current, currentWalletCash: initialCash };
     settingsRef.current = nextAuthInitSettings;

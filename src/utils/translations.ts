@@ -36,7 +36,7 @@ export const TRANSLATIONS = {
     overallNetTitle: 'صافي الديون المعلقة مع الناس',
     youOweInTotal: 'إجمالي ديون عليك مطلوب سدادها',
     youAreOwedInTotal: 'إجمالي أموال لك عند الناس',
-    allSettled: 'ذمتك المالية مصفّاة بالكامل (0.00)',
+    allSettled: 'ذمتك المالية مصفّاة بالكامل',
     
     // Quick Input Modes
     tabDebt: 'معاملة دين',
@@ -137,7 +137,7 @@ export const TRANSLATIONS = {
     overallNetTitle: 'Net Pending Debts with People',
     youOweInTotal: 'Total debts you need to pay',
     youAreOwedInTotal: 'Total money owed to you by people',
-    allSettled: 'Your financial balance is completely settled (0.00)',
+    allSettled: 'Your financial balance is completely settled',
 
     // Quick Input Modes
     tabDebt: 'Debt Transaction',

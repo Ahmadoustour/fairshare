@@ -1123,20 +1123,168 @@ async function saveUserNotificationsBucket(
 
 async function deleteUserNotificationsBucket(uKey: string): Promise<void> {
   if (!uKey) return;
+  const cleanLow = String(uKey).trim().toLowerCase().replace(/^@+/, '');
   if (memoryNotificationsStore) {
-    delete memoryNotificationsStore.itemsByUser[uKey];
-    delete memoryNotificationsStore.deletedIdsByUser[uKey];
+    for (const existingKey of Object.keys(memoryNotificationsStore.itemsByUser)) {
+      if (existingKey === uKey || existingKey.trim().toLowerCase().replace(/^@+/, '') === cleanLow) {
+        delete memoryNotificationsStore.itemsByUser[existingKey];
+      }
+    }
+    for (const existingKey of Object.keys(memoryNotificationsStore.deletedIdsByUser)) {
+      if (existingKey === uKey || existingKey.trim().toLowerCase().replace(/^@+/, '') === cleanLow) {
+        delete memoryNotificationsStore.deletedIdsByUser[existingKey];
+      }
+    }
   }
-  persistedNotificationHashes.delete(uKey);
+  for (const hKey of Array.from(persistedNotificationHashes.keys())) {
+    if (hKey === uKey || hKey.trim().toLowerCase().replace(/^@+/, '') === cleanLow) {
+      persistedNotificationHashes.delete(hKey);
+    }
+  }
   deleteSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, uKey);
+  if (cleanLow && cleanLow !== uKey) {
+    deleteSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, cleanLow);
+  }
   if (isCloudflareConfigured()) {
     const cfg = getCloudflareConfig();
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
-      await queryCloudflareD1('DELETE FROM notifications WHERE user_key = ?;', [uKey]).catch(() => {});
+      await queryCloudflareD1(
+        'DELETE FROM notifications WHERE user_key = ? OR LOWER(user_key) = ?;',
+        [uKey, cleanLow]
+      ).catch(() => {});
     }
     if (cfg.kvNamespaceId) {
-      await deleteCloudflareKV(`fairshare_notif:${encodeURIComponent(uKey)}`).catch(() => {});
+      const kvCandidates = Array.from(new Set([uKey, cleanLow, cleanLow ? `@${cleanLow}` : ''].filter(Boolean)));
+      await Promise.all(
+        kvCandidates.map((ck) => deleteCloudflareKV(`fairshare_notif:${encodeURIComponent(ck)}`).catch(() => {}))
+      );
+    }
+  }
+}
+
+async function purgeNotificationKeysEverywhere(rawKeys: string[]): Promise<void> {
+  const cleanSet = new Set<string>();
+  const rawSet = new Set<string>();
+  for (const k of rawKeys) {
+    const raw = String(k || '').trim();
+    if (!raw) continue;
+    rawSet.add(raw);
+    const low = raw.toLowerCase();
+    rawSet.add(low);
+    const stripped = low.replace(/^@+/, '');
+    if (stripped) {
+      cleanSet.add(stripped);
+      rawSet.add(stripped);
+      rawSet.add(`@${stripped}`);
+    }
+  }
+  if (cleanSet.size === 0 && rawSet.size === 0) return;
+
+  const matchesPurgedKey = (candidate: string): boolean => {
+    const trimmed = String(candidate || '').trim();
+    if (!trimmed) return false;
+    const low = trimmed.toLowerCase();
+    const stripped = low.replace(/^@+/, '');
+    return rawSet.has(trimmed) || rawSet.has(low) || (Boolean(stripped) && cleanSet.has(stripped));
+  };
+
+  if (memoryNotificationsStore) {
+    for (const k of Object.keys(memoryNotificationsStore.itemsByUser)) {
+      if (matchesPurgedKey(k)) {
+        delete memoryNotificationsStore.itemsByUser[k];
+      }
+    }
+    for (const k of Object.keys(memoryNotificationsStore.deletedIdsByUser)) {
+      if (matchesPurgedKey(k)) {
+        delete memoryNotificationsStore.deletedIdsByUser[k];
+      }
+    }
+  }
+
+  for (const k of Array.from(persistedNotificationHashes.keys())) {
+    if (matchesPurgedKey(k)) {
+      persistedNotificationHashes.delete(k);
+    }
+  }
+
+  try {
+    for (const entry of readAllSplitJsonDir<NotificationBucketRecord>(NOTIFICATIONS_SPLIT_DIR)) {
+      if (entry.key && matchesPurgedKey(entry.key)) {
+        deleteSplitJsonFile(NOTIFICATIONS_SPLIT_DIR, entry.key);
+      }
+    }
+  } catch {}
+
+  const deleteTargets = Array.from(new Set([...rawSet, ...cleanSet].filter(Boolean)));
+  await Promise.all(deleteTargets.map((k) => deleteUserNotificationsBucket(k)));
+
+  // Prune matching buckets from legacy monolithic notifications.json so cold restarts never re-import deleted notifications
+  const legacyNotifFiles = isTest
+    ? [NOTIFICATIONS_FILE]
+    : Array.from(new Set([
+        NOTIFICATIONS_FILE,
+        path.join(ROOT_SERVER_DATA, 'notifications.json'),
+        path.join(process.cwd(), 'api', 'server-data', 'notifications.json'),
+        path.join(appDir, 'server-data', 'notifications.json'),
+      ]));
+  for (const filePath of legacyNotifFiles) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8') || '{}');
+      if (!parsed || typeof parsed !== 'object') continue;
+      let changedLegacyFile = false;
+      if (parsed.itemsByUser && typeof parsed.itemsByUser === 'object') {
+        for (const k of Object.keys(parsed.itemsByUser)) {
+          if (matchesPurgedKey(k)) {
+            delete parsed.itemsByUser[k];
+            changedLegacyFile = true;
+          }
+        }
+      }
+      if (parsed.deletedIdsByUser && typeof parsed.deletedIdsByUser === 'object') {
+        for (const k of Object.keys(parsed.deletedIdsByUser)) {
+          if (matchesPurgedKey(k)) {
+            delete parsed.deletedIdsByUser[k];
+            changedLegacyFile = true;
+          }
+        }
+      }
+      if (changedLegacyFile) {
+        fs.writeFileSync(filePath, JSON.stringify(parsed, null, 2), 'utf-8');
+      }
+    } catch {}
+  }
+
+  // Prune matching buckets from legacy monolithic Cloudflare KV ('fairshare_notifications') so lazy migration never resurrects them
+  if (isCloudflareConfigured()) {
+    const cfg = getCloudflareConfig();
+    if (cfg.kvNamespaceId) {
+      try {
+        const legacyKv = await getCloudflareKV<ServerNotificationsStore>('fairshare_notifications');
+        if (legacyKv && typeof legacyKv === 'object') {
+          let changedLegacyKv = false;
+          if (legacyKv.itemsByUser && typeof legacyKv.itemsByUser === 'object') {
+            for (const k of Object.keys(legacyKv.itemsByUser)) {
+              if (matchesPurgedKey(k)) {
+                delete legacyKv.itemsByUser[k];
+                changedLegacyKv = true;
+              }
+            }
+          }
+          if (legacyKv.deletedIdsByUser && typeof legacyKv.deletedIdsByUser === 'object') {
+            for (const k of Object.keys(legacyKv.deletedIdsByUser)) {
+              if (matchesPurgedKey(k)) {
+                delete legacyKv.deletedIdsByUser[k];
+                changedLegacyKv = true;
+              }
+            }
+          }
+          if (changedLegacyKv) {
+            await putCloudflareKV('fairshare_notifications', legacyKv).catch(() => {});
+          }
+        }
+      } catch {}
     }
   }
 }
@@ -12979,6 +13127,12 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       saveUserRecord(newUser),
       ...modifiedPrevUsers.map((u) => saveUserRecord(u)),
       removeRetiredEmail(cleanEmail),
+      purgeNotificationKeysEverywhere([
+        newUser.id,
+        newUser.username,
+        cleanEmail,
+        canonEmail,
+      ].filter(Boolean)),
     ]);
 
     // Synchronize newly created user with Firestore cloud database immediately
@@ -13646,7 +13800,15 @@ app.post(['/api/auth/register-verify', '/auth/register-verify', '/api/auth/verif
     registerOriginDeviceOnUser(newUser, regThreat);
     const { token: regToken } = createUserSession(newUser, res, req);
 
-    await saveUserRecord(newUser);
+    await Promise.all([
+      saveUserRecord(newUser),
+      purgeNotificationKeysEverywhere([
+        newUser.id,
+        newUser.username,
+        cleanPendingEmail,
+        canonEmail,
+      ].filter(Boolean)),
+    ]);
     pendingRegistrations.delete(cleanEmail);
     await deleteStoredPendingRegistration(cleanEmail);
     if (canonEmail && canonEmail !== cleanEmail) {
@@ -17238,15 +17400,25 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
     // Purge notifications belonging to the deleted user & scrub deleted username from counterparty notifications
     try {
-      const nStore = await getUserNotificationsBucket(Array.from(delLedgerKeys));
+      const notifOwnerKeys = Array.from(
+        new Set(
+          [
+            ...ownerInfo.ownerIds,
+            ...ownerInfo.ownerUsernames,
+            cleanId,
+            targetUid,
+            cleanUser,
+            targetUname,
+            cleanEmail,
+            targetUemail,
+            cleanEmail ? canonicalizeEmail(cleanEmail) : '',
+            targetUemail ? canonicalizeEmail(targetUemail) : '',
+          ].filter(Boolean)
+        )
+      );
+      const nStore = await getUserNotificationsBucket(Array.from(new Set([...delLedgerKeys, ...notifOwnerKeys])));
       const dirtyNotifKeys = new Set<string>();
-      for (const k of [...ownerInfo.ownerIds, ...ownerInfo.ownerUsernames]) {
-        if (nStore.itemsByUser[k] || nStore.deletedIdsByUser[k]) {
-          delete nStore.itemsByUser[k];
-          delete nStore.deletedIdsByUser[k];
-        }
-        await deleteUserNotificationsBucket(k);
-      }
+      await purgeNotificationKeysEverywhere(notifOwnerKeys);
       const scrubNotifText = (val: any): string => {
         let out = String(val || '');
         for (const u of ownerInfo.ownerUsernames) {

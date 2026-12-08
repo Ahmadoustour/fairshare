@@ -521,9 +521,10 @@ async function runSuite() {
   });
 
   const onlyM15 = process.argv.includes('--only-m15') || process.env.E2E_ONLY_M15 === 'true';
+  const onlyM16 = process.argv.includes('--only-m16') || process.env.E2E_ONLY_M16 === 'true';
 
   try {
-    if (!onlyM15) {
+    if (!onlyM15 && !onlyM16) {
     // =========================================================================
     // M1: Insufficient Wallet Balance Settlement Block (verify-financial-invariants-live.mjs 4.3)
     // =========================================================================
@@ -2609,13 +2610,14 @@ async function runSuite() {
         await context.close();
       }
     }
-    } // end if (!onlyM15)
+    } // end if (!onlyM15 && !onlyM16)
 
     // =========================================================================
     // M15: Real Chromium UI: Email Change (old -> new) -> Delete Account OTP strictly to new ->
     //      Deleted/Old Logins Blocked BEFORE & AFTER Re-Registering with Same Gmail & Username ->
     //      Clean UI/localStorage across Reload + Counterparty Frozen ArchiveView Snapshot
     // =========================================================================
+    if (!onlyM16) {
     {
       console.log('\n▶ Scenario M15: Real Browser UI Email Change -> Account Deletion -> Re-Registration & Deleted-Login Isolation');
       const u = nextUid('m15');
@@ -2813,6 +2815,45 @@ async function runSuite() {
         const oldTxVisibleInFreshUi = await alicePage.getByText('M15_SETTLED_DEBT').count();
         assert(oldTxVisibleInFreshUi === 0, 'M15 UI: Zero old transactions rendered in freshly registered UI');
 
+        // Verify zero notifications leaked from deleted account via API, localStorage, or NotificationCenterModal UI
+        const m15FreshNotifsRes = await apiReq(
+          `/api/notifications?username=${encodeURIComponent(uAlice)}&userId=${encodeURIComponent(freshSession.user.id)}`,
+          'GET',
+          null,
+          { token: freshSession.token }
+        );
+        assert(
+          m15FreshNotifsRes.status === 200 &&
+            (m15FreshNotifsRes.body?.notifications || []).length === 0 &&
+            (m15FreshNotifsRes.body?.deletedIds || []).length === 0,
+          'M15 UI: Re-registered account receives 0 server notifications & 0 deletedIds from deleted account'
+        );
+        const m15OldLocalKeys = await alicePage.evaluate(
+          ({ oldId, oldU }) => ({
+            oldNotif: localStorage.getItem(`fairshare_notifications_v1_${oldId}`),
+            oldUserNotif: localStorage.getItem(`fairshare_notifications_v1_${oldU}`),
+            oldDeletedMap: localStorage.getItem(`fairshare_deleted_notifications_v1_${oldId}`),
+          }),
+          { oldId: alice.user.id, oldU: uAlice }
+        );
+        assert(
+          !m15OldLocalKeys.oldNotif && !m15OldLocalKeys.oldUserNotif && !m15OldLocalKeys.oldDeletedMap,
+          'M15 UI: Deleted account localStorage notification keys remain completely purged'
+        );
+        await alicePage.getByTitle('الإشعارات والتنبيهات').first().click();
+        const m15NotifModal = alicePage.locator('div.fixed', { hasText: 'الإشعارات' }).last();
+        await m15NotifModal.waitFor({ state: 'visible', timeout: 5000 });
+        const m15NotifModalTxt = (await m15NotifModal.textContent()) || '';
+        assert(
+          !m15NotifModalTxt.includes(uPeer) &&
+            !m15NotifModalTxt.includes('تم تغيير البريد الإلكتروني') &&
+            !m15NotifModalTxt.includes('M15_SETTLED_DEBT') &&
+            !m15NotifModalTxt.includes('تسجيل دخول ناجح'),
+          'M15 UI: Notification Center in re-registered account contains zero notifications from deleted account'
+        );
+        await m15NotifModal.locator('button').first().click();
+        await m15NotifModal.waitFor({ state: 'hidden', timeout: 5000 });
+
         // 5. AFTER re-registration: log out via UI & confirm deleted account's oldPass / oldGmail CANNOT log in!
         await clickDesktopTab(alicePage, /الحساب والأمان/);
         await alicePage.getByRole('button', { name: /تسجيل الخروج/ }).first().click();
@@ -2873,9 +2914,178 @@ async function runSuite() {
         await peerCtx.close();
       }
     }
+    } // end if (!onlyM16)
+
+    // =========================================================================
+    // M16: Real Chromium UI: Account receives server & local notifications (friend accept, tx confirmed, reminder) ->
+    //      Delete Account in UI -> Immediately re-register with EXACT same Gmail, username & display name ->
+    //      Confirm server polling + reload + Notification Center UI show ZERO restored notifications!
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M16: Real Browser UI Delete Account & Re-Register Same Gmail/Name/Username Notification Isolation');
+      const u = nextUid('m16');
+      const sameUsername = `${u}_user`;
+      const sameGmail = `${u}.same@gmail.com`;
+      const sameDisplayName = `Same Name ${u}`;
+      const pass1 = 'M16AlphaPass!91';
+      const pass2 = 'M16BetaPass!82';
+
+      const acc1 = await registerVerifyAndLogin(sameUsername, sameGmail, pass1, sameDisplayName, 'm16_dev_1');
+      const peer = await registerVerifyAndLogin(`${u}_peer`, `${u}.peer@gmail.com`, TEST_PASSWORD, `Peer ${u}`, 'm16_peer_1');
+      await makeFriends(acc1, peer);
+      await seedLedger(acc1, { walletCash: 600 });
+      await seedLedger(peer, { walletCash: 600 });
+
+      const peerRest = await restoreLedger(peer);
+      const acc1CardAtPeer = (peerRest.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === acc1.user.username.toLowerCase());
+      assert(Boolean(acc1CardAtPeer), 'M16: Mutual friend card provisioned before debt & notification seeding');
+
+      const txId = `tx-${u}-notif`;
+      await seedOnlinePeerTxWithStatus(peer, acc1, 'ACCEPT', acc1CardAtPeer, {
+        id: txId,
+        originalAmount: 50,
+        signedAmount: -50,
+        originalCurrency: 'USD',
+        note: 'M16_DEBT_NOTIF',
+        date: new Date().toISOString(),
+      });
+
+      // Trigger a real server DEBT_REMINDER_RECEIVED notification from creditor (peer) -> debtor (acc1)
+      const remRes = await apiReq(
+        '/api/transactions/send-debt-reminder',
+        'POST',
+        {
+          transactionId: txId,
+          senderUsername: peer.user.username,
+          targetUsername: acc1.user.username,
+        },
+        { token: peer.token, bypassCooldown: true }
+      );
+      assert(remRes.status === 200, `M16: Peer sent server reminder notification to acc1 (status=${remRes.status}, err=${remRes.body?.error || ''})`);
+
+      // Creditor (peer) settles debt cleanly so acc1 has 0.00 balance and can delete account
+      const settleRes = await apiReq(
+        '/api/transactions/partial-repayment',
+        'POST',
+        {
+          debtTransactionId: txId,
+          actorUsername: peer.user.username,
+          payerUsername: acc1.user.username,
+          recipientUsername: peer.user.username,
+          paymentAmount: 50,
+          currency: 'USD',
+          paymentCurrency: 'USD',
+        },
+        { token: peer.token }
+      );
+      assert(settleRes.status === 200 && settleRes.body?.isSettled, `M16: Debt settled before account deletion (${settleRes.body?.error || settleRes.status})`);
+
+      const { context: ctx, page } = await openAuthenticatedPage(browser, acc1);
+      try {
+        // Confirm Notification Center receives & renders Account 1's server notifications before deletion
+        await page.waitForTimeout(1000);
+        await page.getByTitle('الإشعارات والتنبيهات').first().click();
+        const modalBefore = page.locator('div.fixed', { hasText: 'الإشعارات' }).last();
+        await modalBefore.waitFor({ state: 'visible', timeout: 8000 });
+        await modalBefore.getByText(new RegExp(peer.user.username)).first().waitFor({ state: 'visible', timeout: 10000 });
+        const beforeCount = await modalBefore.locator('div.rounded-2xl.border').count();
+        assert(beforeCount >= 1, `M16 UI: Account 1 displays server notifications before deletion (count=${beforeCount})`);
+        await modalBefore.locator('button').first().click();
+        await modalBefore.waitFor({ state: 'hidden', timeout: 5000 });
+
+        // Delete Account 1 via real AccountSecurityView UI modal
+        await clickDesktopTab(page, /الحساب والأمان/);
+        await page.getByRole('button', { name: /الحسابات/ }).first().click();
+        await page.locator('button[title="حذف الحساب"]').first().click();
+        const delModal = page.locator('div.fixed', { hasText: 'الحذف النهائي للحساب' }).last();
+        await delModal.waitFor({ state: 'visible', timeout: 10000 });
+        await delModal.getByText(/الحساب مصفّى بالكامل/).waitFor({ state: 'visible', timeout: 10000 });
+        await delModal.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill(pass1);
+
+        const delOtpReq = await triggerAndWaitApi(
+          page,
+          '/api/auth/delete-account/request-otp',
+          () => delModal.getByRole('button', { name: /إرسال رمز التحقق/ }).click(),
+          { anyStatus: true }
+        );
+        const delOtpBody = await delOtpReq.text().catch(() => '');
+        assert(delOtpReq.status() === 200, `M16 UI: Requested account deletion OTP (status=${delOtpReq.status()}, body=${delOtpBody})`);
+        const delOtp = await getOtpFor(sameGmail, acc1.user.id);
+        assert(Boolean(delOtp), 'M16 UI: Retrieved account deletion OTP');
+        await delModal.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(delOtp);
+
+        const delExec = await triggerAndWaitApi(page, '/api/auth/delete-account', () =>
+          delModal.getByRole('button', { name: 'حذف الحساب نهائياً' }).click()
+        );
+        assert(delExec.status() === 200, `M16 UI: Deleted Account 1 via UI (status=${delExec.status()})`);
+        await page.getByRole('button', { name: 'تسجيل الدخول' }).first().waitFor({ state: 'visible', timeout: 15000 });
+
+        // Re-register Account 2 immediately in the SAME browser with EXACT same Gmail, username, and display name
+        if (process.env.LIVE_TEST_BOT_SECRET) {
+          await page.route('**/api/auth/handshake*', async (route) => {
+            const headers = {
+              ...route.request().headers(),
+              'x-live-test-secret': process.env.LIVE_TEST_BOT_SECRET,
+            };
+            await route.continue({ headers });
+          });
+        }
+        const newAccBtn = page.getByRole('button', { name: 'حساب جديد' }).first();
+        await triggerAndWaitApi(page, '/api/auth/handshake', () => newAccBtn.click());
+        await page.getByPlaceholder('مثال: محمد علي').fill(sameDisplayName);
+        await page.getByPlaceholder('user_2026').fill(sameUsername);
+        await page.getByPlaceholder('user@example.com').fill(sameGmail);
+        await page.locator('form input[type="password"]').first().fill(pass2);
+        await solveAntiBotChallenge(page);
+        const reg2Res = await triggerAndWaitApi(page, '/api/auth/register-init', () =>
+          page.getByRole('button', { name: 'إنشاء الحساب' }).click()
+        );
+        assert(reg2Res.status() === 201, `M16 UI: Created Account 2 with same Gmail, username, and display name (status=${reg2Res.status()})`);
+        await page.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+
+        // Wait for background /api/notifications polling & reload browser to verify zero restored notifications
+        await page.waitForResponse((r) => r.url().includes('/api/notifications') && r.status() === 200, { timeout: 10000 }).catch(() => null);
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await page.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+        await page.waitForResponse((r) => r.url().includes('/api/notifications') && r.status() === 200, { timeout: 10000 }).catch(() => null);
+
+        const acc2Session = await page.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
+        assert(Boolean(acc2Session?.user?.id) && acc2Session.user.id !== acc1.user.id, 'M16 UI: Account 2 received a brand-new distinct userId');
+
+        const acc2SrvNotifs = await apiReq(
+          `/api/notifications?username=${encodeURIComponent(sameUsername)}&userId=${encodeURIComponent(acc2Session.user.id)}`,
+          'GET',
+          null,
+          { token: acc2Session.token }
+        );
+        assert(
+          acc2SrvNotifs.status === 200 &&
+            (acc2SrvNotifs.body?.notifications || []).length === 0 &&
+            (acc2SrvNotifs.body?.deletedIds || []).length === 0,
+          `M16 UI: Server /api/notifications returns 0 notifications for Account 2 (got=${JSON.stringify(acc2SrvNotifs)})`
+        );
+
+        await page.getByTitle('الإشعارات والتنبيهات').first().click();
+        const modalAfter = page.locator('div.fixed', { hasText: 'الإشعارات' }).last();
+        await modalAfter.waitFor({ state: 'visible', timeout: 5000 });
+        const afterNotifTxt = (await modalAfter.textContent()) || '';
+        const afterCardsCount = await modalAfter.locator('div.rounded-2xl.border').count();
+        assert(
+          afterCardsCount === 1 &&
+            afterNotifTxt.includes('تم إنشاء حساب جديد') &&
+            !afterNotifTxt.includes(peer.user.username) &&
+            !afterNotifTxt.includes('تذكير') &&
+            !afterNotifTxt.includes('معاملة') &&
+            !afterNotifTxt.includes('صداقة'),
+          `M16 UI: Notification Center shows ONLY new account welcome notification and ZERO restored notifications (cards=${afterCardsCount})`
+        );
+      } finally {
+        await ctx.close();
+      }
+    }
 
     console.log('\n====================================================================');
-    console.log(boldGreenText(onlyM15 ? '✅ M15 PLAYWRIGHT UI SCENARIO PASSED 100%!' : '✅ ALL 15 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!'));
+    console.log(boldGreenText(onlyM16 ? '✅ M16 PLAYWRIGHT NOTIFICATION ISOLATION SCENARIO PASSED 100%!' : onlyM15 ? '✅ M15 & M16 PLAYWRIGHT UI SCENARIOS PASSED 100%!' : '✅ ALL 16 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!'));
     console.log('====================================================================\n');
   } finally {
     await browser.close();

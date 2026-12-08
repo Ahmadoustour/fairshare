@@ -2225,10 +2225,16 @@ export const storageService = {
   purgeOnlineVault(accountId: string): void {
     if (!accountId) return;
     try {
-      const keysToRemove: string[] = [];
+      const candidateKeys = new Set<string>();
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (!k) continue;
+        if (k) candidateKeys.add(k);
+      }
+      for (const mk of inMemoryStorage.keys()) {
+        if (mk) candidateKeys.add(mk);
+      }
+      const keysToRemove: string[] = [];
+      for (const k of candidateKeys) {
         if (
           (k.includes(accountId) && k.includes('ONLINE')) ||
           k.startsWith(`fairshare_notifications_${accountId}`) ||

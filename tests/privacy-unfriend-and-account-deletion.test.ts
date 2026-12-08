@@ -4401,6 +4401,89 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(frozenTx.deletedPeerUserId).toBe(alice.id);
       expect(frozenTx.contactName).toBe(`@${uAlice} (الحساب محذوف)`);
     });
+
+    it('6.12 Deleting account permanently purges server & client notifications even when re-registering with the same Gmail and username', async () => {
+      const ts = Date.now();
+      const sameUser = `nre_${ts}`;
+      const sameGmail = `nre.${ts}@gmail.com`;
+      const pass1 = 'StrongAlpha#91!';
+      const pass2 = 'StrongBeta#82!';
+
+      const { user: acc1, token: tok1 } = await registerAndVerifyUser(sameUser, sameGmail, pass1, 'First Account');
+      const { user: sender } = await registerAndVerifyUser(`nsend_${ts}`, `nsend_${ts}@gmail.com`, 'SenderGamma#73!', 'Sender');
+
+      await pushServerNotification(acc1.username, {
+        id: `notif_old_tx_${ts}`,
+        type: 'TRANSACTION_CONFIRMED',
+        title: 'تم قبول معاملة قديمة',
+        message: `وافق @${sender.username} على معاملة قديمة`,
+        transactionId: `tx_old_${ts}`,
+      });
+      await pushServerNotification(acc1.id, {
+        id: `notif_old_uid_${ts}`,
+        type: 'DEBT_REMINDER_RECEIVED',
+        title: 'تذكير دين قديم',
+        message: 'تذكير من الحساب المحذوف',
+      });
+
+      const beforeDelNotifs = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc1.username)}&userId=${encodeURIComponent(acc1.id)}`)
+        .set('Authorization', `Bearer ${tok1}`);
+      expect(beforeDelNotifs.status).toBe(200);
+      expect((beforeDelNotifs.body.notifications || []).length).toBeGreaterThanOrEqual(2);
+
+      // Client notification & deadline cache state for deleted account
+      notificationService.clearAccountNotifications(acc1.id);
+      notificationService.mergeServerNotifications(beforeDelNotifs.body.notifications, acc1.id, beforeDelNotifs.body.deletedIds);
+      expect(notificationService.getNotifications(acc1.id).length).toBeGreaterThanOrEqual(2);
+
+      // Request deletion OTP and delete first account
+      const delOtpReq = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${tok1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: acc1.id, password: pass1 });
+      expect(delOtpReq.status).toBe(200);
+      const delOtpRes = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(sameGmail)}`);
+      expect(delOtpRes.status).toBe(200);
+
+      const delRes = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${tok1}`)
+        .send({
+          userId: acc1.id,
+          email: sameGmail,
+          username: sameUser,
+          password: pass1,
+          otp: delOtpRes.body.otp,
+          secureDelete: true,
+        });
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.success).toBe(true);
+
+      notificationService.clearAccountNotifications(acc1.id);
+      notificationService.clearAccountNotifications(acc1.username);
+      storageService.purgeOnlineVault(acc1.id);
+      expect(notificationService.getNotifications(acc1.id)).toHaveLength(0);
+
+      // Re-register brand-new account using the EXACT same Gmail and username
+      const { user: acc2, token: tok2 } = await registerAndVerifyUser(sameUser, sameGmail, pass2, 'Second Account');
+      expect(acc2.id).not.toBe(acc1.id);
+
+      const afterReRegNotifs = await request(app)
+        .get(`/api/notifications?username=${encodeURIComponent(acc2.username)}&userId=${encodeURIComponent(acc2.id)}`)
+        .set('Authorization', `Bearer ${tok2}`);
+      expect(afterReRegNotifs.status).toBe(200);
+      expect(afterReRegNotifs.body.notifications || []).toHaveLength(0);
+      expect(afterReRegNotifs.body.deletedIds || []).toHaveLength(0);
+
+      notificationService.mergeServerNotifications(
+        afterReRegNotifs.body.notifications || [],
+        acc2.id,
+        afterReRegNotifs.body.deletedIds || []
+      );
+      expect(notificationService.getNotifications(acc2.id)).toHaveLength(0);
+    });
   });
 });
 
