@@ -894,6 +894,179 @@ async function runLiveSuite() {
     const sAfter24h = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uOtp.id, password: passA }, { botAuth: true, token: tokenOtp });
     assert(sAfter24h.status === 200 && sAfter24h.body?.success === true, 'Live OTP succeeds cleanly after 24h daily cap expiry without bypass');
 
+    // -----------------------------------------------------------------------
+    // 5. Email Change (old -> new) -> Delete Account OTP strictly to new ->
+    //    Deleted/old logins blocked BEFORE and AFTER re-registering with same Gmail & username ->
+    //    Zero leaked records on new accounts + counterparty frozen snapshot preserved
+    // -----------------------------------------------------------------------
+    const uEcName = `lpf_ec_${sfx}`;
+    const uEcPeerName = `lpf_ecp_${sfx}`;
+    const uEcOldFreshName = `lpf_ecof_${sfx}`;
+    const oldGmail = `lpf.ec.old.${sfx}@gmail.com`;
+    const newGmail = `lpf.ec.new.${sfx}@gmail.com`;
+    const ecOldPass = 'EcOldPass123!@#';
+    const ecNewPassA = 'EcNewPassA456!@#';
+    const ecNewPassB = 'EcNewPassB789!@#';
+    createdUsers.push(uEcName, uEcPeerName, uEcOldFreshName);
+
+    const { user: uEc, token: tokenEc1 } = await registerVerifyAndLogin(uEcName, oldGmail, ecOldPass, 'Live EC User', 'dev_ec_1');
+    const { user: uEcPeer, token: tokenEcPeer } = await registerVerifyAndLogin(uEcPeerName, `lpf.ecp.${sfx}@gmail.com`, passB, 'Live EC Peer');
+
+    const ecDev2Login = await req(
+      '/api/auth/login',
+      'POST',
+      { identifier: oldGmail, password: ecOldPass, deviceId: 'dev_ec_2' },
+      { botAuth: true, bypassCooldown: true, headers: { 'x-device-id': 'dev_ec_2' } }
+    );
+    assert(ecDev2Login.status === 200 && Boolean(ecDev2Login.body?.token), 'Live EC second device logged in');
+    const tokenEc2 = ecDev2Login.body.token;
+
+    await becomeMutualFriends(uEc, uEcPeer, tokenEc1, tokenEcPeer);
+    await req('/api/test/seed-wallet-cash', 'POST', {
+      userId: uEc.id,
+      accountId: uEc.id,
+      mode: 'ONLINE',
+      walletCash: 500,
+      currency: 'USD',
+      walletCurrency: 'USD',
+    }, { botAuth: true, token: tokenEc1 });
+    await req('/api/test/seed-wallet-cash', 'POST', {
+      userId: uEcPeer.id,
+      accountId: uEcPeer.id,
+      mode: 'ONLINE',
+      walletCash: 500,
+      currency: 'USD',
+      walletCurrency: 'USD',
+    }, { botAuth: true, token: tokenEcPeer });
+
+    const ecTxId = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const ecCreate = await req('/api/transactions/create-online', 'POST', {
+      senderUserId: uEc.id,
+      senderUsername: uEc.username,
+      targetUsername: uEcPeer.username,
+      transaction: {
+        id: ecTxId,
+        contactName: `@${uEcPeer.username}`,
+        senderUsername: uEc.username,
+        targetUsername: uEcPeer.username,
+        originalAmount: 65,
+        signedAmount: -65,
+        originalCurrency: 'USD',
+        mode: 'ONLINE',
+        note: 'LIVE_EC_SETTLED_DEBT',
+        date: new Date().toISOString(),
+      },
+    }, { botAuth: true, bypassCooldown: true, token: tokenEc1 });
+    assert(ecCreate.status === 200, 'Live EC created bilateral debt before email change');
+
+    const ecAccept = await req('/api/transactions/respond-online', 'POST', {
+      transactionId: ecTxId,
+      senderUsername: uEc.username,
+      responderUsername: uEcPeer.username,
+      actionType: 'ACCEPT',
+    }, { botAuth: true, token: tokenEcPeer });
+    assert(ecAccept.status === 200, 'Live EC peer accepted bilateral debt');
+
+    const ecSettle = await req('/api/transactions/partial-repayment', 'POST', {
+      debtTransactionId: ecTxId,
+      actorUsername: uEc.username,
+      payerUsername: uEcPeer.username,
+      recipientUsername: uEc.username,
+      paymentAmount: 65,
+      currency: 'USD',
+      paymentCurrency: 'USD',
+    }, { botAuth: true, token: tokenEc1 });
+    assert(ecSettle.status === 200, 'Live EC settled bilateral debt cleanly');
+
+    // Change email: oldGmail -> newGmail
+    const ecChgOtpReq = await req('/api/auth/send-email-change-otp', 'POST', {
+      userId: uEc.id,
+      username: uEc.username,
+      currentEmail: oldGmail,
+      newEmail: newGmail,
+      currentPassword: ecOldPass,
+    }, { botAuth: true, bypassCooldown: true, token: tokenEc1 });
+    const ecChgOtp = await resolveOtp(ecChgOtpReq, oldGmail, uEc.id);
+    assert(ecChgOtpReq.status === 200 && Boolean(ecChgOtp), 'Live EC email-change OTP issued');
+
+    const ecChgVerify = await req('/api/auth/verify-email-change', 'POST', {
+      userId: uEc.id,
+      username: uEc.username,
+      currentEmail: oldGmail,
+      newEmail: newGmail,
+      otp: ecChgOtp,
+      currentPassword: ecOldPass,
+    }, { botAuth: true, token: tokenEc1 });
+    assert(ecChgVerify.status === 200 && ecChgVerify.body?.user?.email === newGmail, 'Live EC email changed to newGmail');
+
+    // Old email login fails, new email login succeeds
+    const ecLoginOldBeforeDel = await req('/api/auth/login', 'POST', { identifier: oldGmail, password: ecOldPass }, { botAuth: true, bypassCooldown: true });
+    const ecLoginNewBeforeDel = await req('/api/auth/login', 'POST', { identifier: newGmail, password: ecOldPass }, { botAuth: true, bypassCooldown: true });
+    assert(ecLoginOldBeforeDel.status === 401, 'Live EC login with oldGmail rejected (401) immediately after email change');
+    assert(ecLoginNewBeforeDel.status === 200 && ecLoginNewBeforeDel.body?.user?.id === uEc.id, 'Live EC login with newGmail succeeded');
+
+    // Request deletion OTP -> strictly routed to newGmail (404 on oldGmail, 200 on newGmail)
+    const ecDelOtpReq = await req('/api/auth/delete-account/request-otp', 'POST', { userId: uEc.id, password: ecOldPass }, { botAuth: true, bypassCooldown: true, token: tokenEc1 });
+    assert(ecDelOtpReq.status === 200 && ecDelOtpReq.body?.success === true, 'Live EC delete-account OTP requested');
+    const ecOtpOnOld = await req(`/api/test/get-otp?email=${encodeURIComponent(oldGmail)}`, 'GET', null, { botAuth: true });
+    const ecOtpOnNew = await req(`/api/test/get-otp?email=${encodeURIComponent(newGmail)}`, 'GET', null, { botAuth: true });
+    assert(ecOtpOnOld.status === 404, 'Live EC deletion OTP was NOT sent to oldGmail (404)');
+    assert(ecOtpOnNew.status === 200 && ecOtpOnNew.body?.type === 'account_deletion' && Boolean(ecOtpOnNew.body?.otp), 'Live EC deletion OTP sent strictly to newGmail');
+
+    const ecDelExec = await req('/api/auth/delete-account', 'POST', {
+      userId: uEc.id,
+      email: newGmail,
+      username: uEcName,
+      password: ecOldPass,
+      otp: ecOtpOnNew.body.otp,
+      secureDelete: true,
+    }, { botAuth: true, token: tokenEc1 });
+    assert(ecDelExec.status === 200 && ecDelExec.body?.success === true, 'Live EC account deleted permanently');
+
+    // Before re-registration: deleted session & all deleted credentials blocked
+    const ecDev2Blocked = await req('/api/auth/validate-session', 'POST', { userId: uEc.id, token: tokenEc2 }, { token: tokenEc2 });
+    assert(ecDev2Blocked.status === 401 && ecDev2Blocked.body?.accountDeleted === true, 'Live EC deleted second device session rejected (401 accountDeleted)');
+    for (const idCand of [oldGmail, newGmail, uEcName]) {
+      const failLog = await req('/api/auth/login', 'POST', { identifier: idCand, password: ecOldPass }, { botAuth: true, bypassCooldown: true });
+      assert(failLog.status === 401, `Live EC deleted account login rejected for ${idCand}`);
+    }
+
+    // Re-register brand-new account with SAME newGmail and SAME username
+    const { user: uEcFreshNew, token: tokEcFreshNew } = await registerVerifyAndLogin(uEcName, newGmail, ecNewPassA, 'Live Fresh NewGmail');
+    assert(uEcFreshNew.id !== uEc.id && uEcFreshNew.id.startsWith('usr-'), 'Live EC re-registered with same newGmail & username received brand-new usr- ID');
+
+    // After re-registration: deleted account password/old-email/old-token STILL cannot access deleted account
+    for (const idCand of [newGmail, uEcName, oldGmail]) {
+      const stalePwdAttempt = await req('/api/auth/login', 'POST', { identifier: idCand, password: ecOldPass }, { botAuth: true, bypassCooldown: true });
+      assert(stalePwdAttempt.status === 401, `Live EC deleted oldPass still rejected for ${idCand} after re-registration`);
+    }
+    const staleOldGmailNewPwd = await req('/api/auth/login', 'POST', { identifier: oldGmail, password: ecNewPassA }, { botAuth: true, bypassCooldown: true });
+    assert(staleOldGmailNewPwd.status === 401, 'Live EC oldGmail cannot log into newly re-registered account');
+    const staleTokAfterRereg = await req('/api/auth/validate-session', 'POST', { userId: uEc.id, token: tokenEc2 }, { token: tokenEc2 });
+    assert(staleTokAfterRereg.status === 401 && staleTokAfterRereg.body?.accountDeleted === true, 'Live EC old session token still rejected (401 accountDeleted) after re-registration');
+
+    const freshNewRest = await req('/api/sync/restore', 'POST', { userId: uEcFreshNew.id, accountId: uEcFreshNew.id, username: uEcFreshNew.username, mode: 'ONLINE' }, { token: tokEcFreshNew });
+    assert(freshNewRest.status === 200 && (freshNewRest.body?.transactions || []).length === 0 && (freshNewRest.body?.contacts || []).length === 0, 'Live EC brand-new account on newGmail has zero old transactions/contacts');
+
+    // Also re-register a brand-new account with OLD Gmail -> zero old records
+    const { user: uEcFreshOld, token: tokEcFreshOld } = await registerVerifyAndLogin(uEcOldFreshName, oldGmail, ecNewPassB, 'Live Fresh OldGmail');
+    assert(uEcFreshOld.id !== uEc.id && uEcFreshOld.id !== uEcFreshNew.id, 'Live EC re-registered on oldGmail received independent usr- ID');
+    const freshOldRest = await req('/api/sync/restore', 'POST', { userId: uEcFreshOld.id, accountId: uEcFreshOld.id, username: uEcFreshOld.username, mode: 'ONLINE' }, { token: tokEcFreshOld });
+    assert(freshOldRest.status === 200 && (freshOldRest.body?.transactions || []).length === 0 && (freshOldRest.body?.contacts || []).length === 0, 'Live EC brand-new account on oldGmail has zero old transactions/contacts');
+
+    // Counterparty keeps immutable frozen snapshot
+    const ecPeerRest = await req('/api/sync/restore', 'POST', { userId: uEcPeer.id, accountId: uEcPeer.id, username: uEcPeer.username, mode: 'ONLINE' }, { token: tokenEcPeer });
+    const ecFrozenTx = (ecPeerRest.body?.transactions || []).find((t) => t.id === ecTxId || t.originalTxId === ecTxId);
+    assert(
+      Boolean(ecFrozenTx) &&
+      ecFrozenTx.isDeletedPeerSnapshot === true &&
+      ecFrozenTx.isImmutable === true &&
+      ecFrozenTx.isArchived === true &&
+      ecFrozenTx.deletedPeerUserId === uEc.id &&
+      ecFrozenTx.contactName === `@${uEcName} (الحساب محذوف)`,
+      'Live EC counterparty retains frozen immutable snapshot ("الحساب محذوف") isolated from both new accounts'
+    );
+
     console.log('\n==================================================================');
     console.log(boldGreenText('🎉 ALL LIVE PRIVACY, UNFRIEND & ACCOUNT DELETION CHECKS PASSED 100%!'));
     console.log('==================================================================');

@@ -4147,7 +4147,262 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect(restoredTx.isArchived).toBe(true);
       expect(restoredTx.contactId).toBeUndefined();
     });
+
+    it('6.11 Email change -> Delete account OTP goes ONLY to new email -> Old/deleted logins blocked even after re-registering with same email & username -> Zero deleted data in new accounts & counterparty keeps frozen snapshot', async () => {
+      const ts = Date.now();
+      const uAlice = `echg_del_${ts}`;
+      const oldGmail = `echg.old.${ts}@gmail.com`;
+      const newGmail = `echg.new.${ts}@gmail.com`;
+      const oldPass = 'OldPass123!@#';
+      const newPassA = 'BrandNewPassA456!@#';
+      const newPassB = 'BrandNewPassB789!@#';
+
+      // 1. Register Alice (verified) & Peer, become mutual friends, create & settle a real debt
+      const { user: alice, token: tokAlice1 } = await registerAndVerifyUser(uAlice, oldGmail, oldPass, 'Alice Original');
+      const { user: peer } = await registerAndVerifyUser(`echg_peer_${ts}`, `echgpeer_${ts}@gmail.com`, 'PeerPass123!@#', 'Peer User');
+      await becomeMutualFriends(alice, peer);
+      await seedTestWallet(alice, 500);
+      await seedTestWallet(peer, 500);
+
+      // Second active device session for Alice
+      const dev2Login = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: oldGmail, password: oldPass });
+      expect(dev2Login.status).toBe(200);
+      const tokAliceDev2 = dev2Login.body.token as string;
+      expect(tokAliceDev2).toBeTruthy();
+
+      const txId = generateRandomTransactionId('tx');
+      const createRes = await request(app).post('/api/transactions/create-online').set('Authorization', `Bearer ${tokAlice1}`).set('x-bypass-cooldown', 'true').send({
+        senderUserId: alice.id,
+        senderUsername: alice.username,
+        targetUsername: peer.username,
+        transaction: {
+          id: txId,
+          contactName: `@${peer.username}`,
+          senderUsername: alice.username,
+          targetUsername: peer.username,
+          originalAmount: 60,
+          signedAmount: -60,
+          originalCurrency: 'USD',
+          mode: 'ONLINE',
+          note: 'PRE_EMAIL_CHANGE_DEBT',
+          date: new Date().toISOString(),
+        },
+      });
+      expect(createRes.status).toBe(200);
+
+      const acceptRes = await request(app).post('/api/transactions/respond-online').set('Authorization', `Bearer ${tokFor(peer)}`).send({
+        transactionId: txId,
+        senderUsername: alice.username,
+        responderUsername: peer.username,
+        actionType: 'ACCEPT',
+      });
+      expect(acceptRes.status).toBe(200);
+
+      const settleRes = await request(app).post('/api/transactions/partial-repayment').set('Authorization', `Bearer ${tokAlice1}`).send({
+        debtTransactionId: txId,
+        actorUsername: alice.username,
+        payerUsername: peer.username,
+        recipientUsername: alice.username,
+        paymentAmount: 60,
+        currency: 'USD',
+        paymentCurrency: 'USD',
+      });
+      expect(settleRes.status).toBe(200);
+
+      // 2. Change Alice's email: oldGmail -> newGmail
+      const chgOtpReq = await request(app)
+        .post('/api/auth/send-email-change-otp')
+        .set('Authorization', `Bearer ${tokAlice1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          userId: alice.id,
+          username: alice.username,
+          currentEmail: oldGmail,
+          newEmail: newGmail,
+          currentPassword: oldPass,
+        });
+      expect(chgOtpReq.status).toBe(200);
+      expect(chgOtpReq.body.success).toBe(true);
+      const chgOtp = chgOtpReq.body.code;
+      expect(chgOtp).toBeTruthy();
+
+      const chgVerify = await request(app)
+        .post('/api/auth/verify-email-change')
+        .set('Authorization', `Bearer ${tokAlice1}`)
+        .send({
+          userId: alice.id,
+          username: alice.username,
+          currentEmail: oldGmail,
+          newEmail: newGmail,
+          otp: chgOtp,
+          currentPassword: oldPass,
+        });
+      expect(chgVerify.status).toBe(200);
+      expect(chgVerify.body.success).toBe(true);
+      expect(chgVerify.body.user.email).toBe(newGmail);
+
+      // After email change: logging in with OLD email MUST fail (401); NEW email succeeds
+      const loginOldEmailBeforeDel = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: oldGmail, password: oldPass });
+      expect(loginOldEmailBeforeDel.status).toBe(401);
+
+      const loginNewEmailBeforeDel = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: newGmail, password: oldPass });
+      expect(loginNewEmailBeforeDel.status).toBe(200);
+      expect(loginNewEmailBeforeDel.body.user.id).toBe(alice.id);
+
+      // 3. Request account deletion OTP -> MUST be routed ONLY to newGmail, NEVER oldGmail
+      const delOtpReq = await request(app)
+        .post('/api/auth/delete-account/request-otp')
+        .set('Authorization', `Bearer ${tokAlice1}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: alice.id, password: oldPass });
+      expect(delOtpReq.status).toBe(200);
+      expect(delOtpReq.body.success).toBe(true);
+
+      const otpLookupOld = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(oldGmail)}`);
+      expect(otpLookupOld.status).toBe(404);
+
+      const otpLookupNew = await request(app).get(`/api/test/get-otp?email=${encodeURIComponent(newGmail)}`);
+      expect(otpLookupNew.status).toBe(200);
+      expect(otpLookupNew.body.type).toBe('account_deletion');
+      const delOtp = otpLookupNew.body.otp;
+      expect(delOtp).toBeTruthy();
+      expect(pendingAccountDeletions.get(newGmail.toLowerCase())?.email).toBe(newGmail.toLowerCase());
+      expect(pendingAccountDeletions.has(oldGmail.toLowerCase())).toBe(false);
+
+      // 4. Execute account deletion
+      const execDel = await request(app)
+        .post('/api/auth/delete-account')
+        .set('Authorization', `Bearer ${tokAlice1}`)
+        .send({
+          userId: alice.id,
+          email: newGmail,
+          username: uAlice,
+          password: oldPass,
+          otp: delOtp,
+          secureDelete: true,
+        });
+      expect(execDel.status).toBe(200);
+      expect(execDel.body.success).toBe(true);
+
+      // Deleted session token & all deleted credentials immediately rejected
+      const dev2Validate = await request(app)
+        .post('/api/auth/validate-session')
+        .set('Authorization', `Bearer ${tokAliceDev2}`)
+        .send({ userId: alice.id, token: tokAliceDev2, sessionToken: tokAliceDev2 });
+      expect(dev2Validate.status).toBe(401);
+      expect(dev2Validate.body.accountDeleted).toBe(true);
+
+      for (const idCandidate of [oldGmail, newGmail, uAlice]) {
+        const failLogin = await request(app)
+          .post('/api/auth/login')
+          .set('x-bypass-cooldown', 'true')
+          .send({ identifier: idCandidate, password: oldPass });
+        expect(failLogin.status).toBe(401);
+      }
+
+      // 5. Re-register brand-new account using the SAME newGmail and SAME username (with newPassA)
+      const { user: freshWithNewGmail, token: tokFreshNew } = await registerAndVerifyUser(
+        uAlice,
+        newGmail,
+        newPassA,
+        'Fresh NewGmail User'
+      );
+      expect(freshWithNewGmail.id).not.toBe(alice.id);
+      expect(freshWithNewGmail.id).toMatch(/^usr-/);
+
+      // CRITICAL: Cannot log into the deleted account even AFTER re-registering with the SAME Gmail & username!
+      // - Deleted account's old password MUST fail for newGmail, uAlice, and oldGmail
+      for (const idCandidate of [newGmail, uAlice, oldGmail]) {
+        const oldPassAttempt = await request(app)
+          .post('/api/auth/login')
+          .set('x-bypass-cooldown', 'true')
+          .send({ identifier: idCandidate, password: oldPass });
+        expect(oldPassAttempt.status).toBe(401);
+      }
+      // - Old Gmail with new password also fails (not linked to freshWithNewGmail)
+      const oldGmailWithNewPass = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: oldGmail, password: newPassA });
+      expect(oldGmailWithNewPass.status).toBe(401);
+
+      // - Old session token STILL rejected with accountDeleted
+      const oldDev2AfterReReg = await request(app)
+        .post('/api/auth/validate-session')
+        .set('Authorization', `Bearer ${tokAliceDev2}`)
+        .send({ userId: alice.id, token: tokAliceDev2, sessionToken: tokAliceDev2 });
+      expect(oldDev2AfterReReg.status).toBe(401);
+      expect(oldDev2AfterReReg.body.accountDeleted).toBe(true);
+
+      // - Logging in with new account's password opens ONLY the clean brand-new account (0 old records)
+      const loginFreshNew = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: newGmail, password: newPassA });
+      expect(loginFreshNew.status).toBe(200);
+      expect(loginFreshNew.body.user.id).toBe(freshWithNewGmail.id);
+      expect(loginFreshNew.body.user.id).not.toBe(alice.id);
+
+      const restoreFreshNew = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokFreshNew}`)
+        .send({ userId: freshWithNewGmail.id, accountId: freshWithNewGmail.id, username: freshWithNewGmail.username, mode: 'ONLINE' });
+      expect(restoreFreshNew.status).toBe(200);
+      expect(restoreFreshNew.body.transactions || []).toHaveLength(0);
+      expect(restoreFreshNew.body.contacts || []).toHaveLength(0);
+
+      // 6. Also register a brand-new account using the OLD Gmail (oldGmail) -> zero leaked data from deleted account
+      const { user: freshWithOldGmail, token: tokFreshOld } = await registerAndVerifyUser(
+        `fresh_old_${ts}`,
+        oldGmail,
+        newPassB,
+        'Fresh OldGmail User'
+      );
+      expect(freshWithOldGmail.id).not.toBe(alice.id);
+      expect(freshWithOldGmail.id).not.toBe(freshWithNewGmail.id);
+
+      const oldPassOnOldGmailAfterReReg = await request(app)
+        .post('/api/auth/login')
+        .set('x-bypass-cooldown', 'true')
+        .send({ identifier: oldGmail, password: oldPass });
+      expect(oldPassOnOldGmailAfterReReg.status).toBe(401);
+
+      const restoreFreshOld = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokFreshOld}`)
+        .send({ userId: freshWithOldGmail.id, accountId: freshWithOldGmail.id, username: freshWithOldGmail.username, mode: 'ONLINE' });
+      expect(restoreFreshOld.status).toBe(200);
+      expect(restoreFreshOld.body.transactions || []).toHaveLength(0);
+      expect(restoreFreshOld.body.contacts || []).toHaveLength(0);
+
+      // 7. Counterparty (peer) STILL keeps ONLY the frozen immutable snapshot ("الحساب محذوف"), isolated from both new accounts
+      const peerRestore = await request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${tokFor(peer)}`)
+        .send({ userId: peer.id, accountId: peer.id, username: peer.username, mode: 'ONLINE' });
+      expect(peerRestore.status).toBe(200);
+      expect((peerRestore.body.contacts || []).some((c: any) => String(c.username || '').toLowerCase() === uAlice)).toBe(false);
+      const frozenTx = (peerRestore.body.transactions || []).find(
+        (t: any) => t.id === `tx_mirror_${txId}` || t.originalTxId === txId
+      );
+      expect(frozenTx).toBeDefined();
+      expect(frozenTx.isDeletedPeerSnapshot).toBe(true);
+      expect(frozenTx.isArchived).toBe(true);
+      expect(frozenTx.isImmutable).toBe(true);
+      expect(frozenTx.deletedPeerUserId).toBe(alice.id);
+      expect(frozenTx.contactName).toBe(`@${uAlice} (الحساب محذوف)`);
+    });
   });
 });
+
 
 

@@ -512,7 +512,10 @@ async function runSuite() {
     args: ['--no-sandbox', '--disable-setuid-sandbox'],
   });
 
+  const onlyM15 = process.argv.includes('--only-m15') || process.env.E2E_ONLY_M15 === 'true';
+
   try {
+    if (!onlyM15) {
     // =========================================================================
     // M1: Insufficient Wallet Balance Settlement Block (verify-financial-invariants-live.mjs 4.3)
     // =========================================================================
@@ -2603,9 +2606,268 @@ async function runSuite() {
         await context.close();
       }
     }
+    } // end if (!onlyM15)
+
+    // =========================================================================
+    // M15: Real Chromium UI: Email Change (old -> new) -> Delete Account OTP strictly to new ->
+    //      Deleted/Old Logins Blocked BEFORE & AFTER Re-Registering with Same Gmail & Username ->
+    //      Clean UI/localStorage across Reload + Counterparty Frozen ArchiveView Snapshot
+    // =========================================================================
+    {
+      console.log('\n▶ Scenario M15: Real Browser UI Email Change -> Account Deletion -> Re-Registration & Deleted-Login Isolation');
+      const u = nextUid('m15');
+      const uAlice = `${u}_alice`;
+      const uPeer = `${u}_peer`;
+      const uOldFresh = `${u}_oldfresh`;
+      const oldGmail = `${u}.old@gmail.com`;
+      const newGmail = `${u}.new@gmail.com`;
+      const oldPass = 'M15OldPass123!@#';
+      const newPassA = 'M15NewPassA456!@#';
+      const newPassB = 'M15NewPassB789!@#';
+
+      const alice = await registerVerifyAndLogin(uAlice, oldGmail, oldPass, 'Alice M15', 'm15_dev_1');
+      const peer = await registerVerifyAndLogin(uPeer, `${u}.peer@gmail.com`, TEST_PASSWORD, 'Peer M15', 'm15_peer_1');
+      await makeFriends(alice, peer);
+      await seedLedger(alice, { walletCash: 500 });
+      await seedLedger(peer, { walletCash: 500 });
+
+      const peerRest1 = await restoreLedger(peer);
+      const aliceCardAtPeer = (peerRest1.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === uAlice.toLowerCase());
+      const aliceRest1 = await restoreLedger(alice);
+      const peerCardAtAlice = (aliceRest1.body?.contacts || []).find((c) => String(c.username || '').toLowerCase() === uPeer.toLowerCase());
+      assert(Boolean(aliceCardAtPeer && peerCardAtAlice), 'M15: Mutual friend cards provisioned');
+
+      const txId = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      await seedOnlinePeerTxWithStatus(alice, peer, 'ACCEPT', peerCardAtAlice, {
+        id: txId,
+        originalAmount: 40,
+        signedAmount: -40,
+        originalCurrency: 'USD',
+        note: 'M15_SETTLED_DEBT',
+        date: new Date().toISOString(),
+      });
+      const settleRes = await apiReq(
+        '/api/transactions/partial-repayment',
+        'POST',
+        {
+          debtTransactionId: txId,
+          actorUsername: uAlice,
+          payerUsername: uPeer,
+          recipientUsername: uAlice,
+          paymentAmount: 40,
+          currency: 'USD',
+          paymentCurrency: 'USD',
+        },
+        { token: alice.token }
+      );
+      assert(settleRes.status === 200 && settleRes.body?.isSettled, 'M15: Settled bilateral debt before email change');
+
+      const { context: aliceCtx, page: alicePage } = await openAuthenticatedPage(browser, alice);
+      const { context: peerCtx, page: peerPage } = await openAuthenticatedPage(browser, peer);
+
+      try {
+        // 1. Change email in real UI: oldGmail -> newGmail
+        await clickDesktopTab(alicePage, /الحساب والأمان/);
+        await alicePage.getByRole('button', { name: 'تعديل البريد' }).first().click();
+        await alicePage.getByPlaceholder('new_email@example.com').fill(newGmail);
+        await solveAntiBotChallenge(alicePage);
+        const sendChgRes = await triggerAndWaitApi(alicePage, '/api/auth/send-email-change-otp', () =>
+          alicePage.getByRole('button', { name: /إرسال رمز التحقق للبريد الحالي/ }).click()
+        );
+        assert(sendChgRes.status() === 200, 'M15 UI: Sent email change OTP');
+        const chgOtp = await getOtpFor(oldGmail, alice.user.id);
+        assert(Boolean(chgOtp), 'M15 UI: Retrieved email change OTP');
+        await alicePage.getByPlaceholder('••••••').first().fill(chgOtp);
+        const verifyChgRes = await triggerAndWaitApi(alicePage, '/api/auth/verify-email-change', () =>
+          alicePage.getByRole('button', { name: 'تأكيد التغيير' }).click()
+        );
+        assert(verifyChgRes.status() === 200, 'M15 UI: Verified email change to newGmail');
+
+        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await alicePage.locator('aside').getByRole('button', { name: /الحساب والأمان/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+        const sessionEmailAfterChg = await alicePage.evaluate(() => {
+          try {
+            return JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}')?.user?.email || '';
+          } catch {
+            return '';
+          }
+        });
+        assert(sessionEmailAfterChg.toLowerCase() === newGmail.toLowerCase(), `M15 UI: Session email updated & persisted as ${newGmail}`);
+
+        // Verify ownership of the newly changed email in real UI so 2FA Email OTP is required on deletion
+        await clickDesktopTab(alicePage, /الحساب والأمان/);
+        await alicePage.getByRole('button', { name: 'تحقق من البريد' }).first().click();
+        const sendNewVerRes = await triggerAndWaitApi(alicePage, '/api/auth/send-verify-email-otp', () =>
+          alicePage.getByRole('button', { name: /إرسال رمز التحقق إلى البريد/ }).click()
+        );
+        assert(sendNewVerRes.status() === 200, 'M15 UI: Sent verification OTP to newGmail');
+        const newEmailVerOtp = await getOtpFor(newGmail, alice.user.id);
+        assert(Boolean(newEmailVerOtp), 'M15 UI: Retrieved verification OTP for newGmail');
+        await alicePage.getByPlaceholder('••••••').first().fill(newEmailVerOtp);
+        const confirmNewVerRes = await triggerAndWaitApi(alicePage, '/api/auth/confirm-verify-email-otp', () =>
+          alicePage.getByRole('button', { name: 'تأكيد الرمز وتوثيق البريد' }).click()
+        );
+        assert(confirmNewVerRes.status() === 200, 'M15 UI: Confirmed & verified newGmail in UI');
+        await alicePage.getByText('موثق ومؤكد ✓').first().waitFor({ state: 'visible', timeout: 10000 });
+
+        // 2. Delete account via real AccountSecurityView modal
+        await alicePage.getByRole('button', { name: /الحسابات/ }).first().click();
+        await alicePage.locator('button[title="حذف الحساب"]').first().click();
+        const delModal = alicePage.locator('div.fixed', { hasText: 'الحذف النهائي للحساب' }).last();
+        await delModal.waitFor({ state: 'visible', timeout: 10000 });
+        await delModal.getByText(/الحساب مصفّى بالكامل/).waitFor({ state: 'visible', timeout: 10000 });
+
+        await delModal.getByPlaceholder('أدخل كلمة المرور للتأكيد').fill(oldPass);
+        const delOtpApiRes = await triggerAndWaitApi(alicePage, '/api/auth/delete-account/request-otp', () =>
+          delModal.getByRole('button', { name: /إرسال رمز التحقق/ }).click()
+        );
+        assert(delOtpApiRes.status() === 200, 'M15 UI: Requested account deletion OTP');
+
+        // Confirm OTP went strictly to newGmail, NOT oldGmail
+        const otpOldCheck = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(oldGmail)}`, 'GET');
+        const otpNewCheck = await apiReq(`/api/test/get-otp?email=${encodeURIComponent(newGmail)}`, 'GET');
+        assert(otpOldCheck.status === 404, 'M15 UI: Deletion OTP was NOT sent to oldGmail (404)');
+        assert(otpNewCheck.status === 200 && otpNewCheck.body?.type === 'account_deletion' && Boolean(otpNewCheck.body?.otp), 'M15 UI: Deletion OTP sent strictly to newGmail');
+
+        await delModal.getByPlaceholder('أدخل رمز التحقق المكون من 6 أرقام').fill(otpNewCheck.body.otp);
+        const delExecRes = await triggerAndWaitApi(alicePage, '/api/auth/delete-account', () =>
+          delModal.getByRole('button', { name: 'حذف الحساب نهائياً' }).click()
+        );
+        assert(delExecRes.status() === 200, 'M15 UI: Permanent account deletion succeeded');
+
+        // Browser must automatically return to AuthScreen with cleared session in localStorage
+        await alicePage.getByRole('button', { name: 'تسجيل الدخول' }).first().waitFor({ state: 'visible', timeout: 15000 });
+        const clearedSession = await alicePage.evaluate(() => localStorage.getItem('fairshare_auth_session_v1'));
+        assert(!clearedSession, 'M15 UI: localStorage fairshare_auth_session_v1 cleared after deletion');
+
+        // 3. Before re-registering: UI login with oldGmail or newGmail + oldPass MUST fail (401)
+        await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').fill(oldGmail);
+        await alicePage.locator('form input[type="password"]').first().fill(oldPass);
+        await solveAntiBotChallenge(alicePage);
+        const uiLoginOldBefore = await triggerAndWaitApi(
+          alicePage,
+          '/api/auth/login',
+          () => alicePage.locator('form button[type="submit"]').first().click(),
+          { statuses: [401] }
+        );
+        assert(uiLoginOldBefore.status() === 401, 'M15 UI: Login with oldGmail rejected (401) before re-registration');
+
+        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').fill(newGmail);
+        await alicePage.locator('form input[type="password"]').first().fill(oldPass);
+        await solveAntiBotChallenge(alicePage);
+        const uiLoginNewBefore = await triggerAndWaitApi(
+          alicePage,
+          '/api/auth/login',
+          () => alicePage.locator('form button[type="submit"]').first().click(),
+          { statuses: [401] }
+        );
+        assert(uiLoginNewBefore.status() === 401, 'M15 UI: Login with deleted newGmail rejected (401) before re-registration');
+
+        // 4. Re-register brand-new account via REAL AuthScreen UI with SAME newGmail & SAME username
+        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await triggerAndWaitApi(alicePage, '/api/auth/handshake', () =>
+          alicePage.getByRole('button', { name: 'حساب جديد' }).first().click()
+        );
+        await alicePage.getByPlaceholder('مثال: محمد علي').fill('Fresh UI User');
+        await alicePage.getByPlaceholder('user_2026').fill(uAlice);
+        await alicePage.getByPlaceholder('user@example.com').fill(newGmail);
+        await alicePage.locator('form input[type="password"]').first().fill(newPassA);
+        await solveAntiBotChallenge(alicePage);
+        const uiRegRes = await triggerAndWaitApi(alicePage, '/api/auth/register-init', () =>
+          alicePage.getByRole('button', { name: 'إنشاء الحساب' }).click()
+        );
+        assert(uiRegRes.status() === 201, 'M15 UI: Re-registered via AuthScreen with same newGmail & username');
+
+        await alicePage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await alicePage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+
+        const freshSession = await alicePage.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
+        assert(Boolean(freshSession?.user?.id) && freshSession.user.id !== alice.user.id, 'M15 UI: Fresh account has distinct userId from deleted account');
+        const freshSrvRestore = await restoreLedger({ user: freshSession.user, token: freshSession.token });
+        assert(
+          (freshSrvRestore.body?.transactions || []).length === 0 && (freshSrvRestore.body?.contacts || []).length === 0,
+          'M15 UI: Re-registered account on newGmail has 0 transactions & 0 contacts across reload'
+        );
+        const oldTxVisibleInFreshUi = await alicePage.getByText('M15_SETTLED_DEBT').count();
+        assert(oldTxVisibleInFreshUi === 0, 'M15 UI: Zero old transactions rendered in freshly registered UI');
+
+        // 5. AFTER re-registration: log out via UI & confirm deleted account's oldPass / oldGmail CANNOT log in!
+        await clickDesktopTab(alicePage, /الحساب والأمان/);
+        await alicePage.getByRole('button', { name: /تسجيل الخروج/ }).first().click();
+        await alicePage.getByRole('button', { name: /تأكيد تسجيل الخروج|نعم، تسجيل الخروج|تأكيد الخروج/ }).first().click();
+        await alicePage.getByRole('button', { name: 'تسجيل الدخول' }).first().waitFor({ state: 'visible', timeout: 10000 });
+
+        // Deleted account old password MUST fail for newGmail, uAlice, and oldGmail in UI
+        const step5Attempts = [
+          ['newGmail + oldPass', newGmail, oldPass],
+          ['username + oldPass', uAlice, oldPass],
+          ['oldGmail + newPassA', oldGmail, newPassA],
+        ];
+        for (let idx = 0; idx < step5Attempts.length; idx++) {
+          const [label, ident, pwd] = step5Attempts[idx];
+          await alicePage.reload({ waitUntil: 'domcontentloaded' });
+          await alicePage.getByPlaceholder('أدخل اسمك أو بريدك...').fill(ident);
+          await alicePage.locator('form input[type="password"]').first().fill(pwd);
+          await solveAntiBotChallenge(alicePage);
+          if (idx === 2) {
+            // Respect 4-failure progressive login backoff (4s) on localhost without header bypass
+            await alicePage.waitForTimeout(3500);
+          }
+          const attempt = await triggerAndWaitApi(
+            alicePage,
+            '/api/auth/login',
+            () => alicePage.locator('form button[type="submit"]').first().click(),
+            { statuses: [401] }
+          );
+          assert(attempt.status() === 401, `M15 UI: Blocked deleted-account credential attempt (${label}) after re-registration`);
+        }
+
+        // 6. Also re-register a fresh account via UI using oldGmail -> zero old data!
+        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await alicePage.getByRole('button', { name: 'حساب جديد' }).first().click();
+        await alicePage.getByPlaceholder('مثال: محمد علي').waitFor({ state: 'visible', timeout: 10000 });
+        await alicePage.getByPlaceholder('مثال: محمد علي').fill('Fresh OldGmail UI');
+        await alicePage.getByPlaceholder('user_2026').fill(uOldFresh);
+        await alicePage.getByPlaceholder('user@example.com').fill(oldGmail);
+        await alicePage.locator('form input[type="password"]').first().fill(newPassB);
+        await solveAntiBotChallenge(alicePage);
+        const uiOldRegRes = await triggerAndWaitApi(alicePage, '/api/auth/register-init', () =>
+          alicePage.getByRole('button', { name: 'إنشاء الحساب' }).click()
+        );
+        assert(uiOldRegRes.status() === 201, 'M15 UI: Re-registered fresh account via AuthScreen with oldGmail');
+        await alicePage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+        await alicePage.reload({ waitUntil: 'domcontentloaded' });
+        await alicePage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+        const oldFreshSession = await alicePage.evaluate(() => JSON.parse(localStorage.getItem('fairshare_auth_session_v1') || '{}'));
+        assert(Boolean(oldFreshSession?.user?.id) && oldFreshSession.user.id !== alice.user.id, 'M15 UI: Fresh oldGmail account has distinct userId');
+        const oldFreshRestore = await restoreLedger({ user: oldFreshSession.user, token: oldFreshSession.token });
+        assert(
+          (oldFreshRestore.body?.transactions || []).length === 0 && (oldFreshRestore.body?.contacts || []).length === 0,
+          'M15 UI: Fresh oldGmail account has 0 transactions & 0 contacts'
+        );
+
+        // 7. Counterparty browser (peerPage) shows frozen snapshot "@uAlice" + "الحساب محذوف • مؤرشف ومقفل" in ArchiveView
+        await peerPage.reload({ waitUntil: 'domcontentloaded' });
+        await peerPage.locator('aside').getByRole('button', { name: /الأشخاص والأرصدة/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+        const activeAliceAtPeer = await peerPage.locator('h4', { hasText: `@${uAlice}` }).count();
+        assert(activeAliceAtPeer === 0, 'M15 UI: Counterparty active contacts no longer shows deleted friend card');
+        await clickDesktopTab(peerPage, /الأرشيف/);
+        const frozenSnapCard = peerPage.locator('div', { hasText: `@${uAlice}` }).filter({ hasText: 'الحساب محذوف • مؤرشف ومقفل' }).first();
+        await frozenSnapCard.waitFor({ state: 'visible', timeout: 10000 });
+        assert(
+          await frozenSnapCard.isVisible(),
+          'M15 UI: Counterparty ArchiveView shows frozen "@username" + "الحساب محذوف • مؤرشف ومقفل" snapshot in real Chromium UI'
+        );
+      } finally {
+        await aliceCtx.close();
+        await peerCtx.close();
+      }
+    }
 
     console.log('\n====================================================================');
-    console.log(boldGreenText('✅ ALL 14 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!'));
+    console.log(boldGreenText(onlyM15 ? '✅ M15 PLAYWRIGHT UI SCENARIO PASSED 100%!' : '✅ ALL 15 MIGRATED PLAYWRIGHT UI SCENARIOS PASSED 100%!'));
     console.log('====================================================================\n');
   } finally {
     await browser.close();
