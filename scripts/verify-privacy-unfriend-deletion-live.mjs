@@ -789,6 +789,15 @@ async function runLiveSuite() {
     assert(uARereg.id !== uA.id && uARereg.id.startsWith('usr-') && UUID_V4_REGEX.test(uARereg.id.slice(4)), 'Immediate re-registration minted a distinct new usr-<UUIDv4>');
     const freshRest = await req('/api/sync/restore', 'POST', { userId: uARereg.id, accountId: uARereg.id, username: uARereg.username, mode: 'ONLINE' }, { token: tokenARereg });
     assert((freshRest.body?.transactions || []).length === 0 && (freshRest.body?.contacts || []).length === 0, 'Freshly re-registered account starts completely clean with zero old records');
+    const freshNotifs = await req(`/api/notifications?username=${uARereg.username}&userId=${uARereg.id}`, 'GET', null, { token: tokenARereg });
+    assert(
+      freshNotifs.status === 200 &&
+      Array.isArray(freshNotifs.body?.notifications) &&
+      freshNotifs.body.notifications.length === 0 &&
+      Array.isArray(freshNotifs.body?.deletedIds) &&
+      freshNotifs.body.deletedIds.length === 0,
+      'Freshly re-registered account on same email & username starts with ZERO restored notifications and ZERO leaked deletedIds'
+    );
 
     // Spec Point 5 Isolation: User B becomes friends with newly registered @uAName -> old deleted snapshot stays strictly separated by userId!
     await becomeMutualFriends(uARereg, uB, tokenARereg, tokenB);

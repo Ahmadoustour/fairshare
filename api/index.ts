@@ -13054,9 +13054,16 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
       break;
     }
 
+    const zombieNotifKeys: string[] = [];
     if (zombieMatchesToPurge.length > 0) {
       for (const zu of zombieMatchesToPurge) {
         const zId = String(zu.id || '').trim().toLowerCase();
+        if (zId) zombieNotifKeys.push(zId);
+        if (zu.username) zombieNotifKeys.push(String(zu.username).trim().toLowerCase().replace(/^@+/, ''));
+        if (zu.email) {
+          const zEmail = String(zu.email).trim().toLowerCase();
+          zombieNotifKeys.push(zEmail, canonicalizeEmail(zEmail));
+        }
         purgeLocalUserCache([zId], zu.username ? [zu.username] : [], zu.email ? [zu.email] : []);
         purgeLocalLedgerCacheForKeys([zId]);
         await deleteUserRecord(zu, { username: cleanUsername, email: cleanEmail });
@@ -13132,6 +13139,7 @@ app.post(['/api/auth/register-init', '/auth/register-init'], async (req, res) =>
         newUser.username,
         cleanEmail,
         canonEmail,
+        ...zombieNotifKeys,
       ].filter(Boolean)),
     ]);
 
@@ -17400,6 +17408,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
 
     // Purge notifications belonging to the deleted user & scrub deleted username from counterparty notifications
     try {
+      const prevEmailsList = Array.isArray(targetUser?.previousEmails) ? targetUser.previousEmails : [];
+      const ctxAuthEmail = String(authContext?.authUser?.email || '').trim().toLowerCase();
       const notifOwnerKeys = Array.from(
         new Set(
           [
@@ -17407,14 +17417,26 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
             ...ownerInfo.ownerUsernames,
             cleanId,
             targetUid,
+            String(authContext?.authUser?.id || '').trim().toLowerCase(),
             cleanUser,
             targetUname,
+            sanitizeUsername(authContext?.authUser?.username),
             cleanEmail,
             targetUemail,
+            ctxAuthEmail,
             cleanEmail ? canonicalizeEmail(cleanEmail) : '',
             targetUemail ? canonicalizeEmail(targetUemail) : '',
+            ctxAuthEmail ? canonicalizeEmail(ctxAuthEmail) : '',
+            ...prevEmailsList.flatMap((pe) => {
+              const pLow = String(pe || '').trim().toLowerCase();
+              const pCanon = pLow ? canonicalizeEmail(pLow) : '';
+              return [pLow, pCanon];
+            }),
           ].filter(Boolean)
         )
+      );
+      const notifOwnerKeySet = new Set(
+        notifOwnerKeys.map((k) => String(k).trim().toLowerCase().replace(/^@+/, '')).filter(Boolean)
       );
       const nStore = await getUserNotificationsBucket(Array.from(new Set([...delLedgerKeys, ...notifOwnerKeys])));
       const dirtyNotifKeys = new Set<string>();
@@ -17443,6 +17465,8 @@ app.post(['/api/auth/delete-account', '/auth/delete-account'], async (req, res) 
         return false;
       };
       for (const [peerStoreKey, list] of Object.entries(nStore.itemsByUser)) {
+        const cleanPeerStoreKey = String(peerStoreKey || '').trim().toLowerCase().replace(/^@+/, '');
+        if (!cleanPeerStoreKey || notifOwnerKeySet.has(cleanPeerStoreKey)) continue;
         if (!Array.isArray(list)) continue;
         const nextList: ServerStoredNotification[] = [];
         for (const n of list) {

@@ -1930,13 +1930,30 @@ export default function App() {
     }
     const curAuthId = authUserRef.current?.id || authUser?.id;
     const curAccId = activeAccountIdRef.current || activeAccount?.id;
+    const curAuthUsername = authUserRef.current?.username || activeAccountRef.current?.username;
     cancelPendingBackupsForAccount(curAuthId, curAccId);
     apiService.clearSession();
     try {
-      if (curAuthId) storageService.purgeOnlineVault(curAuthId);
-      if (curAccId) storageService.purgeOnlineVault(curAccId);
+      if (curAuthId) {
+        storageService.purgeOnlineVault(curAuthId);
+        notificationService.clearAccountNotifications(curAuthId);
+      }
+      if (curAccId) {
+        storageService.purgeOnlineVault(curAccId);
+        notificationService.clearAccountNotifications(curAccId);
+      }
+      if (curAuthUsername) {
+        notificationService.clearAccountNotifications(curAuthUsername);
+        const cleanCurU = cleanUsername(curAuthUsername);
+        if (cleanCurU && cleanCurU !== curAuthUsername) {
+          notificationService.clearAccountNotifications(cleanCurU);
+        }
+      }
       storageService.purgeOnlineVault('acc_current');
       storageService.purgeOnlineVault('acc_main');
+      notificationService.clearAccountNotifications('acc_current');
+      notificationService.clearAccountNotifications('acc_main');
+      notificationService.clearAccountNotifications('default');
       if (opts && opts.preserveOfflineOutbox === false && curAuthId) {
         storageService.clearOfflineDirectOutbox(curAuthId);
         storageService.clearOfflineDirectQuarantine(curAuthId);
@@ -12537,9 +12554,39 @@ export default function App() {
       }
     } catch {}
 
-    const existingLocalAccounts = storageService.getAccounts().filter(
+    const rawLocalAccounts = storageService.getAccounts().filter(
       (a) => a && a.id !== 'acc_main' && a.id !== 'acc_current' && !(a.name === 'حسابي' && !a.username && !a.email)
     );
+
+    const targetCleanU = cleanUsername(targetAcc.username || '');
+    const targetEmailClean = (targetAcc.email || '').trim().toLowerCase();
+    const isReplacedStaleAccount = (a: UserAccount): boolean => {
+      if (!a || !a.id || a.id === targetAcc.id) return false;
+      const aCleanU = cleanUsername(a.username || '');
+      const aEmail = (a.email || '').trim().toLowerCase();
+      return Boolean(
+        (targetCleanU && aCleanU && aCleanU === targetCleanU) ||
+        (targetEmailClean && aEmail && areEmailsEqual(aEmail, targetEmailClean))
+      );
+    };
+
+    for (const staleAcc of [...rawLocalAccounts, ...restoredAccounts]) {
+      if (isReplacedStaleAccount(staleAcc)) {
+        notificationService.clearAccountNotifications(staleAcc.id);
+        if (staleAcc.username) {
+          notificationService.clearAccountNotifications(staleAcc.username);
+          const cleanStaleU = cleanUsername(staleAcc.username);
+          if (cleanStaleU && cleanStaleU !== staleAcc.username) {
+            notificationService.clearAccountNotifications(cleanStaleU);
+          }
+        }
+        storageService.purgeOnlineVault(staleAcc.id);
+        clearBackupCancellationForAccount(staleAcc.id, staleAcc.id);
+      }
+    }
+
+    const existingLocalAccounts = rawLocalAccounts.filter((a) => !isReplacedStaleAccount(a));
+    const filteredRestoredAccounts = restoredAccounts.filter((a) => !isReplacedStaleAccount(a));
 
     // Preserve original browser addition order so deletion transition ("immediately older account")
     // always tracks the chronological order accounts were added on this browser!
@@ -12549,7 +12596,7 @@ export default function App() {
     );
     const candidateAccounts: UserAccount[] = [
       ...orderedLocalAccounts,
-      ...restoredAccounts
+      ...filteredRestoredAccounts
         .filter((a) => !existingLocalAccounts.some((l) => l.id === a.id))
         .map((a) => (a.id === targetAcc.id ? { ...a, ...targetAcc, isCurrent: true } : { ...a, isCurrent: false })),
       ...(isExistingInLocal ? [] : [targetAcc]),
