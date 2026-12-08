@@ -13,6 +13,7 @@
     "test": "NODE_ENV=test FORCE_COLOR=1 node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit --colors",
     "test:live": "node scripts/test-live-bot.js",
     "test:live:all": "TEST_TARGET_URL=https://fairshare-coral-delta.vercel.app NODE_ENV=test FORCE_COLOR=1 node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.config.cjs --runInBand --forceExit --colors",
+    "test:e2e:batch5": "E2E_FORCE_SPAWN_SERVER=true node scripts/verify-batch5-15s-stability-e2e.mjs",
     "map:sync": "node scripts/sync-project-map.js"
   },
   "dependencies": {

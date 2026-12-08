@@ -19018,35 +19018,54 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           if (!clientMatch.userId && sc.userId) {
             clientMatch.userId = sc.userId;
           }
-          if (clientMatch.avatarImage === '' || clientMatch.avatarImage === null) {
-            clientMatch.avatarImage = '';
-          } else if (preserveExistingAvatars === true && !clientMatch.avatarImage) {
-            if (sc.avatarImage !== undefined) {
-              clientMatch.avatarImage = sc.avatarImage;
-            } else if (!scIsLocal) {
-              const friendOwner = getUsers().find((u) => {
-                const uName = sanitizeUsername(u.username);
-                const uId = String(u.id || '').trim().toLowerCase();
-                const cmUid = String(clientMatch.userId || '').trim().toLowerCase();
-                return (cmUid && uId === cmUid) || (scUser && uName === scUser);
-              });
-              if (friendOwner?.avatarImage) {
-                clientMatch.avatarImage = friendOwner.avatarImage;
+          const cContactMs = parseIsoMsServer(clientMatch.updatedAt);
+          const sContactMs = parseIsoMsServer(sc.updatedAt);
+          const isServerContactNewer = Boolean(
+            isStaleClientBackup ||
+            (sContactMs > 0 && cContactMs > 0 && sContactMs > cContactMs)
+          );
+          if (isServerContactNewer) {
+            if (scIsLocal && sc.name !== undefined) {
+              clientMatch.name = sc.name;
+            }
+            clientMatch.phone = sc.phone !== undefined ? sc.phone : '';
+            clientMatch.notes = sc.notes !== undefined ? sc.notes : '';
+            clientMatch.customCategory = sc.customCategory !== undefined ? sc.customCategory : '';
+            clientMatch.avatarImage = sc.avatarImage !== undefined ? sc.avatarImage : '';
+            if (sc.avatarColor !== undefined) clientMatch.avatarColor = sc.avatarColor;
+            if (sc.customColorSet !== undefined) clientMatch.customColorSet = sc.customColorSet;
+            if (sc.updatedAt) clientMatch.updatedAt = sc.updatedAt;
+          } else {
+            if (clientMatch.avatarImage === '' || clientMatch.avatarImage === null) {
+              clientMatch.avatarImage = '';
+            } else if (preserveExistingAvatars === true && !clientMatch.avatarImage) {
+              if (sc.avatarImage !== undefined) {
+                clientMatch.avatarImage = sc.avatarImage;
+              } else if (!scIsLocal) {
+                const friendOwner = getUsers().find((u) => {
+                  const uName = sanitizeUsername(u.username);
+                  const uId = String(u.id || '').trim().toLowerCase();
+                  const cmUid = String(clientMatch.userId || '').trim().toLowerCase();
+                  return (cmUid && uId === cmUid) || (scUser && uName === scUser);
+                });
+                if (friendOwner?.avatarImage) {
+                  clientMatch.avatarImage = friendOwner.avatarImage;
+                }
               }
             }
-          }
-          if (clientMatch.phone === undefined && sc.phone !== undefined) {
-            clientMatch.phone = sc.phone;
-          }
-          if (clientMatch.notes === undefined && sc.notes !== undefined) {
-            clientMatch.notes = sc.notes;
-          }
-          if (clientMatch.customCategory === undefined && sc.customCategory !== undefined) {
-            clientMatch.customCategory = sc.customCategory;
-          }
-          if (sc.customColorSet && !clientMatch.customColorSet && sc.avatarColor) {
-            clientMatch.avatarColor = sc.avatarColor;
-            clientMatch.customColorSet = true;
+            if (clientMatch.phone === undefined && sc.phone !== undefined) {
+              clientMatch.phone = sc.phone;
+            }
+            if (clientMatch.notes === undefined && sc.notes !== undefined) {
+              clientMatch.notes = sc.notes;
+            }
+            if (clientMatch.customCategory === undefined && sc.customCategory !== undefined) {
+              clientMatch.customCategory = sc.customCategory;
+            }
+            if (sc.customColorSet && !clientMatch.customColorSet && sc.avatarColor) {
+              clientMatch.avatarColor = sc.avatarColor;
+              clientMatch.customColorSet = true;
+            }
           }
           const cIsArch = Boolean(clientMatch.isArchived);
           const sIsArch = Boolean(sc.isArchived);

@@ -1816,6 +1816,14 @@ export default function App() {
 
       setAccounts(freshAccounts);
 
+      if (
+        activeAccountRef.current?.id &&
+        activeAccountRef.current.id !== 'acc_current' &&
+        curAcc.id !== activeAccountRef.current.id
+      ) {
+        return;
+      }
+
       const freshContacts = storageService.getContacts(curAcc.id, curAcc.mode);
       if (!storageService.isSliceHydrating('fairshare_contacts', curAcc.id)) {
         contactsRef.current = freshContacts;
