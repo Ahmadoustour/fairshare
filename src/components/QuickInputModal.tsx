@@ -174,11 +174,35 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
 
   const [note, setNote] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
+  const [showTxTypeDropdown, setShowTxTypeDropdown] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [antiSpamVersion, setAntiSpamVersion] = useState(0);
 
   const lastSubmitTimeRef = useRef<number>(0);
+  const txTypeDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showTxTypeDropdown) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (txTypeDropdownRef.current && !txTypeDropdownRef.current.contains(e.target as Node)) {
+        setShowTxTypeDropdown(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowTxTypeDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showTxTypeDropdown]);
 
   // Standard category options including "Other" (أخرى)
   const categories = useMemo<{ key: string; name: string; icon: string }[]>(() => [
@@ -202,6 +226,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
       prevIsOpenRef.current = false;
       lastSubmitTimeRef.current = 0;
       setShowDropdown(false);
+      setShowTxTypeDropdown(false);
       return;
     }
     if (prevIsOpenRef.current) return;
@@ -1471,14 +1496,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             {/* Amount Input with Integrated Transaction Currency Selector */}
             {(() => {
               const isGreenAmount = entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+';
-              const useBlueAmount = entryMode === 'DIRECT' && amountSign === '+' && isRequestMode;
               return (
             <div className="relative flex items-center">
               <span
                 className={`absolute ${isArabic ? 'right-3.5' : 'left-3.5'} font-mono font-bold text-xl transition-colors ${
-                  useBlueAmount
-                    ? 'text-blue-600 dark:text-blue-400'
-                    : isGreenAmount
+                  isGreenAmount
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : 'text-rose-600 dark:text-rose-400'
                 }`}
@@ -1492,9 +1514,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 onChange={(e) => handleAmountChange(e.target.value)}
                 placeholder="0.00"
                 className={`w-full ${isArabic ? 'pr-10 pl-28 text-right' : 'pl-10 pr-28 text-left'} py-3.5 bg-slate-50 dark:bg-zinc-950 border rounded-2xl text-xl sm:text-2xl font-mono font-bold text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-zinc-600 focus:outline-none transition-all tabular-nums ${
-                  useBlueAmount
-                    ? 'border-blue-300 dark:border-blue-500/30 focus:border-blue-500'
-                    : isGreenAmount
+                  isGreenAmount
                     ? 'border-emerald-300 dark:border-emerald-500/30 focus:border-emerald-500'
                     : 'border-rose-300 dark:border-rose-500/30 focus:border-rose-500'
                 }`}
@@ -1610,49 +1630,117 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
             </div>
           </div>
 
-          {/* Unified 4-Option Transaction Type Dropdown (between quick amount chips and reasons) */}
-          <div>
+          {/* Unified 4-Option Transaction Type Dropdown (opens downward between quick amount chips and reasons) */}
+          <div ref={txTypeDropdownRef} className="relative">
             <label
-              htmlFor="quick-input-tx-type"
               className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mb-1.5"
             >
               {isArabic ? 'نوع المعاملة' : 'Transaction Type'}
             </label>
-            <div className="relative flex items-center">
-              <select
-                id="quick-input-tx-type"
-                value={`${entryMode}_${amountSign}`}
-                onChange={(e) => {
-                  const [nextMode, nextSign] = e.target.value.split('_') as ['DEBT' | 'DIRECT', '+' | '-'];
-                  setEntryMode(nextMode);
-                  setAmountSign(nextSign);
-                  setDuplicateWarning(null);
-                }}
-                className={`w-full appearance-none ${isArabic ? 'pr-3.5 pl-10 text-right' : 'pl-3.5 pr-10 text-left'} py-2.5 bg-slate-50 dark:bg-zinc-950 border rounded-xl text-sm font-bold focus:outline-none transition-all cursor-pointer ${
-                  entryMode === 'DIRECT' && amountSign === '+' && isRequestMode
-                    ? 'border-blue-300 dark:border-blue-500/40 text-blue-700 dark:text-blue-300 focus:border-blue-500'
-                    : (entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+')
-                    ? 'border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 focus:border-emerald-500'
-                    : 'border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 focus:border-rose-500'
-                }`}
-              >
-                <option value="DEBT_+" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                  {t.theyGaveYou}
-                </option>
-                <option value="DEBT_-" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                  {t.youPaidThem}
-                </option>
-                <option value="DIRECT_+" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                  {t.incomePlus}
-                </option>
-                <option value="DIRECT_-" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                  {t.expenseMinus}
-                </option>
-              </select>
-              <ChevronDown
-                className={`w-4 h-4 text-slate-400 dark:text-zinc-400 pointer-events-none absolute ${isArabic ? 'left-3.5' : 'right-3.5'}`}
-              />
-            </div>
+            {(() => {
+              const txTypeOptions: Array<{
+                value: 'DEBT_+' | 'DEBT_-' | 'DIRECT_+' | 'DIRECT_-';
+                mode: 'DEBT' | 'DIRECT';
+                sign: '+' | '-';
+                label: string;
+                isGreen: boolean;
+              }> = [
+                { value: 'DEBT_+', mode: 'DEBT', sign: '+', label: t.theyGaveYou, isGreen: false },
+                { value: 'DEBT_-', mode: 'DEBT', sign: '-', label: t.youPaidThem, isGreen: true },
+                { value: 'DIRECT_+', mode: 'DIRECT', sign: '+', label: t.incomePlus, isGreen: true },
+                { value: 'DIRECT_-', mode: 'DIRECT', sign: '-', label: t.expenseMinus, isGreen: false },
+              ];
+              const currentValue = `${entryMode}_${amountSign}` as 'DEBT_+' | 'DEBT_-' | 'DIRECT_+' | 'DIRECT_-';
+              const activeOption = txTypeOptions.find((opt) => opt.value === currentValue) || txTypeOptions[0];
+
+              return (
+                <>
+                  <button
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={showTxTypeDropdown}
+                    onClick={() => {
+                      const nextOpen = !showTxTypeDropdown;
+                      setShowTxTypeDropdown(nextOpen);
+                      if (nextOpen) {
+                        setTimeout(() => {
+                          txTypeDropdownRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }, 10);
+                      }
+                    }}
+                    className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-zinc-950 border rounded-xl text-sm font-bold flex items-center justify-between transition-all cursor-pointer focus:outline-none ${
+                      activeOption.isGreen
+                        ? 'border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                        : 'border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                          activeOption.isGreen ? 'bg-emerald-500' : 'bg-rose-500'
+                        }`}
+                      />
+                      <span>{activeOption.label}</span>
+                    </span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-slate-400 dark:text-zinc-400 transition-transform duration-150 ${
+                        showTxTypeDropdown ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {showTxTypeDropdown && (
+                    <div
+                      role="listbox"
+                      className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-[#13161F] border border-slate-200 dark:border-zinc-700/80 rounded-xl shadow-xl z-30 overflow-hidden backdrop-blur-md"
+                    >
+                      {txTypeOptions.map((opt) => {
+                        const isSelected = opt.value === currentValue;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onClick={() => {
+                              setEntryMode(opt.mode);
+                              setAmountSign(opt.sign);
+                              setDuplicateWarning(null);
+                              setShowTxTypeDropdown(false);
+                            }}
+                            className={`w-full px-3.5 py-2.5 flex items-center justify-between text-sm font-semibold transition-colors border-b border-slate-100 dark:border-zinc-800/40 last:border-0 cursor-pointer ${
+                              isSelected
+                                ? opt.isGreen
+                                  ? 'bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-rose-50/80 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                                : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800/60'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5">
+                              <span
+                                className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                                  opt.isGreen ? 'bg-emerald-500' : 'bg-rose-500'
+                                }`}
+                              />
+                              <span>{opt.label}</span>
+                            </span>
+                            {isSelected && (
+                              <Check
+                                className={`w-4 h-4 ${
+                                  opt.isGreen
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           {/* Duplicate Warning Alert */}
@@ -1907,9 +1995,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                 (activeSyncMode === 'ONLINE' && !effectiveNetworkOnline && isRequestMode) || (entryMode === 'DEBT' && !contactInput.trim()) || parseAmountInput(rawAmountValue) < (isZeroDecimalCurrency(txCurrency) ? 1 : 0.05) || isSubmitting || isNewRequestLimitReached
                   ? 'bg-slate-200 dark:bg-zinc-900 text-slate-400 dark:text-zinc-600 cursor-not-allowed border border-slate-300 dark:border-zinc-800'
                   : (entryMode === 'DEBT' ? amountSign === '-' : amountSign === '+')
-                  ? (entryMode === 'DIRECT' && isRequestMode)
-                    ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-md active:scale-[0.99]'
-                    : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md active:scale-[0.99]'
                   : 'bg-rose-500 hover:bg-rose-400 text-white shadow-md active:scale-[0.99]'
               }`}
             >
