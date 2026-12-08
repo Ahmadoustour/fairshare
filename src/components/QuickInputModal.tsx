@@ -1674,14 +1674,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                         : 'border-rose-300 dark:border-rose-500/40 text-rose-700 dark:text-rose-300'
                     }`}
                   >
-                    <span className="flex items-center gap-2">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                          activeOption.isGreen ? 'bg-emerald-500' : 'bg-rose-500'
-                        }`}
-                      />
-                      <span>{activeOption.label}</span>
-                    </span>
+                    <span>{activeOption.label}</span>
                     <ChevronDown
                       className={`w-4 h-4 text-slate-400 dark:text-zinc-400 transition-transform duration-150 ${
                         showTxTypeDropdown ? 'rotate-180' : ''
@@ -1716,14 +1709,7 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
                                 : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800/60'
                             }`}
                           >
-                            <span className="flex items-center gap-2.5">
-                              <span
-                                className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                                  opt.isGreen ? 'bg-emerald-500' : 'bg-rose-500'
-                                }`}
-                              />
-                              <span>{opt.label}</span>
-                            </span>
+                            <span>{opt.label}</span>
                             {isSelected && (
                               <Check
                                 className={`w-4 h-4 ${
