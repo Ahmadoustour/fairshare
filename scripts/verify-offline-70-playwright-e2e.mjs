@@ -436,7 +436,17 @@ async function openAuthenticatedOfflineCapablePage(browser, authSession, label) 
       return;
     }
 
+    if (urlStr.startsWith('https://fonts.googleapis.com/') || urlStr.startsWith('https://fonts.gstatic.com/')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/css; charset=utf-8',
+        body: '',
+      });
+      return;
+    }
+
     if (!isApi && req.method() === 'GET' && urlStr.startsWith(BASE_URL)) {
+      let fetched = null;
       try {
         const resp = await route.fetch();
         const body = await resp.body();
@@ -446,11 +456,14 @@ async function openAuthenticatedOfflineCapablePage(browser, authSession, label) 
         if (resp.status() === 200) {
           staticAssetCache.set(urlStr, { status: resp.status(), headers, body });
         }
-        await route.fulfill({ status: resp.status(), headers, body });
-        return;
+        fetched = { status: resp.status(), headers, body };
       } catch {}
+      if (fetched) {
+        await route.fulfill(fetched).catch(() => {});
+        return;
+      }
     }
-    await route.continue();
+    await route.continue().catch(() => {});
   });
 
   const page = await context.newPage();

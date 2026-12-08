@@ -411,6 +411,9 @@ async function openAuthenticatedPage(browser, authSession, options = {}) {
   );
 
   const page = await context.newPage();
+  await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, (route) =>
+    route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: '' })
+  );
   const initRestorePromise = page
     .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 15000 })
     .catch(() => null);
@@ -2765,10 +2768,19 @@ async function runSuite() {
         assert(uiLoginNewBefore.status() === 401, 'M15 UI: Login with deleted newGmail rejected (401) before re-registration');
 
         // 4. Re-register brand-new account via REAL AuthScreen UI with SAME newGmail & SAME username
+        if (process.env.LIVE_TEST_BOT_SECRET) {
+          await alicePage.route('**/api/auth/handshake*', async (route) => {
+            const headers = {
+              ...route.request().headers(),
+              'x-live-test-secret': process.env.LIVE_TEST_BOT_SECRET,
+            };
+            await route.continue({ headers });
+          });
+        }
         await alicePage.reload({ waitUntil: 'domcontentloaded' });
-        await triggerAndWaitApi(alicePage, '/api/auth/handshake', () =>
-          alicePage.getByRole('button', { name: 'حساب جديد' }).first().click()
-        );
+        const newAccBtn = alicePage.getByRole('button', { name: 'حساب جديد' }).first();
+        await newAccBtn.waitFor({ state: 'visible', timeout: 15000 });
+        await triggerAndWaitApi(alicePage, '/api/auth/handshake', () => newAccBtn.click());
         await alicePage.getByPlaceholder('مثال: محمد علي').fill('Fresh UI User');
         await alicePage.getByPlaceholder('user_2026').fill(uAlice);
         await alicePage.getByPlaceholder('user@example.com').fill(newGmail);
