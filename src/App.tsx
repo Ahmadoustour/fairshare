@@ -2751,6 +2751,43 @@ export default function App() {
               if (prunedRestored.changed) {
                 notificationService.pruneExpiredPendingRequestNotifications(prunedRestored, currentAcc.id);
               }
+              if (nextContacts && finalRestoredTxs.some((t) => !t.isArchived && t.status === 'PENDING_APPROVAL' && t.targetUsername)) {
+                const nowPollUnarchIso = new Date().toISOString();
+                let anyPeerAutoUnarchived = false;
+                const activePendingPeers = new Set(
+                  finalRestoredTxs
+                    .filter((t) => !t.isArchived && t.status === 'PENDING_APPROVAL' && (t.senderUsername || t.targetUsername))
+                    .flatMap((t) => [cleanUsername(t.senderUsername), cleanUsername(t.targetUsername), cleanUsername(t.contactName)])
+                    .filter(Boolean)
+                );
+                const myCleanPoll = cleanUsername(authUser?.username || currentAcc.username || currentAcc.name);
+                activePendingPeers.delete(myCleanPoll);
+                nextContacts = nextContacts.map((c) => {
+                  if (!c || !c.isArchived || !isFriendContact(c)) return c;
+                  const cU = cleanUsername(c.username || c.name);
+                  if (!cU || !activePendingPeers.has(cU)) return c;
+                  anyPeerAutoUnarchived = true;
+                  storageService.untrackArchivedContactKey(c.id, currentAcc.id);
+                  if (c.userId) storageService.untrackArchivedContactKey(`friend-uid:${String(c.userId).trim().toLowerCase()}`, currentAcc.id);
+                  storageService.untrackArchivedContactKey(`friend-user:${cU}`, currentAcc.id);
+                  storageService.untrackArchivedContactKey(`friend:${cU}`, currentAcc.id);
+                  const unC: Contact = { ...c, isArchived: false, archivedAt: undefined, unarchivedAt: nowPollUnarchIso, updatedAt: nowPollUnarchIso };
+                  delete unC.archivedAt;
+                  return unC;
+                });
+                if (anyPeerAutoUnarchived) {
+                  finalRestoredTxs = finalRestoredTxs.map((t) => {
+                    if (!t.isArchived || t.isDeletedPeerSnapshot || t.isFormerFriendTx) return t;
+                    const tPeer = cleanUsername(t.senderUsername === myCleanPoll ? t.targetUsername : t.senderUsername) || cleanUsername(t.contactName);
+                    if (tPeer && activePendingPeers.has(tPeer)) {
+                      const nextT: Transaction = { ...t, isArchived: false, archivedAt: undefined, unarchivedAt: nowPollUnarchIso };
+                      delete nextT.archivedAt;
+                      return nextT;
+                    }
+                    return t;
+                  });
+                }
+              }
               setTransactions(finalRestoredTxs);
               transactionsRef.current = finalRestoredTxs;
               storageService.saveTransactions(finalRestoredTxs, currentAcc.id, currentAcc.mode);
@@ -4783,7 +4820,7 @@ export default function App() {
       // in CONTACTS (never a friend, even if name starts with '@').
       const contactExists = currentContacts.some(
         (c) =>
-          !c.isArchived &&
+          (!c.isArchived || isDirectDebt) &&
           ((txData.contactId && c.id === txData.contactId && isLocalContact(c)) ||
             (isLocalContact(c) && cleanUsername(c.name) === cleanUsername(newContactName)))
       );
@@ -4837,20 +4874,24 @@ export default function App() {
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     } else if (!isDirectCashflow && !isRequestCashflow) {
       if (isDirectDebt && (txData.contactId || targetUserClean || (txData.contactName && txData.contactName.trim()))) {
-        // Direct debts are confirmed immediately
-        const targetCleanLower = (txData.contactName || '').trim().toLowerCase();
+        // Direct debts are confirmed immediately (and auto-unarchive any archived local contact on match)
+        const targetCleanLower = cleanUsername(txData.contactName || '');
         const nowDirectContactIso = new Date().toISOString();
         currentContacts = currentContacts.map((c) => {
           const isMatch = txData.contactId
             ? c.id === txData.contactId
-            : (!c.isArchived && isLocalContact(c) && c.name.toLowerCase() === targetCleanLower);
+            : (isLocalContact(c) && cleanUsername(c.name) === targetCleanLower);
           if (isMatch) {
             const updatedNet = (c.netBalanceUSD || 0) + txData.signedAmount;
             const updatedGiven = txData.signedAmount > 0 ? (c.totalGivenUSD || 0) + txData.signedAmount : (c.totalGivenUSD || 0);
             const updatedPaid = txData.signedAmount < 0 ? (c.totalPaidUSD || 0) + Math.abs(txData.signedAmount) : (c.totalPaidUSD || 0);
             const isZeroBalance = Math.abs(updatedNet) < 0.001;
             const keepArchived = Boolean(c.isArchived) && isZeroBalance;
-            return {
+            if (!keepArchived && c.isArchived) {
+              storageService.untrackArchivedContactKey(c.id, activeAccount.id);
+              storageService.untrackArchivedContactKey(`local:${cleanUsername(c.name)}`, activeAccount.id);
+            }
+            const nextC: Contact = {
               ...c,
               netBalanceUSD: updatedNet,
               totalGivenUSD: updatedGiven,
@@ -4860,6 +4901,8 @@ export default function App() {
               ...(keepArchived ? {} : { unarchivedAt: c.isArchived ? nowDirectContactIso : c.unarchivedAt }),
               updatedAt: nowDirectContactIso,
             };
+            if (!keepArchived) delete nextC.archivedAt;
+            return nextC;
           }
           return c;
         });
@@ -4870,25 +4913,61 @@ export default function App() {
       storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
     }
 
-    const fallbackLocalName = (newContactName || txData.contactName || '').trim().toLowerCase();
+    const fallbackLocalName = cleanUsername(newContactName || txData.contactName || '');
     const matchedContact = currentContacts.find(
       (c) =>
         Boolean(txData.contactId && c.id === txData.contactId) ||
         Boolean(
           isDirect &&
-            !c.isArchived &&
+            (!c.isArchived || isDirectDebt) &&
             isLocalContact(c) &&
             fallbackLocalName &&
-            c.name.toLowerCase() === fallbackLocalName
+            cleanUsername(c.name) === fallbackLocalName
         ) ||
         Boolean(
           !isDirect &&
-            !c.isArchived &&
             targetUserClean &&
             isFriendContact(c) &&
             (cleanUsername(c.username) === targetUserClean || cleanUsername(c.name) === targetUserClean)
         )
     );
+    const autoUnarchivingContactId = matchedContact?.id;
+    let workingBaseTxs = currentTxsSnapshot;
+    if (matchedContact && isFriendContact(matchedContact) && matchedContact.isArchived && !isDirect) {
+      const nowFriendUnarchIso = new Date().toISOString();
+      const mfUidClean = String(matchedContact.userId || '').trim().toLowerCase();
+      const mfUserClean = cleanUsername(matchedContact.username || matchedContact.name);
+      storageService.untrackArchivedContactKey(matchedContact.id, activeAccount.id);
+      if (mfUidClean) storageService.untrackArchivedContactKey(`friend-uid:${mfUidClean}`, activeAccount.id);
+      if (mfUserClean) {
+        storageService.untrackArchivedContactKey(`friend-user:${mfUserClean}`, activeAccount.id);
+        storageService.untrackArchivedContactKey(`friend:${mfUserClean}`, activeAccount.id);
+      }
+      currentContacts = currentContacts.map((c) => {
+        if (c.id !== matchedContact.id) return c;
+        const restoredF: Contact = { ...c, isArchived: false, archivedAt: undefined, unarchivedAt: nowFriendUnarchIso, updatedAt: nowFriendUnarchIso };
+        delete restoredF.archivedAt;
+        return restoredF;
+      });
+      setContacts(currentContacts);
+      contactsRef.current = currentContacts;
+      storageService.saveContacts(currentContacts, activeAccount.id, activeAccount.mode);
+    }
+    if (autoUnarchivingContactId && (!isDirect || isDirectDebt)) {
+      const nowTxUnarchIso = new Date().toISOString();
+      const parentMatched = currentContacts.find((c) => c.id === autoUnarchivingContactId);
+      if (parentMatched && !parentMatched.isArchived) {
+        workingBaseTxs = workingBaseTxs.map((t) => {
+          if (!t.isArchived || t.isDeletedPeerSnapshot || t.isFormerFriendTx) return t;
+          const matchesParent = t.contactId === autoUnarchivingContactId ||
+            (!t.contactId && isTransactionAssociatedWithContact(t, parentMatched, authUser?.username || activeAccount?.name, authUser?.id || activeAccount?.id));
+          if (!matchesParent) return t;
+          const nextT: Transaction = { ...t, isArchived: false, archivedAt: undefined, unarchivedAt: nowTxUnarchIso };
+          delete nextT.archivedAt;
+          return nextT;
+        });
+      }
+    }
 
     const hasNewTxDueDate = typeof txData.dueDate === 'string' && txData.dueDate.trim().length > 0;
     const isDirectUndatedCfCreation = Boolean(isDirectCashflow && !hasNewTxDueDate);
@@ -4921,7 +5000,7 @@ export default function App() {
       updatedAt: new Date().toISOString(),
     };
 
-    const updatedTxs = deduplicateLedgerTransactions([newTx, ...currentTxsSnapshot]);
+    const updatedTxs = deduplicateLedgerTransactions([newTx, ...workingBaseTxs]);
     setTransactions(updatedTxs);
     transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);

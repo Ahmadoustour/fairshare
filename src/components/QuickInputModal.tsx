@@ -617,7 +617,11 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     const rawCleanTarget = rawTrimmedInput.replace(/^@+/, '').toLowerCase();
     const startsWithAt = rawTrimmedInput.startsWith('@');
     const matchingLocalContact = !selectedContact && rawCleanTarget
-      ? contacts.find((c) => isLocalContact(c) && !c.isArchived && cleanUsername(c.name) === rawCleanTarget) || null
+      ? (contacts.find((c) => isLocalContact(c) && !c.isArchived && cleanUsername(c.name) === rawCleanTarget) ||
+         (entryMode === 'DEBT' && !isPeerRequest
+           ? contacts.find((c) => isLocalContact(c) && cleanUsername(c.name) === rawCleanTarget)
+           : undefined) ||
+         null)
       : null;
     const matchesAcceptedFriend = Boolean(
       rawCleanTarget &&
@@ -731,14 +735,18 @@ export const QuickInputModal: React.FC<QuickInputModalProps> = ({
     if (name.trim()) {
       if (!contactId) {
         const cleanInputName = name.trim().toLowerCase().replace(/^@+/, '');
-        const match = contacts.find((c) => {
-          if (c.isArchived) return false;
-          if (isPeerRequest && !isFriendContact(c)) return false;
-          if (!isPeerRequest && !isLocalContact(c)) return false;
-          const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
-          const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
-          return cNameClean === cleanInputName || (cUserClean && cUserClean === cleanInputName);
-        });
+        const findLocalMatch = (allowArchived: boolean) =>
+          contacts.find((c) => {
+            if (!allowArchived && c.isArchived) return false;
+            if (isPeerRequest && !isFriendContact(c)) return false;
+            if (!isPeerRequest && !isLocalContact(c)) return false;
+            const cNameClean = (c.name || '').trim().toLowerCase().replace(/^@+/, '');
+            const cUserClean = (c.username || '').trim().toLowerCase().replace(/^@+/, '');
+            return cNameClean === cleanInputName || (cUserClean && cUserClean === cleanInputName);
+          });
+        const match =
+          findLocalMatch(false) ||
+          (!isPeerRequest && entryMode === 'DEBT' ? findLocalMatch(true) : undefined);
         if (match) {
           contactId = match.id;
         } else if (isPeerRequest) {

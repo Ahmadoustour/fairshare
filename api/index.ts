@@ -11014,8 +11014,8 @@ app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'
       if (!matchesTx) continue;
 
       if (
-        (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') &&
-        (kind === 'ALL' || kind === 'TRANSACTION' || kind === 'SETTLEMENT') &&
+        (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING' || (kind === 'REJECTED' && tx.status === 'REJECTED')) &&
+        (kind === 'ALL' || kind === 'TRANSACTION' || kind === 'SETTLEMENT' || kind === 'REJECTED') &&
         (txId === cleanId || txBareId === cleanBareId || origId === cleanId || origId === cleanBareId)
       ) {
         tx.serverQuotaAt = targetIso;
@@ -23989,6 +23989,23 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           existingContact.isOnline = true;
           existingContact.isFriend = true;
           existingContact.isOnlineLocal = false;
+          if (existingContact.isArchived) {
+            existingContact.isArchived = false;
+            delete existingContact.archivedAt;
+            existingContact.unarchivedAt = nowIso;
+            existingContact.updatedAt = nowIso;
+            if (Array.isArray(targetEntry.transactions)) {
+              for (const t of targetEntry.transactions) {
+                if (!t || !t.isArchived || t.isDeletedPeerSnapshot || t.isFormerFriendTx) continue;
+                const tSenderClean = sanitizeUsername(t.senderUsername || t.targetUsername || t.contactName || '');
+                if (t.contactId === existingContact.id || (tSenderClean && tSenderClean === cleanSenderUser)) {
+                  t.isArchived = false;
+                  delete t.archivedAt;
+                  t.unarchivedAt = nowIso;
+                }
+              }
+            }
+          }
           if (existingContact.name === 'حسابي' || existingContact.name === 'my account' || !existingContact.name) {
             existingContact.name = safePeerDisplayName;
           }
@@ -24143,6 +24160,29 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
 
         if (!Array.isArray(sEntry.contacts)) sEntry.contacts = [];
         if (!Array.isArray(sEntry.transactions)) sEntry.transactions = [];
+
+        if (cleanTargetUser) {
+          for (const sc of sEntry.contacts) {
+            if (!sc || !sc.isArchived || isServerLocalContact(sc)) continue;
+            const scUser = String(sc.username || extractLegacyOnlineFriendUsernameServer(sc.id) || sc.name || '').toLowerCase().replace(/^@+/, '');
+            const matchesTarget = (targetUser?.id && sc.userId && String(sc.userId).toLowerCase() === String(targetUser.id).toLowerCase()) || scUser === cleanTargetUser;
+            if (matchesTarget) {
+              sc.isArchived = false;
+              delete sc.archivedAt;
+              sc.unarchivedAt = senderNowIso;
+              sc.updatedAt = senderNowIso;
+              for (const t of sEntry.transactions) {
+                if (!t || !t.isArchived || t.isDeletedPeerSnapshot || t.isFormerFriendTx) continue;
+                const tPeer = sanitizeUsername(t.targetUsername || t.senderUsername || t.contactName || '');
+                if (t.contactId === sc.id || (tPeer && tPeer === cleanTargetUser)) {
+                  t.isArchived = false;
+                  delete t.archivedAt;
+                  t.unarchivedAt = senderNowIso;
+                }
+              }
+            }
+          }
+        }
 
         if (!sEntry.transactions.some((t: any) => t.id === transaction.id || t.originalTxId === transaction.id)) {
           sEntry.transactions.unshift({ ...sanitizedSenderTx });
@@ -27551,7 +27591,7 @@ app.post('/api/transactions/create-direct', async (req, res) => {
             (c: any) =>
               c &&
               ((scId && c.id === scId) ||
-                (!c.isArchived && (c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-') || String(c.id || '').startsWith('c-local-')) && sanitizeUsername(c.name) === scName))
+                ((!c.isArchived || isDirectDebtTx) && (c.isOnlineLocal || String(c.id || '').startsWith('c-online-local-') || String(c.id || '').startsWith('c-local-')) && sanitizeUsername(c.name) === scName))
           );
           if (!alreadyInContacts) {
             if (!bypassDirectQuota) {
@@ -27653,6 +27693,28 @@ app.post('/api/transactions/create-direct', async (req, res) => {
             entry.transactions = [sanitizedPayload, ...entry.transactions.filter((t: any) => t && t.id !== cleanTxId)];
             if (pendingNewLocalContact && Array.isArray(entry.contacts) && !entry.contacts.some((c: any) => c?.id === pendingNewLocalContact.id)) {
               entry.contacts.push(pendingNewLocalContact);
+            }
+            if (isDirectDebtTx && Array.isArray(entry.contacts)) {
+              const targetLcName = sanitizeUsername(sanitizedPayload.contactName || '');
+              for (const lc of entry.contacts) {
+                if (!lc || !lc.isArchived || !isServerLocalContact(lc)) continue;
+                const matchedLc = (sanitizedPayload.contactId && lc.id === sanitizedPayload.contactId) ||
+                  (!sanitizedPayload.contactId && targetLcName && sanitizeUsername(lc.name) === targetLcName);
+                if (matchedLc) {
+                  lc.isArchived = false;
+                  delete lc.archivedAt;
+                  lc.unarchivedAt = nowIso;
+                  lc.updatedAt = nowIso;
+                  for (const tx of entry.transactions) {
+                    if (!tx || !tx.isArchived || tx.isDeletedPeerSnapshot || tx.isFormerFriendTx) continue;
+                    if (tx.contactId === lc.id || (!tx.contactId && sanitizeUsername(tx.contactName) === targetLcName)) {
+                      tx.isArchived = false;
+                      delete tx.archivedAt;
+                      tx.unarchivedAt = nowIso;
+                    }
+                  }
+                }
+              }
             }
             recalculateLedgerEntryContactsServer(entry, users);
           }
