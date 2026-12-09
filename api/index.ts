@@ -19094,12 +19094,12 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             }
           } else {
             const cEvMs = cIsArch
-              ? (cArchMs || parseIsoMsServer(clientMatch.updatedAt))
-              : (cUnarchMs || parseIsoMsServer(clientMatch.updatedAt));
+              ? (cArchMs || cContactMs)
+              : (cUnarchMs || cContactMs);
             const sEvMs = sIsArch
-              ? (sArchMs || parseIsoMsServer(sc.updatedAt))
-              : (sUnarchMs || parseIsoMsServer(sc.updatedAt));
-            if (sEvMs > cEvMs) {
+              ? (sArchMs || sContactMs)
+              : (sUnarchMs || sContactMs);
+            if (sEvMs > cEvMs || (isStaleClientBackup && sEvMs === cEvMs && sIsArch !== cIsArch)) {
               clientMatch.isArchived = sIsArch;
               if (sIsArch) {
                 clientMatch.archivedAt = sc.archivedAt || clientMatch.archivedAt || nowIso;
