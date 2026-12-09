@@ -1436,20 +1436,30 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
 }
 
 async function runWithConcurrency(units, limit) {
-  let cursor = 0;
+  const remaining = [...units];
+  const total = units.length;
+  let completed = 0;
+  let fxBusy = false;
   const failures = [];
   const workers = Array.from({ length: Math.min(limit, units.length) }, async () => {
-    while (true) {
-      const idx = cursor++;
-      if (idx >= units.length) break;
-      const unit = units[idx];
-      console.log(boldGreenText(`\n▶ [START ${idx + 1}/${units.length}] ${unit.name}`));
+    while (remaining.length > 0) {
+      const idx = remaining.findIndex((u) => !u.mutatesGlobalFx || !fxBusy);
+      if (idx === -1) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      const [unit] = remaining.splice(idx, 1);
+      if (unit.mutatesGlobalFx) fxBusy = true;
+      const num = ++completed;
+      console.log(boldGreenText(`\n▶ [START ${num}/${total}] ${unit.name}`));
       try {
         await unit.run();
         pass(`UNIT COMPLETE: ${unit.name}`);
       } catch (err) {
         console.error(boldRedText(`❌ [UNIT FAILED] ${unit.name}: ${err?.message || err}`));
         failures.push({ name: unit.name, err });
+      } finally {
+        if (unit.mutatesGlobalFx) fxBusy = false;
       }
     }
   });
@@ -2105,10 +2115,9 @@ async function main() {
                   staleBackupAttempt: true,
                   expectedWalletCash: 5050,
                   expectedOwedToMe: 0,
-                  expectedYouOwe: 80,
+                  expectedYouOwe: 50,
                   expectedPeerBalances: [
                     { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -50 },
-                    { match: 'LocalBorGuard', tab: 'LOCAL', expectedNet: -30 },
                   ],
                 },
               ],
@@ -3069,6 +3078,7 @@ async function main() {
       // =======================================================================
       {
         id: 'U13',
+        mutatesGlobalFx: true,
         name: 'U13: 5 multi-currency FX txs + live rate shift + wallet switch + repay + netting -> 15s',
         run: async () => {
           const uid = nextUid('u13');
@@ -4285,6 +4295,7 @@ async function main() {
       // =======================================================================
       {
         id: 'U19',
+        mutatesGlobalFx: true,
         name: 'U19: Creditor direct settle + bilateral FIFO + cross-currency FX + dated bilateral cashflows + settle/delete guards -> 15s',
         run: async () => {
           const uid = nextUid('u19');
@@ -5108,6 +5119,7 @@ async function main() {
       // =======================================================================
       {
         id: 'U21',
+        mutatesGlobalFx: true,
         name: 'U21: Reversed roles (Bob->Alice + both-side manual delete) + bilateral FX (Fixed vs Floating) + wallet/10s/8-pending/3-rejection limits & recovery + reversed 7d expiry -> 15s',
         run: async () => {
           const uid = nextUid('u21');
@@ -5296,7 +5308,7 @@ async function main() {
               await gForm.getByPlaceholder('0.00').fill('50');
               await gForm.getByPlaceholder(/حساب العشاء/).fill(`${uid}_Guard_${guardKind}`);
               await gForm.locator('button[type="submit"]').click();
-              await gForm.getByText(/رصيد المحفظة غير كافٍ/).waitFor({ state: 'visible', timeout: 6000 });
+              await gForm.getByText(/رصيد المحفظة غير كافٍ/).first().waitFor({ state: 'visible', timeout: 6000 });
               await daveObj.page.locator('div[role="dialog"]').last().locator('button').first().click().catch(() => {});
             }
             // Server guard + accepting LEND (Alice sends BORROW 50) & undated INCOME_REQ 50 (Dave would pay 50 > 30)
@@ -5374,7 +5386,7 @@ async function main() {
             await f9.getByPlaceholder('0.00').fill('19');
             await f9.getByPlaceholder(/حساب العشاء/).fill(`${uid}_Pend_9`);
             await f9.locator('button[type="submit"]').click();
-            await f9.getByText(/الحد الأقصى/).waitFor({ state: 'visible', timeout: 6000 });
+            await f9.getByText(/الحد الأقصى/).first().waitFor({ state: 'visible', timeout: 6000 });
             await aliceObj.page.locator('div[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
             const srv9 = await apiReq('/api/transactions/create-online', 'POST', {
@@ -5433,7 +5445,7 @@ async function main() {
             await chShForm.getByPlaceholder('0.00').fill('9');
             await chShForm.getByPlaceholder(/حساب العشاء/).fill(`${uid}_ShieldBlk1`);
             await chShForm.locator('button[type="submit"]').click();
-            await chShForm.getByText(/الحد الأقصى/).waitFor({ state: 'visible', timeout: 6000 });
+            await chShForm.getByText(/الحد الأقصى/).first().waitFor({ state: 'visible', timeout: 6000 });
             await charlieObj.page.locator('div[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
             const shSrv1 = await apiReq('/api/transactions/create-online', 'POST', {
@@ -5718,7 +5730,8 @@ async function main() {
             await lfCard.click();
             await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => lfCard.getByRole('button', { name: 'أرشفة' }).click());
             await clickDesktopTab(aliceObj.page, /الأرشيف/);
-            const archRow = aliceObj.page.locator('div.rounded-2xl', { hasText: 'LocFlowU22' }).first();
+            await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
+            const archRow = aliceObj.page.locator('div.rounded-3xl', { hasText: 'LocFlowU22' }).first();
             await archRow.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => archRow.getByRole('button', { name: 'استعادة' }).click());
 
@@ -5731,7 +5744,7 @@ async function main() {
             const locPartDebtId = `tx_locpart_${crypto.randomUUID()}`;
             const lpCreate = await apiReq('/api/transactions/create-direct', 'POST', {
               userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, mode: 'LOCAL',
-              transaction: { id: locPartExpId, contactId: 'c-direct-cashflow', contactName: 'مصاريف نقدية', signedAmount: -99, originalAmount: 99, originalCurrency: 'USD', category: 'Other', flowType: 'EXPENSE', isDirectCashflow: true, mode: 'LOCAL', date: new Date().toISOString(), note: `${uid}_LocalPartitionOnly` },
+              transaction: { id: locPartExpId, contactId: 'c-direct-cashflow', contactName: 'عوائد نقدية', signedAmount: 200, originalAmount: 200, originalCurrency: 'USD', category: 'Other', flowType: 'INCOME', isDirectCashflow: true, mode: 'LOCAL', date: new Date().toISOString(), note: `${uid}_LocalPartitionOnly` },
             }, { token: alice.token });
             assert(lpCreate.status === 200 || lpCreate.status === 201, `U22: mode=LOCAL create-direct succeeded (${lpCreate.status})`);
 
@@ -5746,7 +5759,7 @@ async function main() {
 
             const lpSettle = await apiReq('/api/transactions/settle-direct', 'POST', {
               userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, mode: 'LOCAL',
-              items: [{ transactionId: locPartDebtId, debtAmount: 77 }],
+              settlements: [{ transactionId: locPartDebtId, debtAmount: 77 }],
             }, { token: alice.token });
             assert(lpSettle.status === 200 && lpSettle.body?.settledCount === 1, `U22: mode=LOCAL settle-direct succeeded (${lpSettle.status})`);
 

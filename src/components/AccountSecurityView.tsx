@@ -1523,8 +1523,9 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
     toastMessage: string
   ) => {
     const sess = apiService.getCurrentSession();
+    const hasSession = Boolean(sess?.user || sess?.token);
     const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-    if (authUser && sess?.token && !isOnline) {
+    if (authUser && hasSession && !isOnline) {
       const offlineMsg = isArabic
         ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
         : 'No internet connection. Please check your network and try again.';
@@ -1532,7 +1533,7 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
       onShowToast(offlineMsg);
       return;
     }
-    if (authUser && sess?.token && isOnline) {
+    if (authUser && hasSession && isOnline) {
       const srvRes = await apiService.updateProfile({
         userId: authUser.id,
         ...serverPayload,
@@ -1575,7 +1576,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
 
   // Toggle Security Lock
   const handleToggleLock = (enabled: boolean) => {
-    if (authUser && apiService.getCurrentSession()?.token && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const sess = apiService.getCurrentSession();
+    if (authUser && (sess?.user || sess?.token) && typeof navigator !== 'undefined' && navigator.onLine === false) {
       onShowToast(
         isArabic
           ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
@@ -3445,7 +3447,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        if (authUser && apiService.getCurrentSession()?.token && typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        const sess = apiService.getCurrentSession();
+                        if (authUser && (sess?.user || sess?.token) && typeof navigator !== 'undefined' && navigator.onLine === false) {
                           onShowToast(
                             isArabic
                               ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
@@ -3471,7 +3474,8 @@ export const AccountSecurityView: React.FC<AccountSecurityViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        if (authUser && apiService.getCurrentSession()?.token && typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        const sess = apiService.getCurrentSession();
+                        if (authUser && (sess?.user || sess?.token) && typeof navigator !== 'undefined' && navigator.onLine === false) {
                           onShowToast(
                             isArabic
                               ? 'لا يوجد اتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مجدداً'
