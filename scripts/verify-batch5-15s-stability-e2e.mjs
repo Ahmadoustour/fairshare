@@ -1363,6 +1363,16 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
       });
       const prevSnap = cpBaselines.get(cp.auth.user.username);
       assert(JSON.stringify(cpBundle.snap) === JSON.stringify(prevSnap), `${label} [peer:${cp.auth.user.username} round ${round}]: counterparty snapshot oscillated`);
+      if (cp.page && (cp.absentNotes?.length || cp.requiredNotes?.length)) {
+        await clickDesktopTab(cp.page, /سجل المعاملات/);
+        const cpBodyTxt = await cp.page.evaluate(() => document.body?.textContent || '');
+        for (const n of cp.absentNotes || []) {
+          assert(!cpBodyTxt.includes(n), `${label} [peer:${cp.auth.user.username} round ${round}]: deleted/expired note ${n} still visible or flickered back`);
+        }
+        for (const n of cp.requiredNotes || []) {
+          assert(cpBodyTxt.includes(n), `${label} [peer:${cp.auth.user.username} round ${round}]: required note ${n} disappeared`);
+        }
+      }
     }
 
     // Live No-Reload Counterparty / Cross-Tab pages (stay open without reload during all 6 rounds!)
@@ -3284,6 +3294,11 @@ async function main() {
                   expectedWalletCash: 5000,
                   expectedOwedToMe: 0,
                   expectedYouOwe: 0,
+                  expectedPeerBalances: [
+                    idx === 0
+                      ? { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0 }
+                      : { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', absent: true },
+                  ],
                 })),
               ],
             });
@@ -3668,13 +3683,10 @@ async function main() {
           }, { token: bob.token });
           await apiReq('/api/test/backdate-pending-request', 'POST', { transactionId: expDebtIds[2], targetKind: 'EXTENSION', daysAgo: 8 }, { token: alice.token });
 
-          const srvPreOpen = await restoreLedger(alice);
-          console.log('[U18 DBG pre-open]', srvPreOpen.body?.walletCash, srvPreOpen.body?.transactions?.map((t) => `${t.note}:${t.status}:${t.originalAmount}:${t.serverPrepaidDeducted}`));
           const aliceObj = await openAuthenticatedPage(browser, alice, uid, { offlineCapable: true });
           const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-bob`);
           try {
             const postExpSrv = await restoreLedger(alice);
-            console.log('[U18 DBG post-open]', postExpSrv.body?.walletCash);
             for (const eid of [...expiredNewIds, settleClaimId]) {
               assert(!(postExpSrv.body?.transactions || []).some((t) => t.id === eid), `U18: 8-day pending tx ${eid} silently expired`);
             }
@@ -3833,7 +3845,7 @@ async function main() {
               expectedPeerBalances: [
                 { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 60 },
                 { match: `${uid}_UnloadPeer`, tab: 'LOCAL', expectedNet: 0 },
-                { match: 'OffPeerU18', tab: 'LOCAL', absent: true },
+                { match: 'OffPeerU18', tab: 'LOCAL', expectedNet: 0 },
               ],
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
               counterparties: [

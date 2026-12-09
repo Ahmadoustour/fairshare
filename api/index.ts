@@ -6248,6 +6248,7 @@ function pruneExpiredPendingRequestsInTransactionArrayServer(
   expiredSettleTxIds: Set<string>;
   expiredModTxIds: Set<string>;
   expiredExtTxIds: Set<string>;
+  removedTransactions: any[];
 } {
   const expiredPendingTxIds = new Set<string>(externalExpired?.pendingTxIds || []);
   const expiredSettlementDebtIds = new Set<string>(externalExpired?.settlementDebtIds || []);
@@ -6264,10 +6265,12 @@ function pruneExpiredPendingRequestsInTransactionArrayServer(
       expiredSettleTxIds,
       expiredModTxIds,
       expiredExtTxIds,
+      removedTransactions: [],
     };
   }
 
   let changed = false;
+  const removedTransactions: any[] = [];
 
   const addCanonicalId = (targetSet: Set<string>, rawId: any) => {
     if (!rawId) return;
@@ -6356,6 +6359,7 @@ function pruneExpiredPendingRequestsInTransactionArrayServer(
           (isOrigSeparateFromDebt && (hasCanonicalId(expiredPendingTxIds, tx.originalTxId) || hasCanonicalId(expiredSettleTxIds, tx.originalTxId)))
         ));
       if (isExpired) {
+        removedTransactions.push(tx);
         changed = true;
         continue;
       }
@@ -6408,6 +6412,7 @@ function pruneExpiredPendingRequestsInTransactionArrayServer(
     expiredSettleTxIds,
     expiredModTxIds,
     expiredExtTxIds,
+    removedTransactions,
   };
 }
 
@@ -6527,10 +6532,10 @@ function cleanExpiredPendingRequestsInLedgers(
     const prevTransactions = entry.transactions;
     const res = pruneExpiredPendingRequestsInTransactionArrayServer(prevTransactions, nowMs, globalExpired);
     if (res.changed) {
-      const keptSet = new Set(res.transactions);
-      for (const tx of prevTransactions) {
-        if (!tx || keptSet.has(tx)) continue;
+      for (const tx of res.removedTransactions) {
+        if (!tx) continue;
         if (
+          (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') &&
           tx.serverPrepaidDeducted === true &&
           !tx.serverPrepaidRefunded &&
           !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
