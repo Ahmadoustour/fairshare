@@ -25,4 +25,5 @@ module.exports = {
   testMatch: ['**/tests/**/*.test.ts', '**/*.spec.ts'],
   testTimeout: 30000,
   verbose: true,
+  reporters: [['default', { summaryThreshold: 0 }], 'github-actions'],
 };
