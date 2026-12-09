@@ -1984,22 +1984,22 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   tx.contactId?.startsWith('c-online-local-')
                                 );
 
-                                if (isDirectTx) {
-                                  return null;
-                                }
-
                                 const isCreditorSide = tx.isRequestCashflow
                                   ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
                                   : tx.signedAmount < 0;
 
-                                if (!isCreditorSide) {
+                                const allowLocalDirectWaiver = Boolean(
+                                  tx.isDirectDebt && !tx.isDirectCashflow && isCreditorSide
+                                );
+
+                                if ((isDirectTx && !allowLocalDirectWaiver) || !isCreditorSide) {
                                   return null;
                                 }
 
                                 return (
-                                  <div className="grid grid-cols-2 gap-2">
+                                  <div className={`grid gap-2 ${!isDirectTx ? 'grid-cols-2' : 'grid-cols-1'}`}>
                                     {/* Professional Repayment Reminder for Bilateral Friend Debts & Dated Income Requests */}
-                                    {(() => {
+                                    {!isDirectTx && (() => {
                                       const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
                                       const cooldownMs = 24 * 60 * 60 * 1000;
                                       const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
@@ -2036,7 +2036,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       );
                                     })()}
 
-                                    {/* Creditor Unilateral Action: Forgive / Reduce (Regular Bilateral Friend Debts & Dated Deferred Income) */}
+                                    {/* Creditor Unilateral Action: Forgive / Reduce (Bilateral Friend Debts, Local Direct Debts, & Dated Deferred Income) */}
                                     <button
                                       type="button"
                                       onClick={(e) => {

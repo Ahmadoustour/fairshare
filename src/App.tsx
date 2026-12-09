@@ -6408,14 +6408,36 @@ export default function App() {
         return isDatedExpense || getNormalizedSignedAmount(t, authUser?.username) > 0;
       });
       const candidatePool = debtsUserOwes.length > 0 ? debtsUserOwes : matchingDebts;
-      const eligibleCandidateDebt = candidatePool.find(
+      const eligibleCandidates = candidatePool.filter(
         (d) => getSettlementRequestCountInLast24Hours(d, transactions) < 3
       );
-      if (candidatePool.length > 0 && !eligibleCandidateDebt) {
+      if (candidatePool.length > 0 && eligibleCandidates.length === 0) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
         return;
       }
-      const candidateDebt = eligibleCandidateDebt || candidatePool[0];
+      const selectedClaimDebts: Transaction[] = [];
+      if (!isPartial) {
+        selectedClaimDebts.push(...eligibleCandidates);
+      } else {
+        let remClaimUSD = settleAmountUSD;
+        for (const d of eligibleCandidates) {
+          if (remClaimUSD <= 0.0001) break;
+          const dOrig = d.originalAmount || Math.abs(d.signedAmount || 0);
+          const dRem = typeof d.remainingAmount === 'number' ? d.remainingAmount : dOrig;
+          const dCurr = (d.originalCurrency || 'USD') as CurrencyCode;
+          const dRemUSD = convertForTransaction(d, dRem, dCurr, 'USD');
+          if (dRemUSD <= 0) continue;
+          selectedClaimDebts.push(d);
+          remClaimUSD = Math.max(0, remClaimUSD - Math.min(remClaimUSD, dRemUSD));
+        }
+        if (selectedClaimDebts.length === 0 && eligibleCandidates[0]) {
+          selectedClaimDebts.push(eligibleCandidates[0]);
+        }
+      }
+      const candidateDebt = selectedClaimDebts[0] || eligibleCandidates[0] || candidatePool[0];
+      const claimDebtIds = Array.from(
+        new Set(selectedClaimDebts.map((d) => d.id).filter((id): id is string => Boolean(id)))
+      );
       const candidateResetMs = candidateDebt?.settlementLimitResetAt
         ? new Date(candidateDebt.settlementLimitResetAt).getTime()
         : 0;
@@ -6429,6 +6451,7 @@ export default function App() {
         id: generateRandomTransactionId('tx-settle', transactions.map((t) => t.id)),
         originalTxId: candidateDebt?.originalTxId || candidateDebt?.id,
         debtTransactionId: candidateDebt?.id,
+        ...(claimDebtIds.length > 0 ? { settledDebtIds: claimDebtIds } : {}),
         contactId: contact.id,
         contactName: contact.name,
         signedAmount: balancingSignedAmount,
@@ -6461,16 +6484,16 @@ export default function App() {
         targetUsername: contact.name.replace(/^@/, ''),
         senderUsername: authUser?.username,
         isImmutable: false,
-        ...(candidateDebt?.settlementRateType ? { settlementRateType: candidateDebt.settlementRateType } : {}),
-        ...(typeof candidateDebt?.fixedRateFromUSD === 'number' ? { fixedRateFromUSD: candidateDebt.fixedRateFromUSD } : {}),
-        ...(candidateDebt?.fixedRatesFromUSD ? { fixedRatesFromUSD: { ...candidateDebt.fixedRatesFromUSD } } : {}),
+        ...(selectedClaimDebts.length === 1 && candidateDebt?.settlementRateType ? { settlementRateType: candidateDebt.settlementRateType } : {}),
+        ...(selectedClaimDebts.length === 1 && typeof candidateDebt?.fixedRateFromUSD === 'number' ? { fixedRateFromUSD: candidateDebt.fixedRateFromUSD } : {}),
+        ...(selectedClaimDebts.length === 1 && candidateDebt?.fixedRatesFromUSD ? { fixedRatesFromUSD: { ...candidateDebt.fixedRatesFromUSD } } : {}),
         updatedAt: settleNowIso,
       };
 
       const currentTxsQuickSettle = transactionsRef.current || transactions;
       const prevTxsBeforeSettle = currentTxsQuickSettle;
       const updatedTxs = currentTxsQuickSettle.map((t) => {
-        if (candidateDebt && !isSettlementTransaction(t) && isSameDebt(t, candidateDebt)) {
+        if (!isSettlementTransaction(t) && selectedClaimDebts.some((sd) => isSameDebt(t, sd))) {
           const nextSts = Array.isArray(t.settlementRequestTimestamps) ? [...t.settlementRequestTimestamps] : [];
           nextSts.push(settleNowIso);
           return {
@@ -10144,6 +10167,16 @@ export default function App() {
     const currentBaseAmt = tx.originalAmount !== undefined
       ? tx.originalAmount
       : (tx.remainingAmount !== undefined ? tx.remainingAmount : Math.abs(tx.signedAmount));
+    const txOrigCurr = (tx.originalCurrency || currency) as CurrencyCode;
+    const isConfirmedCreditorDirectReduction = Boolean(
+      tx.status === 'CONFIRMED' &&
+      !tx.isDirectDebt &&
+      tx.pendingAmountModification?.status !== 'PENDING' &&
+      !isDatedRequestCashflow &&
+      isCreditor &&
+      currency === txOrigCurr &&
+      proposedAmount < currentBaseAmt - 0.001
+    );
 
     const negModId = `mod_neg_${Date.now()}_${generateSecureIdSuffix(6)}`;
     const pendingMod = {
@@ -10154,7 +10187,7 @@ export default function App() {
       newAmount: proposedAmount,
       deltaAmount: proposedAmount - currentBaseAmt,
       currency,
-      previousCurrency: (tx.originalCurrency || currency) as CurrencyCode,
+      previousCurrency: txOrigCurr,
       previousNote: tx.note,
       previousDueDate: tx.dueDate,
       previousReasons: Array.isArray(tx.reasons) ? [...tx.reasons] : (tx.category ? [tx.category] : undefined),
@@ -10221,8 +10254,8 @@ export default function App() {
             modId: negModId,
             requestedAt: nowIso,
             modifiedAt: nowIso,
-            requireApproval: true,
-            fromNegotiation: true,
+            requireApproval: !isConfirmedCreditorDirectReduction,
+            fromNegotiation: !isConfirmedCreditorDirectReduction,
           })
         );
         if (res && res.success === false) {
@@ -10231,7 +10264,10 @@ export default function App() {
         }
         if (res && res.success !== false) {
           const authTx = (res as any).transaction;
-          const serverPendingMod = (res as any).pendingAmountModification || pendingMod;
+          const wasAppliedImmediately = Boolean((res as any).appliedImmediately);
+          const serverPendingMod = wasAppliedImmediately
+            ? undefined
+            : ((res as any).pendingAmountModification || pendingMod);
           const mergedTxs = (transactionsRef.current || transactions).map((t) => {
             if (isSettlementTransaction(t) && t.id !== tx.id) return t;
             const isMatch = authTx
@@ -10239,7 +10275,27 @@ export default function App() {
               : (t.id === tx.id || (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId)) || (t.originalTxId && t.originalTxId === tx.id));
             if (!isMatch) return t;
             if (authTx) {
-              return { ...t, ...authTx, signedAmount: t.signedAmount };
+              const merged = {
+                ...t,
+                ...authTx,
+                signedAmount: wasAppliedImmediately ? (authTx.signedAmount ?? t.signedAmount) : t.signedAmount,
+              };
+              if (wasAppliedImmediately) delete merged.pendingAmountModification;
+              return merged;
+            }
+            if (wasAppliedImmediately) {
+              const remAfter = Math.max(0, roundCurrencyAmount(proposedAmount - actualRepaid, currency));
+              const nextUsd = convertForTransaction(t, proposedAmount, currency, 'USD');
+              const directCopy: Transaction = {
+                ...t,
+                originalAmount: proposedAmount,
+                remainingAmount: remAfter,
+                settled: remAfter <= 0,
+                signedAmount: isCreditor ? -Math.abs(nextUsd) : Math.abs(nextUsd),
+                updatedAt: nowIso,
+              };
+              delete directCopy.pendingAmountModification;
+              return directCopy;
             }
             const modHist = applyLocalCounterSuperseded(t);
             return {
@@ -10255,7 +10311,14 @@ export default function App() {
           transactionsRef.current = deduped;
           setTransactions(deduped);
           storageService.saveTransactions(deduped, activeAccount.id, activeAccount.mode);
-          syncCurrentLedger(contactsRef.current || contacts, deduped);
+          let nextContacts = contactsRef.current || contacts;
+          if (wasAppliedImmediately) {
+            nextContacts = recalculateContactBalances(nextContacts, deduped);
+            contactsRef.current = nextContacts;
+            setContacts(nextContacts);
+            storageService.saveContacts(nextContacts, activeAccount.id, activeAccount.mode);
+          }
+          syncCurrentLedger(nextContacts, deduped);
           if (Array.isArray((res as any).deletedNotificationIds) && (res as any).deletedNotificationIds.length > 0) {
             notificationService.mergeServerNotifications([], activeAccount.id, (res as any).deletedNotificationIds);
           }
@@ -10264,7 +10327,7 @@ export default function App() {
             activeAccount.id
           );
 
-          if (!isDirectOnlyTransaction(tx)) {
+          if (!wasAppliedImmediately && !isDirectOnlyTransaction(tx)) {
             const counterAcc = accounts.find(
               (a) =>
                 cleanUsername(a.username) === cleanUsername(counterparty) ||
@@ -10297,9 +10360,13 @@ export default function App() {
           }
 
           showToast(
-            isArabic
-              ? `✓ تم إرسال اقتراح المبلغ الجديد (${proposedAmount} ${currency}) للطرف الآخر بانتظار موافقته`
-              : `✓ New amount proposal (${proposedAmount} ${currency}) sent to counterparty awaiting approval`
+            wasAppliedImmediately
+              ? (isArabic
+                  ? `✓ تم تخفيض الدين فوراً إلى (${proposedAmount} ${currency}) دون الحاجة لموافقة المدين`
+                  : `✓ Debt immediately reduced to (${proposedAmount} ${currency}) without requiring debtor approval`)
+              : (isArabic
+                  ? `✓ تم إرسال اقتراح المبلغ الجديد (${proposedAmount} ${currency}) للطرف الآخر بانتظار موافقته`
+                  : `✓ New amount proposal (${proposedAmount} ${currency}) sent to counterparty awaiting approval`)
           );
           return;
         }
@@ -10398,6 +10465,75 @@ export default function App() {
     }
     const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
 
+    // Pre-allocate FIFO multi-debt partial settlement updates before mapping
+    const partialVerifyDebtUpdates = new Map<string, Transaction>();
+    if (isSettlementTx && actionType === 'CONFIRM') {
+      const payCurr = (targetTx?.originalCurrency || 'USD') as CurrencyCode;
+      const isFullClaimPre = Boolean(
+        targetTx?.subType === 'FULL_SETTLEMENT' ||
+        targetTx?.fullSettlement === true ||
+        (targetTx?.pendingSettlement && !targetTx.pendingSettlement.isPartial) ||
+        (targetTx?.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(targetTx.note) && targetTx?.subType !== 'SETTLEMENT') ||
+        (verifyDebtIdSet.size === 0 && !targetTx?.note?.includes('جزئي'))
+      );
+      if (!isFullClaimPre && verifyDebtIdSet.size > 0) {
+        const candidateDebtsFifo = verifyTxsSnap
+          .filter((tx) => {
+            if (!tx || tx.settled || tx.id === txId || (targetTx?.originalTxId && tx.id === targetTx.originalTxId)) return false;
+            if (isSettlementTransaction(tx)) return false;
+            return (tx.id && verifyDebtIdSet.has(tx.id)) || (tx.originalTxId && verifyDebtIdSet.has(tx.originalTxId));
+          })
+          .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
+
+        let remPoolInPayCurr = settleAmt;
+        for (const d of candidateDebtsFifo) {
+          if (remPoolInPayCurr <= 0.0001) break;
+          const currentRemaining = d.remainingAmount !== undefined ? d.remainingAmount : (d.originalAmount || Math.abs(d.signedAmount));
+          const debtCurr = (d.originalCurrency || 'USD') as CurrencyCode;
+          const isZeroDecDebt = ['LBP', 'IQD', 'JPY', 'IRR'].includes(debtCurr);
+          const isCross = payCurr !== debtCurr;
+          const rawPoolInDebt = isCross
+            ? (candidateDebtsFifo.length === 1 && typeof targetTx?.pendingSettlement?.requestedAmount === 'number' && targetTx.pendingSettlement.requestedAmount > 0
+                ? targetTx.pendingSettlement.requestedAmount
+                : convertForTransaction(d, remPoolInPayCurr, payCurr, debtCurr))
+            : remPoolInPayCurr;
+          const maxDebtPay = isZeroDecDebt ? Math.round(rawPoolInDebt) : Math.round(rawPoolInDebt * 100) / 100;
+          const settleInDebt = Math.min(currentRemaining, maxDebtPay);
+          const paidSliceInPayCurr = isCross ? convertForTransaction(d, settleInDebt, debtCurr, payCurr) : settleInDebt;
+          remPoolInPayCurr = Math.max(0, remPoolInPayCurr - paidSliceInPayCurr);
+          const newRemaining = Math.max(
+            0,
+            isZeroDecDebt ? Math.round(currentRemaining - settleInDebt) : Math.round((currentRemaining - settleInDebt) * 100) / 100
+          );
+          const history = Array.isArray(d.repaymentHistory) ? [...d.repaymentHistory] : [];
+          history.push({
+            repaymentId: `rep_${Date.now()}_${d.id.slice(-4)}`,
+            payerUsername: payerUserClean,
+            amount: settleInDebt,
+            paidAmount: roundCurrencyAmount(paidSliceInPayCurr, payCurr),
+            paymentCurrency: payCurr,
+            debtCurrency: debtCurr,
+            exchangeRate: isCross && paidSliceInPayCurr > 0 ? settleInDebt / paidSliceInPayCurr : 1,
+            date: verifyNowIso,
+            note: isArabic
+              ? `تم تأكيد استلام سداد بقيمة ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`
+              : `Receipt of payment of ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`,
+          });
+          const updatedDebt: Transaction = {
+            ...d,
+            remainingAmount: newRemaining,
+            repaymentHistory: history,
+            settled: newRemaining <= 0,
+            ...(newRemaining <= 0 ? { settledAt: d.settledAt || verifyNowIso } : {}),
+            updatedAt: verifyNowIso,
+          };
+          if (newRemaining <= 0) delete updatedDebt.pendingExtension;
+          delete updatedDebt.pendingSettlement;
+          partialVerifyDebtUpdates.set(d.id, updatedDebt);
+        }
+      }
+    }
+
     let originalDebtFound = false;
     const updated = verifyTxsSnap
       .map((tx) => {
@@ -10431,9 +10567,16 @@ export default function App() {
 
       // If confirming/rejecting a settlement transaction, update the underlying debt(s)
       if (isSettlementTx) {
+        if (actionType === 'CONFIRM' && partialVerifyDebtUpdates.has(tx.id)) {
+          originalDebtFound = true;
+          return partialVerifyDebtUpdates.get(tx.id)!;
+        }
+
         const isFullSettlementClaim = Boolean(
+          targetTx?.subType === 'FULL_SETTLEMENT' ||
+          targetTx?.fullSettlement === true ||
           (targetTx?.pendingSettlement && !targetTx.pendingSettlement.isPartial) ||
-          (targetTx?.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(targetTx.note)) ||
+          (targetTx?.note && /تصفية كامل|سداد وتصفية كامل|full debt settlement/i.test(targetTx.note) && targetTx?.subType !== 'SETTLEMENT') ||
           (verifyDebtIdSet.size === 0 && !targetTx?.note?.includes('جزئي'))
         );
 
@@ -10450,35 +10593,38 @@ export default function App() {
         const isEligibleDebt = (!tx.isDirectCashflow && tx.flowType !== 'INCOME' && tx.flowType !== 'EXPENSE') || isDatedObligation;
 
         if (isFullSettlementClaim && isBelongingToFriend && !tx.settled && isEligibleDebt && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true)) {
-          if (actionType === 'CONFIRM') {
-            const origAmt = tx.originalAmount || Math.abs(tx.signedAmount || 0);
-            const curRem = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : origAmt;
-            const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
-            history.push({
-              repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
-              payerUsername: payerUserClean,
-              amount: curRem,
-              date: verifyNowIso,
-              note: isArabic
-                ? `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`
-                : `Receipt of full debt payment and settlement confirmed by ${activeAccount.name} ✓`,
-            });
-            const updatedDebt: Transaction = {
-              ...tx,
-              remainingAmount: 0,
-              repaymentHistory: history,
-              settled: true,
-              settledAt: tx.settledAt || verifyNowIso,
-              updatedAt: verifyNowIso,
-            };
-            delete updatedDebt.pendingExtension;
-            delete updatedDebt.pendingSettlement;
-            return updatedDebt;
-          } else {
-            const clearedDebt = { ...tx };
-            delete clearedDebt.pendingSettlement;
-            clearedDebt.updatedAt = verifyNowIso;
-            return clearedDebt;
+          const matchesExplicitId = verifyDebtIdSet.size === 0 || (tx.id && verifyDebtIdSet.has(tx.id)) || (tx.originalTxId && verifyDebtIdSet.has(tx.originalTxId));
+          if (matchesExplicitId) {
+            if (actionType === 'CONFIRM') {
+              const origAmt = tx.originalAmount || Math.abs(tx.signedAmount || 0);
+              const curRem = typeof tx.remainingAmount === 'number' ? tx.remainingAmount : origAmt;
+              const history = Array.isArray(tx.repaymentHistory) ? [...tx.repaymentHistory] : [];
+              history.push({
+                repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
+                payerUsername: payerUserClean,
+                amount: curRem,
+                date: verifyNowIso,
+                note: isArabic
+                  ? `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`
+                  : `Receipt of full debt payment and settlement confirmed by ${activeAccount.name} ✓`,
+              });
+              const updatedDebt: Transaction = {
+                ...tx,
+                remainingAmount: 0,
+                repaymentHistory: history,
+                settled: true,
+                settledAt: tx.settledAt || verifyNowIso,
+                updatedAt: verifyNowIso,
+              };
+              delete updatedDebt.pendingExtension;
+              delete updatedDebt.pendingSettlement;
+              return updatedDebt;
+            } else {
+              const clearedDebt = { ...tx };
+              delete clearedDebt.pendingSettlement;
+              clearedDebt.updatedAt = verifyNowIso;
+              return clearedDebt;
+            }
           }
         }
 
@@ -10486,7 +10632,7 @@ export default function App() {
           (verifyDebtIdSet.size > 0 && ((tx.id && verifyDebtIdSet.has(tx.id)) || (tx.originalTxId && verifyDebtIdSet.has(tx.originalTxId)))) ||
           (verifyDebtIdSet.size === 0 && !originalDebtFound && tx.id !== txId && (targetTx?.originalTxId ? tx.id !== targetTx.originalTxId : true) && !tx.settled && isEligibleDebt && isBelongingToFriend);
 
-        if (matchesDebt && !originalDebtFound) {
+        if (matchesDebt && (actionType !== 'CONFIRM' || !originalDebtFound)) {
           originalDebtFound = true;
           if (actionType === 'CONFIRM') {
             const currentRemaining = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
@@ -11813,6 +11959,7 @@ export default function App() {
               : (isArabic ? `تخفيض من الدائن بقيمة ${waiveAmt} ${activeCurrency}` : `Reduction of ${waiveAmt} ${activeCurrency} by creditor`),
           });
         }
+        const isDirectLocal = isDirectOnlyTransaction(tx);
         return {
           ...t,
           remainingAmount: newRemaining,
@@ -11820,7 +11967,7 @@ export default function App() {
           settledAt: isFull ? (t.settledAt || nowIso) : t.settledAt,
           repaymentHistory: history,
           note: (t.note ? t.note + ' • ' : '') + waiverNotice,
-          isImmutable: true,
+          isImmutable: isDirectLocal ? isFull : true,
           updatedAt: nowIso,
         };
       }
@@ -11830,9 +11977,12 @@ export default function App() {
     // 2. Add balancing waiver entry only for regular debts (not dated request cashflows)
     let waiverTxRecord: Transaction | undefined;
     if (!tx.isRequestCashflow) {
+      const isDirectLocal = isDirectOnlyTransaction(tx);
       waiverTxRecord = {
         id: generateRandomTransactionId('tx-waiver', currentReductionTxsSnap.map((t) => t.id)),
         parentDebtId: tx.id,
+        subType: 'SETTLEMENT',
+        debtTransactionId: tx.id,
         contactId: tx.contactId,
         contactName: tx.contactName,
         signedAmount: deltaUSD,
@@ -11847,8 +11997,12 @@ export default function App() {
         mode: 'ONLINE',
         status: 'CONFIRMED',
         confirmedBy: activeAccount.name,
-        targetUsername: counterparty || tx.contactName.replace(/^@/, ''),
-        senderUsername: authUser?.username,
+        ...(isDirectLocal
+          ? { isDirectDebt: true }
+          : {
+              targetUsername: counterparty || tx.contactName.replace(/^@/, ''),
+              senderUsername: authUser?.username,
+            }),
         isImmutable: true,
         updatedAt: nowIso,
       };

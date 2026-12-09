@@ -1103,8 +1103,8 @@ export function reconcilePendingAmountModification(
     }
     const reqTime = new Date(cand.requestedAt).getTime();
     if (isNaN(reqTime)) return false;
-    // Must be requested strictly after the latest resolution event
-    if (reqTime <= latestResolvedTime) return false;
+    // Must not predate the latest resolution event (exact same millisecond is allowed for counter-proposals superseding prior ones)
+    if (reqTime < latestResolvedTime) return false;
 
     // Must not match any recorded resolved modification in history
     const matchesResolved = dedupedHistory.some((h) => {
@@ -1114,6 +1114,7 @@ export function reconcilePendingAmountModification(
         h.status === 'ACCEPTED' ||
         h.status === 'APPLIED_DIRECTLY';
       if (!isResolved) return false;
+      if (h.modId && cand.modId && h.modId === cand.modId) return true;
       if (h.requestedAt && h.requestedAt === cand.requestedAt) return true;
       if (
         Number(h.newAmount) === Number(cand.newAmount) &&
