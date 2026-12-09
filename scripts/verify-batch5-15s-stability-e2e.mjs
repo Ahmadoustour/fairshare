@@ -834,8 +834,21 @@ async function captureServerSnapshot(auth) {
   const txs = srv.body?.transactions || [];
   const contacts = srv.body?.contacts || [];
   const activeContacts = contacts.filter((c) => c && !c.isArchived);
-  const owedToMe = round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) > 0 ? Number(c.netBalanceUSD) : 0), 0));
-  const iOwe = round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) < 0 ? Math.abs(Number(c.netBalanceUSD)) : 0), 0));
+  // FairShare sign convention: contact.netBalanceUSD < 0 => OWES_YOU (لك), > 0 => YOU_OWE (عليك)
+  const owedToMe = round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) < -0.005 ? Math.abs(Number(c.netBalanceUSD)) : 0), 0));
+  const iOwe = round2(activeContacts.reduce((acc, c) => acc + (Number(c.netBalanceUSD || 0) > 0.005 ? Number(c.netBalanceUSD) : 0), 0));
+
+  const peerNetMap = new Map();
+  for (const c of activeContacts) {
+    const humanSignedNet = round2(-(Number(c.netBalanceUSD || 0))); // + = لك (owed to me), - = عليك (I owe)
+    const keys = [
+      String(c.username || '').trim().toLowerCase().replace(/^@+/, ''),
+      String(c.name || '').trim().toLowerCase().replace(/^@+/, ''),
+    ].filter(Boolean);
+    for (const k of keys) {
+      peerNetMap.set(k, humanSignedNet);
+    }
+  }
 
   const txIdSet = new Set();
   for (const t of txs) {
@@ -852,6 +865,7 @@ async function captureServerSnapshot(auth) {
     friendInfo,
     txIdSet,
     contactIdSet: new Set(contacts.map((c) => String(c.id))),
+    peerNetMap,
     snap: {
       walletCash: round2(srv.body?.walletCash ?? 0),
       walletCurrency: String(srv.body?.walletCurrency || 'USD'),
@@ -892,6 +906,182 @@ async function captureVaultSnapshot(page, userId) {
 }
 
 /**
+ * Verifies person/friend net balance cards in the DOM under "الأشخاص والأرصدة".
+ * expectedNet convention: > 0 means "لك" (they owe you), < 0 means "عليك" (you owe them), 0 means "مسوّى".
+ */
+async function verifyPeerBalancesInDom(page, peerSpecs, tag) {
+  if (!page || !Array.isArray(peerSpecs) || peerSpecs.length === 0) return;
+  await clickDesktopTab(page, /الأشخاص والأرصدة/);
+  const byTab = new Map();
+  for (const sp of peerSpecs) {
+    const t = sp.tab === 'LOCAL' ? 'LOCAL' : 'FRIENDS';
+    if (!byTab.has(t)) byTab.set(t, []);
+    byTab.get(t).push(sp);
+  }
+  for (const [tabKey, specs] of byTab.entries()) {
+    const btnRegex = tabKey === 'LOCAL' ? /جهات الاتصال/ : /الأصدقاء/;
+    await page.getByRole('button', { name: btnRegex }).first().click();
+    await page.waitForTimeout(100);
+    for (const sp of specs) {
+      const candidates = (Array.isArray(sp.match) ? sp.match : [sp.match, sp.altMatch].filter(Boolean))
+        .map((s) => String(s || '').trim())
+        .filter(Boolean);
+      const normCandidates = candidates.map((c) => c.replace(/^@+/, '').toLowerCase());
+      const matchingCardData = await page.evaluate((cands) => {
+        const cards = Array.from(document.querySelectorAll('div.rounded-2xl'));
+        const hits = [];
+        for (const card of cards) {
+          const h4 = card.querySelector('h4');
+          if (!h4) continue;
+          const h4Text = (h4.textContent || '').trim().toLowerCase();
+          const titleText = (h4.querySelector('span')?.textContent || h4Text).trim().toLowerCase();
+          const matched = cands.some((c) =>
+            titleText === c ||
+            titleText === `@${c}` ||
+            titleText.includes(`(@${c})`) ||
+            h4Text.includes(`(@${c})`) ||
+            new RegExp(`(^|[\\s(@])${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[\\s)@])`).test(titleText)
+          );
+          if (!matched) continue;
+          const badge = card.querySelector('div.font-mono.whitespace-nowrap');
+          hits.push({
+            h4: h4.textContent || '',
+            badge: badge ? (badge.textContent || '').trim() : '',
+          });
+        }
+        return hits;
+      }, normCandidates);
+
+      if (sp.absent) {
+        assert(
+          matchingCardData.length === 0,
+          `${tag}: expected absent ${tabKey} card for ${candidates.join('/')}, found ${matchingCardData.length}`
+        );
+        continue;
+      }
+
+      assert(
+        matchingCardData.length === 1,
+        `${tag}: expected exactly 1 ${tabKey} card for ${candidates.join('/')}, found ${matchingCardData.length}`
+      );
+      const badgeTxt = matchingCardData[0].badge;
+      let actualNet = NaN;
+      if (/مسوّى|Settled/i.test(badgeTxt)) {
+        actualNet = 0;
+      } else if (/لك|owes you/i.test(badgeTxt)) {
+        actualNet = Math.abs(parseNumText(badgeTxt));
+      } else if (/عليك|you owe/i.test(badgeTxt)) {
+        actualNet = -Math.abs(parseNumText(badgeTxt));
+      }
+      const tol = sp.tolerance ?? 0.25;
+      assert(
+        !Number.isNaN(actualNet) && Math.abs(actualNet - Number(sp.expectedNet ?? 0)) <= tol,
+        `${tag}: People card [${candidates[0]}] expected net=${sp.expectedNet} (+لك/-عليك), got DOM "${badgeTxt}" (parsed=${actualNet})`
+      );
+    }
+  }
+}
+
+async function assertEntityBalances(bundle, page, spec, tag, opts = {}) {
+  const tol = spec.cashTolerance ?? spec.tolerance ?? 0.25;
+  if (bundle?.snap) {
+    if (spec.expectedWalletCash !== undefined) {
+      assert(
+        Math.abs(bundle.snap.walletCash - spec.expectedWalletCash) <= tol,
+        `${tag}: server walletCash=${bundle.snap.walletCash} vs expected=${spec.expectedWalletCash}`
+      );
+    }
+    const expSrvOwed = spec.expectedContactsOwedToMe ?? spec.expectedOwedToMe;
+    if (expSrvOwed !== undefined) {
+      assert(
+        Math.abs(bundle.snap.owedToMe - expSrvOwed) <= tol,
+        `${tag}: server owedToMe=${bundle.snap.owedToMe} vs expected=${expSrvOwed}`
+      );
+    }
+    const expSrvYouOwe = spec.expectedContactsYouOwe ?? spec.expectedYouOwe;
+    if (expSrvYouOwe !== undefined) {
+      assert(
+        Math.abs(bundle.snap.iOwe - expSrvYouOwe) <= tol,
+        `${tag}: server iOwe=${bundle.snap.iOwe} vs expected=${expSrvYouOwe}`
+      );
+    }
+    if (Array.isArray(spec.expectedPeerBalances)) {
+      for (const pb of spec.expectedPeerBalances) {
+        if (pb.domOnly) continue;
+        const cands = (Array.isArray(pb.match) ? pb.match : [pb.match, pb.altMatch].filter(Boolean))
+          .map((s) => String(s || '').trim().toLowerCase().replace(/^@+/, ''))
+          .filter(Boolean);
+        if (pb.absent) {
+          if (pb.tab !== 'LOCAL') {
+            for (const c of cands) {
+              assert(!bundle.friendInfo.friends.includes(c), `${tag}: server friend @${c} should be absent`);
+            }
+          }
+          continue;
+        }
+        let srvNet;
+        for (const c of cands) {
+          if (bundle.peerNetMap.has(c)) {
+            srvNet = bundle.peerNetMap.get(c);
+            break;
+          }
+        }
+        if (srvNet === undefined && Number(pb.expectedNet ?? 0) === 0 && pb.allowMissingZero) {
+          srvNet = 0;
+        }
+        assert(
+          srvNet !== undefined && Math.abs(srvNet - Number(pb.expectedNet ?? 0)) <= (pb.tolerance ?? tol),
+          `${tag}: server peer [${cands[0]}] net=${srvNet} vs expected=${pb.expectedNet}`
+        );
+      }
+    }
+  }
+
+  if (page && !spec.skipHeaderDomCheck) {
+    const needHeaderCheck =
+      spec.expectedWalletCash !== undefined ||
+      spec.expectedHeaderOwedToMe !== undefined ||
+      spec.expectedOwedToMe !== undefined ||
+      spec.expectedHeaderYouOwe !== undefined ||
+      spec.expectedYouOwe !== undefined;
+    if (needHeaderCheck) {
+      const domBal = await getDisplayedHeaderBalances(page, opts.ensureContactsTab ?? false);
+      if (spec.expectedWalletCash !== undefined) {
+        assert(
+          Math.abs(domBal.walletCash - spec.expectedWalletCash) <= tol,
+          `${tag}: DOM walletCash=${domBal.walletCash} vs expected=${spec.expectedWalletCash}`
+        );
+      }
+      const expHdrOwed = spec.expectedHeaderOwedToMe ?? spec.expectedOwedToMe;
+      if (expHdrOwed !== undefined) {
+        assert(
+          Math.abs(domBal.owedToYou - expHdrOwed) <= tol,
+          `${tag}: DOM Header لك=${domBal.owedToYou} vs expected=${expHdrOwed}`
+        );
+      }
+      const expHdrYouOwe = spec.expectedHeaderYouOwe ?? spec.expectedYouOwe;
+      if (expHdrYouOwe !== undefined) {
+        assert(
+          Math.abs(domBal.youOwe - expHdrYouOwe) <= tol,
+          `${tag}: DOM Header عليك=${domBal.youOwe} vs expected=${expHdrYouOwe}`
+        );
+      }
+      if (expHdrOwed !== undefined && expHdrYouOwe !== undefined && !Number.isNaN(domBal.netDebt)) {
+        const expNetDebt = round2(expHdrYouOwe - expHdrOwed);
+        assert(
+          Math.abs(domBal.netDebt - expNetDebt) <= tol,
+          `${tag}: DOM Header صافي الديون المعلقة=${domBal.netDebt} vs expected=${expNetDebt}`
+        );
+      }
+    }
+  }
+
+  if (page && opts.checkPeopleCards && Array.isArray(spec.expectedPeerBalances) && spec.expectedPeerBalances.length > 0) {
+    await verifyPeerBalancesInDom(page, spec.expectedPeerBalances, tag);
+  }
+}
+
+/**
  * DEEP 15-SECOND MULTI-RELOAD STABILITY VERIFIER:
  * 1) Captures authoritative Baseline BEFORE Round 1 and BEFORE staleBackupAttempt!
  * 2) Injects stale (2020-01-01) backup on primary & counterparties.
@@ -899,16 +1089,14 @@ async function captureVaultSnapshot(page, userId) {
  * 4) Inside EVERY single round:
  *    - Checks Zero-Flicker MutationObserver hits (forbidden notes & header balance flips)
  *    - Performs immediate check -> waits 1650ms for background pollLedger tick -> performs post-poll check!
- *    - Verifies 3 layers: Server 6-domain snapshot === pre-Round-1 Baseline + DOM header + Encrypted localStorage Vault!
- *    - Checks live NO-RELOAD counterparty browsers (if provided) stay synchronized and zero-flicker across all 6 rounds!
+ *    - Verifies 3 layers: Server 6-domain snapshot === pre-Round-1 Baseline + DOM header + People cards + Encrypted Vault!
+ *    - Checks counterparty browsers/servers AND live NO-RELOAD counterparty pages across all 6 rounds!
  */
 async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
   const rounds = STABILITY_ROUNDS;
   const totalMs = opts.totalMs ?? RELOAD_WINDOW_MS;
-  const counterparties = Array.isArray(opts.counterparties) ? optionsArray(opts.counterparties) : [];
-  const liveNoReloadPages = Array.isArray(opts.liveNoReloadPages) ? optionsArray(opts.liveNoReloadPages) : [];
-
-  function optionsArray(v) { return Array.isArray(v) ? v : []; }
+  const counterparties = Array.isArray(opts.counterparties) ? opts.counterparties : [];
+  const liveNoReloadPages = Array.isArray(opts.liveNoReloadPages) ? opts.liveNoReloadPages : [];
 
   const assertDomainState = (bundle, metaOpts, tag) => {
     for (const reqId of metaOpts.requiredTxIds || []) {
@@ -938,6 +1126,10 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
     await page.waitForTimeout(250);
     preBaseline = await captureServerSnapshot(opts.auth);
     assertDomainState(preBaseline, opts, `${label} [pre-Round-1]`);
+    await assertEntityBalances(preBaseline, page, opts, `${label} [pre-Round-1]`, {
+      ensureContactsTab: !opts.skipHeaderDomCheck,
+      checkPeopleCards: !opts.skipPeopleCardsCheck,
+    });
     await page.evaluate((forbiddenNotes) => {
       try { sessionStorage.setItem('__b5_forbidden_notes', JSON.stringify(forbiddenNotes || [])); } catch {}
     }, opts.absentNotes || []);
@@ -948,6 +1140,10 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
     if (!cp.auth) continue;
     const cpPre = await captureServerSnapshot(cp.auth);
     assertDomainState(cpPre, cp, `${label} [peer:${cp.auth.user.username} pre-Round-1]`);
+    await assertEntityBalances(cpPre, cp.page || null, cp, `${label} [peer:${cp.auth.user.username} pre-Round-1]`, {
+      ensureContactsTab: Boolean(cp.page && !cp.skipHeaderDomCheck),
+      checkPeopleCards: Boolean(cp.page && !cp.skipPeopleCardsCheck),
+    });
     cpBaselines.set(cp.auth.user.username, cpPre.snap);
   }
 
@@ -998,6 +1194,7 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
 
   for (let idx = 0; idx < checkpointsMs.length; idx++) {
     const round = idx + 1;
+    const checkPeopleThisRound = round === 1 || round === rounds;
     const targetMs = checkpointsMs[idx];
     const remaining = targetMs - (Date.now() - startedAt);
     if (remaining > 0) await page.waitForTimeout(remaining);
@@ -1021,12 +1218,36 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
       await waitForAuthenticatedShell(page);
 
       // Phase A: Immediate post-reload check
-      const immediateDomBal = opts.skipHeaderDomCheck ? null : await getDisplayedHeaderBalances(page).catch(() => null);
-      if (immediateDomBal && !Number.isNaN(immediateDomBal.walletCash) && opts.expectedWalletCash !== undefined) {
-        assert(
-          Math.abs(immediateDomBal.walletCash - opts.expectedWalletCash) <= (opts.cashTolerance ?? 0.25),
-          `${label} [round ${round} immediate]: DOM wallet=${immediateDomBal.walletCash} vs expected=${opts.expectedWalletCash}`
-        );
+      const immediateDomBal = opts.skipHeaderDomCheck ? null : await getDisplayedHeaderBalances(page, true).catch(() => null);
+      if (immediateDomBal && !Number.isNaN(immediateDomBal.walletCash)) {
+        const tol = opts.cashTolerance ?? 0.25;
+        if (opts.expectedWalletCash !== undefined) {
+          assert(
+            Math.abs(immediateDomBal.walletCash - opts.expectedWalletCash) <= tol,
+            `${label} [round ${round} immediate]: DOM wallet=${immediateDomBal.walletCash} vs expected=${opts.expectedWalletCash}`
+          );
+        }
+        const expImmOwed = opts.expectedHeaderOwedToMe ?? opts.expectedOwedToMe;
+        if (expImmOwed !== undefined && !Number.isNaN(immediateDomBal.owedToYou)) {
+          assert(
+            Math.abs(immediateDomBal.owedToYou - expImmOwed) <= tol,
+            `${label} [round ${round} immediate]: DOM لك=${immediateDomBal.owedToYou} vs expected=${expImmOwed}`
+          );
+        }
+        const expImmYouOwe = opts.expectedHeaderYouOwe ?? opts.expectedYouOwe;
+        if (expImmYouOwe !== undefined && !Number.isNaN(immediateDomBal.youOwe)) {
+          assert(
+            Math.abs(immediateDomBal.youOwe - expImmYouOwe) <= tol,
+            `${label} [round ${round} immediate]: DOM عليك=${immediateDomBal.youOwe} vs expected=${expImmYouOwe}`
+          );
+        }
+        if (expImmOwed !== undefined && expImmYouOwe !== undefined && !Number.isNaN(immediateDomBal.netDebt)) {
+          const expImmNet = round2(expImmYouOwe - expImmOwed);
+          assert(
+            Math.abs(immediateDomBal.netDebt - expImmNet) <= tol,
+            `${label} [round ${round} immediate]: DOM صافي الديون المعلقة=${immediateDomBal.netDebt} vs expected=${expImmNet}`
+          );
+        }
       }
 
       // Phase B: Wait > 1500ms so background pollLedger + syncFriends execute inside this round
@@ -1034,6 +1255,10 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
 
       const postPollBundle = await captureServerSnapshot(opts.auth);
       assertDomainState(postPollBundle, opts, `${label} [round ${round} post-poll]`);
+      await assertEntityBalances(postPollBundle, page, opts, `${label} [round ${round} post-poll]`, {
+        ensureContactsTab: !opts.skipHeaderDomCheck,
+        checkPeopleCards: checkPeopleThisRound && !opts.skipPeopleCardsCheck,
+      });
 
       // Compare against PRE-ROUND-1 Baseline!
       const bSnap = preBaseline.snap;
@@ -1050,7 +1275,7 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
       assert(JSON.stringify(cSnap.notifStates) === JSON.stringify(bSnap.notifStates), `${label} [round ${round}]: notifications oscillated`);
 
       // Layer 2: DOM check post-poll
-      const postDomBal = opts.skipHeaderDomCheck ? null : await getDisplayedHeaderBalances(page);
+      const postDomBal = opts.skipHeaderDomCheck ? null : await getDisplayedHeaderBalances(page, true);
       if (postDomBal && immediateDomBal && !Number.isNaN(immediateDomBal.walletCash) && !Number.isNaN(postDomBal.walletCash)) {
         assert(
           Math.abs(postDomBal.walletCash - immediateDomBal.walletCash) <= 0.05,
@@ -1132,6 +1357,10 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
       }
       const cpBundle = await captureServerSnapshot(cp.auth);
       assertDomainState(cpBundle, cp, `${label} [peer:${cp.auth.user.username} round ${round}]`);
+      await assertEntityBalances(cpBundle, cp.page || null, cp, `${label} [peer:${cp.auth.user.username} round ${round}]`, {
+        ensureContactsTab: Boolean(cp.page && !cp.skipHeaderDomCheck),
+        checkPeopleCards: Boolean(cp.page && checkPeopleThisRound && !cp.skipPeopleCardsCheck),
+      });
       const prevSnap = cpBaselines.get(cp.auth.user.username);
       assert(JSON.stringify(cpBundle.snap) === JSON.stringify(prevSnap), `${label} [peer:${cp.auth.user.username} round ${round}]: counterparty snapshot oscillated`);
     }
@@ -1139,6 +1368,34 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
     // Live No-Reload Counterparty / Cross-Tab pages (stay open without reload during all 6 rounds!)
     for (const lp of liveNoReloadPages) {
       if (!lp.page) continue;
+      const needHeaderLp =
+        lp.expectedWalletCash !== undefined ||
+        lp.expectedHeaderOwedToMe !== undefined ||
+        lp.expectedOwedToMe !== undefined ||
+        lp.expectedHeaderYouOwe !== undefined ||
+        lp.expectedYouOwe !== undefined;
+      if (needHeaderLp) {
+        const lBal = await getDisplayedHeaderBalances(lp.page, true);
+        const lTol = lp.cashTolerance ?? lp.tolerance ?? 0.25;
+        if (lp.expectedWalletCash !== undefined) {
+          assert(Math.abs(lBal.walletCash - lp.expectedWalletCash) <= lTol, `${label} [live-no-reload round ${round}]: wallet=${lBal.walletCash} vs ${lp.expectedWalletCash}`);
+        }
+        const expLpOwed = lp.expectedHeaderOwedToMe ?? lp.expectedOwedToMe;
+        if (expLpOwed !== undefined) {
+          assert(Math.abs(lBal.owedToYou - expLpOwed) <= lTol, `${label} [live-no-reload round ${round}]: لك=${lBal.owedToYou} vs ${expLpOwed}`);
+        }
+        const expLpYouOwe = lp.expectedHeaderYouOwe ?? lp.expectedYouOwe;
+        if (expLpYouOwe !== undefined) {
+          assert(Math.abs(lBal.youOwe - expLpYouOwe) <= lTol, `${label} [live-no-reload round ${round}]: عليك=${lBal.youOwe} vs ${expLpYouOwe}`);
+        }
+        if (expLpOwed !== undefined && expLpYouOwe !== undefined && !Number.isNaN(lBal.netDebt)) {
+          const expLpNet = round2(expLpYouOwe - expLpOwed);
+          assert(Math.abs(lBal.netDebt - expLpNet) <= lTol, `${label} [live-no-reload round ${round}]: صافي الديون المعلقة=${lBal.netDebt} vs ${expLpNet}`);
+        }
+      }
+      if (checkPeopleThisRound && Array.isArray(lp.expectedPeerBalances) && lp.expectedPeerBalances.length > 0) {
+        await verifyPeerBalancesInDom(lp.page, lp.expectedPeerBalances, `${label} [live-no-reload round ${round}]`);
+      }
       if (lp.absentNotes?.length || lp.requiredNotes?.length) {
         await clickDesktopTab(lp.page, /سجل المعاملات/);
         const bodyTxt = await lp.page.evaluate(() => document.body?.textContent || '');
@@ -1148,10 +1405,6 @@ async function verifyDeepBatch15s(page, verifyFn, label, opts = {}) {
         for (const n of lp.requiredNotes || []) {
           assert(bodyTxt.includes(n), `${label} [live-no-reload round ${round}]: required note ${n} disappeared`);
         }
-      }
-      if (lp.expectedWalletCash !== undefined) {
-        const lBal = await getDisplayedHeaderBalances(lp.page, true);
-        assert(Math.abs(lBal.walletCash - lp.expectedWalletCash) <= 0.2, `${label} [live-no-reload round ${round}]: wallet=${lBal.walletCash} vs ${lp.expectedWalletCash}`);
       }
     }
 
@@ -1219,9 +1472,11 @@ async function main() {
           await makeFriends(alice, charlie);
           await seedWalletCash(alice, 5000);
           await seedWalletCash(bob, 5000);
+          await seedWalletCash(charlie, 5000);
 
           const aliceObj = await openAuthenticatedPage(browser, alice, `${uid}-alice`);
           const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-bob`);
+          const charlieObj = await openAuthenticatedPage(browser, charlie, `${uid}-charlie`);
           try {
             const specs = [
               { kind: 'DEBT', flow: 'LEND', dated: false, peer: bob, amount: '40', note: `${uid}_LendU` },
@@ -1244,11 +1499,13 @@ async function main() {
               return found.id;
             });
 
-            // Bob's open page must receive his 4 pending items live without reload
+            // Bob's and Charlie's open pages must receive their 4 pending items live without reload
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             await bobObj.page.getByText(`${uid}_BorD`).first().waitFor({ state: 'visible', timeout: 10000 });
+            await clickDesktopTab(charlieObj.page, /سجل المعاملات/);
+            await charlieObj.page.getByText(`${uid}_IncD`).first().waitFor({ state: 'visible', timeout: 10000 });
 
-            // LEND (dated & undated: -40 -41) + undated EXPENSE_REQ (-15) hold cash -> 5000 - 96 = 4904; dated EXPENSE_REQ & BORROW/INCOME_REQ wait for confirm
+            // LEND (dated & undated: -40 -41) + undated EXPENSE_REQ (-15) hold cash -> 5000 - 96 = 4904; pending requests add 0 confirmed People debt on ALL 3 parties
             await verifyDeepBatch15s(aliceObj.page, async () => {
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
               for (const sp of specs) {
@@ -1258,18 +1515,60 @@ async function main() {
               auth: alice,
               requiredTxIds: createdIds,
               expectedWalletCash: 4904,
+              expectedOwedToMe: 0,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 0 },
+                { match: charlie.user.username, altMatch: charlie.user.name, tab: 'FRIENDS', expectedNet: 0 },
+              ],
               staleBackupAttempt: { walletCash: 1111, transactions: [] },
               counterparties: [
-                { auth: bob, requiredTxIds: createdIds.slice(0, 4), staleBackupAttempt: true },
-                { auth: charlie, requiredTxIds: createdIds.slice(4), staleBackupAttempt: true },
+                {
+                  auth: bob,
+                  requiredTxIds: createdIds.slice(0, 4),
+                  absentTxIds: createdIds.slice(4),
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0, allowMissingZero: true }],
+                },
+                {
+                  auth: charlie,
+                  requiredTxIds: createdIds.slice(4),
+                  absentTxIds: createdIds.slice(0, 4),
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0, allowMissingZero: true }],
+                },
               ],
               liveNoReloadPages: [
-                { page: bobObj.page, requiredNotes: [`${uid}_LendU`, `${uid}_LendD`, `${uid}_BorU`, `${uid}_BorD`] },
+                {
+                  page: bobObj.page,
+                  requiredNotes: [`${uid}_LendU`, `${uid}_LendD`, `${uid}_BorU`, `${uid}_BorD`],
+                  absentNotes: [`${uid}_ExpU`, `${uid}_ExpD`, `${uid}_IncU`, `${uid}_IncD`],
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0 }],
+                },
+                {
+                  page: charlieObj.page,
+                  requiredNotes: [`${uid}_ExpU`, `${uid}_ExpD`, `${uid}_IncU`, `${uid}_IncD`],
+                  absentNotes: [`${uid}_LendU`, `${uid}_LendD`, `${uid}_BorU`, `${uid}_BorD`],
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0 }],
+                },
               ],
             });
           } finally {
             await aliceObj.context.close();
             await bobObj.context.close();
+            await charlieObj.context.close();
           }
         },
       },
@@ -1315,6 +1614,14 @@ async function main() {
               auth: alice,
               requiredTxIds: ids,
               expectedWalletCash: 5060,
+              expectedOwedToMe: 220,
+              expectedYouOwe: 160,
+              expectedPeerBalances: [
+                { match: 'LocalU2_A', tab: 'LOCAL', expectedNet: 140 },
+                { match: 'LocalU2_B', tab: 'LOCAL', expectedNet: -130 },
+                { match: 'عوائد نقدية', tab: 'LOCAL', expectedNet: 80 },
+                { match: 'مصاريف نقدية', tab: 'LOCAL', expectedNet: -30 },
+              ],
               staleBackupAttempt: { walletCash: 8888, transactions: [] },
             });
           } finally {
@@ -1405,9 +1712,41 @@ async function main() {
               auth: bob,
               requiredTxIds: confirmedIds,
               expectedWalletCash: 5090,
+              expectedHeaderOwedToMe: 30,
+              expectedHeaderYouOwe: 110,
+              expectedContactsOwedToMe: 0,
+              expectedContactsYouOwe: 80,
+              expectedPeerBalances: [
+                { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -80 },
+              ],
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
-              counterparties: [{ auth: alice, requiredTxIds: confirmedIds, staleBackupAttempt: true }],
-              liveNoReloadPages: [{ page: aliceObj.page, expectedWalletCash: 4910, requiredNotes: specs.map((s) => s.note) }],
+              counterparties: [
+                {
+                  auth: alice,
+                  requiredTxIds: confirmedIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 4910,
+                  expectedHeaderOwedToMe: 110,
+                  expectedHeaderYouOwe: 30,
+                  expectedContactsOwedToMe: 80,
+                  expectedContactsYouOwe: 0,
+                  expectedPeerBalances: [
+                    { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 80 },
+                  ],
+                },
+              ],
+              liveNoReloadPages: [
+                {
+                  page: aliceObj.page,
+                  expectedWalletCash: 4910,
+                  expectedHeaderOwedToMe: 110,
+                  expectedHeaderYouOwe: 30,
+                  expectedPeerBalances: [
+                    { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 80 },
+                  ],
+                  requiredNotes: specs.map((s) => s.note),
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
@@ -1518,8 +1857,26 @@ async function main() {
               absentTxIds: rejIds,
               absentNotes: notes,
               expectedWalletCash: 5000,
+              expectedOwedToMe: 0,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 0 },
+              ],
               staleBackupAttempt: { walletCash: 4875, transactions: srvPreDel.body?.transactions || [] },
-              counterparties: [{ auth: bob, absentTxIds: rejIds, staleBackupAttempt: true }],
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  absentTxIds: rejIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0 },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
@@ -1591,9 +1948,37 @@ async function main() {
               absentTxIds: cancIds,
               absentNotes: specs.map((s) => s.note),
               expectedWalletCash: 5000,
+              expectedOwedToMe: 0,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 0 },
+              ],
               staleBackupAttempt: { walletCash: 4955, transactions: preSrv.body?.transactions || [] },
-              counterparties: [{ auth: bob, absentTxIds: cancIds, staleBackupAttempt: true }],
-              liveNoReloadPages: [{ page: bobObj.page, absentNotes: specs.map((s) => s.note) }],
+              counterparties: [
+                {
+                  auth: bob,
+                  absentTxIds: cancIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0, allowMissingZero: true },
+                  ],
+                },
+              ],
+              liveNoReloadPages: [
+                {
+                  page: bobObj.page,
+                  absentNotes: specs.map((s) => s.note),
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0 },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
@@ -1632,6 +2017,8 @@ async function main() {
 
             const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob U6', `${uid}_d3`);
             await makeFriends(alice, bob);
+            await seedWalletCash(bob, 5000);
+            const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-bob`);
             const lockedNotes = [`${uid}_Lock1`, `${uid}_Lock2`, `${uid}_Lock3`, `${uid}_Lock4`, `${uid}_Lock5`];
             const lockedIds = [];
             for (const ln of lockedNotes) {
@@ -1680,7 +2067,7 @@ async function main() {
               { timeout: 15000 }
             );
 
-            // Expected cash = 5000 - 50 (5 confirmed friend debts * 10) + 100 (KeepMe) = 5050
+            // Expected cash = 5000 - 50 (5 confirmed friend debts * 10) + 100 (KeepMe) = 5050; Bob = 5000 + 50 = 5050
             await verifyDeepBatch15s(dev1Obj.page, async () => {
               await clickDesktopTab(dev1Obj.page, /سجل المعاملات/);
               await dev1Obj.page.getByText(`${uid}_KeepMe`).first().waitFor({ state: 'visible', timeout: 8000 });
@@ -1690,12 +2077,47 @@ async function main() {
               absentTxIds: delIds,
               absentNotes: notes,
               expectedWalletCash: 5050,
+              expectedOwedToMe: 50,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 50 },
+                { match: 'LocalU6', tab: 'LOCAL', expectedNet: 0 },
+                { match: 'LocalU6_B', tab: 'LOCAL', expectedNet: 0 },
+              ],
               staleBackupAttempt: { walletCash: 5030, transactions: preSrv.body?.transactions || [] },
-              liveNoReloadPages: [{ page: dev2Obj.page, absentNotes: notes, requiredNotes: [`${uid}_KeepMe`, ...lockedNotes], expectedWalletCash: 5050 }],
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: lockedIds,
+                  absentTxIds: delIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5050,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 50,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -50 },
+                  ],
+                },
+              ],
+              liveNoReloadPages: [
+                {
+                  page: dev2Obj.page,
+                  absentNotes: notes,
+                  requiredNotes: [`${uid}_KeepMe`, ...lockedNotes],
+                  expectedWalletCash: 5050,
+                  expectedOwedToMe: 50,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [
+                    { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 50 },
+                  ],
+                },
+              ],
             });
           } finally {
             await dev1Obj.context.close();
             await dev2Obj.context.close();
+            if (typeof bobObj !== 'undefined') await bobObj.context.close().catch(() => {});
           }
         },
       },
@@ -1763,6 +2185,9 @@ async function main() {
               absentTxIds: oldTxIds,
               absentContactIds: oldContactIds,
               expectedWalletCash: 4850,
+              expectedOwedToMe: 150,
+              expectedYouOwe: 0,
+              expectedPeerBalances: items.map((it) => ({ match: it.contact, tab: 'LOCAL', expectedNet: Number(it.amount) })),
               staleBackupAttempt: { walletCash: 5000, transactions: preSrv.body?.transactions || [], contacts: preSrv.body?.contacts || [] },
             });
           } finally {
@@ -1783,7 +2208,9 @@ async function main() {
           const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob U8', `${uid}_d2`);
           await makeFriends(alice, bob);
           await seedWalletCash(alice, 5000);
+          await seedWalletCash(bob, 5000);
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
+          const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-bob`);
           try {
             // 5 Direct txs (distinct amounts 20..24 avoid 10s duplicate guard)
             const dirNotes = [`${uid}_ED1`, `${uid}_ED2`, `${uid}_ED3`, `${uid}_ED4`, `${uid}_ED5`];
@@ -1845,24 +2272,53 @@ async function main() {
             assert(updatedPendingNotifs.length >= 5, `U8: Bob received 5 unread updated notifications for edit-pending (got ${updatedPendingNotifs.length})`);
             const allIds = [...editedDirNotes, ...pendNotes].map((n) => srvA.body.transactions.find((t) => t.note === n).id);
             await verifyDeepBatch15s(aliceObj.page, async () => {
-              const s = await restoreLedger(alice);
+              const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               for (const n of editedDirNotes) {
                 const tx = s.body.transactions.find((t) => t.note === n);
                 assert(Math.abs(Number(tx?.originalAmount) - 50) <= 0.01, `U8: direct ${n} amount=50`);
               }
+              await clickDesktopTab(bobObj.page, /سجل المعاملات/);
               for (const n of pendNotes) {
-                const tx = s.body.transactions.find((t) => t.note === n);
-                assert(Math.abs(Number(tx?.originalAmount) - 25) <= 0.01, `U8: pending ${n} amount=25`);
+                const txA = s.body.transactions.find((t) => t.note === n);
+                const txB = sb.body.transactions.find((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(n));
+                assert(Math.abs(Number(txA?.originalAmount) - 25) <= 0.01, `U8: Alice pending ${n} amount=25`);
+                assert(Math.abs(Number(txB?.originalAmount) - 25) <= 0.01, `U8: Bob pending ${n} amount=25`);
+                const bobCard = bobObj.page.locator('section div.rounded-2xl', { hasText: n }).first();
+                await bobCard.waitFor({ state: 'visible', timeout: 8000 });
+                const bobCardTxt = await bobCard.evaluate((el) => (el.textContent || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
+                assert(bobCardTxt.includes('25'), `U8: Bob DOM pending card for ${n} shows edited amount 25 (got: ${bobCardTxt})`);
               }
             }, 'U8: 5 direct edits (3x amt+note) + 5 pending edits + notif updates persisted across 15s', {
               auth: alice,
               requiredTxIds: allIds,
               expectedWalletCash: 4798,
+              expectedHeaderOwedToMe: 100,
+              expectedHeaderYouOwe: 50,
+              expectedContactsOwedToMe: 50,
+              expectedContactsYouOwe: 0,
+              expectedPeerBalances: [
+                { match: 'LocalU8', tab: 'LOCAL', expectedNet: 50 },
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 0 },
+              ],
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
-              counterparties: [{ auth: bob, requiredTxIds: allIds.slice(5), staleBackupAttempt: true }],
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: allIds.slice(5),
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0, allowMissingZero: true },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
+            await bobObj.context.close();
           }
         },
       },
@@ -1950,21 +2406,54 @@ async function main() {
               await aliceObj.page.waitForTimeout(80);
             }
 
+            // Wait for Bob's open browser pollLedger tick to receive Alice's acceptance of #2 (71 -> 5291) before Baseline
+            await bobObj.page.waitForFunction(
+              () => {
+                const card = Array.from(document.querySelectorAll('header div.rounded-2xl')).find((el) => /محفظتك|الرصيد المتاح|المحفظة/.test(el.textContent || ''));
+                const txt = (card?.querySelector('span.text-2xl')?.textContent || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[٬,\s]/g, '');
+                return txt.includes('5291');
+              },
+              null,
+              { timeout: 10000 }
+            ).catch(() => {});
+            await bobObj.page.waitForTimeout(300);
+
             // Expected owed: 70 + 71 + 50 + 50 + 50 = 291; Alice cash = 5000 - 291 = 4709
             const srvA = await restoreLedger(alice);
             const txIds = notes.map((n) => srvA.body.transactions.find((t) => t.note === n).id);
             await verifyDeepBatch15s(aliceObj.page, async () => {
-              const s = await restoreLedger(alice);
-              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[0]).originalAmount) - 70) <= 0.01, 'U9: Neg1=70 (creditor->debtor accept)');
-              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[1]).originalAmount) - 71) <= 0.01, 'U9: Neg2=71 (debtor->creditor accept)');
-              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[2]).originalAmount) - 50) <= 0.01, 'U9: Neg3=50 (rejected)');
-              assert(Math.abs(Number(s.body.transactions.find((t) => t.note === notes[3]).originalAmount) - 50) <= 0.01, 'U9: Neg4=50 (rejected)');
+              const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              const expectedAmts = [70, 71, 50, 50, 50];
+              for (let i = 0; i < notes.length; i++) {
+                const txA = s.body.transactions.find((t) => t.note === notes[i]);
+                const txB = sb.body.transactions.find((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(notes[i]));
+                assert(Math.abs(Number(txA?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 Alice: ${notes[i]}=${txA?.originalAmount} vs ${expectedAmts[i]}`);
+                assert(Math.abs(Number(txB?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 Bob: ${notes[i]}=${txB?.originalAmount} vs ${expectedAmts[i]}`);
+              }
             }, 'U9: 5 mixed-direction negotiations (accept/reject/withdraw) stable across 15s', {
               auth: alice,
               requiredTxIds: txIds,
               expectedWalletCash: 4709,
+              expectedOwedToMe: 291,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 291 },
+              ],
               staleBackupAttempt: { walletCash: 4750, transactions: [] },
-              counterparties: [{ auth: bob, requiredTxIds: txIds, staleBackupAttempt: true }],
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: txIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5291,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 291,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -291 },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
@@ -2076,14 +2565,40 @@ async function main() {
             }
 
             await verifyDeepBatch15s(aliceObj.page, async () => {
-              const s = await restoreLedger(alice);
-              const extendedCount = s.body.transactions.filter((t) => notes.includes(t.note) && t.dueDate !== dueIso).length;
-              assert(extendedCount === 2, `U10: expected exactly 2 extended dueDates, got ${extendedCount}`);
+              const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
+              const extA = s.body.transactions.filter((t) => notes.includes(t.note) && t.dueDate !== dueIso).length;
+              const extB = sb.body.transactions.filter((t) => notes.some((n) => String(t.note || '').includes(n)) && t.dueDate !== dueIso).length;
+              assert(extA === 2 && extB === 2, `U10: expected 2 extended dueDates on both sides, got Alice=${extA}, Bob=${extB}`);
+              for (const n of notes) {
+                const txA = s.body.transactions.find((t) => t.note === n);
+                const txB = sb.body.transactions.find((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(n));
+                assert(txA?.dueDate && txA.dueDate === txB?.dueDate, `U10: dueDate synced for ${n} (Alice=${txA?.dueDate}, Bob=${txB?.dueDate})`);
+                assert(Math.abs(Number(txA?.remainingAmount) - 40) <= 0.01 && Math.abs(Number(txB?.remainingAmount) - 40) <= 0.01, `U10: ${n} amount untouched`);
+              }
             }, 'U10: 5 extensions (2 accept, 2 reject, 1 cancel) stable across 15s', {
               auth: alice,
               requiredTxIds: txIds,
+              expectedWalletCash: 4800,
+              expectedOwedToMe: 200,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 200 },
+              ],
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
-              counterparties: [{ auth: bob, requiredTxIds: txIds, staleBackupAttempt: true }],
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: txIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5200,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 200,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -200 },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
@@ -2195,18 +2710,47 @@ async function main() {
 
             // Expected Alice cash: 5000 - 110 (fifo) + 110 (fifo settled) - 150 (5*30) + 60 (2*30 settled) = 4910!
             await verifyDeepBatch15s(aliceObj.page, async () => {
-              const s = await restoreLedger(alice);
+              const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               for (const fn of fifoNotes) {
                 assert(s.body.transactions.find((t) => t.note === fn)?.settled === true, `U11: FIFO ${fn} settled`);
               }
-              assert(s.body.transactions.find((t) => t.note === peerNotes[0])?.settled === true, 'U11: PS1 settled');
-              assert(s.body.transactions.find((t) => t.note === peerNotes[1])?.settled === true, 'U11: PS2 settled');
+              assert(s.body.transactions.find((t) => t.note === peerNotes[0])?.settled === true, 'U11: PS1 settled on Alice');
+              assert(s.body.transactions.find((t) => t.note === peerNotes[1])?.settled === true, 'U11: PS2 settled on Alice');
+              assert(sb.body.transactions.find((t) => String(t.note || '').includes(peerNotes[0]))?.settled === true, 'U11: PS1 settled on Bob');
+              assert(sb.body.transactions.find((t) => String(t.note || '').includes(peerNotes[1]))?.settled === true, 'U11: PS2 settled on Bob');
+              for (let idx = 2; idx <= 4; idx++) {
+                const unNote = peerNotes[idx];
+                const unTid = peerTxIds[idx];
+                const txA = s.body.transactions.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
+                const txB = sb.body.transactions.find((t) => (t.id === unTid || t.originalTxId === unTid) && t.subType !== 'SETTLEMENT');
+                assert(!txA?.settled && Math.abs(Number(txA?.remainingAmount) - 30) <= 0.01, `U11 Alice: rejected/cancelled claim did not alter ${unNote}`);
+                assert(!txB?.settled && Math.abs(Number(txB?.remainingAmount) - 30) <= 0.01, `U11 Bob: rejected/cancelled claim did not alter ${unNote}`);
+              }
             }, 'U11: 5 partial+FIFO settles + partial-then-full settlement claims stable across 15s', {
               auth: alice,
               requiredTxIds: peerTxIds,
               expectedWalletCash: 4910,
+              expectedOwedToMe: 90,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: 'FifoPeerU11', tab: 'LOCAL', expectedNet: 0 },
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 90 },
+              ],
               staleBackupAttempt: { walletCash: 4800, transactions: [] },
-              counterparties: [{ auth: bob, requiredTxIds: peerTxIds, staleBackupAttempt: true }],
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: peerTxIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5090,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 90,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -90 },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
@@ -2293,9 +2837,36 @@ async function main() {
               auth: alice,
               requiredTxIds: txIds,
               expectedWalletCash: 4850,
+              expectedOwedToMe: 100,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 100 },
+              ],
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
-              counterparties: [{ auth: bob, requiredTxIds: txIds, staleBackupAttempt: true }],
-              liveNoReloadPages: [{ page: bobObj.page, expectedWalletCash: 5150 }],
+              counterparties: [
+                {
+                  auth: bob,
+                  requiredTxIds: txIds,
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5150,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 100,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -100 },
+                  ],
+                },
+              ],
+              liveNoReloadPages: [
+                {
+                  page: bobObj.page,
+                  expectedWalletCash: 5150,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 100,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -100 },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
@@ -2321,6 +2892,7 @@ async function main() {
           await apiReq('/api/test/set-rate', 'POST', { currency: 'SAR', rate: 3.75 }).catch(() => {});
 
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
+          const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-bob`);
           try {
             const specs = [
               { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'FxPeer1', currency: 'EUR', ratePolicy: 'FIXED_AT_CREATION', amount: '92', note: `${uid}_FxEurFix` },
@@ -2382,22 +2954,58 @@ async function main() {
             const srv = await restoreLedger(alice);
             const ids = specs.map((sp) => srv.body.transactions.find((t) => t.note === sp.note).id);
 
+            // Sync live exchange rates in Bob's open tab and wait for pollLedger to sync bilateral netting before Baseline
+            await triggerAndWaitApi(bobObj.page, '/api/rates/status', () =>
+              bobObj.page.locator('button[title="تحديث السعر الحي"]').first().click(),
+            );
+            await bobObj.page.waitForTimeout(1800);
+
             await verifyDeepBatch15s(aliceObj.page, async () => {
-              const s = await restoreLedger(alice);
+              const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               const eurFix = s.body.transactions.find((t) => t.note === `${uid}_FxEurFix`);
+              const eurFlt = s.body.transactions.find((t) => t.note === `${uid}_FxEurFlt`);
               const lbpExp = s.body.transactions.find((t) => t.note === `${uid}_FxLbpExp`);
+              const bilAA = s.body.transactions.find((t) => t.id === bilIdA || t.originalTxId === bilIdA);
+              const bilAB = sb.body.transactions.find((t) => t.id === bilIdA || t.originalTxId === bilIdA);
               const bilB = s.body.transactions.find((t) => t.id === bilIdB || t.originalTxId === bilIdB);
               assert(eurFix?.originalCurrency === 'EUR' && Number(eurFix?.originalAmount) === 92 && Math.abs(Number(eurFix?.remainingAmount) - 46) <= 0.1, 'U13: EUR fixed partially repaid 92->46');
+              assert(eurFlt?.originalCurrency === 'EUR' && Number(eurFlt?.remainingAmount) === 93 && !eurFlt?.settled, 'U13: EUR floating intact at 93 EUR');
               assert(lbpExp?.originalCurrency === 'LBP' && Number(lbpExp?.originalAmount) === 900000, 'U13: LBP zero-decimal preserved');
+              assert(Math.abs(Number(bilAA?.remainingAmount) - 46) <= 0.1 && Math.abs(Number(bilAB?.remainingAmount) - 46) <= 0.1, 'U13: bilateral EUR netting left 46 EUR on Alice & Bob');
               assert(bilB?.settled === true, 'U13: opposing FX bilateral debt settled via netting');
             }, 'U13: 5 multi-currency FX txs + rate shift + wallet switch + repay + netting stable across 15s', {
               auth: alice,
               requiredTxIds: ids,
+              expectedWalletCash: 4788.85,
+              cashTolerance: 0.5,
+              expectedOwedToMe: 282.38,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: 'FxPeer1', tab: 'LOCAL', expectedNet: 138.57, tolerance: 0.4 },
+                { match: 'FxPeer2', tab: 'LOCAL', expectedNet: 100, tolerance: 0.35 },
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 43.81, tolerance: 0.4 },
+              ],
               staleBackupAttempt: { walletCash: 9999, transactions: [] },
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: [bilIdA, bilIdB],
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5050,
+                  cashTolerance: 0.35,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 43.81,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -43.81, tolerance: 0.4 },
+                  ],
+                },
+              ],
             });
           } finally {
             await apiReq('/api/test/set-rate', 'POST', { resetAll: true }).catch(() => {});
             await aliceObj.context.close();
+            await bobObj.context.close();
           }
         },
       },
@@ -2494,6 +3102,9 @@ async function main() {
               auth: alice,
               requiredTxIds: cashTxIds,
               expectedWalletCash: 5200,
+              expectedOwedToMe: 0,
+              expectedYouOwe: 0,
+              expectedPeerBalances: preContacts.map((c) => ({ match: c.name, tab: 'LOCAL', expectedNet: 0 })),
               staleBackupAttempt: { walletCash: 5000, contacts: preContacts, transactions: preTxSrv.body?.transactions || [] },
             });
           } finally {
@@ -2515,6 +3126,7 @@ async function main() {
           for (let i = 0; i < 5; i++) {
             const p = await registerVerifyAndLogin(`${uid}_p${i}`, `${uid}_p${i}@fairshare-test.org`, TEST_PASSWORD, `Peer15_${i}`, `${uid}_dp${i}`);
             await makeFriends(alice, p);
+            await seedWalletCash(p, 5000);
             peers.push(p);
           }
           const bigAvatar = buildLargeDataUrl(70000);
@@ -2539,6 +3151,8 @@ async function main() {
           await seedWalletCash(alice, 5000);
 
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
+          const p0Obj = await openAuthenticatedPage(browser, peers[0], `${uid}-p0`);
+          const p2Obj = await openAuthenticatedPage(browser, peers[2], `${uid}-p2`);
           try {
             // Archive x2 & Restore x2 for all 5 >60KB local contacts via UI
             for (let cycle = 1; cycle <= 2; cycle++) {
@@ -2637,10 +3251,46 @@ async function main() {
               absentContactIds: local5.map((x) => x.id),
               requiredFriendUsernames: peers.slice(0, 2).map((p) => p.user.username),
               absentFriendUsernames: peers.slice(2).map((p) => p.user.username),
+              expectedWalletCash: 5000,
+              expectedOwedToMe: 0,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                ...peers.slice(0, 2).map((p) => ({ match: p.user.username, altMatch: p.user.name, tab: 'FRIENDS', expectedNet: 0 })),
+                ...peers.slice(2).map((p) => ({ match: p.user.username, altMatch: p.user.name, tab: 'FRIENDS', absent: true })),
+              ],
               staleBackupAttempt: { walletCash: 5000, contacts: local5.map((x) => ({ ...x, isArchived: true })) },
+              counterparties: [
+                {
+                  auth: peers[0],
+                  page: p0Obj.page,
+                  requiredFriendUsernames: [alice.user.username],
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0 }],
+                },
+                {
+                  auth: peers[2],
+                  page: p2Obj.page,
+                  absentFriendUsernames: [alice.user.username],
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', absent: true }],
+                },
+                ...peers.filter((_, idx) => idx !== 0 && idx !== 2).map((p, idx) => ({
+                  auth: p,
+                  ...(idx === 0 ? { requiredFriendUsernames: [alice.user.username] } : { absentFriendUsernames: [alice.user.username] }),
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                })),
+              ],
             });
           } finally {
             await aliceObj.context.close();
+            await p0Obj.context.close();
+            await p2Obj.context.close();
           }
         },
       },
@@ -2658,6 +3308,7 @@ async function main() {
           const senders = [];
           for (let i = 0; i < 5; i++) {
             const s = await registerVerifyAndLogin(`${uid}_s${i}`, `${uid}_s${i}@fairshare-test.org`, TEST_PASSWORD, `Sender16_${i}`, `${uid}_ds${i}`);
+            await seedWalletCash(s, 5000);
             await apiReq('/api/friends/send-request', 'POST', {
               senderUsername: s.user.username, senderId: s.user.id, senderName: s.user.name, targetUsername: alice.user.username,
             }, { token: s.token, bypassCooldown: true });
@@ -2665,6 +3316,8 @@ async function main() {
           }
 
           const aliceObj = await openAuthenticatedPage(browser, alice, uid);
+          const s0Obj = await openAuthenticatedPage(browser, senders[0], `${uid}-s0`);
+          const s3Obj = await openAuthenticatedPage(browser, senders[3], `${uid}-s3`);
           try {
             // Test Deep-Link by clicking a notification item (opens FriendRequestsModal), close, then open Notif center to mark read & delete 5
             const preNotifs = await getServerNotifs(alice);
@@ -2729,7 +3382,40 @@ async function main() {
               requiredFriendUsernames: senders.slice(0, 3).map((s) => s.user.username),
               absentFriendUsernames: senders.slice(3).map((s) => s.user.username),
               expectedWalletCash: 4940,
+              expectedOwedToMe: 0,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                ...senders.slice(0, 3).map((s) => ({ match: s.user.username, altMatch: s.user.name, tab: 'FRIENDS', expectedNet: 0 })),
+                ...senders.slice(3).map((s) => ({ match: s.user.username, altMatch: s.user.name, tab: 'FRIENDS', absent: true })),
+              ],
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
+              counterparties: [
+                {
+                  auth: senders[0],
+                  page: s0Obj.page,
+                  requiredFriendUsernames: [alice.user.username],
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: 0 }],
+                },
+                {
+                  auth: senders[3],
+                  page: s3Obj.page,
+                  absentFriendUsernames: [alice.user.username],
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                  expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', absent: true }],
+                },
+                ...[senders[1], senders[2], senders[4]].map((s, idx) => ({
+                  auth: s,
+                  ...(idx < 2 ? { requiredFriendUsernames: [alice.user.username] } : { absentFriendUsernames: [alice.user.username] }),
+                  expectedWalletCash: 5000,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 0,
+                })),
+              ],
             });
 
             // Account deletion & immediate re-registration with exact same Gmail & username -> 0 old notifications & 0 old transactions!
@@ -2745,7 +3431,7 @@ async function main() {
               aliceObj.page.getByRole('button', { name: 'حذف الحساب نهائياً' }).click()
             );
 
-            // Re-register exact same username & email -> verify 0 notifications, 0 transactions, 0 friends across 15s!
+            // Re-register exact same username & email -> verify 0 notifications, 0 transactions, 0 friends across 15s (on both alice2 and former senders)!
             const alice2 = await registerVerifyAndLogin(alice.user.username, alice.user.email, TEST_PASSWORD, 'Alice Rereg U16', `${uid}_d2`);
             const alice2Obj = await openAuthenticatedPage(browser, alice2, `${uid}-rereg`);
             try {
@@ -2761,14 +3447,37 @@ async function main() {
               }, 'U16: re-registered account stays completely clean (0 txs/notifs/friends) across 15s', {
                 auth: alice2,
                 absentNotes: preDelNotes,
-                absentFriendUsernames: senders.slice(0, 3).map((s) => s.user.username),
+                absentFriendUsernames: senders.map((s) => s.user.username),
                 expectedWalletCash: 0,
+                expectedOwedToMe: 0,
+                expectedYouOwe: 0,
+                expectedPeerBalances: senders.map((s) => ({ match: s.user.username, altMatch: s.user.name, tab: 'FRIENDS', absent: true })),
+                counterparties: [
+                  {
+                    auth: senders[0],
+                    page: s0Obj.page,
+                    absentFriendUsernames: [alice.user.username],
+                    expectedWalletCash: 5000,
+                    expectedOwedToMe: 0,
+                    expectedYouOwe: 0,
+                    expectedPeerBalances: [{ match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', absent: true }],
+                  },
+                  ...senders.slice(1).map((s) => ({
+                    auth: s,
+                    absentFriendUsernames: [alice.user.username],
+                    expectedWalletCash: 5000,
+                    expectedOwedToMe: 0,
+                    expectedYouOwe: 0,
+                  })),
+                ],
               });
             } finally {
               await alice2Obj.context.close();
             }
           } finally {
             await aliceObj.context.close();
+            await s0Obj.context.close();
+            await s3Obj.context.close();
           }
         },
       },
@@ -2841,6 +3550,9 @@ async function main() {
               { deletedArr: notesA.slice(2), editNote: notesA[0], settleNote: notesA[1] },
               { timeout: 15000 }
             );
+            const tab2Bal = await getDisplayedHeaderBalances(tab2, true);
+            assert(Math.abs(tab2Bal.walletCash - 4985) <= 0.15, `U17 Tab2: walletCash=${tab2Bal.walletCash} vs 4985`);
+            assert(Math.abs(tab2Bal.owedToYou - 15) <= 0.15 && Math.abs(tab2Bal.youOwe) <= 0.15, `U17 Tab2: owed=${tab2Bal.owedToYou}, youOwe=${tab2Bal.youOwe}`);
             await tab2.close();
 
             // Inject/Sync sub-account into UI accounts list & switch to `acc_sub-` via AccountSecurityView!
@@ -2871,20 +3583,24 @@ async function main() {
 
             const subAuth = { token: accA.token, user: { ...accA.user, id: actualSubId, username: subUsername, name: 'Sub U17' } };
             await verifyDeepBatch15s(accAObj.page, async () => {
-              const [sMain, sSub] = await Promise.all([
-                restoreLedger(accA),
+              const [sMainBundle, sSub] = await Promise.all([
+                captureServerSnapshot(accA),
                 restoreLedger(subAuth),
               ]);
               assert(notesSub.every((n) => (sSub.body?.transactions || []).some((t) => t.note === n)), `U17: sub-account kept all 5 txs (got ${(sSub.body?.transactions || []).map((t) => t.note).join(',')})`);
               assert(!notesA.some((n) => (sSub.body?.transactions || []).some((t) => t.note === n)), 'U17: zero main->sub leakage');
-              assert(!notesSub.some((n) => (sMain.body?.transactions || []).some((t) => t.note === n)), 'U17: zero sub->main leakage');
-              assert(Math.abs((sMain.body?.walletCash ?? 0) - 4985) <= 0.1, `U17: main walletCash=4985 intact (got ${sMain.body?.walletCash})`);
+              assert(!notesSub.some((n) => (sMainBundle.srv.body?.transactions || []).some((t) => t.note === n)), 'U17: zero sub->main leakage');
+              assert(Math.abs(sMainBundle.snap.walletCash - 4985) <= 0.1, `U17: main walletCash=4985 intact (got ${sMainBundle.snap.walletCash})`);
+              assert(Math.abs(sMainBundle.snap.owedToMe - 15) <= 0.1 && Math.abs(sMainBundle.snap.iOwe) <= 0.1, `U17: main owedToMe=15, iOwe=0 intact (got ${sMainBundle.snap.owedToMe}/${sMainBundle.snap.iOwe})`);
             }, 'U17: Cross-tab edit/settle/delete + acc_sub- 5-tx isolation stable across 15s', {
               auth: subAuth,
               skipVaultCheck: true,
               requiredNotes: notesSub,
               absentNotes: notesA,
               expectedWalletCash: 110,
+              expectedOwedToMe: 0,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [{ match: 'LocalU17', tab: 'LOCAL', absent: true }],
               staleBackupAttempt: { walletCash: 9999, transactions: [] },
             });
           } finally {
@@ -2952,9 +3668,13 @@ async function main() {
           }, { token: bob.token });
           await apiReq('/api/test/backdate-pending-request', 'POST', { transactionId: expDebtIds[2], targetKind: 'EXTENSION', daysAgo: 8 }, { token: alice.token });
 
+          const srvPreOpen = await restoreLedger(alice);
+          console.log('[U18 DBG pre-open]', srvPreOpen.body?.walletCash, srvPreOpen.body?.transactions?.map((t) => `${t.note}:${t.status}:${t.originalAmount}:${t.serverPrepaidDeducted}`));
           const aliceObj = await openAuthenticatedPage(browser, alice, uid, { offlineCapable: true });
+          const bobObj = await openAuthenticatedPage(browser, bob, `${uid}-bob`);
           try {
             const postExpSrv = await restoreLedger(alice);
+            console.log('[U18 DBG post-open]', postExpSrv.body?.walletCash);
             for (const eid of [...expiredNewIds, settleClaimId]) {
               assert(!(postExpSrv.body?.transactions || []).some((t) => t.id === eid), `U18: 8-day pending tx ${eid} silently expired`);
             }
@@ -3018,7 +3738,7 @@ async function main() {
             const postUnloadSrv = await restoreLedger(alice);
             assert((postUnloadSrv.body?.contacts || []).some((c) => c.name === `${uid}_UnloadPeer`), 'U18: PENDING_UNLOAD_BACKUP flushed to server on recovery');
             const baseOnlineWallet = Number(postUnloadSrv.body?.walletCash);
-            assert(Number.isFinite(baseOnlineWallet) && baseOnlineWallet >= 4900 && baseOnlineWallet <= 5000, `U18: valid post-unload walletCash=${baseOnlineWallet}`);
+            assert(Math.abs(baseOnlineWallet - 4940) <= 0.1, `U18: expected post-expiry+unload walletCash=4940 (refunded expired $30), got ${baseOnlineWallet}`);
 
             // Go OFFLINE -> create 7 direct txs (5 expenses + 2 direct debts) -> verify edit & settle guards -> delete 5 (Off3..Off7) while OFFLINE -> verify offline direct outbox -> 3x offline reloads!
             await aliceObj.setOfflineMode(true);
@@ -3093,19 +3813,49 @@ async function main() {
               for (const kn of [offNotes[0], offNotes[1]]) {
                 await aliceObj.page.getByText(kn).first().waitFor({ state: 'visible', timeout: 8000 });
               }
-              const s = await restoreLedger(alice);
+              const [s, sb] = await Promise.all([restoreLedger(alice), restoreLedger(bob)]);
               assert((s.body?.contacts || []).some((c) => c.name === `${uid}_UnloadPeer`), 'U18: UnloadPeer stayed persisted online');
-            }, 'U18: Offline 7-create/5-delete batch (edit/settle-guard/3x-reload/UNLOAD_BACKUP/Step-Up/flush) + 7d 4-kind expiry stable across 15s', {
+              const modA = s.body.transactions.find((t) => t.id === expDebtIds[1] || t.originalTxId === expDebtIds[1]);
+              const modB = sb.body.transactions.find((t) => t.id === expDebtIds[1] || t.originalTxId === expDebtIds[1]);
+              const extA = s.body.transactions.find((t) => t.id === expDebtIds[2] || t.originalTxId === expDebtIds[2]);
+              const extB = sb.body.transactions.find((t) => t.id === expDebtIds[2] || t.originalTxId === expDebtIds[2]);
+              assert(Math.abs(Number(modA?.originalAmount) - 20) <= 0.01 && Math.abs(Number(modB?.originalAmount) - 20) <= 0.01, 'U18: expired mod kept original $20 on both Alice & Bob');
+              assert(extA?.dueDate === dueIso && extB?.dueDate === dueIso, 'U18: expired ext kept original dueDate on both Alice & Bob');
+            }, 'U18: Offline 7-create/5-delete batch (edit/settle-guard/3x-reloads/UNLOAD_BACKUP/Step-Up/flush) + 7d 4-kind expiry stable across 15s', {
               auth: alice,
               pinCode: '1357',
               requiredTxIds: keptIds,
               absentTxIds: [...expiredNewIds, settleClaimId],
               absentNotes: [offNotes[2], offNotes[3], offNotes[4], offNotes[5], offNotes[6], ...expiredNewNotes, `${uid}_SettleClaim`],
               expectedWalletCash: expectedOfflineWallet,
+              expectedOwedToMe: 60,
+              expectedYouOwe: 0,
+              expectedPeerBalances: [
+                { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 60 },
+                { match: `${uid}_UnloadPeer`, tab: 'LOCAL', expectedNet: 0 },
+                { match: 'OffPeerU18', tab: 'LOCAL', absent: true },
+              ],
               staleBackupAttempt: { walletCash: 5000, transactions: [] },
+              counterparties: [
+                {
+                  auth: bob,
+                  page: bobObj.page,
+                  requiredTxIds: expDebtIds,
+                  absentTxIds: [...expiredNewIds, settleClaimId],
+                  absentNotes: [...expiredNewNotes, `${uid}_SettleClaim`],
+                  staleBackupAttempt: true,
+                  expectedWalletCash: 5060,
+                  expectedOwedToMe: 0,
+                  expectedYouOwe: 60,
+                  expectedPeerBalances: [
+                    { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -60 },
+                  ],
+                },
+              ],
             });
           } finally {
             await aliceObj.context.close();
+            await bobObj.context.close();
           }
         },
       },

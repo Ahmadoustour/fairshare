@@ -20221,6 +20221,7 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
     {
       const userCash = canRestoreUsePrimaryUserWallet && typeof user?.walletCash === 'number' ? user.walletCash : undefined;
       const entryCash = typeof entry?.walletCash === 'number' ? entry.walletCash : undefined;
+      console.log('[RESTORE CASH DBG]', user?.username, { canRestoreUsePrimaryUserWallet, userCash, entryCash, matchedUserCash: matchedUser?.walletCash, primarySameModeKeys: primarySameModeKeys.map(k => `${k}=${ledgers[k]?.walletCash}`) });
       finalWalletCash = userCash !== undefined ? userCash : (entryCash !== undefined ? entryCash : 0);
 
       // Self-healing: if all contacts and transactions are deleted, orphan cash from deleted direct transactions is reconciled to 0!
