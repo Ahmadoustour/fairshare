@@ -1421,7 +1421,6 @@ async function runSuite() {
         await aliceCard.click();
         await aliceCard.getByRole('button', { name: 'تنازل' }).click();
         const reduceForm = alicePage.locator('form').last();
-        await reduceForm.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
         await reduceForm.getByPlaceholder('0.00').or(reduceForm.locator('input[type="text"]')).first().fill('25');
         await triggerAndWaitApi(alicePage, '/api/transactions/partial-repayment', () =>
           reduceForm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click()

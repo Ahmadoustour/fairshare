@@ -1020,14 +1020,25 @@ async function runCompactFloatingPlaywrightSuite() {
       // =========================================================================
       console.log(boldGreenText('\n▶ Step 5: Bilateral Waiver, Reminder, Cross-Currency Partial (SAR->EUR), >2x Negotiations, Extension, Netting & Archive/Unfriend'));
 
-      // Reminder + Creditor Waiver (10 EUR) on R1 via UI
+      // Reminder (requires >= 24h since creation) + Creditor Waiver (10 EUR) on R1 via UI
+      const ownPreRemR1 = await restoreLedger(owner);
+      const r1RemTxObj = (ownPreRemR1.body?.transactions || []).find((t) => String(t.note || '').includes(r1Note));
+      assert(Boolean(r1RemTxObj?.id), 'Found R1 transaction before reminder backdate');
+      const r1BackdateRes = await apiReq('/api/test/backdate-pending-request', 'POST', {
+        transactionId: r1RemTxObj.originalTxId || r1RemTxObj.id,
+        hoursAgo: 25,
+        targetKind: 'CONFIRMED',
+      });
+      assert(r1BackdateRes.status === 200 && r1BackdateRes.body?.success === true, `Backdated R1 tx by 25h (matched=${r1BackdateRes.body?.matchedCount})`);
+      await triggerAndWaitApi(ownPage, '/api/sync/restore', () => ownPage.reload({ waitUntil: 'domcontentloaded' }));
+      await waitForAuthenticatedShell(ownPage);
+      await ownPage.waitForTimeout(150);
       const r1RemCard = await ensureFeedCardExpanded(ownPage, r1Note);
       await triggerAndWaitApi(ownPage, '/api/transactions/send-debt-reminder', () => r1RemCard.getByRole('button', { name: 'تذكير' }).click());
 
       const r1WaiveCard = await ensureFeedCardExpanded(ownPage, r1Note);
       await r1WaiveCard.getByRole('button', { name: 'تنازل' }).click();
       const waiveModal = ownPage.locator('div.fixed.inset-0').last();
-      await waiveModal.getByRole('button', { name: 'تخفيض جزء من الدين' }).click();
       await waiveModal.locator('input[type="number"], input[inputmode="decimal"]').first().fill('10');
       await triggerAndWaitApi(ownPage, '/api/transactions/partial-repayment', () => waiveModal.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
 

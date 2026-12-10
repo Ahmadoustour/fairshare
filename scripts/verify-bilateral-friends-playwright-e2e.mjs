@@ -1213,7 +1213,6 @@ async function runPlaywrightBilateralFriendsSuite() {
       const credWaiveCard = await ensureFeedCardExpanded(ownPage, mainDebtNote);
       await credWaiveCard.getByRole('button', { name: 'تنازل' }).click();
       const waiveModal = ownPage.locator('div.fixed.inset-0').last();
-      await waiveModal.getByRole('button', { name: 'تخفيض جزء من الدين' }).click();
       await waiveModal.locator('input[type="number"], input[inputmode="decimal"]').first().fill('30');
       await triggerAndWaitApi(ownPage, '/api/transactions/partial-repayment', () => waiveModal.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
 
@@ -1221,10 +1220,22 @@ async function runPlaywrightBilateralFriendsSuite() {
       const credFullWaiveCard = await ensureFeedCardExpanded(ownPage, waiveFullNote);
       await credFullWaiveCard.getByRole('button', { name: 'تنازل' }).click();
       const fullWaiveModal = ownPage.locator('div.fixed.inset-0').last();
-      await fullWaiveModal.getByRole('button', { name: /تنازل كامل/ }).click();
+      await fullWaiveModal.locator('input[type="number"], input[inputmode="decimal"]').first().fill('25');
       await triggerAndWaitApi(ownPage, '/api/transactions/partial-repayment', () => fullWaiveModal.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
 
-      // Creditor sends Manual Reminder on mainDebtNote
+      // Creditor sends Manual Reminder on mainDebtNote (requires >= 24h since creation)
+      const ownPreRemSnap = await restoreLedger(owner);
+      const mainDebtTx = (ownPreRemSnap.body?.transactions || []).find((t) => String(t.note || '').includes(mainDebtNote));
+      assert(Boolean(mainDebtTx?.id), 'Located mainDebtNote tx before reminder backdate');
+      const mainBackdateRes = await apiReq('/api/test/backdate-pending-request', 'POST', {
+        transactionId: mainDebtTx.originalTxId || mainDebtTx.id,
+        hoursAgo: 25,
+        targetKind: 'CONFIRMED',
+      });
+      assert(mainBackdateRes.status === 200 && mainBackdateRes.body?.success === true, `Backdated mainDebtNote tx by 25h (matched=${mainBackdateRes.body?.matchedCount})`);
+      await triggerAndWaitApi(ownPage, '/api/sync/restore', () => ownPage.reload({ waitUntil: 'domcontentloaded' }));
+      await waitForAuthenticatedShell(ownPage);
+      await ownPage.waitForTimeout(150);
       const credRemCard = await ensureFeedCardExpanded(ownPage, mainDebtNote);
       await triggerAndWaitApi(ownPage, '/api/transactions/send-debt-reminder', () => credRemCard.getByRole('button', { name: 'تذكير' }).click());
 

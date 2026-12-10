@@ -1286,7 +1286,16 @@ async function main() {
             counterparties: [{ auth: bob, requiredTxIds: [tx3c70.id], staleBackupAttempt: true }],
           });
 
-          // Scenario 4: Send reminder on remaining 40 debt
+          // Scenario 4: Send reminder on remaining 40 debt (requires >= 24h since creation)
+          const s4BackdateRes = await apiReq('/api/test/backdate-pending-request', 'POST', {
+            transactionId: tx3c70.originalTxId || tx3c70.id,
+            hoursAgo: 25,
+            targetKind: 'CONFIRMED',
+          });
+          assert(s4BackdateRes.status === 200 && s4BackdateRes.body?.success === true, `S4: Backdated tx3c70 by 25h (matched=${s4BackdateRes.body?.matchedCount})`);
+          await triggerAndWaitApi(page, '/api/sync/restore', () => page.reload({ waitUntil: 'domcontentloaded' }));
+          await waitForAuthenticatedShell(page);
+          await page.waitForTimeout(150);
           await clickDesktopTab(page, /سجل المعاملات/);
           const remCard = page.locator('div.rounded-2xl', { hasText: 'S3_Net_A_70' }).first();
           await remCard.waitFor({ state: 'visible', timeout: 10000 });
@@ -1399,7 +1408,6 @@ async function main() {
           await redCard.click();
           await redCard.getByRole('button', { name: 'تنازل', exact: true }).click();
           const redModal = page.locator('div.fixed.inset-0').last();
-          await redModal.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
           await redModal.locator('input[type="text"], input[type="number"]').first().fill('15');
           await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
             redModal.locator('button[type="submit"]').click()
@@ -1609,6 +1617,8 @@ async function main() {
             await waiveCard.locator('> div').first().click();
           }
           await waiveCard.getByRole('button', { name: 'تنازل', exact: true }).click();
+          const fullWaiveModal7c = page.locator('div.fixed.inset-0').last();
+          await fullWaiveModal7c.locator('input[inputmode="decimal"], input[type="text"], input[type="number"]').first().fill('25');
           await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
             page.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click()
           );

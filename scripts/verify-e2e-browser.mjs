@@ -1119,6 +1119,8 @@ async function main() {
     await alicePage.getByText('UI Waiver Target Debt').first().waitFor({ state: 'visible', timeout: 10000 });
     await alicePage.getByText('UI Waiver Target Debt').first().click();
     await alicePage.getByRole('button', { name: 'تنازل', exact: true }).first().click();
+    const waiveModal = alicePage.locator('div.fixed.inset-0').last();
+    await waiveModal.locator('input[inputmode="decimal"], input[type="text"], input[type="number"]').first().fill('20');
     await alicePage.getByRole('button', { name: 'تأكيد التنازل الكامل' }).waitFor({ state: 'visible', timeout: 5000 });
     await triggerAndWaitApi(alicePage, '/api/transactions/partial-repayment', () =>
       alicePage.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click()

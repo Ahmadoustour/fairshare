@@ -2964,6 +2964,11 @@ async function main() {
             await apiReq('/api/transactions/respond-online', 'POST', {
               responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: tid,
             }, { token: bob.token });
+            await apiReq('/api/test/backdate-pending-request', 'POST', {
+              transactionId: tid,
+              hoursAgo: 25,
+              targetKind: 'CONFIRMED',
+            });
           }
           // Opposing debt from Bob -> Alice ($50) for Bilateral Netting
           const oppId = `tx-${crypto.randomUUID()}`;
@@ -2983,7 +2988,6 @@ async function main() {
               const card = await ensureFeedCardExpanded(aliceObj.page, n);
               await card.getByRole('button', { name: 'تنازل' }).click();
               const wm = aliceObj.page.locator('div.fixed.inset-0').last();
-              await wm.getByRole('button', { name: 'تخفيض جزء من الدين' }).click();
               await wm.locator('input[type="number"], input[inputmode="decimal"]').first().fill('10');
               await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => wm.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
               await aliceObj.page.waitForTimeout(80);
@@ -3001,21 +3005,17 @@ async function main() {
             }, { token: alice.token });
             assert(repRemRes.status === 429, `U12: repeat reminder blocked by cooldown with 429 (got ${repRemRes.status})`);
 
-            // Exhaust remaining 2 of 3 reminders on notes[0] (bypassing cooldown) -> assert UI disables button & 4th hits 429!
-            for (const remNum of [2, 3]) {
+            // 3-reminder cap removed: bypassing 24h cooldown allows 2nd, 3rd, and 4th+ reminders, while UI stays disabled under 24h cooldown!
+            for (const remNum of [2, 3, 4]) {
               const remExh = await apiReq('/api/transactions/send-debt-reminder', 'POST', {
                 transactionId: w1Srv.id, senderUsername: alice.user.username, targetUsername: bob.user.username, amount: 30, currency: 'USD',
               }, { token: alice.token, bypassCooldown: true });
-              assert(remExh.status === 200, `U12: reminder #${remNum} succeeded (got ${remExh.status})`);
+              assert(remExh.status === 200, `U12: reminder #${remNum} succeeded without 3-limit cap (got ${remExh.status})`);
             }
-            const rem4th = await apiReq('/api/transactions/send-debt-reminder', 'POST', {
-              transactionId: w1Srv.id, senderUsername: alice.user.username, targetUsername: bob.user.username, amount: 30, currency: 'USD',
-            }, { token: alice.token, bypassCooldown: true });
-            assert(rem4th.status === 429, `U12: 4th reminder rejected 429 even bypassing cooldown (got ${rem4th.status})`);
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             const r1MaxCard = await ensureFeedCardExpanded(aliceObj.page, notes[0]);
-            assert(await r1MaxCard.getByRole('button', { name: 'تذكير' }).isDisabled(), 'U12: reminder button remains disabled at 3/3 max reminders');
+            assert(await r1MaxCard.getByRole('button', { name: 'تذكير' }).isDisabled(), 'U12: reminder button remains disabled during 24h cooldown after 4 reminders');
 
             // Bilateral Netting (`تصفية المقاصة`): 150 vs 50 -> 100 owed to Alice! Zero fake cash!
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
@@ -5282,6 +5282,7 @@ async function main() {
             const wACard = await ensureFeedCardExpanded(aliceObj.page, `${uid}_WaiveA`);
             await wACard.getByRole('button', { name: 'تنازل', exact: true }).click();
             const wAM = aliceObj.page.locator('div.fixed.inset-0').last();
+            await wAM.locator('input[inputmode="decimal"], input[type="text"]').first().fill('90');
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => wAM.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
 
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
@@ -5289,6 +5290,7 @@ async function main() {
             const wBCard = await ensureFeedCardExpanded(bobObj.page, `${uid}_WaiveB`);
             await wBCard.getByRole('button', { name: 'تنازل', exact: true }).click();
             const wBM = bobObj.page.locator('div.fixed.inset-0').last();
+            await wBM.locator('input[inputmode="decimal"], input[type="text"]').first().fill('75');
             await triggerAndWaitApi(bobObj.page, '/api/transactions/partial-repayment', () => wBM.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
 
             // Local partial waiver (50 - 20 = 30) & local full waiver (35 -> 0): Alice spends 50 + 35 = 85 -> 4817 - 85 = 4732!
@@ -5297,13 +5299,13 @@ async function main() {
             const lwpCard = await ensureFeedCardExpanded(aliceObj.page, `${uid}_LocWaivePart`);
             await lwpCard.getByRole('button', { name: 'تنازل', exact: true }).click();
             const lwpM = aliceObj.page.locator('div.fixed.inset-0').last();
-            await lwpM.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
             await lwpM.locator('input[inputmode="decimal"]').fill('20');
             await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => lwpM.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
 
             const lwfCard = await ensureFeedCardExpanded(aliceObj.page, `${uid}_LocWaiveFull`);
             await lwfCard.getByRole('button', { name: 'تنازل', exact: true }).click();
             const lwfM = aliceObj.page.locator('div.fixed.inset-0').last();
+            await lwfM.locator('input[inputmode="decimal"], input[type="text"]').first().fill('35');
             await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => lwfM.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
 
             // 6b. Debtor-initiated BORROW (THEY_GAVE_YOU 30 USD: Alice -> Bob) -> Bob accepts -> Bob (creditor) waives full 30!
@@ -5331,6 +5333,7 @@ async function main() {
             const bwCard = await ensureFeedCardExpanded(bobObj.page, borWaiveNote);
             await bwCard.getByRole('button', { name: 'تنازل', exact: true }).click();
             const bwM = bobObj.page.locator('div.fixed.inset-0').last();
+            await bwM.locator('input[inputmode="decimal"], input[type="text"]').first().fill('30');
             await triggerAndWaitApi(bobObj.page, '/api/transactions/partial-repayment', () => bwM.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
 
             // Alice (creditor on dated INCOME_REQ 50) partially waives 20 (50 -> 30) then full waives 30 -> 0 cash move!
@@ -5339,13 +5342,13 @@ async function main() {
             const diwCard1 = await ensureFeedCardExpanded(aliceObj.page, datIncWaiveNote);
             await diwCard1.getByRole('button', { name: 'تنازل', exact: true }).click();
             const diwM1 = aliceObj.page.locator('div.fixed.inset-0').last();
-            await diwM1.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
             await diwM1.locator('input[inputmode="decimal"]').fill('20');
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => diwM1.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
 
             const diwCard2 = await ensureFeedCardExpanded(aliceObj.page, datIncWaiveNote);
             await diwCard2.getByRole('button', { name: 'تنازل', exact: true }).click();
             const diwM2 = aliceObj.page.locator('div.fixed.inset-0').last();
+            await diwM2.locator('input[inputmode="decimal"], input[type="text"]').first().fill('30');
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => diwM2.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
 
             // Wait for pollLedger sync on Bob/Charlie
