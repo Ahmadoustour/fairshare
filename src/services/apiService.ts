@@ -2655,10 +2655,38 @@ export const apiService = {
     reason?: string;
     skipSenderRefund?: boolean;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; transaction?: Transaction; updatedDebts?: Transaction[]; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; transaction?: Transaction; updatedDebts?: Transaction[]; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; retryable?: boolean }> {
+    const lang = getActiveAppLanguage();
+    const isAr = lang !== 'en';
+    const sanitizeRespondErr = (rawErr: unknown, statusCode: number): string => {
+      const msg = typeof rawErr === 'string' ? rawErr.trim() : '';
+      const lower = msg.toLowerCase();
+      const looksInternalOrRaw =
+        !msg ||
+        lower.includes('distributed lock') ||
+        lower.includes('development') ||
+        lower.includes('syntaxerror') ||
+        lower.includes('unexpected token') ||
+        lower.includes('econn') ||
+        lower.includes('vercel') ||
+        msg.startsWith('<') ||
+        statusCode >= 500;
+      if (looksInternalOrRaw) {
+        if (lower.includes('distributed lock') || statusCode === 503 || statusCode === 502 || statusCode === 504) {
+          return isAr
+            ? 'الخادم مشغول حالياً بمعالجة عمليات متزامنة، يرجى المحاولة بعد لحظات'
+            : 'Server is busy processing concurrent transactions, please try again shortly.';
+        }
+        return isAr
+          ? 'تعذر تأكيد الرد في السيرفر حالياً، يرجى المحاولة مجدداً'
+          : 'Could not verify response with server right now, please try again.';
+      }
+      return msg;
+    };
+
     try {
       const executeRespond = async (tok?: string) => {
-        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok } : params);
+        const bodyStr = JSON.stringify(tok ? { ...params, stepUpToken: tok, lang } : { ...params, lang });
         const res = await fetch('/api/transactions/respond-online', {
           method: 'POST',
           headers: getAuthHeadersSnapshot(tok ? { 'x-step-up-token': tok } : undefined),
@@ -2677,6 +2705,10 @@ export const apiService = {
           ({ res, data } = await executeRespond(autoTok));
         }
       }
+      if (!res.ok && (res.status === 502 || res.status === 503 || res.status === 504 || Boolean(data?.retryable))) {
+        await new Promise((r) => setTimeout(r, 350));
+        ({ res, data } = await executeRespond(params.stepUpToken));
+      }
       if (res.status === 401 && (data?.accountDeleted || data?.sessionRevoked || data?.forceLogout)) {
         return {
           success: false,
@@ -2691,22 +2723,28 @@ export const apiService = {
           success: false,
           conflict: true,
           statusCode: res.status,
-          error: data?.error || 'Conflict',
+          error: data?.error || (isAr ? 'تم البت في هذه المعاملة مسبقاً' : 'Conflict'),
           message: data?.error || data?.message,
         };
       }
       if (!res.ok) {
+        const safeErr = sanitizeRespondErr(data?.error || data?.message, res.status);
         return {
           ...data,
           success: false,
           statusCode: res.status,
           rateLimitExceeded: Boolean(data?.rateLimitExceeded || res.status === 429),
-          error: data?.error || data?.message,
+          error: safeErr,
+          message: safeErr,
         };
       }
       return data;
     } catch (err: any) {
-      return { success: false, message: 'تعذر إرسال تأكيد المعاملة' };
+      return {
+        success: false,
+        message: isAr ? 'تعذر إرسال تأكيد المعاملة' : 'Failed to send transaction response',
+        error: isAr ? 'تعذر إرسال تأكيد المعاملة' : 'Failed to send transaction response',
+      };
     }
   },
 

@@ -783,6 +783,8 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'تم تغيير كلمة المرور، يرجى تسجيل الدخول مجدداً.': 'Password changed, please sign in again.',
     'تأكيد رمز الحماية (PIN / النمط / البصمة) مطلوب للمتابعة': 'Security lock verification (PIN / Pattern / Biometrics) required to continue.',
     'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل (Too Many Requests)': 'Too many requests, please try again shortly.',
+    'الخادم مشغول حالياً بمعالجة عمليات متزامنة، يرجى المحاولة بعد لحظات': 'Server is busy processing concurrent transactions, please try again shortly.',
+    'تعذر تأكيد الرد في السيرفر حالياً، يرجى المحاولة مجدداً': 'Could not verify response with server right now, please try again.',
     'يرجى اختيار صورة صالحة (JPEG, PNG, WebP)': 'Please select a valid image file (JPEG, PNG, WebP)',
     'حجم الصورة كبير جداً (الحد الأقصى 2 ميجابايت)': 'Image too large (max 2MB)',
     'تم تسجيل الخروج أو إبطال هذه الجلسة.': 'Signed out or session revoked.',
@@ -1296,6 +1298,12 @@ export function translateServerMessage(msg: any, lang: Language): string {
     }
     if (lower.includes('network') || lower.includes('failed to fetch') || lower.includes('connection')) {
       return 'الاتصال بالإنترنت ضعيف أو تعذر الوصول للسيرفر، يرجى المحاولة مجدداً';
+    }
+    if (lower.includes('distributed lock') || lower.includes('server is busy')) {
+      return 'الخادم مشغول حالياً بمعالجة عمليات متزامنة، يرجى المحاولة بعد لحظات';
+    }
+    if (lower.includes('development') && (lower.includes('error') || lower.includes('only') || lower.includes('server'))) {
+      return 'حدث خطأ مؤقت في السيرفر، يرجى المحاولة مجدداً';
     }
     return trimmed;
   }

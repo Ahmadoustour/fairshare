@@ -129,6 +129,9 @@ function isProdRuntime(): boolean {
 }
 
 function getSafeServerErrorMessage(err: any, fallback: string, statusCode?: number): string {
+  if (err && typeof err.safeClientMessage === 'string' && err.safeClientMessage.trim()) {
+    return err.safeClientMessage.trim();
+  }
   if (isProdRuntime() && (statusCode === undefined || Number(statusCode) >= 500)) {
     return fallback;
   }
@@ -656,7 +659,7 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
     if (useD1Lock) {
       await ensureD1Table();
       for (const key of normalized) {
-        const deadline = Date.now() + 4500;
+        const deadline = Date.now() + 12000;
         let attempt = 0;
         let acquired = false;
         let lockHeldByOther = false;
@@ -697,17 +700,26 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
             d1ErrorOccurred = true;
           }
           attempt++;
-          const waitMs = Math.min(200, 15 + attempt * 20 + crypto.randomInt(0, 15));
+          const waitMs = Math.min(180, 15 + attempt * 20 + crypto.randomInt(0, 15));
           await new Promise((r) => setTimeout(r, waitMs));
         }
         if (!acquired) {
-          throw new Error(
+          console.warn('[withUserLocks] Lock acquisition did not complete within deadline:', {
+            key,
+            lockHeldByOther,
+            d1ErrorOccurred,
+          });
+          const lockErr: any = new Error(
             lockHeldByOther
               ? `Distributed lock acquisition timeout for key: ${key}`
               : d1ErrorOccurred
               ? `Distributed lock backend unavailable for key: ${key}`
               : `Distributed lock acquisition failed for key: ${key}`
           );
+          lockErr.statusCode = 503;
+          lockErr.retryable = true;
+          lockErr.safeClientMessage = 'الخادم مشغول حالياً بمعالجة عمليات متزامنة، يرجى المحاولة بعد لحظات';
+          throw lockErr;
         }
       }
     }
@@ -6975,22 +6987,30 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
 
   for (const tx of olderList) {
     if (tx && tx.id) {
-      txMap.set(tx.originalTxId || tx.id, tx);
+      txMap.set(getCanonicalTxKeyServer(tx) || tx.id, tx);
     }
   }
   for (const tx of newerList) {
     if (!tx || !tx.id) continue;
-    const cKey = tx.originalTxId || tx.id;
+    const cKey = getCanonicalTxKeyServer(tx) || tx.id;
     const prev = txMap.get(cKey);
     if (!prev) {
       txMap.set(cKey, tx);
     } else {
-      const prevFinal = prev.status === 'CONFIRMED' || prev.status === 'REJECTED';
-      const txFinal = tx.status === 'CONFIRMED' || tx.status === 'REJECTED';
+      const prevFinal =
+        prev.status === 'CONFIRMED' ||
+        prev.status === 'REJECTED' ||
+        prev.status === 'CANCELLED' ||
+        Boolean(prev.canceledBy);
+      const txFinal =
+        tx.status === 'CONFIRMED' ||
+        tx.status === 'REJECTED' ||
+        tx.status === 'CANCELLED' ||
+        Boolean(tx.canceledBy);
       if (prevFinal && !txFinal) continue;
-      const txPending = tx.status === 'PENDING_APPROVAL';
+      const prevPending = prev.status === 'PENDING_APPROVAL';
       const prevNewer = Boolean(prev.updatedAt && tx.updatedAt && new Date(prev.updatedAt) > new Date(tx.updatedAt));
-      if ((txFinal && txPending) || !prevNewer) {
+      if ((txFinal && prevPending) || !prevNewer) {
         txMap.set(cKey, tx);
       }
     }
@@ -7465,33 +7485,56 @@ async function saveLedgerKeys(
 
   if (isCloudflareConfigured() && entriesList.length > 0) {
     const cfg = getCloudflareConfig();
-    const ops: Promise<any>[] = [];
+    const persistRemoteEntry = async (lk: string, entry: ServerLedgerEntry): Promise<void> => {
+      const writeOnce = async (): Promise<{ d1Ok: boolean; kvOk: boolean }> => {
+        let d1Ok = !cfg.d1DatabaseId;
+        let kvOk = !cfg.kvNamespaceId;
+        if (cfg.d1DatabaseId) {
+          try {
+            const d1Res = await queryCloudflareD1(
+              'INSERT OR REPLACE INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
+              [
+                lk,
+                entry.userId ? String(entry.userId) : String(lk.split('_')[0] || ''),
+                entry.accountId ? String(entry.accountId) : null,
+                String(entry.mode || 'ONLINE'),
+                Number(entry.walletCash || 0),
+                String(entry.currency || 'USD'),
+                Array.isArray(entry.contacts) ? entry.contacts.length : 0,
+                Array.isArray(entry.transactions) ? entry.transactions.length : 0,
+                JSON.stringify(entry),
+                String(entry.updatedAt || new Date().toISOString()),
+              ]
+            );
+            d1Ok = d1Res !== null;
+          } catch {
+            d1Ok = false;
+          }
+        }
+        if (cfg.kvNamespaceId) {
+          try {
+            kvOk = await putCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`, entry);
+          } catch {
+            kvOk = false;
+          }
+        }
+        return { d1Ok, kvOk };
+      };
+      let res = await writeOnce();
+      if (!res.d1Ok || !res.kvOk) {
+        await new Promise((r) => setTimeout(r, 120));
+        res = await writeOnce();
+        if (!res.d1Ok && !res.kvOk) {
+          console.error(`[saveLedgerKeys] Remote persistence failed after retry for ledger key "${lk}"`);
+        }
+      }
+    };
+
     if (cfg.d1DatabaseId) {
       await ensureD1Table();
-      for (const [lk, entry] of entriesList) {
-        ops.push(
-          queryCloudflareD1(
-            'INSERT OR REPLACE INTO ledgers (ledger_key, user_id, account_id, mode, wallet_cash, currency, contacts_count, transactions_count, data, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
-            [
-              lk,
-              entry.userId ? String(entry.userId) : String(lk.split('_')[0] || ''),
-              entry.accountId ? String(entry.accountId) : null,
-              String(entry.mode || 'ONLINE'),
-              Number(entry.walletCash || 0),
-              String(entry.currency || 'USD'),
-              Array.isArray(entry.contacts) ? entry.contacts.length : 0,
-              Array.isArray(entry.transactions) ? entry.transactions.length : 0,
-              JSON.stringify(entry),
-              String(entry.updatedAt || new Date().toISOString()),
-            ]
-          ).catch(() => {})
-        );
-      }
     }
+    const ops: Promise<any>[] = entriesList.map(([lk, entry]) => persistRemoteEntry(lk, entry));
     if (cfg.kvNamespaceId) {
-      for (const [lk, entry] of entriesList) {
-        ops.push(putCloudflareKV(`fairshare_ledger:${encodeURIComponent(lk)}`, entry).catch(() => {}));
-      }
       for (const [ow, newKeys] of kvOwnerKeyUpdates.entries()) {
         const idxKey = `fairshare_user_ledger_keys:${encodeURIComponent(ow)}`;
         ops.push(
@@ -18154,9 +18197,27 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         ]));
 
     const serverExistingTxs: any[] = [];
-    const seenExistingById = new Set<string>();
-    const seenExistingNonSettle = new Set<string>();
-    const seenExistingSettle = new Set<string>();
+    const seenExistingById = new Map<string, number>();
+    const seenExistingNonSettle = new Map<string, number>();
+    const seenExistingSettle = new Map<string, number>();
+    const getBackupTxStatusRank = (stx: any): number => {
+      const s = String(stx?.status || '').toUpperCase();
+      if (s === 'CONFIRMED' || stx?.isImmutable) return 3;
+      if (s === 'REJECTED' || s === 'CANCELLED' || Boolean(stx?.canceledBy)) return 2;
+      return 1;
+    };
+    const shouldReplaceBackupExistingTx = (prev: any, next: any): boolean => {
+      if (!prev) return true;
+      const prevRank = getBackupTxStatusRank(prev);
+      const nextRank = getBackupTxStatusRank(next);
+      if (nextRank !== prevRank) return nextRank > prevRank;
+      const prevSettled = Boolean(prev.settled);
+      const nextSettled = Boolean(next.settled);
+      if (nextSettled !== prevSettled) return nextSettled;
+      const prevMs = parseIsoMsServer(prev.updatedAt);
+      const nextMs = parseIsoMsServer(next.updatedAt);
+      return nextMs > prevMs;
+    };
     const serverExistingContacts: any[] = [];
     for (const smKey of sameModeKeys) {
       const smEntry = ledgers[smKey];
@@ -18166,23 +18227,41 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           const stxIdStr = String(stx.id);
           const stxIsSettle = isServerSettlementTx(stx);
           const stxCanon = getCanonicalTxKeyServer(stx);
-          const alreadyExists = seenExistingById.has(stxIdStr) || (
-            stxIsSettle
-              ? (seenExistingSettle.has(stxIdStr) || Boolean(stxCanon && seenExistingSettle.has(stxCanon)))
-              : (seenExistingNonSettle.has(stxIdStr) ||
-                 Boolean(stx.originalTxId && seenExistingNonSettle.has(String(stx.originalTxId))) ||
-                 Boolean(stxCanon && seenExistingNonSettle.has(stxCanon)))
-          );
-          if (!alreadyExists) {
-            serverExistingTxs.push(stx);
-            seenExistingById.add(stxIdStr);
+          let existingIdx = seenExistingById.get(stxIdStr);
+          if (existingIdx === undefined) {
             if (stxIsSettle) {
-              seenExistingSettle.add(stxIdStr);
-              if (stxCanon) seenExistingSettle.add(stxCanon);
+              existingIdx =
+                seenExistingSettle.get(stxIdStr) ??
+                (stxCanon ? seenExistingSettle.get(stxCanon) : undefined);
             } else {
-              seenExistingNonSettle.add(stxIdStr);
-              if (stx.originalTxId) seenExistingNonSettle.add(String(stx.originalTxId));
-              if (stxCanon) seenExistingNonSettle.add(stxCanon);
+              existingIdx =
+                seenExistingNonSettle.get(stxIdStr) ??
+                (stx.originalTxId ? seenExistingNonSettle.get(String(stx.originalTxId)) : undefined) ??
+                (stxCanon ? seenExistingNonSettle.get(stxCanon) : undefined);
+            }
+          }
+          if (existingIdx === undefined) {
+            const idx = serverExistingTxs.length;
+            serverExistingTxs.push(stx);
+            seenExistingById.set(stxIdStr, idx);
+            if (stxIsSettle) {
+              seenExistingSettle.set(stxIdStr, idx);
+              if (stxCanon) seenExistingSettle.set(stxCanon, idx);
+            } else {
+              seenExistingNonSettle.set(stxIdStr, idx);
+              if (stx.originalTxId) seenExistingNonSettle.set(String(stx.originalTxId), idx);
+              if (stxCanon) seenExistingNonSettle.set(stxCanon, idx);
+            }
+          } else if (shouldReplaceBackupExistingTx(serverExistingTxs[existingIdx], stx)) {
+            serverExistingTxs[existingIdx] = stx;
+            seenExistingById.set(stxIdStr, existingIdx);
+            if (stxIsSettle) {
+              seenExistingSettle.set(stxIdStr, existingIdx);
+              if (stxCanon) seenExistingSettle.set(stxCanon, existingIdx);
+            } else {
+              seenExistingNonSettle.set(stxIdStr, existingIdx);
+              if (stx.originalTxId) seenExistingNonSettle.set(String(stx.originalTxId), existingIdx);
+              if (stxCanon) seenExistingNonSettle.set(stxCanon, existingIdx);
             }
           }
         }
@@ -24783,10 +24862,24 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     }
 
     // Fresh authoritative read inside lock after race yield, before snapshotting & mutating
-    ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys);
+    const postLockPartyKeys = Array.from(
+      new Set<string>(
+        [
+          ...lockKeys,
+          foundTargetTx?.senderUserId ? String(foundTargetTx.senderUserId) : '',
+          foundTargetTx?.targetUserId ? String(foundTargetTx.targetUserId) : '',
+          foundTargetTx?.senderUsername ? sanitizeUsername(foundTargetTx.senderUsername) : '',
+          foundTargetTx?.targetUsername ? sanitizeUsername(foundTargetTx.targetUsername) : '',
+        ].filter(Boolean)
+      )
+    );
+    ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, postLockPartyKeys);
+    const refreshedUsers = getUsers();
+    const effectiveSenderUser = senderUser || refreshedUsers.find((u) => u.username.toLowerCase() === cleanSender);
+    const effectiveResponderUser = responderUser || refreshedUsers.find((u) => u.username.toLowerCase() === cleanResponder);
     const ledgerBeforeSnap = snapshotLedgerEntries(ledgers);
     const userWalletBefore = new Map<string, number | undefined>(
-      users.filter((u) => u && u.id).map((u) => [u.id, u.walletCash])
+      refreshedUsers.filter((u) => u && u.id).map((u) => [u.id, u.walletCash])
     );
 
     const settledDebtKeys = new Set<string>();
@@ -25163,8 +25256,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     }
 
     try {
-      updateLedgerTransaction(responderUser, false, cleanResponder);
-      updateLedgerTransaction(senderUser, true, cleanSender);
+      updateLedgerTransaction(effectiveResponderUser, false, cleanResponder);
+      updateLedgerTransaction(effectiveSenderUser, true, cleanSender);
 
       // Also ensure any other user ledger containing this transaction is updated
       const otherUsername = String(
@@ -25827,7 +25920,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
 
       await saveChangedLedgerKeys(ledgers, ledgerBeforeSnap);
-      for (const u of users) {
+      for (const u of refreshedUsers) {
         if (u && u.id && u.walletCash !== userWalletBefore.get(u.id)) {
           await saveUserRecord(u);
         }
@@ -25838,11 +25931,11 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       try {
         deletedNotificationIds = await removePendingServerNotifications({
           targetIdentifiers: [
-            ...lockKeys,
+            ...postLockPartyKeys,
             cleanSender,
-            senderUser?.id || '',
+            effectiveSenderUser?.id || '',
             cleanResponder,
-            responderUser?.id || '',
+            effectiveResponderUser?.id || '',
             String(foundTargetTx?.senderUsername || ''),
             String(foundTargetTx?.targetUsername || ''),
             String(foundTargetTx?.senderUserId || ''),
@@ -25881,22 +25974,26 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           finalNotifMsg = built.message;
         }
 
-        await pushServerNotification(notifyTarget, {
-          id: `txresp_${canonicalNotifyTxKey}_${respSuffix}`,
-          type: isConfirmed ? 'TRANSACTION_CONFIRMED' : 'TRANSACTION_REJECTED',
-          title: finalNotifTitle,
-          message: finalNotifMsg,
-          transactionId: canonicalNotifyTxKey,
-          meta: {
-            amount: respAmt,
-            currency: respCurr,
-            contactName: `@${cleanResponder}`,
-            counterUsername: cleanResponder,
-            requestKind: reqKind,
-            reason: safeReason,
-            ...(isCancelledBySender ? { isCancellation: true } : {}),
-          },
-        });
+        try {
+          await pushServerNotification(notifyTarget, {
+            id: `txresp_${canonicalNotifyTxKey}_${respSuffix}`,
+            type: isConfirmed ? 'TRANSACTION_CONFIRMED' : 'TRANSACTION_REJECTED',
+            title: finalNotifTitle,
+            message: finalNotifMsg,
+            transactionId: canonicalNotifyTxKey,
+            meta: {
+              amount: respAmt,
+              currency: respCurr,
+              contactName: `@${cleanResponder}`,
+              counterUsername: cleanResponder,
+              requestKind: reqKind,
+              reason: safeReason,
+              ...(isCancelledBySender ? { isCancellation: true } : {}),
+            },
+          });
+        } catch (notifErr) {
+          console.warn('[respond-online] pushServerNotification failed after ledger commit:', notifErr);
+        }
       }
 
       const respActorObj = users.find((u) => sanitizeUsername(u.username) === cleanResponder);
@@ -25961,7 +26058,12 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       }
     }
     const status = err?.statusCode || 500;
-    return res.status(status).json({ success: false, invalidCurrency: Boolean(err?.invalidCurrency), error: getSafeServerErrorMessage(err, 'خطأ في معالجة الرد', status) });
+    return res.status(status).json({
+      success: false,
+      retryable: Boolean(err?.retryable),
+      invalidCurrency: Boolean(err?.invalidCurrency),
+      error: getSafeServerErrorMessage(err, 'خطأ في معالجة الرد', status),
+    });
   }
 });
 
@@ -37248,6 +37350,7 @@ export default function handler(req: any, res: any) {
 export {
   app,
   getLedgers,
+  mergeRemoteLedgerEntry,
   canActForUser,
   hasValidCreditorSettlementApproval,
   getSafeServerErrorMessage,

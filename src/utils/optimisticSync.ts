@@ -247,3 +247,96 @@ export async function executeSequentialDirectTxDeletes<
     return 'ROLLBACK';
   }
 }
+
+export interface SurgicalVerificationRollbackParams {
+  currentTxs: Transaction[];
+  txAliases: Set<string>;
+  prevTargetTx: Transaction | undefined;
+  prevAffectedDebts: Map<string, Transaction>;
+  currentContacts: Contact[];
+  currentCash: number;
+  walletCashDeltaApplied: number;
+  walletCurrency: CurrencyCode;
+  ownerUsername?: string;
+}
+
+/**
+ * Surgically reverts ONLY a single failed verification transaction (and any debt rows
+ * touched optimistically by that single settlement) + reverses ONLY its own wallet delta,
+ * leaving all sibling transactions and balances intact.
+ */
+export function applySurgicalVerificationRollback(params: SurgicalVerificationRollbackParams): {
+  transactions: Transaction[];
+  contacts: Contact[];
+  walletCash: number;
+} {
+  const {
+    currentTxs,
+    txAliases,
+    prevTargetTx,
+    prevAffectedDebts,
+    currentContacts,
+    currentCash,
+    walletCashDeltaApplied,
+    walletCurrency,
+    ownerUsername,
+  } = params;
+
+  const updatedTxs = currentTxs.map((tx) => {
+    if (!tx || !tx.id) return tx;
+    const isTargetMatch =
+      txAliases.has(tx.id) || Boolean(tx.originalTxId && txAliases.has(tx.originalTxId));
+    if (isTargetMatch) {
+      if (prevTargetTx) {
+        return { ...prevTargetTx };
+      }
+      const reverted: Transaction = {
+        ...tx,
+        status: 'PENDING_APPROVAL',
+        isImmutable: false,
+      };
+      delete reverted.confirmedBy;
+      delete reverted.rejectedBy;
+      delete reverted.canceledBy;
+      delete reverted.rejectionReason;
+      return reverted;
+    }
+    const prevDebt = prevAffectedDebts.get(tx.id);
+    if (prevDebt) {
+      return { ...prevDebt };
+    }
+    return tx;
+  });
+
+  const nextWalletCash =
+    walletCashDeltaApplied !== 0
+      ? Math.max(0, roundCurrencyAmount(currentCash - walletCashDeltaApplied, walletCurrency))
+      : currentCash;
+
+  const summary = recalculateAndSummarizeContacts(currentContacts, updatedTxs, ownerUsername);
+  return {
+    transactions: updatedTxs,
+    contacts: summary.contacts,
+    walletCash: nextWalletCash,
+  };
+}
+
+/**
+ * Determines whether a bilateral transaction should retain a locally finalized status
+ * when the authoritative server copy is still PENDING_APPROVAL.
+ * Only permitted while that exact transaction is actively queued/in-flight for verification.
+ */
+export function shouldBilateralTxKeepLocalFinalStatus(params: {
+  isBilateralServerTx: boolean;
+  stFinal: boolean;
+  localFinal: boolean;
+  isActivelyVerifyingInFlight: boolean;
+}): boolean {
+  const { isBilateralServerTx, stFinal, localFinal, isActivelyVerifyingInFlight } = params;
+  if (!stFinal && localFinal) {
+    if (!isBilateralServerTx) return true;
+    return isActivelyVerifyingInFlight;
+  }
+  return false;
+}
+
