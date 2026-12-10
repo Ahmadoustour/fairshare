@@ -645,7 +645,7 @@ async function getDisplayedHeaderBalances(page, ensureContactsTab = true) {
 
 async function ensureFeedCardExpanded(page, noteText) {
   await clickDesktopTab(page, /سجل المعاملات/);
-  const card = page.locator('div.rounded-2xl', { hasText: noteText }).first();
+  const card = page.locator('div[id^="tx-"].rounded-2xl', { hasText: noteText }).first();
   await card.waitFor({ state: 'visible', timeout: 10000 });
   const btn = card.getByRole('button', {
     name: /تعديل المعاملة|طلب تعديل المعاملة|تأكيد السداد|طلب تأكيد السداد|تمديد المهلة|طلب تمديد المهلة|تنازل|تذكير|حذف المعاملة|إلغاء وحذف/,
@@ -1965,10 +1965,13 @@ async function main() {
             assert(Math.abs((afterCancA.body?.walletCash ?? 0) - 5000) <= 0.02, `U5: exact refund walletCash=5000, got ${afterCancA.body?.walletCash}`);
 
             await bobObj.page.waitForFunction(
-              () => !(document.body?.textContent || '').includes('لديك طلب معاملة جديد'),
+              () =>
+                document.querySelectorAll(
+                  'section[aria-label="طلبات المعاملات المعلقة"], section[aria-label="Pending Transaction Requests"], div[id^="pending-tx-"]'
+                ).length === 0,
               null,
               { timeout: 10000 }
-            ).catch(() => {});
+            );
             for (const sp of specs) {
               await deleteDirectTxUI(aliceObj.page, sp.note, true);
               await deleteDirectTxUI(bobObj.page, sp.note, true);
