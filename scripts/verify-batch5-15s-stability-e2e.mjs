@@ -3038,8 +3038,8 @@ async function main() {
               const [b, sA] = await Promise.all([getDisplayedHeaderBalances(aliceObj.page), restoreLedger(alice)]);
               assert(Math.abs(b.owedToYou - 100) <= 0.1 && Math.abs(b.youOwe) <= 0.1, `U12: post-netting owed=${b.owedToYou}, iOwe=${b.youOwe}`);
               const w1Post = (sA.body?.transactions || []).find((t) => t.id === w1Srv.id || t.note === notes[0]);
-              assert((w1Post?.reminderCount || 0) === 3, `U12: reminderCount=3 persisted on ${notes[0]} (got ${w1Post?.reminderCount})`);
-            }, 'U12: 5 waivers + 5+2 reminders + netting stable across 15s', {
+              assert((w1Post?.reminderCount || 0) === 4, `U12: reminderCount=4 persisted on ${notes[0]} (got ${w1Post?.reminderCount})`);
+            }, 'U12: 5 waivers + 5+3 reminders + netting stable across 15s', {
               auth: alice,
               requiredTxIds: txIds,
               expectedWalletCash: 4850,
