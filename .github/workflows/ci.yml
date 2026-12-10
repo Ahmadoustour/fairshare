@@ -12,7 +12,7 @@ env:
 jobs:
   experimental-tests:
     name: Build, Lint & Experimental Tests (Shard ${{ matrix.shard }}/3)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -47,7 +47,7 @@ jobs:
 
   live-bot-tests:
     name: Real Live Bot Tests Verification
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     steps:
@@ -97,7 +97,7 @@ jobs:
 
   e2e-browser:
     name: Chromium E2E Browser Verification (Part ${{ matrix.part }}/6)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
