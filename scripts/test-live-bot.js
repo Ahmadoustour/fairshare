@@ -12366,8 +12366,8 @@ export async function runLiveBotSuite(options = {}) {
       assert(crAuditRes.status === 200, `19.G.6 Audit Trail [${gw.name}]: Pending debt created`);
       await confirmBilateralDebt(auditTxId, gw.sender, gw.target);
 
-      // Creditor reduction to 80 USD
-      await api('/api/transactions/modify-debt', 'POST', {
+      // Creditor reduction proposal to 80 USD (requires Debtor approval)
+      const redAuditRes = await api('/api/transactions/modify-debt', 'POST', {
         transactionId: auditTxId,
         actorUsername: gw.sender,
         counterpartyUsername: gw.target,
@@ -12375,9 +12375,17 @@ export async function runLiveBotSuite(options = {}) {
         newAmount: 80,
         reason: 'تخفيض تشجيعي للسداد من الدائن',
       });
+      assert(redAuditRes.status === 200 && redAuditRes.body?.appliedImmediately === false && redAuditRes.body?.requiresApproval === true, `19.G.6 Audit Trail [${gw.name}]: Creditor reduction proposal (100 -> 80) requires Debtor approval`);
+      const accRedAuditRes = await api('/api/transactions/modify-debt', 'POST', {
+        transactionId: auditTxId,
+        actorUsername: gw.target,
+        counterpartyUsername: gw.sender,
+        actionType: 'ACCEPT',
+      });
+      assert(accRedAuditRes.status === 200 && accRedAuditRes.body?.newAmount === 80, `19.G.6 Audit Trail [${gw.name}]: Debtor accepted Creditor reduction (80 USD)`);
 
       // Partial repayment of 30 USD
-      await api('/api/transactions/partial-repayment', 'POST', {
+      const repAuditRes = await api('/api/transactions/partial-repayment', 'POST', {
         debtTransactionId: auditTxId,
         payerUsername: gw.target,
         recipientUsername: gw.sender,
@@ -12385,9 +12393,10 @@ export async function runLiveBotSuite(options = {}) {
         currency: 'USD',
         note: 'دفعة سداد جزئية أولى',
       });
+      assert(repAuditRes.status === 200 && repAuditRes.body?.remainingAmount === 50, `19.G.6 Audit Trail [${gw.name}]: Partial repayment 30 USD applied (50 USD remaining)`);
 
       // Debtor request to 40 USD and Creditor accept
-      await api('/api/transactions/modify-debt', 'POST', {
+      const propAuditRes = await api('/api/transactions/modify-debt', 'POST', {
         transactionId: auditTxId,
         actorUsername: gw.target,
         counterpartyUsername: gw.sender,
@@ -12395,18 +12404,20 @@ export async function runLiveBotSuite(options = {}) {
         newAmount: 40,
         reason: 'طلب خصم إضافي نظير التعجيل',
       });
-      await api('/api/transactions/modify-debt', 'POST', {
+      assert(propAuditRes.status === 200 && propAuditRes.body?.requiresApproval === true, `19.G.6 Audit Trail [${gw.name}]: Debtor proposal (40 USD) pending Creditor approval`);
+      const accPropAuditRes = await api('/api/transactions/modify-debt', 'POST', {
         transactionId: auditTxId,
         actorUsername: gw.sender,
         counterpartyUsername: gw.target,
         actionType: 'ACCEPT',
       });
+      assert(accPropAuditRes.status === 200 && accPropAuditRes.body?.newAmount === 40, `19.G.6 Audit Trail [${gw.name}]: Creditor accepted Debtor proposal (40 USD)`);
 
       const auditPull = await api('/api/sync/restore', 'POST', { userId: gw.senderId, mode: gw.mode });
       const auditRecord = auditPull.body?.transactions?.find(t => t.id === auditTxId);
       assert(Boolean(auditRecord), `19.G.6 Audit Trail [${gw.name}]: Audited debt found in restored ledger`);
       assert(Array.isArray(auditRecord?.amountModificationHistory) && auditRecord.amountModificationHistory.length === 2, `19.G.6 Audit Trail [${gw.name}]: Both amount modifications preserved`);
-      assert(auditRecord.amountModificationHistory[0].modifiedByRole === 'CREDITOR' && auditRecord.amountModificationHistory[0].status === 'APPLIED_DIRECTLY', `19.G.6 Audit Trail [${gw.name}]: Record 1 CREDITOR & APPLIED_DIRECTLY`);
+      assert(auditRecord.amountModificationHistory[0].modifiedByRole === 'CREDITOR' && auditRecord.amountModificationHistory[0].status === 'ACCEPTED', `19.G.6 Audit Trail [${gw.name}]: Record 1 CREDITOR & ACCEPTED`);
       assert(auditRecord.amountModificationHistory[1].modifiedByRole === 'DEBTOR' && auditRecord.amountModificationHistory[1].status === 'ACCEPTED', `19.G.6 Audit Trail [${gw.name}]: Record 2 DEBTOR & ACCEPTED`);
       assert(Array.isArray(auditRecord?.repaymentHistory) && auditRecord.repaymentHistory.length === 1, `19.G.6 Audit Trail [${gw.name}]: Partial repayment recorded with 30 USD`);
     }
@@ -15047,7 +15058,7 @@ export async function runLiveBotSuite(options = {}) {
     assert(modSubMin.status === 400, '19.P Check 9: Modifying debt leaving remaining 0.02 USD (< 0.05) strictly rejected with 400');
     assert(modSubMin.body?.belowMinimumAmount === true, '19.P Check 10: Response confirms belowMinimumAmount: true');
 
-    // 7. User A modifies debt to 90 USD (valid amount > 60 repaid, remaining = 30) -> SUCCEEDS!
+    // 7. User A proposes modifying debt to 90 USD (valid amount > 60 repaid, remaining = 30), User B accepts -> SUCCEEDS!
     const modValid90 = await api('/api/transactions/modify-debt', 'POST', {
       transactionId: tx19PId,
       actorUsername: sec19P_userA,
@@ -15056,7 +15067,15 @@ export async function runLiveBotSuite(options = {}) {
       newAmount: 90,
       currency: 'USD',
     });
-    assert(modValid90.status === 200, '19.P Check 11: Modifying debt to 90 USD (> 60 USD repaid) accepted successfully');
+    assert(modValid90.status === 200 && modValid90.body?.appliedImmediately === false && modValid90.body?.requiresApproval === true, '19.P Check 11: Modifying debt to 90 USD (> 60 USD repaid) sent for debtor approval');
+
+    const accValid90 = await api('/api/transactions/modify-debt', 'POST', {
+      transactionId: tx19PId,
+      actorUsername: sec19P_userB,
+      counterpartyUsername: sec19P_userA,
+      actionType: 'ACCEPT',
+    });
+    assert(accValid90.status === 200 && accValid90.body?.newAmount === 90, '19.P Check 11b: Debtor accepted 90 USD modification');
 
     // Verify on ledger: originalAmount is 90, remainingAmount is 30, settled is false
     const credRest19P = await api('/api/sync/restore', 'POST', {
