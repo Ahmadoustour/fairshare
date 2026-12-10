@@ -177,6 +177,18 @@ const expandClientTxAliases = (id?: string | null): string[] => {
   return Array.from(new Set([clean, stripped, `tx_mirror_${stripped}`].filter(Boolean)));
 };
 
+const resolveContactPeerUsername = (c?: Partial<Contact> | null): string => {
+  if (!c) return '';
+  const u = cleanUsername(c.username);
+  if (u) return u;
+  const cid = String(c.id || '').trim();
+  if (cid.startsWith('c-online-') && !cid.startsWith('c-online-local-')) {
+    const fromId = cleanUsername(cid.slice('c-online-'.length));
+    if (fromId) return fromId;
+  }
+  return cleanUsername(c.name);
+};
+
 const mergeClientRepaymentHistories = (a: any[] | undefined, b: any[] | undefined): any[] | undefined => {
   const listA = Array.isArray(a) ? a : [];
   const listB = Array.isArray(b) ? b : [];
@@ -3775,6 +3787,7 @@ export default function App() {
                   ntx.deletedPeerUserId !== match.deletedPeerUserId ||
                   ntx.formerFriendPeerUserId !== match.formerFriendPeerUserId ||
                   JSON.stringify(ntx.pendingAmountModification) !== JSON.stringify(match.pendingAmountModification) ||
+                  JSON.stringify(ntx.pendingSettlement || null) !== JSON.stringify(match.pendingSettlement || null) ||
                   (ntx.amountModificationHistory?.length || 0) !== (match.amountModificationHistory?.length || 0) ||
                   JSON.stringify(ntx.reasons || []) !== JSON.stringify(match.reasons || []))
               );
@@ -6338,7 +6351,7 @@ export default function App() {
             mutate: () =>
               apiService.performBilateralNetting({
                 userA: authUser.username,
-                userB: contact.name.replace(/^@/, ''),
+                userB: resolveContactPeerUsername(contact),
                 currency: nettingCurrencyParam,
                 mode: activeAccount.mode,
                 debtTransactionIds: Array.from(new Set(offsetSettledIds)),
@@ -6359,10 +6372,6 @@ export default function App() {
                   const match = srvMap.get(lt.id);
                   return match ? { ...lt, ...match, signedAmount: lt.signedAmount } : lt;
                 });
-              }
-              const netRec = (netRes as any)?.nettingRecord as Transaction | undefined;
-              if (netRec?.id && !committedTxs.some((t) => t.id === netRec.id)) {
-                committedTxs = [netRec, ...committedTxs];
               }
               committedTxs = deduplicateLedgerTransactions(committedTxs);
               const committedContacts = recalculateContactBalances(contactsRef.current || updatedContacts, committedTxs);
@@ -6583,7 +6592,11 @@ export default function App() {
       }
       const candidateDebt = selectedClaimDebts[0] || eligibleCandidates[0] || candidatePool[0];
       const claimDebtIds = Array.from(
-        new Set(selectedClaimDebts.map((d) => d.id).filter((id): id is string => Boolean(id)))
+        new Set(
+          selectedClaimDebts
+            .flatMap((d) => [d.id, d.originalTxId])
+            .filter((id): id is string => Boolean(id) && !id.startsWith('tx-settle-'))
+        )
       );
       const candidateResetMs = candidateDebt?.settlementLimitResetAt
         ? new Date(candidateDebt.settlementLimitResetAt).getTime()
@@ -6628,7 +6641,7 @@ export default function App() {
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
         initiatedBy: activeAccount.name,
-        targetUsername: contact.name.replace(/^@/, ''),
+        targetUsername: resolveContactPeerUsername(contact),
         senderUsername: authUser?.username,
         isImmutable: false,
         ...(selectedClaimDebts.length === 1 && candidateDebt?.settlementRateType ? { settlementRateType: candidateDebt.settlementRateType } : {}),
@@ -6674,7 +6687,7 @@ export default function App() {
             senderUserId: authUser.id,
             senderUsername: authUser.username,
             senderName: activeAccount.name,
-            targetUsername: contact.name.replace(/^@/, ''),
+            targetUsername: resolveContactPeerUsername(contact),
             transaction: settlementTx,
           }).then((res) => {
             if (res && !res.success) {
@@ -6798,7 +6811,8 @@ export default function App() {
       let allocatedFullCrossPaid = 0;
 
       fullSettleTargets.forEach((t, idx) => {
-        settledDebtIds.push(t.id);
+        if (t.id) settledDebtIds.push(t.id);
+        if (t.originalTxId && !t.originalTxId.startsWith('tx-settle-')) settledDebtIds.push(t.originalTxId);
         const origAmt = t.originalAmount || Math.abs(t.signedAmount || 0);
         const curRem = typeof t.remainingAmount === 'number' ? t.remainingAmount : origAmt;
         const actualDebtCurr = t.originalCurrency || displayCurr;
@@ -6915,7 +6929,8 @@ export default function App() {
       let allocatedPartialCrossPaid = 0;
 
       partialAllocations.forEach(({ t, origAmt, payThisUSD, payThisOrig, newRemOrig, isDone }, idx) => {
-        settledDebtIds.push(t.id);
+        if (t.id) settledDebtIds.push(t.id);
+        if (t.originalTxId && !t.originalTxId.startsWith('tx-settle-')) settledDebtIds.push(t.originalTxId);
 
         const actualDebtCurr = t.originalCurrency || displayCurr;
         const isTxCross = Boolean(
@@ -7029,14 +7044,17 @@ export default function App() {
 
         runTrackedMutation(
           executeOptimisticMutationWithRollback({
-            mutate: () =>
-              apiService.settleMultiDebtOnline({
-                payerUsername: isDebtor ? authUser.username : contact.name.replace(/^@/, ''),
-                recipientUsername: isDebtor ? contact.name.replace(/^@/, '') : authUser.username,
+            mutate: () => {
+              const peerUsername = resolveContactPeerUsername(contact);
+              const uniqueSettledDebtIds = Array.from(new Set(settledDebtIds.filter(Boolean)));
+              return apiService.settleMultiDebtOnline({
+                payerUsername: isDebtor ? authUser.username : peerUsername,
+                recipientUsername: isDebtor ? peerUsername : authUser.username,
                 paymentAmount: settleAmountInDisplay,
                 currency: displayCurr,
-                debtTransactionIds: settledDebtIds.length > 0 ? settledDebtIds : undefined,
-              }),
+                debtTransactionIds: uniqueSettledDebtIds.length > 0 ? uniqueSettledDebtIds : undefined,
+              });
+            },
             onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
             onRollback: (err) => rollbackMultiSettle(err),
             onCommit: () => {
@@ -7237,11 +7255,14 @@ export default function App() {
         return;
       }
 
-      const targetUserClean = (tx.targetUsername && tx.targetUsername.toLowerCase() !== myUserClean)
-        ? tx.targetUsername.replace(/^@+/, '')
-        : (tx.senderUsername && tx.senderUsername.toLowerCase() !== myUserClean)
-        ? tx.senderUsername.replace(/^@+/, '')
-        : tx.contactName.replace(/^@+/, '');
+      const targetContactUsername = resolveContactPeerUsername(targetContact);
+      const targetUserClean = (tx.targetUsername && cleanUsername(tx.targetUsername) !== myUserClean)
+        ? cleanUsername(tx.targetUsername)
+        : (tx.senderUsername && cleanUsername(tx.senderUsername) !== myUserClean)
+        ? cleanUsername(tx.senderUsername)
+        : (targetContactUsername && targetContactUsername !== myUserClean)
+        ? targetContactUsername
+        : cleanUsername(tx.contactName);
 
       const pendingSettlementBetweenPeers = transactions.find((t) => {
         const s = (t.senderUsername || '').replace(/^@+/, '').toLowerCase();
@@ -10990,11 +11011,32 @@ export default function App() {
     setTransactions(dedupedUpdated);
     storageService.saveTransactions(dedupedUpdated, activeAccount.id, activeAccount.mode);
 
+    const counterContactMatch = targetTx
+      ? (contactsRef.current || contacts).find(
+          (c) =>
+            (targetTx.contactId && c.id === targetTx.contactId) ||
+            (targetTx.targetUserId && c.userId === targetTx.targetUserId) ||
+            (targetTx.senderUserId && c.userId === targetTx.senderUserId) ||
+            cleanUsername(c.name) === cleanUsername(targetTx.contactName) ||
+            isTransactionForContact(targetTx, c, authUser?.username, authUser?.id)
+        )
+      : undefined;
+    const resolvedCounterFromContact = resolveContactPeerUsername(counterContactMatch);
+    const myCleanAuthU = cleanUsername(authUser?.username);
+    const targetCandidateU = cleanUsername(targetTx?.targetUsername);
+    const senderCandidateU = cleanUsername(targetTx?.senderUsername);
     const counterTarget =
       activeAccount.mode === 'ONLINE' && authUser
         ? (isSenderCancelling
-            ? (targetTx?.targetUsername || targetTx?.contactName?.replace(/^@/, '') || '')
-            : (targetTx?.senderUsername || targetTx?.contactName?.replace(/^@/, '') || ''))
+            ? ((targetCandidateU && targetCandidateU !== myCleanAuthU ? targetCandidateU : '') ||
+               (resolvedCounterFromContact && resolvedCounterFromContact !== myCleanAuthU ? resolvedCounterFromContact : '') ||
+               cleanUsername(targetTx?.contactName) ||
+               '')
+            : ((senderCandidateU && senderCandidateU !== myCleanAuthU ? senderCandidateU : '') ||
+               (targetCandidateU && targetCandidateU !== myCleanAuthU ? targetCandidateU : '') ||
+               (resolvedCounterFromContact && resolvedCounterFromContact !== myCleanAuthU ? resolvedCounterFromContact : '') ||
+               cleanUsername(targetTx?.contactName) ||
+               ''))
         : '';
 
     if (activeAccount.mode === 'ONLINE' && authUser && counterTarget) {
@@ -12065,11 +12107,24 @@ export default function App() {
     }
     if (inFlightReminderTxId === tx.id) return;
 
-    // Strict 24-Hour Cooldown & Max Reminders Guard
-    const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+    // Strict 24-Hour After Creation & 24-Hour Cooldown Guards (no 3-reminder cap)
     const cooldownMs = 24 * 60 * 60 * 1000;
-    if ((tx.reminderCount || 0) >= 3 || (lastSent > 0 && Date.now() - lastSent < cooldownMs)) {
-      showToast(getUnifiedLimitReachedMessage(isArabic));
+    const createdAtMs = new Date(tx.createdAt || tx.date || 0).getTime();
+    if (createdAtMs > 0 && Date.now() - createdAtMs < cooldownMs) {
+      showToast(
+        isArabic
+          ? '⏳ يمكن إرسال التذكير بعد مرور ٢٤ ساعة من إنشاء المعاملة'
+          : '⏳ Reminder can be sent 24 hours after transaction creation'
+      );
+      return;
+    }
+    const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+    if (lastSent > 0 && Date.now() - lastSent < cooldownMs) {
+      showToast(
+        isArabic
+          ? '⏳ يمكن إرسال تذكير واحد فقط كل ٢٤ ساعة'
+          : '⏳ Only one reminder can be sent every 24 hours'
+      );
       return;
     }
 
@@ -12078,18 +12133,28 @@ export default function App() {
     try {
       const myUsername = cleanUsername(authUser?.username || (activeAccount?.name !== 'حسابي' && activeAccount?.name !== 'my account' ? activeAccount?.name : ''));
 
-      // Determine authentic DEBTOR (recipient):
-      // The current user (creditor) is NEVER the recipient!
+      // Determine authentic DEBTOR (recipient) via linked contact username -> transaction fields -> fallback
       const senderClean = cleanUsername(tx.senderUsername);
       const targetClean = cleanUsername(tx.targetUsername);
       const contactClean = cleanUsername(tx.contactName);
+      const linkedContact = (contactsRef.current || contacts).find(
+        (c) =>
+          (tx.contactId && c.id === tx.contactId) ||
+          (tx.targetUserId && c.userId === tx.targetUserId) ||
+          (tx.senderUserId && c.userId === tx.senderUserId) ||
+          cleanUsername(c.name) === contactClean ||
+          cleanUsername(c.username) === contactClean ||
+          isTransactionForContact(tx, c, myUsername, authUser?.id)
+      );
+      const linkedContactUsername = resolveContactPeerUsername(linkedContact);
       const isInvalid = (val: string) => !val || val === myUsername || val === 'حسابي' || val === 'my account';
 
       let debtorUsername = '';
-      if (!isInvalid(targetClean)) debtorUsername = targetClean;
-      else if (!isInvalid(contactClean)) debtorUsername = contactClean;
+      if (!isInvalid(linkedContactUsername)) debtorUsername = linkedContactUsername;
+      else if (!isInvalid(targetClean)) debtorUsername = targetClean;
       else if (!isInvalid(senderClean)) debtorUsername = senderClean;
-      else debtorUsername = contactClean || targetClean || senderClean || '';
+      else if (!isInvalid(contactClean)) debtorUsername = contactClean;
+      else debtorUsername = linkedContactUsername || targetClean || senderClean || contactClean || '';
 
       const effectiveAmt =
         tx.remainingAmount !== undefined
@@ -12108,6 +12173,7 @@ export default function App() {
         try {
           const res = await apiService.sendDebtReminderOnline({
             transactionId: tx.id,
+            originalTxId: tx.originalTxId,
             senderUsername: myUsername || authUser.username,
             targetUsername: debtorUsername,
             amount: effectiveAmt,
@@ -12115,7 +12181,10 @@ export default function App() {
             customMessage: unifiedReminderMessage,
           });
           if (!res || res.success === false) {
-            showToast(translateServerMessage(res?.error, settings.language) || getUnifiedLimitReachedMessage(isArabic));
+            showToast(
+              translateServerMessage(res?.error, settings.language) ||
+                (isArabic ? 'تعذر إرسال التذكير بالسداد' : 'Could not send repayment reminder')
+            );
             return;
           }
           if (res?.message) {

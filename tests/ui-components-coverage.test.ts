@@ -7,6 +7,7 @@ import { PinKeypad } from '../src/components/PinKeypad.tsx';
 import { NegotiateDebtModal } from '../src/components/NegotiateDebtModal.tsx';
 import { SettleConfirmModal } from '../src/components/SettleConfirmModal.tsx';
 import { DebtReductionModal } from '../src/components/DebtReductionModal.tsx';
+import { UnifiedExpensesAndGroups } from '../src/components/UnifiedExpensesAndGroups.tsx';
 import { LogoutConfirmModal } from '../src/components/LogoutConfirmModal.tsx';
 import { VerificationConfirmModal } from '../src/components/VerificationConfirmModal.tsx';
 import { BottomTabBar } from '../src/components/BottomTabBar.tsx';
@@ -298,6 +299,133 @@ describe('UI Components Render & Guard Verification Suite', () => {
     );
     expect(redHtml).toContain('200');
     expect(redHtml).toContain('debtor_peer');
+    expect(redHtml).toContain('تخفيض المبلغ');
+    expect(redHtml).toContain('مبلغ المتنازل عنه:');
+    expect(redHtml).not.toContain('التنازل أو التخفيض من طرف الدائن');
+    expect(redHtml).not.toContain('تنازل كامل (إبراء ذمة)');
+    expect(redHtml).not.toContain('تخفيض جزء من الدين');
+
+    // UnifiedExpensesAndGroups: friend debt places logs, settle, extend BEFORE remind & waive; 24h creation guard disables remind until >=24h; local direct debt keeps waive
+    const friendPeerContact: Contact = {
+      id: 'c-online-debtor_peer',
+      name: 'Nickname Debtor',
+      username: 'debtor_peer',
+      isFriend: true,
+      netBalanceUSD: -200,
+      totalGivenUSD: 200,
+      totalPaidUSD: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const oldFriendDebtTx: Transaction = {
+      ...debtTx,
+      contactId: friendPeerContact.id,
+      contactName: friendPeerContact.name,
+      dueDate: new Date(Date.now() + 7 * 86400000).toISOString(),
+      createdAt: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString(),
+      date: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString(),
+      repaymentHistory: [
+        {
+          id: 'rep_ui_1',
+          amount: 20,
+          currency: 'USD',
+          usdAmount: 20,
+          paidAt: '2026-01-02T00:00:00.000Z',
+          isWaiver: true,
+        },
+      ],
+    };
+    const friendFeedHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [oldFriendDebtTx],
+        contacts: [friendPeerContact],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        onSettleSingleTransaction: () => {},
+        onOpenExtendModal: () => {},
+        onOpenDebtReductionModal: () => {},
+        onDirectSendReminder: () => {},
+        currentUsername: 'me_user',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: oldFriendDebtTx.id,
+      })
+    );
+    const logsIdx = friendFeedHtml.indexOf('سجل التعديلات وتمديد المهلة والدفع');
+    const settleBtnIdx = friendFeedHtml.indexOf('<span>تأكيد السداد</span>');
+    const extendBtnIdx = friendFeedHtml.indexOf('<span>تمديد المهلة</span>');
+    const remindBtnIdx = friendFeedHtml.indexOf('<span>تذكير</span>');
+    const waiveBtnIdx = friendFeedHtml.indexOf('<span>تنازل</span>');
+    expect(logsIdx).toBeGreaterThan(-1);
+    expect(settleBtnIdx).toBeGreaterThan(logsIdx);
+    expect(extendBtnIdx).toBeGreaterThan(settleBtnIdx);
+    expect(remindBtnIdx).toBeGreaterThan(extendBtnIdx);
+    expect(waiveBtnIdx).toBeGreaterThan(remindBtnIdx);
+
+    // Newly created friend debt (<24h) has Remind button disabled with 24h tooltip
+    const freshFriendDebtTx: Transaction = {
+      ...oldFriendDebtTx,
+      id: 'tx_red_ui_fresh',
+      createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      date: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    };
+    const freshFeedHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [freshFriendDebtTx],
+        contacts: [friendPeerContact],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        onSettleSingleTransaction: () => {},
+        onOpenExtendModal: () => {},
+        onOpenDebtReductionModal: () => {},
+        onDirectSendReminder: () => {},
+        currentUsername: 'me_user',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: freshFriendDebtTx.id,
+      })
+    );
+    expect(freshFeedHtml).toContain('يمكن إرسال التذكير بعد مرور 24 ساعة من إنشاء المعاملة');
+
+    // Local direct debt still keeps Waive button
+    const localContact: Contact = {
+      id: 'c-online-local-1',
+      name: 'Local Friend',
+      isOnlineLocal: true,
+      netBalanceUSD: -100,
+      totalGivenUSD: 100,
+      totalPaidUSD: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const localDirectTx: Transaction = {
+      id: 'tx_local_waive_1',
+      contactId: localContact.id,
+      contactName: localContact.name,
+      signedAmount: -100,
+      originalAmount: 100,
+      remainingAmount: 100,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      isDirectDebt: true,
+      category: 'Loan',
+      date: '2026-01-01T00:00:00.000Z',
+      mode: 'ONLINE',
+      status: 'CONFIRMED',
+    };
+    const localFeedHtml = renderToStaticMarkup(
+      React.createElement(UnifiedExpensesAndGroups, {
+        transactions: [localDirectTx],
+        contacts: [localContact],
+        currencyCode: 'USD',
+        lang: 'ar',
+        onDeleteTransaction: () => {},
+        onOpenDebtReductionModal: () => {},
+        currentUsername: 'me_user',
+        activeSyncMode: 'ONLINE',
+        highlightedTxId: localDirectTx.id,
+      })
+    );
+    expect(localFeedHtml).toContain('تنازل');
+    expect(localFeedHtml).not.toContain('<span>تذكير</span>');
 
     // VerificationConfirmModal: CONFIRM outflow exceeding wallet cash vs REJECT flow
     const outflowPendingTx: Transaction = {

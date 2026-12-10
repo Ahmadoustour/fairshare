@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { HeartHandshake, CheckCircle2, X, Sparkles, ArrowDown } from 'lucide-react';
+import { HeartHandshake, CheckCircle2, X } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency, convertForTransaction, roundCurrencyAmount, isZeroDecimalCurrency } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
@@ -30,7 +30,6 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
   const isArabic = lang === 'ar';
   const t = TRANSLATIONS[lang];
 
-  const [actionType, setActionType] = useState<'FULL_WAIVER' | 'PARTIAL_REDUCTION'>('FULL_WAIVER');
   const [reductionInput, setReductionInput] = useState<string>('');
   const [memo, setMemo] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -45,7 +44,6 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setActionType('FULL_WAIVER');
       setReductionInput('');
       setMemo('');
       setError(null);
@@ -55,31 +53,48 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
 
   if (!isOpen || !transaction) return null;
 
-  // Strict Numeric Parsing
+  const fullTol = isZeroDecimalCurrency(activeCurrency) ? 0.5 : 0.005;
   const parsedRed = parseSignedAmount(reductionInput);
   const validReduction = parsedRed.isValid && parsedRed.amount > 0 ? parsedRed.amount : 0;
-  const remainingAfter = Math.max(0, roundCurrencyAmount(rawOriginalAmount - validReduction, activeCurrency));
+  const isFullAmountEntered = validReduction > 0 && Math.abs(rawOriginalAmount - validReduction) <= fullTol;
+  const remainingAfter = isFullAmountEntered
+    ? 0
+    : Math.max(0, roundCurrencyAmount(rawOriginalAmount - validReduction, activeCurrency));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
 
-    if (actionType === 'PARTIAL_REDUCTION') {
+    if (!parsedRed.isValid || validReduction <= 0) {
+      setError(
+        isArabic
+          ? 'يرجى إدخال مبلغ صحيح أكبر من الصفر'
+          : 'Please enter a valid amount greater than zero'
+      );
+      return;
+    }
+
+    if (validReduction - rawOriginalAmount > fullTol) {
+      setError(
+        isArabic
+          ? 'مبلغ المتنازل عنه أكبر من قيمة الدين الحالية'
+          : 'Waived amount exceeds the current debt amount'
+      );
+      return;
+    }
+
+    const detectedAction: 'FULL_WAIVER' | 'PARTIAL_REDUCTION' = isFullAmountEntered
+      ? 'FULL_WAIVER'
+      : 'PARTIAL_REDUCTION';
+
+    if (detectedAction === 'PARTIAL_REDUCTION') {
       const minCurrUnit = isZeroDecimalCurrency(activeCurrency) ? 1 : 0.05;
       const reductionUSD = convertForTransaction(transaction, validReduction, activeCurrency, 'USD');
       if (validReduction < minCurrUnit || reductionUSD <= 0.05) {
         setError(
           isArabic
-            ? `يجب أن يكون مبلغ التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة`
-            : `Reduction amount must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or choose Full Waiver to zero out the transaction`
-        );
-        return;
-      }
-      if (validReduction >= rawOriginalAmount) {
-        setError(
-          isArabic
-            ? 'مبلغ التخفيض يغطي كامل المبلغ أو يزيد عنه، يرجى اختيار التنازل الكامل لتصفير المعاملة'
-            : 'Reduction amount covers or exceeds the entire amount, please choose Full Waiver to zero out the transaction'
+            ? `يجب أن يكون مبلغ التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو أدخل كامل المبلغ لتصفير المعاملة`
+            : `Reduction amount must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or enter the full amount to zero out the transaction`
         );
         return;
       }
@@ -87,8 +102,8 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
       if (remainingAfter > 0 && (remainingAfter < minCurrUnit || remainingUSD <= 0.05)) {
         setError(
           isArabic
-            ? `يجب أن يكون المبلغ المتبقي بعد التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة`
-            : `Remaining amount after reduction must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or choose Full Waiver to zero out the transaction`
+            ? `يجب أن يكون المبلغ المتبقي بعد التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو أدخل كامل المبلغ لتصفير المعاملة`
+            : `Remaining amount after reduction must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or enter the full amount to zero out the transaction`
         );
         return;
       }
@@ -97,8 +112,8 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     setIsSubmitting(true);
     onConfirmReduction(
       transaction,
-      actionType,
-      actionType === 'PARTIAL_REDUCTION' ? validReduction : rawOriginalAmount,
+      detectedAction,
+      detectedAction === 'PARTIAL_REDUCTION' ? validReduction : rawOriginalAmount,
       memo.trim() || undefined
     );
     onClose();
@@ -113,16 +128,9 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
             <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center border border-emerald-200 dark:border-emerald-500/30">
               <HeartHandshake className="w-5 h-5 stroke-[2.2]" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {isArabic ? 'التنازل أو التخفيض من طرف الدائن' : 'Creditor Waiver & Reduction'}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                {isArabic
-                  ? 'إجراء أحادي مباشر لصالح المدين - لا يتطلب موافقته'
-                  : 'Direct unilateral action in the debtor\'s favor - requires no approval'}
-              </p>
-            </div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {isArabic ? 'تخفيض المبلغ' : 'Reduce Amount'}
+            </h3>
           </div>
           <button
             type="button"
@@ -147,94 +155,47 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
           </div>
         </div>
 
-        {/* Action Toggle */}
+        {/* Waived Amount Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setActionType('FULL_WAIVER');
-                setError(null);
-              }}
-              className={`p-3 rounded-2xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
-                actionType === 'FULL_WAIVER'
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
-                  : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
-              }`}
-            >
-              <span className="flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
-                <span>{isArabic ? 'تنازل كامل (إبراء ذمة)' : 'Full Waiver (Debt Forgiveness)'}</span>
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2 animate-in fade-in-50 duration-150">
+            <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block">
+              {isArabic ? 'مبلغ المتنازل عنه:' : 'Waived Amount:'}
+            </label>
+            <div className="relative flex items-center">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={reductionInput}
+                onChange={(e) => {
+                  setReductionInput(e.target.value);
+                  setError(null);
+                }}
+                placeholder="0.00"
+                className="w-full py-2.5 px-3 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-lg font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 text-center"
+                required
+              />
+              <span className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-xs font-mono font-bold text-slate-500 dark:text-zinc-400`}>
+                {activeCurrency}
               </span>
-              <span className="text-[10px] font-normal opacity-85 leading-tight">
-                {isArabic ? 'مسامحة وتصفية كامل الدين وإغلاقه فوراً' : 'Forgive and settle the entire debt and close it immediately'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setActionType('PARTIAL_REDUCTION');
-                setError(null);
-              }}
-              className={`p-3 rounded-2xl border text-xs font-bold transition-all text-right flex flex-col gap-1 cursor-pointer ${
-                actionType === 'PARTIAL_REDUCTION'
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/40 shadow-xs'
-                  : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-400'
-              }`}
-            >
-              <span className="flex items-center gap-1.5">
-                <ArrowDown className="w-3.5 h-3.5 text-emerald-500" />
-                <span>{isArabic ? 'تخفيض جزء من الدين' : 'Partial Reduction'}</span>
-              </span>
-              <span className="text-[10px] font-normal opacity-85 leading-tight">
-                {isArabic ? 'إنقاص مبلغ محدد من الدين وبقاء الباقي' : 'Reduce specific amount & keep remainder'}
-              </span>
-            </button>
-          </div>
-
-          {/* Partial Reduction Input */}
-          {actionType === 'PARTIAL_REDUCTION' && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 space-y-2 animate-in fade-in-50 duration-150">
-              <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block">
-                {isArabic ? 'المبلغ المراد خصمه / التنازل عنه:' : 'Amount to reduce / forgive:'}
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={reductionInput}
-                  onChange={(e) => {
-                    setReductionInput(e.target.value);
-                    setError(null);
-                  }}
-                  placeholder="0.00"
-                  className="w-full py-2.5 px-3 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-800 rounded-xl text-lg font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 text-center"
-                  required
-                />
-                <span className={`absolute ${isArabic ? 'left-3' : 'right-3'} text-xs font-mono font-bold text-slate-500 dark:text-zinc-400`}>
-                  {activeCurrency}
-                </span>
-              </div>
-
-              {validReduction > 0 && (
-                <div className="pt-1 text-xs space-y-1">
-                  <div className="flex items-center justify-between text-slate-500 dark:text-zinc-400">
-                    <span>{isArabic ? 'المبلغ المخفض:' : 'Reduced Amount:'}</span>
-                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                      -{formatRawInCurrency(validReduction, activeCurrency, isArabic)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-slate-700 dark:text-zinc-200 font-semibold border-t border-slate-200 dark:border-zinc-800 pt-1">
-                    <span>{isArabic ? 'المتبقي على المدين بعد التخفيض:' : 'Remaining Debt After Reduction:'}</span>
-                    <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
-                      {formatRawInCurrency(remainingAfter, activeCurrency, isArabic)}
-                    </span>
-                  </div>
-                </div>
-              )}
             </div>
-          )}
+
+            {validReduction > 0 && validReduction - rawOriginalAmount <= fullTol && (
+              <div className="pt-1 text-xs space-y-1">
+                <div className="flex items-center justify-between text-slate-500 dark:text-zinc-400">
+                  <span>{isArabic ? 'المبلغ المخفض:' : 'Reduced Amount:'}</span>
+                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                    -{formatRawInCurrency(isFullAmountEntered ? rawOriginalAmount : validReduction, activeCurrency, isArabic)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-700 dark:text-zinc-200 font-semibold border-t border-slate-200 dark:border-zinc-800 pt-1">
+                  <span>{isArabic ? 'المتبقي على المدين بعد التخفيض:' : 'Remaining Debt After Reduction:'}</span>
+                  <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                    {formatRawInCurrency(remainingAfter, activeCurrency, isArabic)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Optional Note / Reason */}
           <div className="space-y-1">
@@ -275,7 +236,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
               <span>
                 {isSubmitting
                   ? (isArabic ? 'جاري الاعتماد...' : 'Processing...')
-                  : actionType === 'FULL_WAIVER'
+                  : isFullAmountEntered
                   ? (isArabic ? 'تأكيد التنازل الكامل' : 'Confirm Full Waiver')
                   : (isArabic ? 'تأكيد تخفيض الدين' : 'Confirm Reduction')}
               </span>

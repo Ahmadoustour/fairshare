@@ -212,8 +212,10 @@ async function verifyStability15s(
           expect(h.length).toBeGreaterThanOrEqual(minLen);
         }
       }
-      if (chk.expectedHasNettingTx) {
+      if (chk.expectedHasNettingTx === true) {
         expect(txs.some((t) => t.isNetting === true)).toBe(true);
+      } else if (chk.expectedHasNettingTx === false) {
+        expect(txs.some((t) => t.isNetting === true || String(t.id || '').startsWith('tx_netting'))).toBe(false);
       }
 
       const myUser = cleanUsername(chk.user.username);
@@ -2025,7 +2027,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
       expect(netSarRes.body.isNetting).toBe(true);
       expect(netSarRes.body.currency).toBe('SAR');
       expect(netSarRes.body.offsetAmount).toBe(200);
-      expect(netSarRes.body.nettingRecord?.isNetting).toBe(true);
+      expect(netSarRes.body.nettingRecord).toBeUndefined();
       expect(Array.isArray(netSarRes.body.updatedTransactions)).toBe(true);
       expect(netSarRes.body.updatedTransactions.length).toBeGreaterThanOrEqual(2);
 
@@ -2149,7 +2151,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
           expectedRemainingAmounts: { [sarAtoB]: 100, [sarBtoA]: 0 },
           expectedSettled: { [sarAtoB]: false, [sarBtoA]: true },
           expectedCleanPendingTxIds: [sarAtoB, sarBtoA],
-          expectedHasNettingTx: true,
+          expectedHasNettingTx: false,
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
             txOverrides: (u1Pre.restore.transactions || []).map((t: any) => ({
@@ -2165,7 +2167,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
           expectedRemainingAmounts: { [sarAtoB]: 100, [sarBtoA]: 0 },
           expectedSettled: { [sarAtoB]: false, [sarBtoA]: true },
           expectedCleanPendingTxIds: [sarAtoB, sarBtoA],
-          expectedHasNettingTx: true,
+          expectedHasNettingTx: false,
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
             txOverrides: (u2Pre.restore.transactions || []).map((t: any) => ({
@@ -2181,7 +2183,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
           expectedRemainingAmounts: { [usdDebt]: 50, [sarDebt]: 0 },
           expectedSettled: { [usdDebt]: false, [sarDebt]: true },
           expectedCleanPendingTxIds: [usdDebt, sarDebt],
-          expectedHasNettingTx: true,
+          expectedHasNettingTx: false,
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
             txOverrides: (m1Pre.restore.transactions || []).map((t: any) => ({
@@ -2197,7 +2199,7 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
           expectedRemainingAmounts: { [usdDebt]: 50, [sarDebt]: 0 },
           expectedSettled: { [usdDebt]: false, [sarDebt]: true },
           expectedCleanPendingTxIds: [usdDebt, sarDebt],
-          expectedHasNettingTx: true,
+          expectedHasNettingTx: false,
           staleBackupAttempt: {
             updatedAt: '2020-01-01T00:00:00.000Z',
             txOverrides: (m2Pre.restore.transactions || []).map((t: any) => ({

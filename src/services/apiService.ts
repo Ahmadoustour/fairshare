@@ -3544,6 +3544,7 @@ export const apiService = {
    */
   async sendDebtReminderOnline(params: {
     transactionId: string;
+    originalTxId?: string;
     senderUsername: string;
     targetUsername: string;
     amount: number;

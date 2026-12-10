@@ -1758,7 +1758,12 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
           .send({ transactionId: txId, requestedBy: cred.username, counterpartyUsername: deb.username, actionType: 'DIRECT_EXTEND', newDueDate: due3 });
         expect(extDirect.status).toBe(200);
 
-        // 5. Manual Debt Reminder (Creditor -> Debtor ONLY)
+        // 5. Manual Debt Reminder (Creditor -> Debtor ONLY, after 24h from creation)
+        await apiReq()
+          .post('/api/test/backdate-pending-request')
+          .set('Authorization', `Bearer ${cred.token}`)
+          .send({ transactionId: txId, hoursAgo: 25, targetKind: 'CONFIRMED' });
+
         const remRes = await apiReq()
           .post('/api/transactions/send-debt-reminder')
           .set('Authorization', `Bearer ${cred.token}`)

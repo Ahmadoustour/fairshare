@@ -1970,93 +1970,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 </div>
                               )}
 
-                              {/* Debt Action Buttons: Extend Time & Professional Reminder & Creditor Actions */}
-                              {!isTransactionImmutableHistoryRecord(tx) && !isTransactionSettled(tx) && !isCancelledOrRejectedTransaction(tx) && !isTxPending(tx) && (() => {
-                                const isBilateralDatedRequest = Boolean(
-                                  tx.isRequestCashflow &&
-                                  tx.dueDate &&
-                                  !tx.isDirectCashflow &&
-                                  (Boolean(tx.targetUsername) || Boolean(tx.senderUsername))
-                                );
-                                const isDirectTx = Boolean(
-                                  tx.isDirectDebt ||
-                                  tx.isDirectCashflow ||
-                                  ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
-                                  (!tx.targetUsername && !tx.senderUsername) ||
-                                  tx.contactId?.startsWith('c-local-') ||
-                                  tx.contactId?.startsWith('c-online-local-')
-                                );
-
-                                const isCreditorSide = tx.isRequestCashflow
-                                  ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
-                                  : tx.signedAmount < 0;
-
-                                const allowLocalDirectWaiver = Boolean(
-                                  tx.isDirectDebt && !tx.isDirectCashflow && isCreditorSide
-                                );
-
-                                if ((isDirectTx && !allowLocalDirectWaiver) || !isCreditorSide) {
-                                  return null;
-                                }
-
-                                return (
-                                  <div className={`grid gap-2 ${!isDirectTx ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                                    {/* Professional Repayment Reminder for Bilateral Friend Debts & Dated Income Requests */}
-                                    {!isDirectTx && (() => {
-                                      const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
-                                      const cooldownMs = 24 * 60 * 60 * 1000;
-                                      const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
-                                      const isReminderBlocked = (tx.reminderCount || 0) >= 3 || isUnderCooldown;
-
-                                      return (
-                                        <button
-                                          type="button"
-                                          disabled={isReminderBlocked}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (!isReminderBlocked) {
-                                              if (onDirectSendReminder) {
-                                                onDirectSendReminder(tx);
-                                              } else if (onOpenReminderModal) {
-                                                onOpenReminderModal(tx);
-                                              }
-                                            }
-                                          }}
-                                          title={
-                                            isReminderBlocked
-                                              ? getUnifiedLimitReachedMessage(isArabic)
-                                              : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send repayment reminder directly to debtor with one click')
-                                          }
-                                          className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
-                                            isReminderBlocked
-                                              ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
-                                              : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
-                                          }`}
-                                        >
-                                          <Bell className="w-3.5 h-3.5" />
-                                          <span>{isArabic ? 'تذكير' : 'Remind'}</span>
-                                        </button>
-                                      );
-                                    })()}
-
-                                    {/* Creditor Unilateral Action: Forgive / Reduce (Bilateral Friend Debts, Local Direct Debts, & Dated Deferred Income) */}
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onOpenDebtReductionModal?.(tx);
-                                      }}
-                                      className="py-2 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
-                                    >
-                                      <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
-                                      <span>
-                                        {isArabic ? 'تنازل' : 'Waive'}
-                                      </span>
-                                    </button>
-                                  </div>
-                                );
-                              })()}
-
                             </div>
                           )}
 
@@ -2526,6 +2439,97 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     {isDirectTx || isCreditorSide
                                       ? (isArabic ? 'تمديد المهلة' : 'Extend Deadline')
                                       : (isArabic ? 'طلب تمديد المهلة' : 'Request Deadline Extension')}
+                                  </span>
+                                </button>
+                              </div>
+                            );
+                          })()}
+
+                          {/* Debt Action Buttons: Professional Reminder & Creditor Waiver/Reduction (Placed below logs, settlement & extend deadline) */}
+                          {!isTransactionImmutableHistoryRecord(tx) && (isDebtTx(tx) || hasDueDate(tx)) && !isTransactionSettled(tx) && tx.signedAmount !== 0 && !isCancelledOrRejectedTransaction(tx) && !isTxPending(tx) && (() => {
+                            const isBilateralDatedRequest = Boolean(
+                              tx.isRequestCashflow &&
+                              tx.dueDate &&
+                              !tx.isDirectCashflow &&
+                              (Boolean(tx.targetUsername) || Boolean(tx.senderUsername))
+                            );
+                            const isDirectTx = Boolean(
+                              tx.isDirectDebt ||
+                              tx.isDirectCashflow ||
+                              ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isBilateralDatedRequest) ||
+                              (!tx.targetUsername && !tx.senderUsername) ||
+                              tx.contactId?.startsWith('c-local-') ||
+                              tx.contactId?.startsWith('c-online-local-')
+                            );
+
+                            const isCreditorSide = tx.isRequestCashflow
+                              ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
+                              : tx.signedAmount < 0;
+
+                            const allowLocalDirectWaiver = Boolean(
+                              tx.isDirectDebt && !tx.isDirectCashflow && isCreditorSide
+                            );
+
+                            if ((isDirectTx && !allowLocalDirectWaiver) || !isCreditorSide) {
+                              return null;
+                            }
+
+                            return (
+                              <div className={`pt-1 grid gap-2 ${!isDirectTx ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                                {/* Professional Repayment Reminder for Bilateral Friend Debts & Dated Income Requests */}
+                                {!isDirectTx && (() => {
+                                  const cooldownMs = 24 * 60 * 60 * 1000;
+                                  const createdAtMs = new Date(tx.createdAt || tx.date || 0).getTime();
+                                  const isBeforeCreation24h = createdAtMs > 0 && Date.now() - createdAtMs < cooldownMs;
+                                  const lastSent = tx.lastReminderSentAt ? new Date(tx.lastReminderSentAt).getTime() : 0;
+                                  const isUnderCooldown = lastSent > 0 && Date.now() - lastSent < cooldownMs;
+                                  const isReminderBlocked = isBeforeCreation24h || isUnderCooldown;
+
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={isReminderBlocked}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (!isReminderBlocked) {
+                                          if (onDirectSendReminder) {
+                                            onDirectSendReminder(tx);
+                                          } else if (onOpenReminderModal) {
+                                            onOpenReminderModal(tx);
+                                          }
+                                        }
+                                      }}
+                                      title={
+                                        isBeforeCreation24h
+                                          ? (isArabic ? 'يمكن إرسال التذكير بعد مرور 24 ساعة من إنشاء المعاملة' : 'Reminder can be sent 24 hours after transaction creation')
+                                          : isUnderCooldown
+                                          ? (isArabic ? 'يمكن إرسال تذكير واحد فقط كل 24 ساعة' : 'Only one reminder can be sent every 24 hours')
+                                          : (isArabic ? 'إرسال تذكير بالسداد للمدين مباشرة بضغطة واحدة' : 'Send repayment reminder directly to debtor with one click')
+                                      }
+                                      className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-xs transform-gpu select-none ${
+                                        isReminderBlocked
+                                          ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border border-slate-200 dark:border-zinc-700 opacity-60 cursor-not-allowed'
+                                          : 'bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/30 cursor-pointer active:scale-95'
+                                      }`}
+                                    >
+                                      <Bell className="w-3.5 h-3.5" />
+                                      <span>{isArabic ? 'تذكير' : 'Remind'}</span>
+                                    </button>
+                                  );
+                                })()}
+
+                                {/* Creditor Unilateral Action: Forgive / Reduce (Bilateral Friend Debts, Local Direct Debts, & Dated Deferred Income) */}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenDebtReductionModal?.(tx);
+                                  }}
+                                  className="py-2 px-3 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-xs"
+                                >
+                                  <HeartHandshake className="w-4 h-4 text-emerald-600 dark:text-emerald-400 stroke-[2.2]" />
+                                  <span>
+                                    {isArabic ? 'تنازل' : 'Waive'}
                                   </span>
                                 </button>
                               </div>

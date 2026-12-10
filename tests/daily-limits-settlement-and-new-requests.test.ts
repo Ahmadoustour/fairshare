@@ -1591,6 +1591,11 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
       });
       expect(cfRem.status).toBe(200);
 
+      await request(app)
+        .post('/api/test/backdate-pending-request')
+        .set('Authorization', `Bearer ${shieldToken}`)
+        .send({ transactionId: remDebtId, hoursAgo: 25, targetKind: 'CONFIRMED' });
+
       const rem1 = await request(app).post('/api/transactions/send-debt-reminder').set('Authorization', `Bearer ${shieldToken}`).send({
         transactionId: remDebtId,
         senderUsername: uShield,
@@ -1618,7 +1623,7 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         lang: 'en',
       });
       expect(rem2En.status).toBe(429);
-      expect(rem2En.body.error).toBe('Maximum limit reached. Please try again after 24 hours.');
+      expect(rem2En.body.error).toBe('Only one reminder can be sent every 24 hours');
     });
 
     test('enforces strict ID matching on reminders, pending edit limit on edit-direct cashflow requests, and English limit errors', async () => {
@@ -1736,6 +1741,11 @@ describe('Per-Transaction 3/24h Settlement Limit & Per-Person 7/24h New Request 
         currency: 'USD',
       });
       expect(rjLong.status).toBe(200);
+
+      await request(app)
+        .post('/api/test/backdate-pending-request')
+        .set('Authorization', `Bearer ${tokA}`)
+        .send({ transactionId: shortId, hoursAgo: 25, targetKind: 'CONFIRMED' });
 
       const strictRem = await request(app).post('/api/transactions/send-debt-reminder').set('Authorization', `Bearer ${tokA}`).send({
         transactionId: shortId,

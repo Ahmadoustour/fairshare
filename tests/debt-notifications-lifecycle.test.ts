@@ -1154,6 +1154,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
       });
       expect(cfRemDebt.status).toBe(200);
 
+      await request(app).post('/api/test/backdate-pending-request').send({
+        transactionId: remDebtId,
+        hoursAgo: 25,
+        targetKind: 'CONFIRMED',
+      });
+
       const res = await request(app).post('/api/transactions/send-debt-reminder').send({
         transactionId: remDebtId,
         senderUsername: cU,
@@ -2473,6 +2479,12 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           counterpartyUsername: u2Name,
         });
 
+        await request(app).post('/api/test/backdate-pending-request').send({
+          transactionId: txId,
+          hoursAgo: 25,
+          targetKind: 'CONFIRMED',
+        });
+
         // 6. Rapid reminder flood protection (Anti-Spam) -> 429 Too Many Requests
         const rem1 = await request(app).post('/api/transactions/send-debt-reminder').send({
           transactionId: txId,
@@ -2492,7 +2504,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           currency: 'USD',
         });
         expect(rem2.status).toBe(429);
-        expect(rem2.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+        expect(rem2.body.error).toBe('يمكن إرسال تذكير واحد فقط كل ٢٤ ساعة');
 
         // 7. Settled Debt Shield: full settlement clears confirmed debt via /api/ledger/settle
         const settleApiRes = await request(app).post('/api/ledger/settle').send({
@@ -4175,6 +4187,14 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
             { way: 'WAY 4 (Sub <-> Reg)', sender: uSubA.username, target: uRegB.username, amt: 300 },
           ];
 
+          for (let idx = 1; idx <= 4; idx++) {
+            await request(app).post('/api/test/backdate-pending-request').send({
+              transactionId: `tx_cur_switch_w${idx}_${uTs}`,
+              hoursAgo: 25,
+              targetKind: 'CONFIRMED',
+            });
+          }
+
           for (const p of pairs) {
             // 1. Initial reminder dispatch succeeds
             const rem1 = await request(app)
@@ -4201,7 +4221,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
                 currency: 'USD',
               });
             expect(rem2.status).toBe(429);
-            expect(rem2.body.error).toBe('تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.');
+            expect(rem2.body.error).toBe('يمكن إرسال تذكير واحد فقط كل ٢٤ ساعة');
           }
         });
       });

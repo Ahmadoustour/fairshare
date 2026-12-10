@@ -2273,22 +2273,229 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         .set('Authorization', `Bearer ${debToken}`)
         .send({ responderUsername: deb, senderUsername: cred, actionType: 'CONFIRM', transactionId: txRemId });
 
-      for (const n of [1, 2, 3]) {
+      // Before 24h from creation -> blocked with 400 creationCooldownPending
+      const rBefore24h = await request(app)
+        .post('/api/transactions/send-debt-reminder')
+        .set('Authorization', `Bearer ${credToken}`)
+        .send({ transactionId: txRemId, senderUsername: cred, targetUsername: deb, amount: 50, currency: 'USD' });
+      expect(rBefore24h.status).toBe(400);
+      expect(rBefore24h.body.creationCooldownPending).toBe(true);
+
+      // Backdate txRemId creation to 25h ago
+      const bdRes = await request(app)
+        .post('/api/test/backdate-pending-request')
+        .set('Authorization', `Bearer ${credToken}`)
+        .send({ transactionId: txRemId, hoursAgo: 25, targetKind: 'CONFIRMED' });
+      expect(bdRes.status).toBe(200);
+
+      // First reminder after 24h succeeds without cooldown bypass; immediate repeat is 429 (once per 24h)
+      const rFirst = await request(app)
+        .post('/api/transactions/send-debt-reminder')
+        .set('Authorization', `Bearer ${credToken}`)
+        .send({ transactionId: txRemId, senderUsername: cred, targetUsername: deb, amount: 50, currency: 'USD' });
+      expect(rFirst.status).toBe(200);
+
+      const rImmediate = await request(app)
+        .post('/api/transactions/send-debt-reminder')
+        .set('Authorization', `Bearer ${credToken}`)
+        .send({ transactionId: txRemId, senderUsername: cred, targetUsername: deb, amount: 50, currency: 'USD' });
+      expect(rImmediate.status).toBe(429);
+
+      // 3-reminder cap is permanently removed: additional reminders on subsequent days (via cooldown bypass) all succeed
+      for (const n of [2, 3, 4, 5]) {
         const r = await request(app)
           .post('/api/transactions/send-debt-reminder')
           .set('Authorization', `Bearer ${credToken}`)
           .set('x-bypass-cooldown', 'true')
           .send({ transactionId: txRemId, senderUsername: cred, targetUsername: deb, amount: 50, currency: 'USD' });
         expect(r.status).toBe(200);
-        expect(n).toBeLessThanOrEqual(3);
+        expect(n).toBeGreaterThanOrEqual(2);
       }
+    });
 
-      const r4 = await request(app)
-        .post('/api/transactions/send-debt-reminder')
-        .set('Authorization', `Bearer ${credToken}`)
+    it('resolves mirror ID + renamed contact reminders, clears pendingSettlement on both sides on approval, and settles both ledgers via settle-multi-debt', async () => {
+      const sfx = `${String(Date.now()).slice(-7)}_${Math.floor(Math.random() * 1000)}`;
+      const uA = `sa_${sfx}`;
+      const uB = `sb_${sfx}`;
+      const { idA, idB, tokenA: tokA, tokenB: tokB } = await setupFriends(uA, uB, 2000, 2000);
+
+      // 1. User B lends User A $120 (so User A gets mirror card `tx_mirror_tx_msettle_...`, and User B gets original `tx_msettle_...`).
+      const debt1Id = `tx_msettle_1_${sfx}`;
+      await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokB}`)
         .set('x-bypass-cooldown', 'true')
-        .send({ transactionId: txRemId, senderUsername: cred, targetUsername: deb, amount: 50, currency: 'USD' });
-      expect(r4.status).toBe(429);
+        .send({
+          senderUserId: idB,
+          senderUsername: uB,
+          senderName: 'Settle User B',
+          targetUsername: uA,
+          transaction: {
+            id: debt1Id,
+            contactName: `@${uA}`,
+            senderUsername: uB,
+            targetUsername: uA,
+            signedAmount: -120,
+            flowType: 'YOU_PAID_THEM',
+            originalAmount: 120,
+            originalCurrency: 'USD',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      await request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${tokA}`)
+        .send({ responderUsername: uA, senderUsername: uB, actionType: 'CONFIRM', transactionId: debt1Id });
+
+      // Reminder works via mirror ID even when contact display name is nicknamed
+      await request(app)
+        .post('/api/test/backdate-pending-request')
+        .set('Authorization', `Bearer ${tokB}`)
+        .send({ transactionId: debt1Id, hoursAgo: 25, targetKind: 'CONFIRMED' });
+      const remMirror = await request(app)
+        .post('/api/transactions/send-debt-reminder')
+        .set('Authorization', `Bearer ${tokB}`)
+        .send({ transactionId: `tx_mirror_${debt1Id}`, originalTxId: debt1Id, senderUsername: uB, targetUsername: uA, amount: 120, currency: 'USD' });
+      expect(remMirror.status).toBe(200);
+
+      // Bug 5A: Debtor (uA) sends settlement request ("طلب تصفية الحساب") for mirrored debt -> Creditor (uB) approves -> BOTH sides must clear pendingSettlement & settle debt
+      const settleReqId = `tx-settle-${sfx}`;
+      const createSettleReq = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokA}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: idA,
+          senderUsername: uA,
+          senderName: 'Settle User A',
+          targetUsername: uB,
+          transaction: {
+            id: settleReqId,
+            originalTxId: debt1Id,
+            debtTransactionId: `tx_mirror_${debt1Id}`,
+            contactId: `c-online-${uB}`,
+            contactName: `@${uB}`,
+            senderUsername: uA,
+            targetUsername: uB,
+            signedAmount: -120,
+            flowType: 'YOU_PAID_THEM',
+            subType: 'FULL_SETTLEMENT',
+            fullSettlement: true,
+            settledDebtIds: [`tx_mirror_${debt1Id}`, debt1Id],
+            originalAmount: 120,
+            originalCurrency: 'USD',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(createSettleReq.status).toBe(200);
+
+      // Sync pendingSettlement onto debtor's ledger (mirrors App.tsx quickSettle syncCurrentLedger)
+      const preSettlePullA = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: idA, accountId: idA, mode: 'ONLINE' });
+      const txsAWithPending = (preSettlePullA.body.transactions || []).map((t: any) =>
+        (t.id === `tx_mirror_${debt1Id}` || t.originalTxId === debt1Id) && t.id !== settleReqId
+          ? { ...t, pendingSettlement: { status: 'PENDING', requestedBy: uA, requestedAmount: 120, paidAmount: 120, paymentCurrency: 'USD', settlementTxId: settleReqId, requestedAt: new Date().toISOString() }, updatedAt: new Date().toISOString() }
+          : t
+      );
+      await request(app)
+        .post('/api/sync/backup')
+        .set('Authorization', `Bearer ${tokA}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ userId: idA, accountId: idA, username: uA, mode: 'ONLINE', contacts: preSettlePullA.body.contacts || [], transactions: txsAWithPending, walletCash: preSettlePullA.body.walletCash ?? 2000 });
+
+      const approveSettleReq = await request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${tokB}`)
+        .send({
+          responderUsername: uB,
+          senderUsername: uA,
+          actionType: 'CONFIRM',
+          transactionId: `tx_mirror_${settleReqId}`,
+        });
+      expect(approveSettleReq.status).toBe(200);
+
+      const [restA1, restB1] = await Promise.all([
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: idA, accountId: idA, mode: 'ONLINE' }),
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: idB, accountId: idB, mode: 'ONLINE' }),
+      ]);
+      const d1A = (restA1.body.transactions || []).find((t: any) => t.id === `tx_mirror_${debt1Id}` || t.originalTxId === debt1Id);
+      const d1B = (restB1.body.transactions || []).find((t: any) => t.id === debt1Id);
+      const srA = (restA1.body.transactions || []).find((t: any) => t.id === settleReqId);
+      const srB = (restB1.body.transactions || []).find((t: any) => t.id === `tx_mirror_${settleReqId}` || t.originalTxId === settleReqId);
+
+      expect(d1A?.settled).toBe(true);
+      expect(d1A?.pendingSettlement).toBeUndefined();
+      expect(d1B?.settled).toBe(true);
+      expect(d1B?.pendingSettlement).toBeUndefined();
+      expect(srA?.status).toBe('CONFIRMED');
+      expect(srA?.settled).toBe(true);
+      expect(srB?.status).toBe('CONFIRMED');
+      expect(srB?.settled).toBe(true);
+
+      // Bug 5B: Direct friend settlement ("تصفية الحساب") via /api/transactions/settle-multi-debt with mirror ID settles BOTH parties' ledgers
+      const debt2Id = `tx_msettle_2_${sfx}`;
+      const cr2 = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${tokA}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: idA,
+          senderUsername: uA,
+          senderName: 'Settle User A',
+          targetUsername: uB,
+          transaction: {
+            id: debt2Id,
+            contactName: `@${uB}`,
+            senderUsername: uA,
+            targetUsername: uB,
+            signedAmount: -75,
+            flowType: 'YOU_PAID_THEM',
+            originalAmount: 75,
+            originalCurrency: 'USD',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(cr2.status).toBe(200);
+      const cf2 = await request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${tokB}`)
+        .send({ responderUsername: uB, senderUsername: uA, actionType: 'CONFIRM', transactionId: debt2Id });
+      expect(cf2.status).toBe(200);
+
+      const preMultiB = await request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: idB, accountId: idB, mode: 'ONLINE' });
+      const d2MirrorB = (preMultiB.body.transactions || []).find((t: any) => t.originalTxId === debt2Id);
+      expect(d2MirrorB?.id).toBeTruthy();
+
+      const multiSettle = await request(app)
+        .post('/api/transactions/settle-multi-debt')
+        .set('Authorization', `Bearer ${tokA}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          payerUsername: uB,
+          recipientUsername: uA,
+          debtTransactionIds: [d2MirrorB.id],
+          paymentAmount: 75,
+          currency: 'USD',
+          mode: 'ONLINE',
+        });
+      expect(multiSettle.status).toBe(200);
+      expect(multiSettle.body.settledTxIds.length).toBeGreaterThanOrEqual(1);
+
+      const [restA2, restB2] = await Promise.all([
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokA}`).send({ userId: idA, accountId: idA, mode: 'ONLINE' }),
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${tokB}`).send({ userId: idB, accountId: idB, mode: 'ONLINE' }),
+      ]);
+      const d2A = (restA2.body.transactions || []).find((t: any) => t.id === debt2Id);
+      const d2B = (restB2.body.transactions || []).find((t: any) => t.id === d2MirrorB.id || t.originalTxId === debt2Id);
+      expect(d2A?.settled).toBe(true);
+      expect(d2A?.remainingAmount).toBe(0);
+      expect(d2B?.settled).toBe(true);
+      expect(d2B?.remainingAmount).toBe(0);
     });
   });
 });
