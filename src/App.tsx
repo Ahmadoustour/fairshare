@@ -177,7 +177,7 @@ const expandClientTxAliases = (id?: string | null): string[] => {
   return Array.from(new Set([clean, stripped, `tx_mirror_${stripped}`].filter(Boolean)));
 };
 
-const resolveContactPeerUsername = (c?: Partial<Contact> | null): string => {
+const resolveAuthenticContactUsername = (c?: Partial<Contact> | null): string => {
   if (!c) return '';
   const u = cleanUsername(c.username);
   if (u) return u;
@@ -186,6 +186,13 @@ const resolveContactPeerUsername = (c?: Partial<Contact> | null): string => {
     const fromId = cleanUsername(cid.slice('c-online-'.length));
     if (fromId) return fromId;
   }
+  return '';
+};
+
+const resolveContactPeerUsername = (c?: Partial<Contact> | null): string => {
+  if (!c) return '';
+  const authU = resolveAuthenticContactUsername(c);
+  if (authU) return authU;
   return cleanUsername(c.name);
 };
 
@@ -6348,14 +6355,28 @@ export default function App() {
         };
         runTrackedMutation(
           executeOptimisticMutationWithRollback({
-            mutate: () =>
-              apiService.performBilateralNetting({
+            mutate: () => {
+              const peerUsernameFromNetting = (() => {
+                for (const d of allNettingStageTxs) {
+                  const tU = cleanUsername(d?.targetUsername);
+                  if (tU && tU !== myUserClean) return tU;
+                  const sU = cleanUsername(d?.senderUsername);
+                  if (sU && sU !== myUserClean) return sU;
+                }
+                return '';
+              })();
+              const nettingUserB =
+                resolveAuthenticContactUsername(contact) ||
+                peerUsernameFromNetting ||
+                resolveContactPeerUsername(contact);
+              return apiService.performBilateralNetting({
                 userA: authUser.username,
-                userB: resolveContactPeerUsername(contact),
+                userB: nettingUserB,
                 currency: nettingCurrencyParam,
                 mode: activeAccount.mode,
                 debtTransactionIds: Array.from(new Set(offsetSettledIds)),
-              }),
+              });
+            },
             onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
             onRollback: (err) => rollbackNetting(err),
             onCommit: (_resCash, netRes) => {
@@ -6567,7 +6588,7 @@ export default function App() {
       const eligibleCandidates = candidatePool.filter(
         (d) => getSettlementRequestCountInLast24Hours(d, transactions) < 3
       );
-      if (candidatePool.length > 0 && eligibleCandidates.length === 0) {
+      if (candidatePool.length > 0 && (eligibleCandidates.length === 0 || (!isPartial && eligibleCandidates.length < candidatePool.length))) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
         return;
       }
@@ -6591,6 +6612,19 @@ export default function App() {
         }
       }
       const candidateDebt = selectedClaimDebts[0] || eligibleCandidates[0] || candidatePool[0];
+      const peerUsernameFromClaimDebts = (() => {
+        for (const d of [...selectedClaimDebts, ...candidatePool, ...stage2ActiveDebts]) {
+          const tU = cleanUsername(d?.targetUsername);
+          if (tU && tU !== myUserClean) return tU;
+          const sU = cleanUsername(d?.senderUsername);
+          if (sU && sU !== myUserClean) return sU;
+        }
+        return '';
+      })();
+      const claimTargetUsername =
+        resolveAuthenticContactUsername(contact) ||
+        peerUsernameFromClaimDebts ||
+        resolveContactPeerUsername(contact);
       const claimDebtIds = Array.from(
         new Set(
           selectedClaimDebts
@@ -6641,7 +6675,7 @@ export default function App() {
         mode: 'ONLINE',
         status: 'PENDING_APPROVAL',
         initiatedBy: activeAccount.name,
-        targetUsername: resolveContactPeerUsername(contact),
+        targetUsername: claimTargetUsername,
         senderUsername: authUser?.username,
         isImmutable: false,
         ...(selectedClaimDebts.length === 1 && candidateDebt?.settlementRateType ? { settlementRateType: candidateDebt.settlementRateType } : {}),
@@ -6687,9 +6721,13 @@ export default function App() {
             senderUserId: authUser.id,
             senderUsername: authUser.username,
             senderName: activeAccount.name,
-            targetUsername: resolveContactPeerUsername(contact),
+            targetUsername: claimTargetUsername,
             transaction: settlementTx,
           }).then((res) => {
+            if (res && (res.accountDeleted || res.sessionRevoked)) {
+              forcedLogoutHandlerRef.current(res.error);
+              return;
+            }
             if (res && !res.success) {
               transactionsRef.current = prevTxsBeforeSettle;
               setTransactions(prevTxsBeforeSettle);
@@ -6698,9 +6736,28 @@ export default function App() {
               showToast(translateServerMessage(res.error, settingsRef.current.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request'));
               return;
             }
-            syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
+            let latestTxs = transactionsRef.current || dedupedUpdatedTxs;
+            const srvSettleTx = (res as any)?.transaction as Transaction | undefined;
+            if (srvSettleTx?.id) {
+              latestTxs = deduplicateLedgerTransactions(
+                latestTxs.map((lt) =>
+                  lt.id === settlementTx.id || lt.id === srvSettleTx.id
+                    ? { ...lt, ...srvSettleTx, signedAmount: lt.signedAmount }
+                    : lt
+                )
+              );
+              transactionsRef.current = latestTxs;
+              setTransactions(latestTxs);
+              storageService.saveTransactions(latestTxs, activeAccount.id, activeAccount.mode);
+            }
+            syncCurrentLedger(contactsRef.current || contacts, latestTxs);
+            broadcastRealtimeSync();
           }).catch(() => {
-            syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
+            transactionsRef.current = prevTxsBeforeSettle;
+            setTransactions(prevTxsBeforeSettle);
+            storageService.saveTransactions(prevTxsBeforeSettle, activeAccount.id, activeAccount.mode);
+            syncCurrentLedger(contactsRef.current || contacts, prevTxsBeforeSettle);
+            showToast(isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement request');
           })
         ).catch(() => {});
       } else {
@@ -6788,9 +6845,20 @@ export default function App() {
     const txUpdatesMap = new Map<string, Transaction>();
 
     if (!isPartial) {
-      // Settle all remaining debt and dated obligations for this contact in full
+      // Settle all remaining confirmed open debt and dated obligations for this contact in full
       const fullSettleTargets = transactions.filter((t) => {
-        if (t.settled) return false;
+        if (
+          !t ||
+          t.settled ||
+          isTransactionImmutableHistoryRecord(t) ||
+          t.status === 'REJECTED' ||
+          t.status === 'CANCELLED' ||
+          Boolean(t.canceledBy) ||
+          t.status === 'PENDING_APPROVAL' ||
+          t.pendingAmountModification?.status === 'PENDING' ||
+          isSettlementTransaction(t)
+        ) return false;
+        if (t.isDirectCashflow && !t.isRequestCashflow) return false;
         const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
         const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
         const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
@@ -6873,7 +6941,18 @@ export default function App() {
     } else {
       // Partial Settlement:
       const matchingDebts = transactions.filter((t) => {
-        if (t.settled) return false;
+        if (
+          !t ||
+          t.settled ||
+          isTransactionImmutableHistoryRecord(t) ||
+          t.status === 'REJECTED' ||
+          t.status === 'CANCELLED' ||
+          Boolean(t.canceledBy) ||
+          t.status === 'PENDING_APPROVAL' ||
+          t.pendingAmountModification?.status === 'PENDING' ||
+          isSettlementTransaction(t)
+        ) return false;
+        if (t.isDirectCashflow && !t.isRequestCashflow) return false;
         const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
         const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
         const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
@@ -7045,13 +7124,25 @@ export default function App() {
         runTrackedMutation(
           executeOptimisticMutationWithRollback({
             mutate: () => {
-              const peerUsername = resolveContactPeerUsername(contact);
+              const peerUsernameFromUpdates = (() => {
+                for (const utx of txUpdatesMap.values()) {
+                  const tU = cleanUsername(utx.targetUsername);
+                  if (tU && tU !== myUserClean) return tU;
+                  const sU = cleanUsername(utx.senderUsername);
+                  if (sU && sU !== myUserClean) return sU;
+                }
+                return '';
+              })();
+              const peerUsername =
+                resolveAuthenticContactUsername(contact) ||
+                peerUsernameFromUpdates ||
+                resolveContactPeerUsername(contact);
               const uniqueSettledDebtIds = Array.from(new Set(settledDebtIds.filter(Boolean)));
               return apiService.settleMultiDebtOnline({
                 payerUsername: isDebtor ? authUser.username : peerUsername,
                 recipientUsername: isDebtor ? peerUsername : authUser.username,
-                paymentAmount: settleAmountInDisplay,
-                currency: displayCurr,
+                paymentAmount: payAmtVal,
+                currency: payCurrVal,
                 debtTransactionIds: uniqueSettledDebtIds.length > 0 ? uniqueSettledDebtIds : undefined,
               });
             },
@@ -7064,6 +7155,7 @@ export default function App() {
                 currentWalletCashRef.current ?? updatedWalletCash,
                 settingsRef.current || updatedSettings
               );
+              broadcastRealtimeSync();
             },
           })
         ).catch(() => {});
@@ -7415,7 +7507,22 @@ export default function App() {
             showToast(translateServerMessage(res?.error, settingsRef.current.language) || (isArabic ? '⚠️ تعذر إرسال طلب السداد' : '⚠️ Failed to send settlement claim'));
             return;
           }
-          syncCurrentLedger(contactsRef.current || contacts, dedupedUpdatedTxs);
+          let latestTxs = transactionsRef.current || dedupedUpdatedTxs;
+          const srvSettleTx = (res as any)?.transaction as Transaction | undefined;
+          if (srvSettleTx?.id) {
+            latestTxs = deduplicateLedgerTransactions(
+              latestTxs.map((lt) =>
+                lt.id === settlementTx.id || lt.id === srvSettleTx.id
+                  ? { ...lt, ...srvSettleTx, signedAmount: lt.signedAmount }
+                  : lt
+              )
+            );
+            transactionsRef.current = latestTxs;
+            setTransactions(latestTxs);
+            storageService.saveTransactions(latestTxs, activeAccount.id, activeAccount.mode);
+          }
+          syncCurrentLedger(contactsRef.current || contacts, latestTxs);
+          broadcastRealtimeSync();
         }).catch(() => {
           transactionsRef.current = prevTxsBeforeSingleSettle;
           setTransactions(prevTxsBeforeSingleSettle);
@@ -7625,6 +7732,7 @@ export default function App() {
             onRollback: (err) => rollbackSingleRepay(err),
             onCommit: () => {
               syncCurrentLedger(updatedContacts, updatedTxs, updatedWalletCash, updatedSettings);
+              broadcastRealtimeSync();
             },
           })
         ).catch(() => {});
@@ -12146,15 +12254,17 @@ export default function App() {
           cleanUsername(c.username) === contactClean ||
           isTransactionForContact(tx, c, myUsername, authUser?.id)
       );
-      const linkedContactUsername = resolveContactPeerUsername(linkedContact);
+      const authenticContactUsername = resolveAuthenticContactUsername(linkedContact);
+      const linkedContactFallbackUsername = resolveContactPeerUsername(linkedContact);
       const isInvalid = (val: string) => !val || val === myUsername || val === 'حسابي' || val === 'my account';
 
       let debtorUsername = '';
-      if (!isInvalid(linkedContactUsername)) debtorUsername = linkedContactUsername;
+      if (!isInvalid(authenticContactUsername)) debtorUsername = authenticContactUsername;
       else if (!isInvalid(targetClean)) debtorUsername = targetClean;
       else if (!isInvalid(senderClean)) debtorUsername = senderClean;
+      else if (!isInvalid(linkedContactFallbackUsername)) debtorUsername = linkedContactFallbackUsername;
       else if (!isInvalid(contactClean)) debtorUsername = contactClean;
-      else debtorUsername = linkedContactUsername || targetClean || senderClean || contactClean || '';
+      else debtorUsername = authenticContactUsername || targetClean || senderClean || linkedContactFallbackUsername || contactClean || '';
 
       const effectiveAmt =
         tx.remainingAmount !== undefined

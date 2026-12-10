@@ -25085,6 +25085,8 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                       });
                     }
                     debtTx.updatedAt = new Date().toISOString();
+                    if (debtTx.id) touchedServerDebtIds.add(String(debtTx.id));
+                    if (debtTx.originalTxId) touchedServerDebtIds.add(String(debtTx.originalTxId));
                   } else {
                     if (remainingPayPoolInPayCurr <= 0.0001) continue;
                     const rawPoolInDebt = isCross
@@ -33119,7 +33121,7 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         }
       }
       for (const tx of entry.transactions) {
-        if (tx.settled || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || isServerImmutableHistoryTx(tx)) continue;
+        if (!tx || tx.settled || tx.status === 'PENDING_APPROVAL' || tx.status === 'REJECTED' || tx.status === 'CANCELLED' || Boolean(tx.canceledBy) || isServerSettlementTx(tx) || isServerImmutableHistoryTx(tx)) continue;
         const linkedCandC = tx.contactId && Array.isArray(entry.contacts)
           ? entry.contacts.find((c: any) => c && c.id === tx.contactId)
           : undefined;

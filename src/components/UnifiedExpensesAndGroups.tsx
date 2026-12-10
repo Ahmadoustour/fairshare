@@ -2462,9 +2462,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               tx.contactId?.startsWith('c-online-local-')
                             );
 
+                            const myUserClean = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
+                            const normVal = getNormalizedSignedAmount(tx, myUserClean);
                             const isCreditorSide = tx.isRequestCashflow
                               ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
-                              : tx.signedAmount < 0;
+                              : (normVal < 0 || (normVal === 0 && tx.flowType === 'YOU_PAID_THEM'));
 
                             const allowLocalDirectWaiver = Boolean(
                               tx.isDirectDebt && !tx.isDirectCashflow && isCreditorSide
