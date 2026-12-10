@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { HeartHandshake, CheckCircle2, X, Sparkles, ArrowDown } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
-import { formatRawInCurrency, convertForTransaction, roundCurrencyAmount } from '../utils/currencyRates';
+import { formatRawInCurrency, convertForTransaction, roundCurrencyAmount, isZeroDecimalCurrency } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
 
@@ -65,12 +65,13 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
     if (isSubmitting) return;
 
     if (actionType === 'PARTIAL_REDUCTION') {
+      const minCurrUnit = isZeroDecimalCurrency(activeCurrency) ? 1 : 0.05;
       const reductionUSD = convertForTransaction(transaction, validReduction, activeCurrency, 'USD');
-      if (validReduction < 0.05 || reductionUSD <= 0.05) {
+      if (validReduction < minCurrUnit || reductionUSD <= 0.05) {
         setError(
           isArabic
-            ? 'يجب أن يكون مبلغ التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
-            : 'Reduction amount must be greater than $0.05, or choose Full Waiver to zero out the transaction'
+            ? `يجب أن يكون مبلغ التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة`
+            : `Reduction amount must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or choose Full Waiver to zero out the transaction`
         );
         return;
       }
@@ -83,11 +84,11 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
         return;
       }
       const remainingUSD = convertForTransaction(transaction, remainingAfter, activeCurrency, 'USD');
-      if (remainingAfter > 0 && (remainingAfter < 0.05 || remainingUSD <= 0.05)) {
+      if (remainingAfter > 0 && (remainingAfter < minCurrUnit || remainingUSD <= 0.05)) {
         setError(
           isArabic
-            ? 'يجب أن يكون المبلغ المتبقي بعد التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
-            : 'Remaining amount after reduction must be greater than $0.05, or choose Full Waiver to zero out the transaction'
+            ? `يجب أن يكون المبلغ المتبقي بعد التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة`
+            : `Remaining amount after reduction must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or choose Full Waiver to zero out the transaction`
         );
         return;
       }

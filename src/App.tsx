@@ -9722,10 +9722,25 @@ export default function App() {
       }
 
       const deltaCashInWallet = convertForTransaction(tx, Math.abs(modDelta), txCurr, walletCurr);
+      const approvedInWallet = convertForTransaction(tx, approvedNewAmt, txCurr, walletCurr);
+      const wasPendingPreMod = tx.status === 'PENDING_APPROVAL';
+      const isPrepaidPreModCreditor = Boolean(isCreditor && tx.serverPrepaidDeducted === true && !tx.serverPrepaidRefunded);
 
       let rawNextCash = currentCash;
       if (!isDatedRequestCashflow) {
-        if (isCreditor) {
+        if (wasPendingPreMod) {
+          if (isCreditor) {
+            if (isPrepaidPreModCreditor) {
+              rawNextCash = modDelta > 0.001
+                ? currentCash - deltaCashInWallet
+                : (modDelta < -0.001 ? currentCash + deltaCashInWallet : currentCash);
+            } else {
+              rawNextCash = currentCash - approvedInWallet;
+            }
+          } else {
+            rawNextCash = currentCash + approvedInWallet;
+          }
+        } else if (isCreditor) {
           if (modDelta > 0.001) {
             rawNextCash = currentCash - deltaCashInWallet;
           } else if (modDelta < -0.001) {
@@ -11976,22 +11991,23 @@ export default function App() {
     const waiveAmt = action === 'FULL_WAIVER' ? rawOrig : (reductionAmount || 0);
 
     if (action === 'PARTIAL_REDUCTION') {
+      const minCurrUnit = isZeroDecimalCurrency(activeCurrency) ? 1 : 0.05;
       const waiveUSD = convertForTransaction(tx, waiveAmt, activeCurrency, 'USD');
-      if (waiveAmt < 0.05 || waiveUSD <= 0.05) {
+      if (waiveAmt < minCurrUnit || waiveUSD <= 0.05) {
         showToast(
           isArabic
-            ? '⛔ يجب أن يكون مبلغ التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
-            : '⛔ Reduction amount must be greater than $0.05, or choose Full Waiver to zero out the transaction'
+            ? `⛔ يجب أن يكون مبلغ التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة`
+            : `⛔ Reduction amount must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or choose Full Waiver to zero out the transaction`
         );
         return;
       }
       const potentialRem = Math.max(0, roundCurrencyAmount(rawOrig - waiveAmt, activeCurrency));
       const potentialRemUSD = convertForTransaction(tx, potentialRem, activeCurrency, 'USD');
-      if (potentialRem > 0 && (potentialRem < 0.05 || potentialRemUSD <= 0.05)) {
+      if (potentialRem > 0 && (potentialRem < minCurrUnit || potentialRemUSD <= 0.05)) {
         showToast(
           isArabic
-            ? '⛔ يجب أن يكون المبلغ المتبقي بعد التخفيض أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة'
-            : '⛔ Remaining amount after reduction must be greater than $0.05, or choose Full Waiver to zero out the transaction'
+            ? `⛔ يجب أن يكون المبلغ المتبقي بعد التخفيض ${minCurrUnit} ${activeCurrency} وأكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة`
+            : `⛔ Remaining amount after reduction must be at least ${minCurrUnit} ${activeCurrency} and greater than $0.05, or choose Full Waiver to zero out the transaction`
         );
         return;
       }

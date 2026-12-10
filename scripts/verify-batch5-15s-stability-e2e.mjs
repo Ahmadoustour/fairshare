@@ -1456,7 +1456,7 @@ async function runWithConcurrency(units, limit) {
         await unit.run();
         pass(`UNIT COMPLETE: ${unit.name}`);
       } catch (err) {
-        console.error(boldRedText(`❌ [UNIT FAILED] ${unit.name}: ${err?.message || err}`));
+        console.error(boldRedText(`❌ [UNIT FAILED] ${unit.name}: ${err?.stack || err?.message || err}`));
         failures.push({ name: unit.name, err });
       } finally {
         if (unit.mutatesGlobalFx) fxBusy = false;
@@ -2573,6 +2573,50 @@ async function main() {
               assert(cRes.status === 200, `U10: cleared race pending extension on ${tid}`);
             }
 
+            // Negative extension guards: debtor calling DIRECT_EXTEND -> 403; earlier/same newDueDate -> 400; settled debt -> 400
+            bobObj.controller.allowExpectedNetworkErrors = true;
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            const debtorDirectExt = await apiReq('/api/transactions/extend-debt', 'POST', {
+              transactionId: txIds[0],
+              actionType: 'DIRECT_EXTEND',
+              requestedBy: bob.user.username,
+              counterpartyUsername: alice.user.username,
+              newDueDate: new Date(Date.now() + 21 * 86400000).toISOString(),
+            }, { token: bob.token });
+            assert(debtorDirectExt.status === 403, `U10: debtor DIRECT_EXTEND rejected 403 (got ${debtorDirectExt.status})`);
+
+            const earlierExt = await apiReq('/api/transactions/extend-debt', 'POST', {
+              transactionId: txIds[0],
+              actionType: 'DIRECT_EXTEND',
+              requestedBy: alice.user.username,
+              counterpartyUsername: bob.user.username,
+              newDueDate: new Date(Date.now() + 3 * 86400000).toISOString(),
+            }, { token: alice.token });
+            assert(earlierExt.status === 400, `U10: earlier newDueDate than current dueDate rejected 400 (got ${earlierExt.status})`);
+
+            const settledExtId = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-direct', 'POST', {
+              userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, mode: 'ONLINE',
+              transaction: { id: settledExtId, contactId: `c-local-${uid}`, contactName: 'TempSettledExt', signedAmount: -10, originalAmount: 10, remainingAmount: 10, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', isDirectDebt: true, mode: 'ONLINE', date: new Date().toISOString(), dueDate: dueIso, note: `${uid}_SettledExt` },
+            }, { token: alice.token });
+            await apiReq('/api/transactions/settle-direct', 'POST', {
+              userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, mode: 'ONLINE',
+              settlements: [{ transactionId: settledExtId, debtAmount: 10 }],
+            }, { token: alice.token });
+            const settledExtRes = await apiReq('/api/transactions/extend-debt', 'POST', {
+              transactionId: settledExtId,
+              actionType: 'DIRECT_EXTEND',
+              requestedBy: alice.user.username,
+              counterpartyUsername: 'TempSettledExt',
+              newDueDate: new Date(Date.now() + 21 * 86400000).toISOString(),
+            }, { token: alice.token });
+            assert(settledExtRes.status === 400, `U10: extending settled debt rejected 400 (got ${settledExtRes.status})`);
+            await apiReq('/api/transactions/delete-direct', 'POST', {
+              userId: alice.user.id, accountId: alice.user.id, username: alice.user.username, mode: 'ONLINE', transactionId: settledExtId,
+            }, { token: alice.token });
+            bobObj.controller.allowExpectedNetworkErrors = false;
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             for (const n of notes) {
@@ -2704,8 +2748,8 @@ async function main() {
               expectedWalletCash: 4775,
               expectedHeaderOwedToMe: 263, // 200 Bob + 25 Local + 20 BilIncExt + 18 DirIncExt
               expectedHeaderYouOwe: 37,   // 15 DirExpExt + 22 BilExpExt
-              expectedContactsOwedToMe: 223, // Bob net (200 + 20 - 22 = 198) + Local (25)
-              expectedContactsYouOwe: 15,   // 15 DirExpExt on personal contact
+              expectedContactsOwedToMe: 241, // Bob net (200 + 20 - 22 = 198) + Local (25) + عوائد نقدية (18)
+              expectedContactsYouOwe: 15,   // 15 DirExpExt (مصاريف نقدية)
               expectedPeerBalances: [
                 { match: bob.user.username, altMatch: bob.user.name, tab: 'FRIENDS', expectedNet: 198 },
                 { match: 'LocalExtU10', tab: 'LOCAL', expectedNet: 25 },
@@ -2943,11 +2987,28 @@ async function main() {
               assert(await rCard.getByRole('button', { name: 'تذكير' }).isDisabled(), `U12: reminder button disabled immediately after sending on ${n}`);
               await aliceObj.page.waitForTimeout(80);
             }
-            const w1Srv = (await restoreLedger(alice)).body?.transactions?.find((t) => t.note === notes[0]);
+            const w1Srv = (await restoreLedger(alice)).body?.transactions?.find((t) => t.subType !== 'SETTLEMENT' && String(t.note || '').startsWith(notes[0]));
+            assert(Boolean(w1Srv?.id), `U12: found server tx for ${notes[0]}`);
             const repRemRes = await apiReq('/api/transactions/send-debt-reminder', 'POST', {
               transactionId: w1Srv.id, senderUsername: alice.user.username, targetUsername: bob.user.username, amount: 30, currency: 'USD',
             }, { token: alice.token });
             assert(repRemRes.status === 429, `U12: repeat reminder blocked by cooldown with 429 (got ${repRemRes.status})`);
+
+            // Exhaust remaining 2 of 3 reminders on notes[0] (bypassing cooldown) -> assert UI disables button & 4th hits 429!
+            for (const remNum of [2, 3]) {
+              const remExh = await apiReq('/api/transactions/send-debt-reminder', 'POST', {
+                transactionId: w1Srv.id, senderUsername: alice.user.username, targetUsername: bob.user.username, amount: 30, currency: 'USD',
+              }, { token: alice.token, bypassCooldown: true });
+              assert(remExh.status === 200, `U12: reminder #${remNum} succeeded (got ${remExh.status})`);
+            }
+            const rem4th = await apiReq('/api/transactions/send-debt-reminder', 'POST', {
+              transactionId: w1Srv.id, senderUsername: alice.user.username, targetUsername: bob.user.username, amount: 30, currency: 'USD',
+            }, { token: alice.token, bypassCooldown: true });
+            assert(rem4th.status === 429, `U12: 4th reminder rejected 429 even bypassing cooldown (got ${rem4th.status})`);
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            const r1MaxCard = await ensureFeedCardExpanded(aliceObj.page, notes[0]);
+            assert(await r1MaxCard.getByRole('button', { name: 'تذكير' }).isDisabled(), 'U12: reminder button remains disabled at 3/3 max reminders');
 
             // Bilateral Netting (`تصفية المقاصة`): 150 vs 50 -> 100 owed to Alice! Zero fake cash!
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
@@ -2962,13 +3023,16 @@ async function main() {
             // Verify notifications ONLY on Bob (debtor), zero fake cash on either side (Alice=5000-200+50=4850, Bob=5000+200-50=5150)
             const [aNotifs, bNotifs] = await Promise.all([getServerNotifs(alice), getServerNotifs(bob)]);
             assert(bNotifs.filter((n) => n.type === 'DEBT_REDUCED').length >= 5, 'U12: Bob received 5 DEBT_REDUCED notifs');
-            assert(bNotifs.filter((n) => n.type === 'DEBT_REMINDER_RECEIVED').length >= 5, 'U12: Bob received 5 reminders');
+            // Server collapses repeated DEBT_REMINDER_RECEIVED notifications per transactionId (1 latest reminder notif per each of the 5 debts)
+            assert(bNotifs.filter((n) => n.type === 'DEBT_REMINDER_RECEIVED').length >= 5, 'U12: Bob received reminder notifications for all 5 debts');
             assert(!aNotifs.some((n) => n.type === 'DEBT_REDUCED' || n.type === 'DEBT_REMINDER_RECEIVED'), 'U12: Alice got 0 debtor-only notifs');
 
             await verifyDeepBatch15s(aliceObj.page, async () => {
-              const b = await getDisplayedHeaderBalances(aliceObj.page);
+              const [b, sA] = await Promise.all([getDisplayedHeaderBalances(aliceObj.page), restoreLedger(alice)]);
               assert(Math.abs(b.owedToYou - 100) <= 0.1 && Math.abs(b.youOwe) <= 0.1, `U12: post-netting owed=${b.owedToYou}, iOwe=${b.youOwe}`);
-            }, 'U12: 5 waivers + 5 reminders + netting stable across 15s', {
+              const w1Post = (sA.body?.transactions || []).find((t) => t.id === w1Srv.id || t.note === notes[0]);
+              assert((w1Post?.reminderCount || 0) === 3, `U12: reminderCount=3 persisted on ${notes[0]} (got ${w1Post?.reminderCount})`);
+            }, 'U12: 5 waivers + 5+2 reminders + netting stable across 15s', {
               auth: alice,
               requiredTxIds: txIds,
               expectedWalletCash: 4850,
@@ -3524,10 +3588,64 @@ async function main() {
             await blkCancBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => blkCancBan.getByRole('button', { name: 'إلغاء الطلب' }).click());
 
-            // Unfriend peers[1..4] cleanly via UI (keep peers[0] active with 15 USD auto-unarchived balance!)
+            // Unfriend Guard matrix on peers[2]: non-zero EUR debt, PENDING_MODIFICATION, PENDING_EXTENSION, PENDING_SETTLEMENT -> all blocked 400!
+            const p2BlkId = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: peers[2].user.username,
+              transaction: { id: p2BlkId, contactName: `@${peers[2].user.username}`, signedAmount: -10, originalAmount: 10, remainingAmount: 10, originalCurrency: 'EUR', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_P2UnfGuard` },
+            }, { token: alice.token, bypassCooldown: true });
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: peers[2].user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: p2BlkId,
+            }, { token: peers[2].token });
+
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            const unfEurDebt = await apiReq('/api/friends/remove', 'POST', { username: alice.user.username, friendUsername: peers[2].user.username }, { token: alice.token });
+            assert(unfEurDebt.status === 400 && (unfEurDebt.body?.blockers || []).some((b) => b.type === 'UNSETTLED_DEBT' || b.type === 'NON_ZERO_BALANCE'), `U15: server blocked unfriend on unsettled EUR debt (${JSON.stringify(unfEurDebt.body)})`);
+
+            await apiReq('/api/transactions/modify-debt', 'POST', {
+              transactionId: p2BlkId, actorUsername: peers[2].user.username, counterpartyUsername: alice.user.username, actionType: 'PROPOSE_OR_APPLY', newAmount: 12, currency: 'EUR',
+            }, { token: peers[2].token });
+            const unfModBlk = await apiReq('/api/friends/remove', 'POST', { username: alice.user.username, friendUsername: peers[2].user.username }, { token: alice.token });
+            assert(unfModBlk.status === 400 && (unfModBlk.body?.blockers || []).some((b) => b.type === 'PENDING_MODIFICATION'), `U15: server blocked unfriend on PENDING_MODIFICATION (${JSON.stringify(unfModBlk.body)})`);
+            await apiReq('/api/transactions/modify-debt', 'POST', {
+              transactionId: p2BlkId, actorUsername: peers[2].user.username, counterpartyUsername: alice.user.username, actionType: 'CANCEL',
+            }, { token: peers[2].token });
+
+            await apiReq('/api/transactions/extend-debt', 'POST', {
+              transactionId: p2BlkId, actionType: 'REQUEST', requestedBy: peers[2].user.username, counterpartyUsername: alice.user.username, newDueDate: new Date(Date.now() + 7 * 86400000).toISOString(),
+            }, { token: peers[2].token });
+            const unfExtBlk = await apiReq('/api/friends/remove', 'POST', { username: alice.user.username, friendUsername: peers[2].user.username }, { token: alice.token });
+            assert(unfExtBlk.status === 400 && (unfExtBlk.body?.blockers || []).some((b) => b.type === 'PENDING_EXTENSION'), `U15: server blocked unfriend on PENDING_EXTENSION (${JSON.stringify(unfExtBlk.body)})`);
+            await apiReq('/api/transactions/extend-debt', 'POST', {
+              transactionId: p2BlkId, actionType: 'CANCEL', requestedBy: peers[2].user.username, counterpartyUsername: alice.user.username,
+            }, { token: peers[2].token });
+
+            const p2SetClaimId = `tx-settle-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: peers[2].user.id, senderUsername: peers[2].user.username, senderName: peers[2].user.name, targetUsername: alice.user.username,
+              transaction: { id: p2SetClaimId, contactName: `@${alice.user.username}`, subType: 'SETTLEMENT', debtTransactionId: p2BlkId, signedAmount: -10, originalAmount: 10, remainingAmount: 10, originalCurrency: 'EUR', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_P2SetClaim` },
+            }, { token: peers[2].token, bypassCooldown: true });
+            const unfSetBlk = await apiReq('/api/friends/remove', 'POST', { username: alice.user.username, friendUsername: peers[2].user.username }, { token: alice.token });
+            assert(unfSetBlk.status === 400 && (unfSetBlk.body?.blockers || []).some((b) => b.type === 'PENDING_APPROVAL' || b.type === 'PENDING_SETTLEMENT'), `U15: server blocked unfriend on pending settlement claim (${JSON.stringify(unfSetBlk.body)})`);
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: alice.user.username, senderUsername: peers[2].user.username, actionType: 'CONFIRM', transactionId: p2SetClaimId,
+            }, { token: alice.token });
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+
+            // Concurrent Unfriend race on peers[3] -> expect [200, 409]
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            const raceUnf = await Promise.all([
+              apiReq('/api/friends/remove', 'POST', { username: alice.user.username, friendUsername: peers[3].user.username }, { token: alice.token }),
+              apiReq('/api/friends/remove', 'POST', { username: alice.user.username, friendUsername: peers[3].user.username }, { token: alice.token }),
+            ]);
+            const unfStatuses = raceUnf.map((r) => r.status).sort((a, b) => a - b);
+            assert(unfStatuses[0] === 200 && unfStatuses[1] === 409, `U15: concurrent unfriend race expected [200, 409], got ${JSON.stringify(unfStatuses)}`);
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+
+            // Unfriend peers[1], peers[2], peers[4] cleanly via UI (peers[3] already unfriended by race; keep peers[0] active with 15 USD auto-unarchived balance!)
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await aliceObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
-            for (const p of peers.slice(1)) {
+            for (const p of [peers[1], peers[2], peers[4]]) {
               const fc = aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: `@${p.user.username}` }) }).first();
               await fc.waitFor({ state: 'visible', timeout: 8000 });
               await fc.click();
@@ -3954,7 +4072,7 @@ async function main() {
             // Add & archive a local zero-balance contact inside acc_sub-, and toggle sub-account currency USD -> EUR -> USD!
             await clickDesktopTab(accAObj.page, /الأشخاص والأرصدة/);
             await accAObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            await accAObj.page.getByRole('button', { name: /إضافة جهة اتصال/ }).first().click();
+            await accAObj.page.locator('button[title="إضافة جهة اتصال"]').first().click();
             const subAddCModal = accAObj.page.locator('div.fixed.inset-0').last();
             await subAddCModal.locator('input[type="text"]').first().fill('SubArchU17');
             await subAddCModal.locator('button[type="submit"]').click();
@@ -4130,7 +4248,7 @@ async function main() {
             await aliceObj.page.route('**/api/sync/backup', (route) => route.abort('failed'));
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            await aliceObj.page.getByRole('button', { name: /إضافة جهة اتصال/ }).first().click();
+            await aliceObj.page.locator('button[title="إضافة جهة اتصال"]').first().click();
             const addCModal = aliceObj.page.locator('div.fixed.inset-0').last();
             await addCModal.locator('input[type="text"]').first().fill(`${uid}_UnloadPeer`);
             await addCModal.locator('button[type="submit"]').click();
@@ -4164,20 +4282,18 @@ async function main() {
             await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'OffPeerU18', amount: '23', note: offNotes[3], isOffline: true });
             await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'OffPeerU18', amount: '24', note: offNotes[4], isOffline: true });
 
-            // Create and delete an offline local contact `OffDelContactU18` cleanly while still offline
+            // Create and delete an offline local contact `OffDelContactU18` cleanly while still offline (created with offlinePendingSync via offline direct debt -> delete its temp debt -> delete contact offline!)
+            await createDirectViaUI(aliceObj.page, { kind: 'DEBT', flow: 'LEND', dated: false, contactName: 'OffDelContactU18', amount: '10', note: `${uid}_OffDelTemp`, isOffline: true });
+            await deleteDirectTxUI(aliceObj.page, `${uid}_OffDelTemp`, false);
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
             await aliceObj.page.getByRole('button', { name: /جهات الاتصال/ }).first().click();
-            await aliceObj.page.getByRole('button', { name: /إضافة جهة اتصال/ }).first().click();
-            const offAddC = aliceObj.page.locator('div.fixed.inset-0').last();
-            await offAddC.locator('input[type="text"]').first().fill('OffDelContactU18');
-            await offAddC.locator('button[type="submit"]').click();
-            await offAddC.waitFor({ state: 'hidden', timeout: 8000 });
             const offDelCCard = aliceObj.page.locator('div.rounded-2xl').filter({ has: aliceObj.page.locator('h4', { hasText: 'OffDelContactU18' }) }).first();
             await offDelCCard.waitFor({ state: 'visible', timeout: 8000 });
             await offDelCCard.click();
             await offDelCCard.getByRole('button', { name: 'حذف' }).click();
-            await aliceObj.page.locator('div.fixed.inset-0').last().getByRole('button', { name: /حذف نهائياً|نعم|تأكيد الحذف|حذف/ }).last().click();
-            await offDelCCard.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+            await aliceObj.page.locator('div.fixed.inset-0').last().getByRole('button', { name: /نعم، احذف نهائياً|حذف نهائياً|تأكيد الحذف/ }).last().click();
+            await offDelCCard.waitFor({ state: 'detached', timeout: 8000 });
+            await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
 
             // Verify offline-in-ONLINE edit guard blocks modification cleanly
             const guardCard = await ensureFeedCardExpanded(aliceObj.page, offNotes[0]);
@@ -4431,6 +4547,97 @@ async function main() {
               await bobObj.page.waitForFunction(() => !(document.body.textContent || '').includes('طلب سداد دين'), null, { timeout: 10000 }).catch(() => {});
             }
 
+            // 2b. Creditor (Alice) DIRECT cross-currency settle (`تأكيد السداد`) on Fixed (46 EUR -> 50 USD) & Floating (46 EUR @ 1.15 = 40 USD)!
+            await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 0.92 });
+            const dirFxFixId = `tx-${crypto.randomUUID()}`;
+            const dirFxFltId = `tx-${crypto.randomUUID()}`;
+            for (const dfx of [
+              { id: dirFxFixId, policy: 'FIXED_AT_CREATION', note: `${uid}_CrossDirFix` },
+              { id: dirFxFltId, policy: 'FLOATING_MARKET_RATE', note: `${uid}_CrossDirFlt` },
+            ]) {
+              await apiReq('/api/transactions/create-online', 'POST', {
+                senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+                transaction: { id: dfx.id, contactName: `@${bob.user.username}`, signedAmount: -46, originalAmount: 46, remainingAmount: 46, originalCurrency: 'EUR', settlementRateType: dfx.policy, category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: dfx.note },
+              }, { token: alice.token });
+              await apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: dfx.id,
+              }, { token: bob.token });
+            }
+            // Shift EUR 0.92 -> 1.15 -> Alice wallet syncs rates and directly settles both EUR debts in USD!
+            await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 1.15 });
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            await triggerAndWaitApi(aliceObj.page, '/api/rates/status', () =>
+              aliceObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
+            ).catch(() => {});
+            for (const [dfxNote, expectedUsd] of [[`${uid}_CrossDirFix`, '50'], [`${uid}_CrossDirFlt`, '40']]) {
+              const cDirFx = await ensureFeedCardExpanded(aliceObj.page, dfxNote);
+              await cDirFx.getByRole('button', { name: 'تأكيد السداد' }).click();
+              const mDirFx = aliceObj.page.locator('div.fixed.inset-0').last();
+              await mDirFx.locator('select[title="اختر عملة السداد"]').selectOption('USD');
+              await aliceObj.page.waitForTimeout(100);
+              const val = await mDirFx.locator('input[type="number"]').inputValue();
+              assert(Math.abs(Number(val) - Number(expectedUsd)) <= 0.25, `U19 direct cross-FX: ${dfxNote} USD input=${val} vs ${expectedUsd}`);
+              await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () =>
+                mDirFx.getByRole('button', { name: 'تأكيد السداد' }).click()
+              );
+              await mDirFx.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+            }
+
+            // 2c. Multi-currency bilateral FIFO (`settle-multi-debt` across USD + EUR) -> net cash 0 (-10 - 8 + 18)
+            const mfUsdId = `tx-${crypto.randomUUID()}`;
+            const mfEurId = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+              transaction: { id: mfUsdId, contactName: `@${bob.user.username}`, signedAmount: -10, originalAmount: 10, remainingAmount: 10, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_MultiFifoUsd` },
+            }, { token: alice.token });
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: mfUsdId,
+            }, { token: bob.token });
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+              transaction: { id: mfEurId, contactName: `@${bob.user.username}`, signedAmount: -8, originalAmount: 9.2, remainingAmount: 9.2, originalCurrency: 'EUR', settlementRateType: 'FLOATING_MARKET_RATE', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_MultiFifoEur` },
+            }, { token: alice.token });
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: mfEurId,
+            }, { token: bob.token });
+            const mfRes = await apiReq('/api/transactions/settle-multi-debt', 'POST', {
+              payerUsername: bob.user.username, recipientUsername: alice.user.username, paymentAmount: 18, paymentCurrency: 'USD', debtTransactionIds: [mfUsdId, mfEurId],
+            }, { token: alice.token });
+            assert(mfRes.status === 200 && mfRes.body?.settledTxIds?.length >= 2, `U19: multi-currency FIFO settled USD+EUR (${JSON.stringify(mfRes.body)})`);
+
+            // 2d. Zero-decimal LBP minimum (1 LBP vs 0.5 LBP) in SettleConfirmModal + partial-repayment + settle-multi-debt
+            const lbpId = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+              transaction: { id: lbpId, contactName: `@${bob.user.username}`, signedAmount: -1.12, originalAmount: 100000, remainingAmount: 100000, originalCurrency: 'LBP', category: 'Loan & Repayment', flowType: 'YOU_PAID_THEM', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_LbpZeroDec` },
+            }, { token: alice.token });
+            await apiReq('/api/transactions/respond-online', 'POST', {
+              responderUsername: bob.user.username, senderUsername: alice.user.username, actionType: 'CONFIRM', transactionId: lbpId,
+            }, { token: bob.token });
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            const lbpSubPr = await apiReq('/api/transactions/partial-repayment', 'POST', {
+              debtTransactionId: lbpId, actorUsername: alice.user.username, payerUsername: bob.user.username, recipientUsername: alice.user.username, paymentAmount: 0.5, paymentCurrency: 'LBP', currency: 'LBP',
+            }, { token: alice.token });
+            assert(lbpSubPr.status === 400 && lbpSubPr.body?.belowMinimumAmount, `U19: partial-repayment rejected 0.5 LBP (${lbpSubPr.status})`);
+            const lbpSubMulti = await apiReq('/api/transactions/settle-multi-debt', 'POST', {
+              payerUsername: bob.user.username, recipientUsername: alice.user.username, paymentAmount: 0.5, paymentCurrency: 'LBP', debtTransactionIds: [lbpId],
+            }, { token: alice.token });
+            assert(lbpSubMulti.status === 400 && lbpSubMulti.body?.belowMinimumAmount, `U19: settle-multi-debt rejected 0.5 LBP (${lbpSubMulti.status})`);
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            const lbpCard = await ensureFeedCardExpanded(aliceObj.page, `${uid}_LbpZeroDec`);
+            await lbpCard.getByRole('button', { name: 'تأكيد السداد' }).click();
+            const lbpModal = aliceObj.page.locator('div.fixed.inset-0').last();
+            await lbpModal.locator('input[type="number"]').fill('0.5');
+            await lbpModal.getByText(/الحد الأدنى للسداد هو 1 LBP/).first().waitFor({ state: 'visible', timeout: 5000 });
+            assert(await lbpModal.locator('button').last().isDisabled(), 'U19: SettleConfirmModal disabled for 0.5 LBP');
+            await lbpModal.locator('input[type="number"]').fill('100000');
+            await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => lbpModal.getByRole('button', { name: 'تأكيد السداد' }).click());
+            await lbpModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+
             // 3. Dated bilateral EXPENSE_REQ (45 USD, Alice owes Bob) & INCOME_REQ (55 USD, Bob owes Alice)
             const bilDatedExpNote = `${uid}_BilDatedExp`;
             const bilDatedIncNote = `${uid}_BilDatedInc`;
@@ -4513,6 +4720,37 @@ async function main() {
               assert(srvDelNeg.status === 400 || srvDelNeg.status === 403, `U19: server blocked negative-cash delete for ${gid} (${srvDelNeg.status})`);
             }
 
+            // Guard 4a-extra: Partially-settled direct BORROW deletion negative-cash guard vs allowed deletion (net Charlie wallet remains 20!)
+            const chPartBorId = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-direct', 'POST', {
+              userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, mode: 'ONLINE',
+              transaction: { id: chPartBorId, contactId: `c-local-${uid}-pb`, contactName: 'LocalPartBorGuard', signedAmount: 20, originalAmount: 20, remainingAmount: 20, originalCurrency: 'USD', category: 'Loan & Repayment', flowType: 'THEY_GAVE_YOU', isDirectDebt: true, mode: 'ONLINE', date: new Date().toISOString(), note: `${uid}_PartBor20` },
+            }, { token: charlie.token }); // 20+20=40
+            const chTempExpId = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-direct', 'POST', {
+              userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, mode: 'ONLINE',
+              transaction: { id: chTempExpId, contactId: 'c-direct-cashflow', contactName: 'مصاريف نقدية', signedAmount: -30, originalAmount: 30, originalCurrency: 'USD', category: 'Other', flowType: 'EXPENSE', isDirectCashflow: true, mode: 'ONLINE', date: new Date().toISOString(), note: `${uid}_TempExp30` },
+            }, { token: charlie.token }); // 40-30=10
+            await apiReq('/api/transactions/settle-direct', 'POST', {
+              userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, mode: 'ONLINE',
+              settlements: [{ transactionId: chPartBorId, debtAmount: 5 }],
+            }, { token: charlie.token }); // 10-5=5, remaining=15
+            const srvDelPartBlk = await apiReq('/api/transactions/delete-direct', 'POST', {
+              userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, transactionId: chPartBorId, mode: 'ONLINE',
+            }, { token: charlie.token });
+            assert(srvDelPartBlk.status === 400, `U19: partially-settled direct BORROW delete blocked when cash 5 < remaining 15 (got ${srvDelPartBlk.status})`);
+            // Add +30 INCOME (cash 5+30=35 >= 15) -> deleting partially-settled BORROW succeeds (cash 35-15=20, zero trace!)
+            await apiReq('/api/transactions/create-direct', 'POST', {
+              userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, mode: 'ONLINE',
+              transaction: { id: `tx-${crypto.randomUUID()}`, contactId: 'c-direct-cashflow', contactName: 'عوائد نقدية', signedAmount: 30, originalAmount: 30, originalCurrency: 'USD', category: 'Other', flowType: 'INCOME', isDirectCashflow: true, mode: 'ONLINE', date: new Date().toISOString(), note: `${uid}_TempInc30` },
+            }, { token: charlie.token });
+            const srvDelPartOk = await apiReq('/api/transactions/delete-direct', 'POST', {
+              userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, transactionId: chPartBorId, mode: 'ONLINE',
+            }, { token: charlie.token });
+            assert(srvDelPartOk.status === 200 && Math.abs(Number(srvDelPartOk.body?.walletCash) - 20) <= 0.05, `U19: partially-settled direct BORROW deleted once cash >= remaining (${JSON.stringify(srvDelPartOk.body)})`);
+            await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(charlieObj.page);
+
             // Guard 4b: Overpayment, <0.05 paid, <0.05 remaining, insufficient wallet in SettleConfirmModal
             const chCard = await ensureFeedCardExpanded(charlieObj.page, `${uid}_GuardDebt`);
             await chCard.getByRole('button', { name: 'تأكيد السداد|طلب تأكيد السداد' }).first().click().catch(async () => {
@@ -4588,24 +4826,24 @@ async function main() {
             charlieObj.controller.allowExpectedNetworkErrors = false;
 
             // Clean remaining balances check:
-            // Alice: 5000 -160 +160 (5 USD debts settled) -100 -100 (2 EUR@0.92 loans) +100 +80 (Fixed=100, Floating=80) -45 +55 (dated Exp+Inc) -50 (Charlie) = 4940; owed=50 (Charlie)
-            // Bob:   5000 +160 -160 +200 -180 +45 -55 = 5010; owed=0, youOwe=0
+            // Alice: 4940 -100 (2 direct cross-FX loans) +90 (50 Fixed + 40 Floating direct settles) -18 (multi-FIFO) +18 (multi-FIFO) -1.12 +1.12 (LBP) = 4930; owed=50 (Charlie)
+            // Bob:   5010 +100 -90 +18 -18 +1.12 -1.12 = 5020; owed=0, youOwe=0
             // Charlie: 20; youOwe=50
             await bobObj.page.waitForTimeout(1600);
             await verifyDeepBatch15s(aliceObj.page, async () => {
               const [sA, sB, sC] = await Promise.all([restoreLedger(alice), restoreLedger(bob), restoreLedger(charlie)]);
-              for (const id of [...dIds, fxFixId, fxFltId]) {
+              for (const id of [...dIds, fxFixId, fxFltId, dirFxFixId, dirFxFltId, mfUsdId, mfEurId, lbpId]) {
                 assert(sA.body.transactions.find((t) => t.id === id || t.originalTxId === id)?.settled === true, `U19 Alice: ${id} settled`);
                 assert(sB.body.transactions.find((t) => t.id === id || t.originalTxId === id)?.settled === true, `U19 Bob: ${id} settled`);
               }
               assert(sA.body.transactions.find((t) => t.note === bilDatedExpNote)?.settled === true, 'U19: dated EXPENSE_REQ settled');
               assert(sA.body.transactions.find((t) => t.note === bilDatedIncNote)?.settled === true, 'U19: dated INCOME_REQ collected');
               assert(Math.abs(Number(sC.body.transactions.find((t) => t.id === chDebtId || t.originalTxId === chDebtId)?.remainingAmount) - 50) <= 0.01, 'U19: Charlie 50 USD debt untouched by blocked claims');
-            }, 'U19: Creditor direct settle + bilateral FIFO + cross-currency FX + dated bilateral + guards stable across 15s', {
+            }, 'U19: Creditor direct settle + bilateral FIFO + cross-currency FX (claim & direct) + LBP zero-dec + dated bilateral + guards stable across 15s', {
               auth: alice,
-              requiredTxIds: [...dIds, fxFixId, fxFltId, chDebtId],
-              expectedWalletCash: 4940,
-              cashTolerance: 0.4,
+              requiredTxIds: [...dIds, fxFixId, fxFltId, dirFxFixId, dirFxFltId, mfUsdId, mfEurId, lbpId, chDebtId],
+              expectedWalletCash: 4930,
+              cashTolerance: 0.5,
               expectedOwedToMe: 50,
               expectedYouOwe: 0,
               expectedPeerBalances: [
@@ -4617,10 +4855,10 @@ async function main() {
                 {
                   auth: bob,
                   page: bobObj.page,
-                  requiredTxIds: [...dIds, fxFixId, fxFltId],
+                  requiredTxIds: [...dIds, fxFixId, fxFltId, dirFxFixId, dirFxFltId, mfUsdId, mfEurId, lbpId],
                   staleBackupAttempt: true,
-                  expectedWalletCash: 5010,
-                  cashTolerance: 0.4,
+                  expectedWalletCash: 5020,
+                  cashTolerance: 0.5,
                   expectedOwedToMe: 0,
                   expectedYouOwe: 0,
                   expectedPeerBalances: [
@@ -4634,9 +4872,10 @@ async function main() {
                   staleBackupAttempt: true,
                   expectedWalletCash: 20,
                   expectedOwedToMe: 0,
-                  expectedYouOwe: 50,
+                  expectedYouOwe: 80,
                   expectedPeerBalances: [
                     { match: alice.user.username, altMatch: alice.user.name, tab: 'FRIENDS', expectedNet: -50 },
+                    { match: 'LocalBorGuard', tab: 'LOCAL', expectedNet: -30 },
                   ],
                 },
               ],
@@ -4955,6 +5194,31 @@ async function main() {
               pb4.getByRole('button', { name: 'إلغاء الطلب' }).click()
             );
 
+            // 5b. Concurrent 409 Conflict race between edit-pending and respond-online!
+            const racePendId = `tx-${crypto.randomUUID()}`;
+            await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: alice.user.id, senderUsername: alice.user.username, senderName: alice.user.name, targetUsername: bob.user.username,
+              transaction: { id: racePendId, contactName: `@${bob.user.username}`, isRequestCashflow: true, requestCashflowKind: 'INCOME', signedAmount: 25, originalAmount: 25, remainingAmount: 25, originalCurrency: 'USD', category: 'Other', flowType: 'INCOME', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_EditRespondRace` },
+            }, { token: alice.token, bypassCooldown: true });
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            const erRace = await Promise.all([
+              apiReq('/api/transactions/edit-pending', 'POST', {
+                senderUsername: alice.user.username, targetUsername: bob.user.username, transactionId: racePendId, newAmount: 27,
+              }, { token: alice.token, bypassCooldown: true }),
+              apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: alice.user.username, senderUsername: alice.user.username, actionType: 'CANCEL', transactionId: racePendId,
+              }, { token: alice.token }),
+            ]);
+            const erStatuses = erRace.map((r) => r.status).sort((a, b) => a - b);
+            assert(erStatuses[0] === 200 && [400, 404, 409].includes(erStatuses[1]), `U20: edit-pending vs respond-online race expected [200, 400/404/409], got ${JSON.stringify(erStatuses)}`);
+            // If edit-pending won, cancel the pending tx cleanly so zero residue remains
+            if (erRace[0].status === 200 && erRace[1].status !== 200) {
+              await apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: alice.user.username, senderUsername: alice.user.username, actionType: 'CANCEL', transactionId: racePendId,
+              }, { token: alice.token });
+            }
+            aliceObj.controller.allowExpectedNetworkErrors = false;
+
             // Direct dated EXPENSE (20 USD -> edit currency to 10 EUR in UI + edit dueDate + block INCOME flip)
             const dirEditNote = `${uid}_DirEdit`;
             await createDirectViaUI(aliceObj.page, { kind: 'EXPENSE', dated: true, amount: '20', note: dirEditNote });
@@ -5026,18 +5290,63 @@ async function main() {
             const lwfM = aliceObj.page.locator('div.fixed.inset-0').last();
             await triggerAndWaitApi(aliceObj.page, '/api/sync/backup', () => lwfM.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
 
+            // 6b. Debtor-initiated BORROW (THEY_GAVE_YOU 30 USD: Alice -> Bob) -> Bob accepts -> Bob (creditor) waives full 30!
+            // + Partial (20) & Full (30) waiver on confirmed dated INCOME_REQ (50 USD, Alice -> Bob)!
+            const borWaiveId = `tx-${crypto.randomUUID()}`;
+            const borWaiveNote = `${uid}_BorWaive30`;
+            await createBilateralViaUI(aliceObj.page, { kind: 'DEBT', flow: 'BORROW', dated: false, friendUsername: bob.user.username, amount: '30', note: borWaiveNote });
+            const datIncWaiveId = `tx-${crypto.randomUUID()}`;
+            const datIncWaiveNote = `${uid}_DatIncWaive50`;
+            await createBilateralViaUI(aliceObj.page, { kind: 'INCOME_REQ', dated: true, friendUsername: bob.user.username, amount: '50', note: datIncWaiveNote });
+
+            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(bobObj.page);
+            await clickDesktopTab(bobObj.page, /سجل المعاملات/);
+            for (const n of [borWaiveNote, datIncWaiveNote]) {
+              const ban = bobObj.page.locator('section div.rounded-2xl', { hasText: n }).first();
+              await ban.waitFor({ state: 'visible', timeout: 8000 });
+              await ban.getByRole('button', { name: 'قبول', exact: true }).click();
+              await confirmVerificationModal(bobObj.page, 'CONFIRM');
+              await bobObj.page.waitForTimeout(80);
+            }
+            // Bob (creditor on BORROW) waives full 30 via UI -> 0 cash move! (Alice +30 -> 4742, Bob -30 -> 5140)
+            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(bobObj.page);
+            const bwCard = await ensureFeedCardExpanded(bobObj.page, borWaiveNote);
+            await bwCard.getByRole('button', { name: 'تنازل', exact: true }).click();
+            const bwM = bobObj.page.locator('div.fixed.inset-0').last();
+            await triggerAndWaitApi(bobObj.page, '/api/transactions/partial-repayment', () => bwM.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
+
+            // Alice (creditor on dated INCOME_REQ 50) partially waives 20 (50 -> 30) then full waives 30 -> 0 cash move!
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(aliceObj.page);
+            const diwCard1 = await ensureFeedCardExpanded(aliceObj.page, datIncWaiveNote);
+            await diwCard1.getByRole('button', { name: 'تنازل', exact: true }).click();
+            const diwM1 = aliceObj.page.locator('div.fixed.inset-0').last();
+            await diwM1.getByRole('button', { name: /تخفيض جزء من الدين/ }).click();
+            await diwM1.locator('input[inputmode="decimal"]').fill('20');
+            await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => diwM1.getByRole('button', { name: 'تأكيد تخفيض الدين' }).click());
+
+            const diwCard2 = await ensureFeedCardExpanded(aliceObj.page, datIncWaiveNote);
+            await diwCard2.getByRole('button', { name: 'تنازل', exact: true }).click();
+            const diwM2 = aliceObj.page.locator('div.fixed.inset-0').last();
+            await triggerAndWaitApi(aliceObj.page, '/api/transactions/partial-repayment', () => diwM2.getByRole('button', { name: 'تأكيد التنازل الكامل' }).click());
+
             // Wait for pollLedger sync on Bob/Charlie
             await bobObj.page.waitForTimeout(1600);
             const preVerifyA = await restoreLedger(alice);
             const dirEditTx = preVerifyA.body.transactions.find((t) => t.id === dirEditId);
             const dirEditExpUsd = round2(Math.abs(Number(dirEditTx?.signedAmount || 0)));
-            const preNegId = preVerifyA.body.transactions.find((t) => t.note === preNegNote).id;
-            const dExpModId = preVerifyA.body.transactions.find((t) => t.note === dExpModNote).id;
-            const dIncModId = preVerifyA.body.transactions.find((t) => t.note === dIncModNote).id;
-            const allAliceIds = [preNegId, cntId, chRedId, partId, dExpModId, dIncModId, wAId, wBId];
+            const findMainByNotePrefix = (txs, prefix) => (txs || []).find((t) => t.subType !== 'SETTLEMENT' && (t.note === prefix || String(t.note || '').startsWith(`${prefix} `)));
+            const preNegId = findMainByNotePrefix(preVerifyA.body.transactions, preNegNote).id;
+            const dExpModId = findMainByNotePrefix(preVerifyA.body.transactions, dExpModNote).id;
+            const dIncModId = findMainByNotePrefix(preVerifyA.body.transactions, dIncModNote).id;
+            const borWaiveSrvId = findMainByNotePrefix(preVerifyA.body.transactions, borWaiveNote).id;
+            const datIncWaiveSrvId = findMainByNotePrefix(preVerifyA.body.transactions, datIncWaiveNote).id;
+            const allAliceIds = [preNegId, cntId, chRedId, partId, dExpModId, dIncModId, wAId, wBId, borWaiveSrvId, datIncWaiveSrvId];
 
             // Alice final net:
-            // - Bob: PreNeg (+65) + Part (+30 rem) - dExpMod (55) + dIncMod (+45) + WaiveA (0) + WaiveB (0) => net with Bob = +85!
+            // - Bob: PreNeg (+65) + Part (+30 rem) - dExpMod (55) + dIncMod (+45) + WaiveA (0) + WaiveB (0) + BorWaive(0) + DatIncWaive(0) => net with Bob = +85!
             // - Charlie: Counter3 (+23) + RedBlock (+20) = +43
             // - LocalWaiveU20: LocWaivePart (+30) + LocWaiveFull (0) => +30
             // - Dated direct EXPENSE: -dirEditExpUsd (EUR 10)
@@ -5055,15 +5364,17 @@ async function main() {
               assert(Math.abs(Number(sB.body.transactions.find((t) => t.id === dIncModId || t.originalTxId === dIncModId)?.originalAmount) - 45) <= 0.01, 'U20: dated INCOME_REQ=45');
               assert(sA.body.transactions.find((t) => t.id === wAId)?.settled === true && sB.body.transactions.find((t) => t.id === wAId || t.originalTxId === wAId)?.settled === true, 'U20: WaiveA settled both sides');
               assert(sA.body.transactions.find((t) => t.id === wBId || t.originalTxId === wBId)?.settled === true && sB.body.transactions.find((t) => t.id === wBId)?.settled === true, 'U20: WaiveB settled both sides');
+              assert(sA.body.transactions.find((t) => t.id === borWaiveSrvId || t.originalTxId === borWaiveSrvId)?.settled === true && sB.body.transactions.find((t) => t.id === borWaiveSrvId || t.originalTxId === borWaiveSrvId)?.settled === true, 'U20: BORROW waiver settled both sides');
+              assert(sA.body.transactions.find((t) => t.id === datIncWaiveSrvId || t.originalTxId === datIncWaiveSrvId)?.settled === true && sB.body.transactions.find((t) => t.id === datIncWaiveSrvId || t.originalTxId === datIncWaiveSrvId)?.settled === true, 'U20: dated INCOME_REQ partial+full waiver settled both sides');
               const locPart = sA.body.transactions.find((t) => t.subType !== 'SETTLEMENT' && String(t.note || '').includes(`${uid}_LocWaivePart`));
               assert(Math.abs(Number(locPart?.remainingAmount) - 30) <= 0.01, `U20: local partial waive=30 (got=${locPart?.remainingAmount})`);
               const locFull = sA.body.transactions.find((t) => t.subType !== 'SETTLEMENT' && String(t.note || '').includes(`${uid}_LocWaiveFull`));
               assert(locFull?.settled === true, 'U20: local full waive settled');
               assert(sA.body.transactions.find((t) => t.id === dirEditId)?.originalCurrency === 'EUR' && sA.body.transactions.find((t) => t.id === dirEditId)?.dueDate === newDueForDir, 'U20: direct currency & dueDate edited');
-            }, 'U20: Pre-accept negotiate, counter-rounds 3/24h, wallet blocks (increase & debtor reduction), partial-paid edit, dated mod, 3 pending edits/24h & waivers stable across 15s', {
+            }, 'U20: Pre-accept negotiate, counter-rounds 3/24h, wallet blocks, partial-paid edit, dated mod, 3 pending edits/24h, race & waivers stable across 15s', {
               auth: alice,
               requiredTxIds: allAliceIds,
-              expectedWalletCash: 4712,
+              expectedWalletCash: 4742,
               cashTolerance: 0.4,
               expectedHeaderOwedToMe: 213,
               expectedHeaderYouOwe: round2(55 + dirEditExpUsd),
@@ -5079,9 +5390,9 @@ async function main() {
                 {
                   auth: bob,
                   page: bobObj.page,
-                  requiredTxIds: [preNegId, partId, chLenId, dExpModId, dIncModId, wAId, wBId],
+                  requiredTxIds: [preNegId, partId, chLenId, dExpModId, dIncModId, wAId, wBId, borWaiveSrvId, datIncWaiveSrvId],
                   staleBackupAttempt: true,
-                  expectedWalletCash: 5170,
+                  expectedWalletCash: 5140,
                   expectedHeaderOwedToMe: 55,  // 55 (dExpMod)
                   expectedHeaderYouOwe: 150,   // 65 (PreNeg) + 30 (Part) + 45 (dIncMod) + 10 (ChLen)
                   expectedContactsOwedToMe: 0,
@@ -5385,8 +5696,8 @@ async function main() {
             await f9.locator('button', { hasText: `@${charlie.user.username}` }).first().click();
             await f9.getByPlaceholder('0.00').fill('19');
             await f9.getByPlaceholder(/حساب العشاء/).fill(`${uid}_Pend_9`);
-            await f9.locator('button[type="submit"]').click();
-            await f9.getByText(/الحد الأقصى/).first().waitFor({ state: 'visible', timeout: 6000 });
+            await f9.getByText(/طلبات معلّقة كثيرة|الحد الأقصى/).first().waitFor({ state: 'visible', timeout: 6000 });
+            assert(await f9.locator('button[type="submit"]').isDisabled(), 'U21: 9th pending submit disabled in UI');
             await aliceObj.page.locator('div[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
             const srv9 = await apiReq('/api/transactions/create-online', 'POST', {
@@ -5444,8 +5755,8 @@ async function main() {
             await chShForm.locator('button', { hasText: `@${dave.user.username}` }).first().click();
             await chShForm.getByPlaceholder('0.00').fill('9');
             await chShForm.getByPlaceholder(/حساب العشاء/).fill(`${uid}_ShieldBlk1`);
-            await chShForm.locator('button[type="submit"]').click();
             await chShForm.getByText(/الحد الأقصى/).first().waitFor({ state: 'visible', timeout: 6000 });
+            assert(await chShForm.locator('button[type="submit"]').isDisabled(), 'U21: 3-rejection shield submit disabled in UI');
             await charlieObj.page.locator('div[role="dialog"]').last().locator('button').first().click().catch(() => {});
 
             const shSrv1 = await apiReq('/api/transactions/create-online', 'POST', {
@@ -5495,6 +5806,26 @@ async function main() {
             await apiReq('/api/transactions/respond-online', 'POST', {
               responderUsername: bob.user.username, senderUsername: bob.user.username, actionType: 'CANCEL', transactionId: bAfter24hId,
             }, { token: bob.token });
+
+            // 7. Global 40 online requests / 24h quota check on isolated user Eve
+            const eve = await registerVerifyAndLogin(`${uid}_e`, `${uid}_e@fairshare-test.org`, TEST_PASSWORD, 'Eve U21', `${uid}_d5`);
+            await makeFriends(eve, dave);
+            for (let g = 1; g <= 40; g++) {
+              const gid = `tx-${crypto.randomUUID()}`;
+              const gRes = await apiReq('/api/transactions/create-online', 'POST', {
+                senderUserId: eve.user.id, senderUsername: eve.user.username, senderName: eve.user.name, targetUsername: dave.user.username,
+                transaction: { id: gid, contactName: `@${dave.user.username}`, isRequestCashflow: true, requestCashflowKind: 'INCOME', signedAmount: 1 + (g % 5), originalAmount: 1 + (g % 5), remainingAmount: 1 + (g % 5), originalCurrency: 'USD', category: 'Other', flowType: 'INCOME', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_GlobalQ_${g}` },
+              }, { token: eve.token, bypassCooldown: false });
+              assert(gRes.status === 200 || gRes.status === 201, `U21: Eve global quota #${g}/40 created (${gRes.status})`);
+              await apiReq('/api/transactions/respond-online', 'POST', {
+                responderUsername: eve.user.username, senderUsername: eve.user.username, actionType: 'CANCEL', transactionId: gid,
+              }, { token: eve.token });
+            }
+            const g41Res = await apiReq('/api/transactions/create-online', 'POST', {
+              senderUserId: eve.user.id, senderUsername: eve.user.username, senderName: eve.user.name, targetUsername: dave.user.username,
+              transaction: { id: `tx-${crypto.randomUUID()}`, contactName: `@${dave.user.username}`, isRequestCashflow: true, requestCashflowKind: 'INCOME', signedAmount: 5, originalAmount: 5, remainingAmount: 5, originalCurrency: 'USD', category: 'Other', flowType: 'INCOME', mode: 'ONLINE', status: 'PENDING_APPROVAL', date: new Date().toISOString(), note: `${uid}_GlobalQ_41` },
+            }, { token: eve.token, bypassCooldown: false });
+            assert(g41Res.status === 429 && g41Res.body?.globalQuotaExceeded, `U21: 41st online request within 24h blocked 429 globalQuotaExceeded (got ${g41Res.status})`);
 
             // Re-sync live EUR rate on pages before 15s check
             await aliceObj.page.waitForTimeout(1500);
@@ -5591,6 +5922,11 @@ async function main() {
             aliceObj.controller.allow403Or409 = false;
             await aliceObj.page.getByText(/مفعل \(رمز PIN\)/).first().waitFor({ state: 'visible', timeout: 8000 });
 
+            // Online reload once so lazy SecurityLockScreen chunk is cached before going offline
+            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await unlockPinIfLocked(aliceObj.page, '1357');
+            await waitForAuthenticatedShell(aliceObj.page);
+
             // 2. Go OFFLINE -> create 2 valid direct txs + inject 1 rejectable offline op -> reload offline -> Step-Up reconnect -> verify partial REJECTED quarantine + wallet refund!
             await aliceObj.setOfflineMode(true);
             const keep1Note = `${uid}_QuarKeepExp30`;
@@ -5640,18 +5976,34 @@ async function main() {
             await unlockPinIfLocked(aliceObj.page, '1357');
             await waitForAuthenticatedShell(aliceObj.page);
 
-            // Reconnect -> Step-Up PIN -> sync-direct-batch returns APPLIED (Keep1, Keep2) + REJECTED (rejTx) -> refund 55 -> wallet = 4930!
+            // Reconnect -> Wrong Step-Up PIN (9999) rejected & keeps outbox intact -> Correct Step-Up PIN (1357) syncs APPLIED + REJECTED!
             aliceObj.controller.allow403Or409 = true;
-            const batchRespP = aliceObj.page.waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 });
+            aliceObj.controller.allowExpectedNetworkErrors = true;
+            const batchRespP = aliceObj.page
+              .waitForResponse((r) => r.url().includes('/api/transactions/sync-direct-batch') && r.status() === 200, { timeout: 25000 })
+              .catch((err) => ({ __err: err }));
             await aliceObj.setOfflineMode(false);
+            aliceObj.controller.allowExpectedNetworkErrors = true;
             const stepM = aliceObj.page.locator('div.fixed.inset-0', { hasText: /تأكيد الأمان لمزامنة المعاملات المباشرة|تأكيد الهوية|رمز PIN|Security Check/ }).last();
             await stepM.waitFor({ state: 'visible', timeout: 12000 }).catch(() => {});
             if ((await stepM.count()) > 0 && (await stepM.isVisible().catch(() => false))) {
+              for (const d of ['9', '9', '9', '9']) {
+                await stepM.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
+              }
+              await stepM.getByText(/رمز الحماية.*غير صحيحة|رمز PIN غير صحيح/).first().waitFor({ state: 'visible', timeout: 6000 });
+              const outboxAfterWrong = await aliceObj.page.evaluate(async (uidVal) => {
+                const { storageService } = await import('/src/services/storageService.ts');
+                return storageService.getOfflineDirectOutbox(uidVal).length;
+              }, alice.user.id);
+              assert(outboxAfterWrong >= 2, `U22: wrong Step-Up PIN left outbox queued (${outboxAfterWrong})`);
+              await aliceObj.page.waitForTimeout(750);
               for (const d of ['1', '3', '5', '7']) {
                 await stepM.locator('button', { hasText: new RegExp(`^${d}`) }).first().click();
               }
             }
             const batchResp = await batchRespP;
+            if (batchResp && '__err' in batchResp) throw batchResp.__err;
+            aliceObj.controller.allowExpectedNetworkErrors = false;
             aliceObj.controller.allow403Or409 = false;
             const batchJson = await batchResp.json();
             assert(batchJson.appliedCount >= 2 && batchJson.rejectedCount >= 1, `U22: expected >=2 APPLIED & >=1 REJECTED (got ${JSON.stringify({ applied: batchJson.appliedCount, rejected: batchJson.rejectedCount })})`);

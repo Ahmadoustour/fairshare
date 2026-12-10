@@ -2100,6 +2100,182 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         });
       expect(lenderAfterRej.body.walletCash).toBe(400);
     });
+
+    test('8.5 Pre-accept modification ACCEPT on PENDING_APPROVAL settles exact wallets for both LEND (prepaid sender) and BORROW (un-prepaid creditor) without double-delta or zeroing recipient', async () => {
+      const ts = Date.now();
+      const alice = `w_preneg_a_${ts}`;
+      const bob = `w_preneg_b_${ts}`;
+      const { idA: aliceId, tokenA: aliceToken, idB: bobId, tokenB: bobToken } = await setupFriends(alice, bob, 500, 100);
+
+      // Case A: Alice sends LEND 80 (Alice prepaid to 420, Bob untouched at 100); Bob proposes 65; Alice accepts -> Alice=435 (-65 net), Bob=165 (+65 net)
+      const txLendId = `tx_preneg_lend_${ts}`;
+      const cLend = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: aliceId,
+          senderUsername: alice,
+          senderName: alice,
+          targetUsername: bob,
+          transaction: {
+            id: txLendId,
+            contactName: bob,
+            targetUsername: bob,
+            senderUsername: alice,
+            signedAmount: -80,
+            flowType: 'YOU_PAID_THEM',
+            originalAmount: 80,
+            originalCurrency: 'USD',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(cLend.status).toBe(200);
+
+      const propLend = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${bobToken}`)
+        .send({
+          transactionId: txLendId,
+          actorUsername: bob,
+          counterpartyUsername: alice,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 65,
+          currency: 'USD',
+        });
+      expect(propLend.status).toBe(200);
+
+      const accLend = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .send({
+          transactionId: txLendId,
+          actorUsername: alice,
+          counterpartyUsername: bob,
+          actionType: 'ACCEPT',
+        });
+      expect(accLend.status).toBe(200);
+
+      const [aAfterLend, bAfterLend] = await Promise.all([
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${aliceToken}`).send({ userId: aliceId, accountId: aliceId, mode: 'ONLINE' }),
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${bobToken}`).send({ userId: bobId, accountId: bobId, mode: 'ONLINE' }),
+      ]);
+      expect(aAfterLend.body.walletCash).toBe(435);
+      expect(bAfterLend.body.walletCash).toBe(165);
+
+      // Case B: Alice sends BORROW 80 from Bob (Alice=435, Bob=165 while pending); Alice proposes 65; Bob (un-prepaid creditor) accepts -> Bob=100 (-65), Alice=500 (+65)
+      const txBorId = `tx_preneg_bor_${ts}`;
+      const cBor = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: aliceId,
+          senderUsername: alice,
+          senderName: alice,
+          targetUsername: bob,
+          transaction: {
+            id: txBorId,
+            contactName: bob,
+            targetUsername: bob,
+            senderUsername: alice,
+            signedAmount: 80,
+            flowType: 'THEY_GAVE_YOU',
+            originalAmount: 80,
+            originalCurrency: 'USD',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      expect(cBor.status).toBe(200);
+
+      const propBor = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${aliceToken}`)
+        .send({
+          transactionId: txBorId,
+          actorUsername: alice,
+          counterpartyUsername: bob,
+          actionType: 'PROPOSE_OR_APPLY',
+          newAmount: 65,
+          currency: 'USD',
+        });
+      expect(propBor.status).toBe(200);
+
+      const accBor = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${bobToken}`)
+        .send({
+          transactionId: txBorId,
+          actorUsername: bob,
+          counterpartyUsername: alice,
+          actionType: 'ACCEPT',
+        });
+      expect(accBor.status).toBe(200);
+
+      const [aAfterBor, bAfterBor] = await Promise.all([
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${aliceToken}`).send({ userId: aliceId, accountId: aliceId, mode: 'ONLINE' }),
+        request(app).post('/api/sync/restore').set('Authorization', `Bearer ${bobToken}`).send({ userId: bobId, accountId: bobId, mode: 'ONLINE' }),
+      ]);
+      expect(aAfterBor.body.walletCash).toBe(500);
+      expect(bAfterBor.body.walletCash).toBe(100);
+    });
+
+    test('8.6 Enforces strict 3-reminder cap per debt even when x-bypass-cooldown is true', async () => {
+      const ts = Date.now();
+      const cred = `w_rem_c_${ts}`;
+      const deb = `w_rem_d_${ts}`;
+      const { idA: credId, tokenA: credToken, tokenB: debToken } = await setupFriends(cred, deb, 400, 100);
+
+      const txRemId = `tx_rem_cap_${ts}`;
+      await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${credToken}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUserId: credId,
+          senderUsername: cred,
+          senderName: cred,
+          targetUsername: deb,
+          transaction: {
+            id: txRemId,
+            contactName: deb,
+            targetUsername: deb,
+            senderUsername: cred,
+            signedAmount: -50,
+            flowType: 'YOU_PAID_THEM',
+            originalAmount: 50,
+            originalCurrency: 'USD',
+            date: new Date().toISOString(),
+            mode: 'ONLINE',
+            status: 'PENDING_APPROVAL',
+          },
+        });
+      await request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${debToken}`)
+        .send({ responderUsername: deb, senderUsername: cred, actionType: 'CONFIRM', transactionId: txRemId });
+
+      for (const n of [1, 2, 3]) {
+        const r = await request(app)
+          .post('/api/transactions/send-debt-reminder')
+          .set('Authorization', `Bearer ${credToken}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({ transactionId: txRemId, senderUsername: cred, targetUsername: deb, amount: 50, currency: 'USD' });
+        expect(r.status).toBe(200);
+        expect(n).toBeLessThanOrEqual(3);
+      }
+
+      const r4 = await request(app)
+        .post('/api/transactions/send-debt-reminder')
+        .set('Authorization', `Bearer ${credToken}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ transactionId: txRemId, senderUsername: cred, targetUsername: deb, amount: 50, currency: 'USD' });
+      expect(r4.status).toBe(429);
+    });
   });
 });
 

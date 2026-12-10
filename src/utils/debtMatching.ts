@@ -1424,6 +1424,62 @@ export function evaluateIncomingDebtModificationWalletSufficiency(
 
   const isCreditor = (tx.signedAmount || 0) < 0;
   const modDelta = Number(pendingMod.deltaAmount || 0);
+  const wasPendingApproval = tx.status === 'PENDING_APPROVAL';
+  const isPrepaidCreditor = Boolean(isCreditor && tx.serverPrepaidDeducted === true && !tx.serverPrepaidRefunded);
+
+  if (wasPendingApproval) {
+    if (!isCreditor) {
+      return {
+        isInsufficient: false,
+        isCreditorIncrease: false,
+        isDebtorDecrease: false,
+        requiredCashInWallet: 0,
+        maxAllowedTotalAmount: null,
+        projectedWalletCash: safeWalletCash,
+        modCurrency: modCurr,
+      };
+    }
+    const approvedNewAmt = Math.max(0, Number(pendingMod.newAmount || 0));
+    const neededModAmt = isPrepaidCreditor ? Math.max(0, modDelta) : approvedNewAmt;
+    if (neededModAmt <= 0.001) {
+      return {
+        isInsufficient: false,
+        isCreditorIncrease: false,
+        isDebtorDecrease: false,
+        requiredCashInWallet: 0,
+        maxAllowedTotalAmount: null,
+        projectedWalletCash: safeWalletCash,
+        modCurrency: modCurr,
+      };
+    }
+    const requiredCashInWallet =
+      modCurr === walletCurrency
+        ? neededModAmt
+        : convertForTransaction(tx, neededModAmt, modCurr, walletCurrency);
+    const projectedWalletCash = safeWalletCash - requiredCashInWallet;
+    const isInsufficient = projectedWalletCash < -0.001;
+    const prevAmt = Number(
+      pendingMod.previousAmount ?? tx.remainingAmount ?? tx.originalAmount ?? Math.abs(tx.signedAmount || 0)
+    );
+    const availInModCurr =
+      walletCurrency === modCurr
+        ? Math.max(0, safeWalletCash)
+        : convertForTransaction(tx, Math.max(0, safeWalletCash), walletCurrency, modCurr);
+    const maxAllowedTotalAmount = floorCurrencyPrecision(
+      (isPrepaidCreditor ? prevAmt : 0) + availInModCurr,
+      modCurr
+    );
+    return {
+      isInsufficient,
+      isCreditorIncrease: true,
+      isDebtorDecrease: false,
+      requiredCashInWallet,
+      maxAllowedTotalAmount,
+      projectedWalletCash,
+      modCurrency: modCurr,
+    };
+  }
+
   const isCreditorIncrease = isCreditor && modDelta > 0.001;
   const isDebtorDecrease = !isCreditor && modDelta < -0.001;
 

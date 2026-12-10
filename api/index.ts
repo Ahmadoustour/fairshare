@@ -24319,8 +24319,14 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       return res.status(400).json({ success: false, error: 'معرف المعاملة مطلوب' });
     }
 
-    if (amount !== undefined && (!Number.isFinite(Number(amount)) || Number(amount) < 0.05)) {
-      return res.status(400).json({ success: false, error: 'لا يمكن سداد أو اعتماد مبلغ أقل من 0.05 بأي عملة' });
+    const preRespCurr = String(currency || '').trim().toUpperCase();
+    const preRespMin = preRespCurr && isZeroDecServer(preRespCurr) ? 1 : 0.05;
+    if (amount !== undefined && (!Number.isFinite(Number(amount)) || Number(amount) < preRespMin)) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: true,
+        error: `لا يمكن سداد أو اعتماد مبلغ أقل من ${preRespMin}${preRespCurr ? ` ${preRespCurr}` : ' بأي عملة'}`,
+      });
     }
 
     const respTxAliases = expandTxLockAliases(cleanTxId);
@@ -26661,7 +26667,7 @@ app.post('/api/transactions/send-debt-reminder', async (req, res) => {
     const lastSentMem = reminderCooldownMap.get(cooldownKey);
     const lastSent = Math.max(lastSentMem || 0, maxLastReminderSentAt || 0);
 
-    if (!bypassCooldown && (maxReminderCount >= 3 || (lastSent && nowMs - lastSent < cooldownMs))) {
+    if (maxReminderCount >= 3 || (!bypassCooldown && lastSent && nowMs - lastSent < cooldownMs)) {
       return res.status(429).json({
         success: false,
         error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
@@ -29157,12 +29163,14 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
 
     if (updates.originalAmount !== undefined) {
       const numAmt = Number(updates.originalAmount);
-      if (isNaN(numAmt) || !isFinite(numAmt) || numAmt < 0.05 || numAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
+      const rawEditCurr = updates.originalCurrency ? String(updates.originalCurrency).trim().toUpperCase() : '';
+      const preEditMin = rawEditCurr && isZeroDecServer(rawEditCurr) ? 1 : 0.05;
+      if (isNaN(numAmt) || !isFinite(numAmt) || numAmt < preEditMin || numAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
         return res.status(400).json({
           success: false,
           error: numAmt > MAX_SAFE_FINANCIAL_AMOUNT
             ? (isArEdit ? 'المبلغ المعدل يتجاوز الحد الأقصى المسموح به مالياً' : 'Edited amount exceeds maximum safe financial limit')
-            : 'المبلغ المعدل لا يمكن أن يكون أقل من 0.05 بأي عملة',
+            : `المبلغ المعدل لا يمكن أن يكون أقل من ${preEditMin}${rawEditCurr ? ` ${rawEditCurr}` : ' بأي عملة'}`,
         });
       }
     }
@@ -30890,17 +30898,75 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         const creditorModKeySet = new Set([creditorUser?.id?.toLowerCase(), sanitizeUsername(creditorUser?.username)].filter(Boolean) as string[]);
         const debtorModKeySet = new Set([debtorUser?.id?.toLowerCase(), sanitizeUsername(debtorUser?.username)].filter(Boolean) as string[]);
 
-        const modOutflowParty = modDelta > 0.001 ? creditorUser : (modDelta < -0.001 ? debtorUser : undefined);
-        const modOutflowKeys = modDelta > 0.001 ? creditorModKeySet : debtorModKeySet;
-        if (!isDatedRequestCashflow && Math.abs(modDelta) > 0.001 && (modOutflowParty || modOutflowKeys.size > 0)) {
-          const outflowWallet = resolveCanonicalOnlineWalletServer(ledgers, modOutflowParty, modOutflowKeys, modCurr);
-          const reqInPayCurr = serverConvertForTransaction(refTx, Math.abs(modDelta), modCurr, outflowWallet.currency);
-          if (outflowWallet.cash < reqInPayCurr - 0.001) {
-            return res.status(400).json({
-              success: false,
-              insufficientWalletCash: true,
-              error: `⛔ لا يوجد رصيد كافي في المحفظة لإتمام هذا التعديل (${outflowWallet.cash} ${outflowWallet.currency}). المطلوب: ${reqInPayCurr} ${outflowWallet.currency}`,
-            });
+        let refWasPendingApproval = refTx.status === 'PENDING_APPROVAL';
+        let refWasPrepaidOnServer = refTx.serverPrepaidDeducted === true;
+        let refWasPrepaidRefunded = refTx.serverPrepaidRefunded === true;
+        let refPrepaidAmt: number | undefined = typeof refTx.serverPrepaidAmount === 'number' ? refTx.serverPrepaidAmount : undefined;
+        let refPrepaidCurr: string | undefined = refTx.serverPrepaidCurrency ? String(refTx.serverPrepaidCurrency).toUpperCase() : undefined;
+        for (const [, e] of Object.entries(ledgers)) {
+          if (!Array.isArray(e?.transactions)) continue;
+          for (const t of e.transactions) {
+            if (!isModTxIdMatch(t, refTx)) continue;
+            if (t.status === 'PENDING_APPROVAL') refWasPendingApproval = true;
+            if (t.serverPrepaidDeducted === true) refWasPrepaidOnServer = true;
+            if (t.serverPrepaidRefunded === true) refWasPrepaidRefunded = true;
+            if (refPrepaidAmt === undefined && typeof t.serverPrepaidAmount === 'number') refPrepaidAmt = t.serverPrepaidAmount;
+            if (!refPrepaidCurr && t.serverPrepaidCurrency) refPrepaidCurr = String(t.serverPrepaidCurrency).toUpperCase();
+          }
+        }
+        const origSenderCleanForMod = sanitizeUsername(refTx.senderUsername);
+        const creditorCleanForMod = sanitizeUsername(creditorUser?.username);
+        const isCreditorOrigSenderForMod = Boolean(
+          !origSenderCleanForMod || !creditorCleanForMod || origSenderCleanForMod === creditorCleanForMod
+        );
+        const isCreditorPrepaidOnPending = Boolean(
+          refWasPendingApproval &&
+          refWasPrepaidOnServer &&
+          !refWasPrepaidRefunded &&
+          isCreditorOrigSenderForMod
+        );
+
+        let pendingCredWalletCurr = modCurr;
+        let pendingCredDeltaInCredW = 0;
+        let pendingDebDeltaInModCurr = 0;
+
+        if (!isDatedRequestCashflow) {
+          if (refWasPendingApproval) {
+            const credWallet = resolveCanonicalOnlineWalletServer(ledgers, creditorUser, creditorModKeySet, modCurr);
+            pendingCredWalletCurr = credWallet.currency;
+            const ratePreviewNextTx = refTx.settlementRateType === 'FIXED_AT_CREATION'
+              ? { ...refTx, fixedRateFromUSD: modRate }
+              : refTx;
+            const newAmtInCredW = serverConvertForTransaction(ratePreviewNextTx, approvedNewAmt, modCurr, credWallet.currency);
+            const oldPrepaidInCredW = isCreditorPrepaidOnPending
+              ? serverConvertForTransaction(refTx, refPrepaidAmt ?? prevAmt, refPrepaidCurr || refOrigCurr, credWallet.currency)
+              : 0;
+            pendingCredDeltaInCredW = roundServerCurrency(oldPrepaidInCredW - newAmtInCredW, credWallet.currency);
+            pendingDebDeltaInModCurr = approvedNewAmt;
+            if (pendingCredDeltaInCredW < -0.001 && (creditorUser || creditorModKeySet.size > 0)) {
+              const reqCredInPayCurr = Math.abs(pendingCredDeltaInCredW);
+              if (credWallet.cash < reqCredInPayCurr - 0.001) {
+                return res.status(400).json({
+                  success: false,
+                  insufficientWalletCash: true,
+                  error: `⛔ لا يوجد رصيد كافي في المحفظة لإتمام هذا التعديل (${credWallet.cash} ${credWallet.currency}). المطلوب: ${reqCredInPayCurr} ${credWallet.currency}`,
+                });
+              }
+            }
+          } else {
+            const modOutflowParty = modDelta > 0.001 ? creditorUser : (modDelta < -0.001 ? debtorUser : undefined);
+            const modOutflowKeys = modDelta > 0.001 ? creditorModKeySet : debtorModKeySet;
+            if (Math.abs(modDelta) > 0.001 && (modOutflowParty || modOutflowKeys.size > 0)) {
+              const outflowWallet = resolveCanonicalOnlineWalletServer(ledgers, modOutflowParty, modOutflowKeys, modCurr);
+              const reqInPayCurr = serverConvertForTransaction(refTx, Math.abs(modDelta), modCurr, outflowWallet.currency);
+              if (outflowWallet.cash < reqInPayCurr - 0.001) {
+                return res.status(400).json({
+                  success: false,
+                  insufficientWalletCash: true,
+                  error: `⛔ لا يوجد رصيد كافي في المحفظة لإتمام هذا التعديل (${outflowWallet.cash} ${outflowWallet.currency}). المطلوب: ${reqInPayCurr} ${outflowWallet.currency}`,
+                });
+              }
+            }
           }
         }
 
@@ -30914,8 +30980,9 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           for (const tx of entry.transactions) {
             if (!isModTxIdMatch(tx, refTx)) continue;
 
-            const wasPendingApproval = tx.status === 'PENDING_APPROVAL';
+            const wasPendingApproval = tx.status === 'PENDING_APPROVAL' || refWasPendingApproval;
             const isTxDatedRequest = Boolean(tx.isRequestCashflow && tx.dueDate);
+            const isTxUndatedCashflow = Boolean(!isTxDatedRequest && (tx.isRequestCashflow || getServerCashflowKind(tx) !== null));
             const isEntryCreditor = (tx.signedAmount || 0) < 0;
             const isNegativeSigned = isTxDatedRequest
               ? (tx.flowType === 'EXPENSE' || tx.requestCashflowKind === 'EXPENSE' || (tx.signedAmount || 0) < 0)
@@ -30926,8 +30993,13 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 ? getTotalRepaidServer({ ...tx, remainingAmount: undefined, originalCurrency: modCurr }, modCurr, tx)
                 : getTotalRepaidServer({ ...tx, remainingAmount: undefined }, modCurr, tx);
             tx.originalAmount = approvedNewAmt;
-            tx.remainingAmount = Math.max(0, roundServerCurrency(approvedNewAmt - actualRepaid, modCurr));
-            tx.settled = tx.remainingAmount <= 0;
+            if (wasPendingApproval && isTxUndatedCashflow) {
+              tx.settled = true;
+              delete tx.remainingAmount;
+            } else {
+              tx.remainingAmount = Math.max(0, roundServerCurrency(approvedNewAmt - actualRepaid, modCurr));
+              tx.settled = tx.remainingAmount <= 0;
+            }
             tx.originalCurrency = modCurr;
             const txModRate = getEffectiveServerTxRateFromUSD(tx, modCurr);
             if (tx.settlementRateType === 'FIXED_AT_CREATION') {
@@ -30938,31 +31010,47 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             tx.signedAmount = isNegativeSigned ? -Math.abs(totalBaseUsd) : Math.abs(totalBaseUsd);
 
             // Reconcile canonical online wallets for creditor and debtor once per accepted modification
-            if (!isTxDatedRequest && !modAcceptWalletsApplied && Math.abs(modDelta) > 0.001) {
-              modAcceptWalletsApplied = true;
-              const nowModWalletIso = new Date().toISOString();
-              if (modDelta > 0.001) {
-                if (creditorModKeySet.size > 0 || creditorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, -modDelta, modCurr, nowModWalletIso, tx);
+            if (!isTxDatedRequest && !modAcceptWalletsApplied) {
+              if (refWasPendingApproval) {
+                modAcceptWalletsApplied = true;
+                const nowModWalletIso = new Date().toISOString();
+                if ((creditorModKeySet.size > 0 || creditorUser) && Math.abs(pendingCredDeltaInCredW) > 0.0001) {
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, pendingCredDeltaInCredW, pendingCredWalletCurr, nowModWalletIso, tx);
                 }
-                if (debtorModKeySet.size > 0 || debtorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso, tx);
+                if ((debtorModKeySet.size > 0 || debtorUser) && Math.abs(pendingDebDeltaInModCurr) > 0.0001) {
+                  applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, pendingDebDeltaInModCurr, modCurr, nowModWalletIso, tx);
                 }
-              } else {
-                if (debtorModKeySet.size > 0 || debtorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso, tx);
+                usersWalletSynced = true;
+              } else if (Math.abs(modDelta) > 0.001) {
+                modAcceptWalletsApplied = true;
+                const nowModWalletIso = new Date().toISOString();
+                if (modDelta > 0.001) {
+                  if (creditorModKeySet.size > 0 || creditorUser) {
+                    applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, -modDelta, modCurr, nowModWalletIso, tx);
+                  }
+                  if (debtorModKeySet.size > 0 || debtorUser) {
+                    applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso, tx);
+                  }
+                } else {
+                  if (debtorModKeySet.size > 0 || debtorUser) {
+                    applyCanonicalOnlineWalletDeltaServer(ledgers, debtorUser, debtorModKeySet, modDelta, modCurr, nowModWalletIso, tx);
+                  }
+                  if (creditorModKeySet.size > 0 || creditorUser) {
+                    applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, Math.abs(modDelta), modCurr, nowModWalletIso, tx);
+                  }
                 }
-                if (creditorModKeySet.size > 0 || creditorUser) {
-                  applyCanonicalOnlineWalletDeltaServer(ledgers, creditorUser, creditorModKeySet, Math.abs(modDelta), modCurr, nowModWalletIso, tx);
-                }
+                usersWalletSynced = true;
               }
-              usersWalletSynced = true;
             }
 
             if (wasPendingApproval) {
               tx.status = 'CONFIRMED';
               tx.isImmutable = isTxDatedRequest ? (tx.settled === true) : true;
               tx.confirmedBy = cleanActor;
+              if (tx.serverPrepaidDeducted === true) {
+                tx.serverPrepaidAmount = roundServerCurrency(serverConvertForTransaction(tx, approvedNewAmt, modCurr, pendingCredWalletCurr), pendingCredWalletCurr);
+                tx.serverPrepaidCurrency = pendingCredWalletCurr;
+              }
             }
 
             const prevTxNote = tx.note;
@@ -31407,8 +31495,14 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
     if (!Number.isFinite(payAmt) || payAmt <= 0 || payAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً صالحاً ومحدوداً' });
     }
-    if (!isCreditorWaiver && payAmt < 0.05) {
-      return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
+    const prePayCurr = String(paymentCurrency || currency || '').trim().toUpperCase();
+    const preMinPayPr = prePayCurr && isZeroDecServer(prePayCurr) ? 1 : 0.05;
+    if (!isCreditorWaiver && payAmt < preMinPayPr) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: true,
+        error: `لا يمكن سداد مبلغ أقل من ${preMinPayPr}${prePayCurr ? ` ${prePayCurr}` : ' بأي عملة'}`,
+      });
     }
 
     const cleanNote = note !== undefined && note !== null && String(note).trim() ? sanitizeSafeText(String(note)) : undefined;
@@ -31729,6 +31823,14 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         error: `العملة المحددة (${!isSupportedServerCurrency(baseDebtCurrency) ? baseDebtCurrency : activePaymentCurrency}) غير مدعومة`,
       });
     }
+    const minPayCurrPr = isZeroDecServer(activePaymentCurrency) ? 1 : 0.05;
+    if (!isCreditorWaiver && payAmt < minPayCurrPr) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: true,
+        error: `لا يمكن سداد مبلغ أقل من ${minPayCurrPr} ${activePaymentCurrency}`,
+      });
+    }
     const isCrossCurrency = activePaymentCurrency !== baseDebtCurrency;
 
     // Check if debt is already completely settled
@@ -31756,11 +31858,12 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       });
     }
 
-    if (!isCreditorWaiver && settledInDebt < 0.05 && currentRemaining >= 0.05) {
+    const minBaseDebtPr = isZeroDecServer(baseDebtCurrency) ? 1 : 0.05;
+    if (!isCreditorWaiver && settledInDebt < minBaseDebtPr && currentRemaining >= minBaseDebtPr) {
       return res.status(400).json({
         success: false,
         belowMinimumAmount: true,
-        error: 'لا يمكن سداد مبلغ تقل قيمته المعادلة عن 0.05 بعملة الدين',
+        error: `لا يمكن سداد مبلغ تقل قيمته المعادلة عن ${minBaseDebtPr} ${baseDebtCurrency}`,
       });
     }
 
@@ -31792,17 +31895,17 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
         }
         const settledUsd = settledInDebt / baseUsdRate;
         const remainingUsd = newRemaining / baseUsdRate;
-        if (settledInDebt < 0.05 || settledUsd <= 0.05 || newRemaining < 0.05 || remainingUsd <= 0.05) {
+        if (settledInDebt < minBaseDebtPr || settledUsd <= 0.05 || newRemaining < minBaseDebtPr || remainingUsd <= 0.05) {
           return res.status(400).json({
             success: false,
-            error: 'يجب أن يكون مبلغ التخفيض والمبلغ المتبقي أكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة',
+            error: `يجب أن يكون مبلغ التخفيض والمبلغ المتبقي ${minBaseDebtPr} ${baseDebtCurrency} وأكبر من 0.05$، أو اختر التنازل الكامل لتصفير المعاملة`,
           });
         }
       }
-    } else if (newRemaining > 0 && newRemaining < 0.05) {
+    } else if (newRemaining > 0 && newRemaining < minBaseDebtPr) {
       return res.status(400).json({
         success: false,
-        error: 'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)',
+        error: `لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من ${minBaseDebtPr} ${baseDebtCurrency} (يرجى سداد كامل المبلغ لتصفية الدين)`,
       });
     }
 
@@ -32602,8 +32705,14 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
     if (!Number.isFinite(payAmt) || payAmt <= 0 || payAmt > MAX_SAFE_FINANCIAL_AMOUNT) {
       return res.status(400).json({ success: false, error: 'مبلغ السداد يجب أن يكون رقماً موجباً صالحاً ومحدوداً' });
     }
-    if (payAmt < 0.05) {
-      return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 بأي عملة' });
+    const explicitPayCurr = (paymentCurrency || currency) ? String(paymentCurrency || currency).trim().toUpperCase() : '';
+    const preMinMulti = explicitPayCurr && isZeroDecServer(explicitPayCurr) ? 1 : 0.05;
+    if (payAmt < preMinMulti) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: true,
+        error: `لا يمكن سداد مبلغ أقل من ${preMinMulti}${explicitPayCurr ? ` ${explicitPayCurr}` : ' بأي عملة'}`,
+      });
     }
 
     const cleanPayer = String(payerUsername || '').trim().toLowerCase().replace(/^@/, '');
@@ -32614,7 +32723,6 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       return res.status(403).json({ success: false, error: 'لا تملك صلاحية تنفيذ سداد متعدد نيابةً عن مستخدمين آخرين' });
     }
 
-    const explicitPayCurr = (paymentCurrency || currency) ? String(paymentCurrency || currency).trim().toUpperCase() : '';
     if (explicitPayCurr && !isSupportedServerCurrency(explicitPayCurr)) {
       return res.status(400).json({
         success: false,
@@ -32899,6 +33007,14 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         error: isArMulti ? `العملة المحددة (${poolCurrency}) غير مدعومة` : `Unsupported currency (${poolCurrency})`,
       });
     }
+    const minPoolMulti = isZeroDecServer(poolCurrency) ? 1 : 0.05;
+    if (payAmt < minPoolMulti) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: true,
+        error: isArMulti ? `لا يمكن سداد مبلغ أقل من ${minPoolMulti} ${poolCurrency}` : `Minimum settlement amount is ${minPoolMulti} ${poolCurrency}`,
+      });
+    }
     for (const cDebt of candidates) {
       const cCurr = String(cDebt.originalCurrency || 'USD').trim().toUpperCase();
       if (!isSupportedServerCurrency(cCurr)) {
@@ -32952,13 +33068,14 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
           simPool = Math.max(0, roundServerCurrency(simPool - simAppliedInPool, poolCurrency));
         } else {
           const simNewRemaining = Math.max(0, roundServerCurrency(simRem - simPoolInDebt, simDebtCurr));
-          if (simNewRemaining > 0 && simNewRemaining < 0.05) {
+          const minSimDebt = isZeroDecServer(simDebtCurr) ? 1 : 0.05;
+          if (simNewRemaining > 0 && simNewRemaining < minSimDebt) {
             return res.status(400).json({
               success: false,
               belowMinimumRemaining: true,
               error: isArMulti
-                ? 'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)'
-                : 'Remaining debt after partial settlement cannot be less than 0.05 in any currency; settle the full amount instead.',
+                ? `لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من ${minSimDebt} ${simDebtCurr} (يرجى سداد كامل المبلغ لتصفية الدين)`
+                : `Remaining debt after partial settlement cannot be less than ${minSimDebt} ${simDebtCurr}; settle the full amount instead.`,
             });
           }
           simAllocations.push({ debt: simDebt, amountInDebt: simPoolInDebt, debtCurr: simDebtCurr });
@@ -33128,12 +33245,13 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         appliedInPoolCurr = remainingPool;
         isFullSettlement = false;
         newRemaining = Math.max(0, roundServerCurrency(currentRemaining - appliedInDebtCurr, debtCurr));
-        if (newRemaining > 0 && newRemaining < 0.05) {
+        const minDebtCurrMulti = isZeroDecServer(debtCurr) ? 1 : 0.05;
+        if (newRemaining > 0 && newRemaining < minDebtCurrMulti) {
           throw Object.assign(
             new Error(
               isArMulti
-                ? 'لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من 0.05 بأي عملة (يرجى سداد كامل المبلغ لتصفية الدين)'
-                : 'Remaining debt after partial settlement cannot be less than 0.05 in any currency; settle the full amount instead.'
+                ? `لا يمكن أن يكون المبلغ المتبقي بعد السداد الجزئي أقل من ${minDebtCurrMulti} ${debtCurr} (يرجى سداد كامل المبلغ لتصفية الدين)`
+                : `Remaining debt after partial settlement cannot be less than ${minDebtCurrMulti} ${debtCurr}; settle the full amount instead.`
             ),
             { statusCode: 400, belowMinimumRemaining: true }
           );
@@ -33783,16 +33901,21 @@ app.post('/api/transactions/tri-currency-settle', async (req, res) => {
     if (!enforceSensitiveActionFreeze(req, res, auth.authUser, isArTri)) return;
     if (!(await requireStepUpIfConfigured(req, res, auth.authUser, 'SETTLE_DEBT', { forcePrimary: true }))) return;
 
-    const payAmtB = Number(paymentAmountInB);
-    if (!Number.isFinite(payAmtB) || payAmtB < 0.05 || payAmtB > MAX_SAFE_FINANCIAL_AMOUNT) {
-      return res.status(400).json({ success: false, error: 'لا يمكن سداد مبلغ أقل من 0.05 أو غير محدود بأي عملة' });
-    }
-
     const requestedCurrA = debtCurrency !== undefined && String(debtCurrency).trim() !== ''
       ? String(debtCurrency).trim().toUpperCase()
       : '';
     const currB = String(settlementCurrency || 'USD').trim().toUpperCase();
     const currC = String(accountLedgerCurrency || 'SAR').trim().toUpperCase();
+
+    const payAmtB = Number(paymentAmountInB);
+    const minTriPayB = isZeroDecServer(currB) ? 1 : 0.05;
+    if (!Number.isFinite(payAmtB) || payAmtB < minTriPayB || payAmtB > MAX_SAFE_FINANCIAL_AMOUNT) {
+      return res.status(400).json({
+        success: false,
+        belowMinimumAmount: Number.isFinite(payAmtB) && payAmtB > 0 && payAmtB < minTriPayB,
+        error: `لا يمكن سداد مبلغ أقل من ${minTriPayB} ${currB} أو غير محدود`,
+      });
+    }
 
     if (
       (requestedCurrA && !isSupportedServerCurrency(requestedCurrA)) ||

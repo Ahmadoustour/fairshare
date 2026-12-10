@@ -173,6 +173,10 @@ export interface Transaction {
   formerFriendUsername?: string; // Former friend handle at time of unfriend
   serverWalletApplied?: boolean;
   serverWalletDelta?: number;
+  serverPrepaidDeducted?: boolean;
+  serverPrepaidAmount?: number;
+  serverPrepaidCurrency?: string;
+  serverPrepaidRefunded?: boolean;
   serverWalletCurrency?: string;
   offlinePendingSync?: boolean;
   createdAt?: string;

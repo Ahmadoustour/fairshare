@@ -41,6 +41,7 @@ import {
   convertBetweenCurrencies,
   convertForTransaction,
   roundCurrencyAmount,
+  isZeroDecimalCurrency,
   CURRENCY_CONFIG,
   getExchangeRatesRevision,
   subscribeExchangeRates,
@@ -591,11 +592,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     }
     const cleanAmt = normalizeDigits(editAmount);
     const numAmt = Number(cleanAmt);
-    if (isNaN(numAmt) || numAmt < 0.05) {
+    const minEditCurr = isZeroDecimalCurrency(editCurrency) ? 1 : 0.05;
+    if (isNaN(numAmt) || numAmt < minEditCurr) {
       setEditError(
         isArabic
-          ? '⛔ خطأ: لا يمكن تسجيل معاملة بمبلغ أقل من 0.05 بأي عملة!'
-          : '⛔ Error: Transaction amount cannot be less than 0.05 in any currency!'
+          ? `⛔ خطأ: لا يمكن تسجيل معاملة بمبلغ أقل من ${minEditCurr} ${editCurrency}!`
+          : `⛔ Error: Transaction amount cannot be less than ${minEditCurr} ${editCurrency}!`
       );
       return;
     }
@@ -612,11 +614,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
         return;
       }
       const remAfter = roundCurrencyAmount(numAmt - actualRepaid, editCurrency);
-      if (remAfter > 0.0001 && remAfter < 0.0499) {
+      if (remAfter > 0.0001 && remAfter < (isZeroDecimalCurrency(editCurrency) ? 1 : 0.0499)) {
         setEditError(
           isArabic
-            ? `⛔ خطأ: المبلغ الجديد يترك رصيداً متبقياً (${remAfter} ${editCurrency}) وهو أقل من 0.05. يرجى ضبط المبلغ ليساوي المسدد (${actualRepaid} ${editCurrency}) لإغلاق الدين أو رفعه ليصبح المتبقي 0.05 على الأقل.`
-            : `⛔ Error: The new amount leaves a remaining balance (${remAfter} ${editCurrency}) below 0.05. Please set it equal to the paid amount (${actualRepaid} ${editCurrency}) to close the debt, or raise it so at least 0.05 remains.`
+            ? `⛔ خطأ: المبلغ الجديد يترك رصيداً متبقياً (${remAfter} ${editCurrency}) وهو أقل من ${minEditCurr}. يرجى ضبط المبلغ ليساوي المسدد (${actualRepaid} ${editCurrency}) لإغلاق الدين أو رفعه ليصبح المتبقي ${minEditCurr} على الأقل.`
+            : `⛔ Error: The new amount leaves a remaining balance (${remAfter} ${editCurrency}) below ${minEditCurr}. Please set it equal to the paid amount (${actualRepaid} ${editCurrency}) to close the debt, or raise it so at least ${minEditCurr} remains.`
         );
         return;
       }

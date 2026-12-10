@@ -98,13 +98,19 @@ export function computeSettlePaymentValidation(params: {
   const isOver = !hasOpposingDebts && (rawConvertedInDebt - rawAmount > EPSILON);
   const isPartial = !hasOpposingDebts && validPayAmt > 0 && !isExact && !isOver && rawConvertedInDebt > 0;
 
-  // Strict minimum amount guard: Both payment currency and debt currency equivalent must be >= 0.05
-  const isBelowMin = !hasOpposingDebts && validPayAmt > 0 && (validPayAmt < 0.05 || rawConvertedInDebt < 0.05);
+  const minPayAmt = isZeroDecPay ? 1 : 0.05;
+  const minDebtAmt = isZeroDecDebt ? 1 : 0.05;
+
+  // Strict minimum amount guard: Both payment currency and debt currency equivalent must meet currency minimum (1 for zero-decimal, 0.05 otherwise)
+  const isBelowMin =
+    !hasOpposingDebts &&
+    validPayAmt > 0 &&
+    (validPayAmt < minPayAmt || (isZeroDecDebt ? rawConvertedInDebt < 1 : rawConvertedInDebt < 0.05));
 
   const remainingInDebt = isPartial
     ? Math.max(0, isZeroDecDebt ? Math.round(rawAmount - rawConvertedInDebt) : Math.round((rawAmount - rawConvertedInDebt) * 100) / 100)
     : 0;
-  const isRemainingBelowMin = isPartial && remainingInDebt > 0 && remainingInDebt < 0.05;
+  const isRemainingBelowMin = isPartial && remainingInDebt > 0 && remainingInDebt < minDebtAmt;
   const excessInDebt = isOver
     ? (isZeroDecDebt ? Math.round(rawConvertedInDebt - rawAmount) : Math.round((rawConvertedInDebt - rawAmount) * 100) / 100)
     : 0;
@@ -448,7 +454,7 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
               <div className="flex items-center gap-2">
                 <input
                   type="number"
-                  min="0.05"
+                  min={isZeroDecimalCurrency(paymentCurrency) ? '1' : '0.05'}
                   step="any"
                   value={paymentAmountInput}
                   onChange={(e) => setPaymentAmountInput(e.target.value)}
@@ -468,21 +474,27 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                 </select>
               </div>
 
-              {/* Below Minimum 0.05 Alert */}
-              {isBelowMin && (
+              {/* Below Minimum Alert */}
+              {isBelowMin && (() => {
+                const minPayStr = isZeroDecimalCurrency(paymentCurrency) ? '1' : '0.05';
+                const minDebtStr = isZeroDecimalCurrency(debtCurrency) ? '1' : '0.05';
+                const minPayNum = isZeroDecimalCurrency(paymentCurrency) ? 1 : 0.05;
+                const minDebtNum = isZeroDecimalCurrency(debtCurrency) ? 1 : 0.05;
+                return (
                 <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center leading-relaxed">
                   <span>
                     ⛔{' '}
                     {isArabic
-                      ? (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
-                          ? `قيمة الدفعة (${formattedEnteredPay}) تعادل أقل من 0.05 ${debtCurrency}`
-                          : `الحد الأدنى للسداد هو 0.05 ${paymentCurrency}`)
-                      : (rawConvertedInDebt < 0.05 && validPayAmt >= 0.05
-                          ? `Payment amount (${formattedEnteredPay}) is less than 0.05 ${debtCurrency}.`
-                          : `Minimum settlement amount is 0.05 ${paymentCurrency}`)}
+                      ? (rawConvertedInDebt < minDebtNum && validPayAmt >= minPayNum
+                          ? `قيمة الدفعة (${formattedEnteredPay}) تعادل أقل من ${minDebtStr} ${debtCurrency}`
+                          : `الحد الأدنى للسداد هو ${minPayStr} ${paymentCurrency}`)
+                      : (rawConvertedInDebt < minDebtNum && validPayAmt >= minPayNum
+                          ? `Payment amount (${formattedEnteredPay}) is less than ${minDebtStr} ${debtCurrency}.`
+                          : `Minimum settlement amount is ${minPayStr} ${paymentCurrency}`)}
                   </span>
                 </div>
-              )}
+                );
+              })()}
 
 
               {/* Prominent Overpayment Alert */}
@@ -526,11 +538,14 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                 </div>
               )}
 
-              {isRemainingBelowMin && (
+              {isRemainingBelowMin && (() => {
+                const minDebtStr = isZeroDecimalCurrency(debtCurrency) ? '1' : '0.05';
+                return (
                 <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold text-center leading-relaxed isolate overflow-hidden transform-gpu">
-                  <span>⛔ {isArabic ? `المبلغ المتبقي بعد السداد الجزئي (${formattedRemaining}) أقل من 0.05، يرجى سداد كامل المبلغ (${formattedRawAmount}) لتصفية الدين بالكامل.` : `Remaining amount after payment (${formattedRemaining}) is less than 0.05. Please pay the full amount (${formattedRawAmount}) to settle completely.`}</span>
+                  <span>⛔ {isArabic ? `المبلغ المتبقي بعد السداد الجزئي (${formattedRemaining}) أقل من ${minDebtStr}، يرجى سداد كامل المبلغ (${formattedRawAmount}) لتصفية الدين بالكامل.` : `Remaining amount after payment (${formattedRemaining}) is less than ${minDebtStr}. Please pay the full amount (${formattedRawAmount}) to settle completely.`}</span>
                 </div>
-              )}
+                );
+              })()}
 
               {isExact && (
                 <div className={`p-2 rounded-lg ${accentBg} border ${accentBorder} ${accentBadgeText} text-[11px] font-medium text-center isolate overflow-hidden transform-gpu flex items-center justify-center gap-1.5`}>
@@ -654,9 +669,9 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                   : isOver
                   ? 'المبلغ يتجاوز المبلغ المتبقي (مرفوض)'
                   : isBelowMin
-                  ? `الحد الأدنى للسداد 0.05 ${paymentCurrency}`
+                  ? `الحد الأدنى للسداد ${isZeroDecimalCurrency(paymentCurrency) ? '1' : '0.05'} ${paymentCurrency}`
                   : isRemainingBelowMin
-                  ? 'المتبقي أقل من 0.05 (سدد كاملاً)'
+                  ? `المتبقي أقل من ${isZeroDecimalCurrency(debtCurrency) ? '1' : '0.05'} (سدد كاملاً)`
                   : requiresPeerApproval
                   ? 'طلب تأكيد السداد'
                   : 'تأكيد السداد'
@@ -665,9 +680,9 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
                 : isOver
                 ? 'Amount exceeds remaining amount (Rejected)'
                 : isBelowMin
-                ? `Min amount is 0.05 ${paymentCurrency}`
+                ? `Min amount is ${isZeroDecimalCurrency(paymentCurrency) ? '1' : '0.05'} ${paymentCurrency}`
                 : isRemainingBelowMin
-                ? 'Remainder < 0.05 (Pay in full)'
+                ? `Remainder < ${isZeroDecimalCurrency(debtCurrency) ? '1' : '0.05'} (Pay in full)`
                 : requiresPeerApproval
                 ? 'Request Settlement Confirmation'
                 : 'Confirm Settlement'}
