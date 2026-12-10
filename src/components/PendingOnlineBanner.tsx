@@ -895,7 +895,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           // CASE 5: OUTGOING DEBT MODIFICATION REQUEST (Sent by You, Awaiting Counterparty)
           if (kind === 'OUTGOING_MODIFICATION') {
             const pm = tx.pendingAmountModification!;
-            const counterName = (tx.targetUsername || tx.contactName || '').replace(/^@+/, '');
+            const rawTgt = (tx.targetUsername || '').replace(/^@+/, '');
+            const rawSnd = (tx.senderUsername || '').replace(/^@+/, '');
+            const counterName = (
+              (rawTgt && !isMe(rawTgt) ? rawTgt : '') ||
+              (rawSnd && !isMe(rawSnd) ? rawSnd : '') ||
+              (tx.contactName || '').replace(/^@+/, '')
+            );
             const isIncrease = pm.deltaAmount > 0;
 
             return (
@@ -963,7 +969,13 @@ export const PendingOnlineBanner: React.FC<PendingOnlineBannerProps> = ({
           // CASE 6: OUTGOING DEBT EXTENSION REQUEST (Sent by You, Awaiting Creditor)
           if (kind === 'OUTGOING_EXTENSION') {
             const ext = tx.pendingExtension!;
-            const counterName = (tx.targetUsername || tx.contactName || '').replace(/^@+/, '');
+            const rawExtTgt = (tx.targetUsername || '').replace(/^@+/, '');
+            const rawExtSnd = (tx.senderUsername || '').replace(/^@+/, '');
+            const counterName = (
+              (rawExtTgt && !isMe(rawExtTgt) ? rawExtTgt : '') ||
+              (rawExtSnd && !isMe(rawExtSnd) ? rawExtSnd : '') ||
+              (tx.contactName || '').replace(/^@+/, '')
+            );
             const newDueFormatted = ext.newDueDate
               ? new Date(ext.newDueDate).toLocaleDateString(isArabic ? 'ar-SA' : 'en-US', {
                   year: 'numeric',

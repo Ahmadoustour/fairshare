@@ -740,7 +740,7 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
     expect(switchCurr.body.pendingAmountModification.currency).toBe('KWD');
     expect(switchCurr.body.pendingAmountModification.deltaAmount).toBeGreaterThan(0);
 
-    // Reject pending proposal, then creditor decreases in same currency (100 EUR -> 70 EUR) -> applies immediately
+    // Reject pending proposal, then creditor decreases in same currency via modify-debt (100 EUR -> 70 EUR) -> ALSO requires debtor approval!
     await request(app)
       .post('/api/transactions/modify-debt')
       .set('Authorization', `Bearer ${debtor.token}`)
@@ -763,8 +763,39 @@ describe('FairShare 10-Point Deep Security Audit Fixes', () => {
         actionType: 'PROPOSE_OR_APPLY',
       });
     expect(sameCurrDecrease.status).toBe(200);
-    expect(sameCurrDecrease.body.appliedImmediately).toBe(true);
-    expect(sameCurrDecrease.body.remainingAmount).toBe(70);
+    expect(sameCurrDecrease.body.appliedImmediately).toBe(false);
+    expect(sameCurrDecrease.body.requiresApproval).toBe(true);
+
+    const acceptSameCurrDec = await request(app)
+      .post('/api/transactions/modify-debt')
+      .set('Authorization', `Bearer ${debtor.token}`)
+      .send({
+        transactionId: txId,
+        actorUsername: debtor.username,
+        counterpartyUsername: creditor.username,
+        actionType: 'ACCEPT',
+      });
+    expect(acceptSameCurrDec.status).toBe(200);
+    expect(acceptSameCurrDec.body.newAmount).toBe(70);
+    expect(acceptSameCurrDec.body.transaction?.remainingAmount).toBe(70);
+
+    // Only Creditor Waiver (partial-repayment with isCreditorWaiver=true) reduces unilaterally without debtor approval
+    const waiveRes = await request(app)
+      .post('/api/transactions/partial-repayment')
+      .set('Authorization', `Bearer ${creditor.token}`)
+      .send({
+        debtTransactionId: txId,
+        payerUsername: creditor.username,
+        recipientUsername: debtor.username,
+        actorUsername: creditor.username,
+        paymentAmount: 10,
+        currency: 'EUR',
+        paymentCurrency: 'EUR',
+        isCreditorWaiver: true,
+        note: 'Unilateral creditor waiver',
+      });
+    expect(waiveRes.status).toBe(200);
+    expect(waiveRes.body.remainingAmount).toBe(60);
   });
 
   // =========================================================================

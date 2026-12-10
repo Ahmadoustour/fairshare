@@ -2388,7 +2388,7 @@ async function main() {
               await aliceObj.page.waitForTimeout(80);
             }
 
-            // Creditor (Alice) direct reduction on Neg7 (50 -> 30): applies IMMEDIATELY without Bob approval or wallet change!
+            // Creditor (Alice) proposes reduction on Neg7 (50 -> 30): ALWAYS requires Bob approval (only Waive "تنازل" reduces unilaterally)!
             const card7 = await ensureFeedCardExpanded(aliceObj.page, notes[6]);
             await card7.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
             const m7 = aliceObj.page.locator('div.fixed.inset-0').last();
@@ -2397,7 +2397,7 @@ async function main() {
               m7.locator('button[type="submit"]').click()
             );
             const dirRedBody = await dirRedRes.json().catch(() => null);
-            assert(dirRedRes.status() === 200 && dirRedBody?.appliedImmediately === true, `U9: creditor direct reduction appliedImmediately (status=${dirRedRes.status()}, body=${JSON.stringify(dirRedBody)})`);
+            assert(dirRedRes.status() === 200 && dirRedBody?.appliedImmediately === false && dirRedBody?.requiresApproval === true, `U9: creditor reduction via edit requires approval (status=${dirRedRes.status()}, body=${JSON.stringify(dirRedBody)})`);
             await aliceObj.page.waitForTimeout(80);
 
             // Debtor (Bob) proposes increases on Neg2 (71, Alice accepts) and Neg4 (73, Alice rejects), PLUS debtor reduction on Neg6 (35, Alice accepts)
@@ -2417,12 +2417,16 @@ async function main() {
               cancBanner.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }).click()
             );
 
-            // Bob reloads & Accepts #1 (70) and Rejects #3 (72)
+            // Bob reloads & Accepts #1 (70), Rejects #3 (72), and Accepts #7 creditor reduction (30 -> refunds Alice +20, deducts Bob -20)
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            for (const [amtStr, act] of [['70', 'قبول'], ['72', 'رفض']]) {
-              const b = bobObj.page.locator('section div.rounded-2xl', { hasText: 'طلب منك زيادة مبلغ الدين' }).filter({ hasText: amtStr }).first();
+            for (const [hdrText, amtStr, act] of [
+              ['طلب منك زيادة مبلغ الدين', '70', 'قبول'],
+              ['طلب منك زيادة مبلغ الدين', '72', 'رفض'],
+              ['طلب منك تخفيض مبلغ الدين', '30', 'قبول'],
+            ]) {
+              const b = bobObj.page.locator('section div.rounded-2xl', { hasText: hdrText }).filter({ hasText: amtStr }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
               await bobObj.page.waitForTimeout(80);
@@ -2443,19 +2447,19 @@ async function main() {
               await aliceObj.page.waitForTimeout(80);
             }
 
-            // Wait for Bob's open browser pollLedger tick to receive Alice's acceptance (5000 + 350 + 20 + 21 - 15 = 5376) before Baseline
+            // Wait for Bob's open browser pollLedger tick to receive Alice's acceptance (5000 + 350 + 20 + 21 - 15 - 20 = 5356) before Baseline
             await bobObj.page.waitForFunction(
               () => {
                 const card = Array.from(document.querySelectorAll('header div.rounded-2xl')).find((el) => /محفظتك|الرصيد المتاح|المحفظة/.test(el.textContent || ''));
                 const txt = (card?.querySelector('span.text-2xl')?.textContent || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[٬,\s]/g, '');
-                return txt.includes('5376');
+                return txt.includes('5356');
               },
               null,
               { timeout: 10000 }
             ).catch(() => {});
             await bobObj.page.waitForTimeout(300);
 
-            // Expected owed: 70 + 71 + 50 + 50 + 50 + 35 + 30 = 356; Alice cash = 5000 - 350 - 20 - 21 + 15 = 4624; Bob cash = 5376
+            // Expected owed: 70 + 71 + 50 + 50 + 50 + 35 + 30 = 356; Alice cash = 5000 - 350 - 20 - 21 + 15 + 20 = 4644; Bob cash = 5356
             const srvA = await restoreLedger(alice);
             const txIds = notes.map((n) => srvA.body.transactions.find((t) => t.note === n).id);
             await verifyDeepBatch15s(aliceObj.page, async () => {
@@ -2468,10 +2472,10 @@ async function main() {
                 assert(Math.abs(Number(txB?.originalAmount) - expectedAmts[i]) <= 0.01, `U9 Bob: ${notes[i]}=${txB?.originalAmount} vs ${expectedAmts[i]}`);
                 assert(!txA?.pendingAmountModification && !txB?.pendingAmountModification, `U9: ${notes[i]} no lingering pendingAmountModification`);
               }
-            }, 'U9: 7 negotiations (accept/reject/withdraw/debtor reduction/creditor direct reduction) stable across 15s', {
+            }, 'U9: 7 negotiations (accept/reject/withdraw/debtor reduction/creditor reduction approval) stable across 15s', {
               auth: alice,
               requiredTxIds: txIds,
-              expectedWalletCash: 4624,
+              expectedWalletCash: 4644,
               expectedOwedToMe: 356,
               expectedYouOwe: 0,
               expectedPeerBalances: [
@@ -2484,7 +2488,7 @@ async function main() {
                   page: bobObj.page,
                   requiredTxIds: txIds,
                   staleBackupAttempt: true,
-                  expectedWalletCash: 5376,
+                  expectedWalletCash: 5356,
                   expectedOwedToMe: 0,
                   expectedYouOwe: 356,
                   expectedPeerBalances: [
@@ -5125,14 +5129,23 @@ async function main() {
             await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => pUpBan.getByRole('button', { name: 'قبول', exact: true }).click());
             // Alice: 4852 - 20 = 4832; Bob: 5135 + 20 = 5155; rem=80
 
-            // Now Alice directly reduces 120 -> 70 (rem = 30, zero cash move)
+            // Now Alice proposes reduction 120 -> 70 (requires Bob approval -> when Bob accepts: rem = 30, Alice +50 -> 4882, Bob -50 -> 5105)
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             const pCard3 = await ensureFeedCardExpanded(aliceObj.page, partNote);
             await pCard3.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
             const pDownM = aliceObj.page.locator('div.fixed.inset-0').last();
             await pDownM.locator('input[type="number"]').fill('70');
-            await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => pDownM.locator('button[type="submit"]').click());
+            const pDownRes = await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => pDownM.locator('button[type="submit"]').click());
+            const pDownBody = await pDownRes.json().catch(() => null);
+            assert(pDownRes.status() === 200 && pDownBody?.appliedImmediately === false && pDownBody?.requiresApproval === true, `U20: creditor reduction 120->70 via edit requires approval (${pDownRes.status()})`);
+
+            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(bobObj.page);
+            await clickDesktopTab(bobObj.page, /سجل المعاملات/);
+            const pDownBan = bobObj.page.locator('section div.rounded-2xl', { hasText: '70 USD' }).first();
+            await pDownBan.waitFor({ state: 'visible', timeout: 8000 });
+            await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => pDownBan.getByRole('button', { name: 'قبول', exact: true }).click());
 
             // 4. Dated bilateral EXPENSE_REQ (40 -> 55) and INCOME_REQ (60 -> 45 decrease ALSO requires mutual approval!)
             const dExpModNote = `${uid}_ModDatedExp`;
@@ -5374,7 +5387,7 @@ async function main() {
             }, 'U20: Pre-accept negotiate, counter-rounds 3/24h, wallet blocks, partial-paid edit, dated mod, 3 pending edits/24h, race & waivers stable across 15s', {
               auth: alice,
               requiredTxIds: allAliceIds,
-              expectedWalletCash: 4742,
+              expectedWalletCash: 4792,
               cashTolerance: 0.4,
               expectedHeaderOwedToMe: 213,
               expectedHeaderYouOwe: round2(55 + dirEditExpUsd),
@@ -5392,7 +5405,7 @@ async function main() {
                   page: bobObj.page,
                   requiredTxIds: [preNegId, partId, chLenId, dExpModId, dIncModId, wAId, wBId, borWaiveSrvId, datIncWaiveSrvId],
                   staleBackupAttempt: true,
-                  expectedWalletCash: 5140,
+                  expectedWalletCash: 5090,
                   expectedHeaderOwedToMe: 55,  // 55 (dExpMod)
                   expectedHeaderYouOwe: 150,   // 65 (PreNeg) + 30 (Part) + 45 (dIncMod) + 10 (ChLen)
                   expectedContactsOwedToMe: 0,

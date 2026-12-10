@@ -11439,7 +11439,7 @@ export async function runLiveBotSuite(options = {}) {
       assert(crModRes.status === 200, `${w.name}: Created pending debt for modification flow`);
       await confirmBilateralDebt(modTxId, w.cred, w.deb);
 
-      // 1. CREDITOR DECREASES DEBT (200 -> 150 USD): Applied IMMEDIATELY without needing debtor approval!
+      // 1. CREDITOR DECREASES DEBT via Modify (200 -> 150 USD): Requires Debtor Approval!
       const decRes = await api('/api/transactions/modify-debt', 'POST', {
         transactionId: modTxId,
         actorUsername: w.cred,
@@ -11449,8 +11449,15 @@ export async function runLiveBotSuite(options = {}) {
         currency: 'USD',
         reason: 'خصم ودي من الدائن',
       });
-      assert(decRes.status === 200 && decRes.body?.appliedImmediately === true && decRes.body?.requiresApproval === false, `${w.name} Creditor Debt Decrease: Applied immediately without debtor approval`);
-      assert(decRes.body?.newAmount === 150, `${w.name} Creditor Debt Decrease: New amount is exactly 150 USD`);
+      assert(decRes.status === 200 && decRes.body?.appliedImmediately === false && decRes.body?.requiresApproval === true, `${w.name} Creditor Debt Decrease via Modify: Requires debtor approval`);
+      assert(decRes.body?.pendingAmountModification?.newAmount === 150, `${w.name} Creditor Debt Decrease via Modify: Saved pending 150 USD`);
+      const accDecRes = await api('/api/transactions/modify-debt', 'POST', {
+        transactionId: modTxId,
+        actorUsername: w.deb,
+        counterpartyUsername: w.cred,
+        actionType: 'ACCEPT',
+      });
+      assert(accDecRes.status === 200 && accDecRes.body?.status === 'ACCEPTED' && accDecRes.body?.newAmount === 150, `${w.name} Creditor Debt Decrease Acceptance: Debtor accepted and debt updated to 150 USD`);
 
       // 2. CREDITOR INCREASES DEBT (150 -> 220 USD): Requires Debtor Approval!
       const incRes = await api('/api/transactions/modify-debt', 'POST', {

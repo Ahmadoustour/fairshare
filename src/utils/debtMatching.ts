@@ -2658,7 +2658,7 @@ export function canEditTransactionDirectly(tx: Transaction): boolean {
 export function requiresPeerModificationApproval(
   tx: Transaction,
   previewDelta: number,
-  isCreditor: boolean,
+  _isCreditor: boolean,
   isOnlineMode: boolean = true
 ): boolean {
   if (!tx) return false;
@@ -2666,8 +2666,9 @@ export function requiresPeerModificationApproval(
     tx.status !== 'PENDING_APPROVAL' &&
     isOnlineMode &&
     !tx.isDirectDebt &&
-    Boolean(tx.targetUsername) &&
-    (previewDelta > 0.001 || (!isCreditor && previewDelta < -0.001))
+    !(tx.isDirectCashflow && !tx.isRequestCashflow) &&
+    Boolean(tx.targetUsername || tx.senderUsername) &&
+    Math.abs(previewDelta) > 0.001
   );
 }
 

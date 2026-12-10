@@ -1565,7 +1565,7 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
       expect(resSubMin.body.success).toBe(false);
       expect(resSubMin.body.belowMinimumAmount).toBe(true);
 
-      // Attempt 3: Reduce debt to exactly 60$ (equal to repaid) -> MUST SUCCEED and settle remaining to 0!
+      // Attempt 3: Reduce debt to exactly 60$ (equal to repaid) -> MUST SEND APPROVAL REQUEST and settle upon debtor ACCEPT!
       const resEqual = await request(app)
         .post('/api/transactions/modify-debt')
         .set('Authorization', `Bearer ${tokenA}`)
@@ -1579,7 +1579,21 @@ describe('Online Debt Acceptance, Transaction Stability & Counterparty Balance D
         });
       expect(resEqual.status).toBe(200);
       expect(resEqual.body.success).toBe(true);
-      expect(resEqual.body.newAmount).toBe(60);
+      expect(resEqual.body.appliedImmediately).toBe(false);
+      expect(resEqual.body.requiresApproval).toBe(true);
+
+      const acceptEqualRes = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${tokenB}`)
+        .send({
+          transactionId: txId,
+          actorUsername: uB,
+          counterpartyUsername: uA,
+          actionType: 'ACCEPT',
+        });
+      expect(acceptEqualRes.status).toBe(200);
+      expect(acceptEqualRes.body.success).toBe(true);
+      expect(acceptEqualRes.body.newAmount).toBe(60);
 
       // Verify on ledger: remainingAmount is 0 and settled is true
       const checkRes = await request(app)

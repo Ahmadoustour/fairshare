@@ -80,6 +80,7 @@ import {
   isCancelledOrRejectedTransaction,
   isRequestOrBilateralTransaction,
   computeDirectDeletionWalletCash,
+  requiresPeerModificationApproval,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
@@ -2931,7 +2932,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           activeSyncMode === 'ONLINE' &&
           !editingPendingTx.isDirectDebt &&
           Boolean(editingPendingTx.targetUsername || editingPendingTx.senderUsername) &&
-          (isConfirmedDatedRequest || previewDelta > 0.001 || (!isCreditorOnEdit && previewDelta < -0.001));
+          (isConfirmedDatedRequest ||
+            requiresPeerModificationApproval(
+              editingPendingTx,
+              previewDelta,
+              isCreditorOnEdit,
+              activeSyncMode === 'ONLINE'
+            ));
 
         const actualRepaid = getTotalRepaidInDebtCurrency(editingPendingTx, editCurrency);
 

@@ -8934,15 +8934,15 @@ export default function App() {
         ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || (tx.signedAmount || 0) > 0)
         : (tx.signedAmount || 0) < 0;
       const metadataOnly = Math.abs(deltaAmt) < 0.001;
-      const isDecrease = deltaAmt < -0.001;
-      const isSinglePartyDirect = !isDatedRequestCashflow && (Boolean(tx.isDirectDebt) || !tx.targetUsername);
+      const isSinglePartyDirect = !isDatedRequestCashflow && (Boolean(tx.isDirectDebt) || (!tx.targetUsername && !tx.senderUsername));
       const nowIso = new Date().toISOString();
 
-      // Immediate Application when:
+      // Immediate Application ONLY when:
       // 1. Single-party direct debt, OR
-      // 2. Online mode AND Regular debt Creditor is DECREASING the debt (or updating note/tags on same amount) -> No debtor approval needed!
-      // Confirmed dated request cashflows ALWAYS require bilateral negotiation!
-      if (!isDatedRequestCashflow && (isSinglePartyDirect || (isCreditor && (isDecrease || metadataOnly)))) {
+      // 2. Online mode AND Regular debt Creditor is updating note/tags/dueDate on same amount (metadataOnly)
+      // ALL amount changes (increases AND decreases) on confirmed bilateral debts & dated request cashflows ALWAYS require counterparty approval!
+      // (Unilateral reductions by Creditor must be done exclusively through the Creditor Waiver / "تنازل" button.)
+      if (!isDatedRequestCashflow && (isSinglePartyDirect || (isCreditor && metadataOnly))) {
         if (!isSinglePartyDirect && !tx.isDirectDebt && (tx.targetUsername || tx.senderUsername) && !metadataOnly && activeAccount.mode === 'ONLINE') {
           if (getNegotiationCountInLast24Hours(tx) >= 3) {
             showToast(getUnifiedLimitReachedMessage(isArabic));
@@ -9201,11 +9201,7 @@ export default function App() {
         }
 
         showToast(
-          isDecrease && !isSinglePartyDirect
-            ? isArabic
-              ? `✓ تم تخفيض الدين فوراً إلى (${normalizedNew} ${txCurr}) دون الحاجة لموافقة المدين`
-              : `✓ Debt immediately reduced to (${normalizedNew} ${txCurr}) without requiring debtor approval`
-            : isArabic
+          isArabic
             ? `✓ تم تحديث مبلغ وتفاصيل الدين إلى (${normalizedNew} ${txCurr}) بنجاح`
             : `✓ Debt amount and details updated to (${normalizedNew} ${txCurr}) successfully`
         );
@@ -9213,7 +9209,7 @@ export default function App() {
       }
 
       // ONLINE BILATERAL REQUEST:
-      // Triggered when Debt is INCREASED (newAmount > previous) OR when DEBTOR proposes a decrease!
+      // Triggered on ANY amount modification (increase OR decrease by either Creditor or Debtor), currency change, or dated request cashflow edit!
       if (activeAccount.mode === 'ONLINE' && !tx.isDirectDebt && (!tx.isDirectCashflow || isDatedRequestCashflow) && getNegotiationCountInLast24Hours(tx) >= 3) {
         showToast(getUnifiedLimitReachedMessage(isArabic));
         return;
@@ -10262,15 +10258,6 @@ export default function App() {
       ? tx.originalAmount
       : (tx.remainingAmount !== undefined ? tx.remainingAmount : Math.abs(tx.signedAmount));
     const txOrigCurr = (tx.originalCurrency || currency) as CurrencyCode;
-    const isConfirmedCreditorDirectReduction = Boolean(
-      tx.status === 'CONFIRMED' &&
-      !tx.isDirectDebt &&
-      tx.pendingAmountModification?.status !== 'PENDING' &&
-      !isDatedRequestCashflow &&
-      isCreditor &&
-      currency === txOrigCurr &&
-      proposedAmount < currentBaseAmt - 0.001
-    );
 
     const negModId = `mod_neg_${Date.now()}_${generateSecureIdSuffix(6)}`;
     const pendingMod = {
@@ -10348,8 +10335,8 @@ export default function App() {
             modId: negModId,
             requestedAt: nowIso,
             modifiedAt: nowIso,
-            requireApproval: !isConfirmedCreditorDirectReduction,
-            fromNegotiation: !isConfirmedCreditorDirectReduction,
+            requireApproval: true,
+            fromNegotiation: true,
           })
         );
         if (res && res.success === false) {

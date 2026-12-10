@@ -29896,9 +29896,10 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
   }
 });
 
-// 10d. MODIFY CONFIRMED DEBT AMOUNT (Asymmetric Bilateral Rules:
-//   - Creditor Decrease (newAmount < currentRemaining): Applied IMMEDIATELY & unilaterally without debtor approval!
-//   - Debt Increase (newAmount > currentRemaining) OR Debtor Decrease: Creates pendingAmountModification requiring counterparty ACCEPT/REJECT!)
+// 10d. MODIFY CONFIRMED DEBT AMOUNT (Bilateral Rules:
+//   - Any amount modification (increase OR decrease by Creditor OR Debtor), currency change, or dated request cashflow edit:
+//     Creates pendingAmountModification requiring counterparty ACCEPT/REJECT! (Creditor unilateral reduction uses /partial-repayment with isCreditorWaiver=true).
+//   - Single-party direct debts & creditor metadata-only updates without amount/currency changes apply immediately!)
 app.post('/api/transactions/modify-debt', async (req, res) => {
   try {
     const auth = await requireAuth(req, res);
@@ -30338,10 +30339,9 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           : Math.round((normalizedNew - currentOrigInBase) * 100) / 100;
 
         const metadataOnly = !isCurrencyChange && Math.abs(deltaAmt) < 0.001;
-        const isDecrease = !isCurrencyChange && deltaAmt < -0.001;
 
-        // CASE A: CREDITOR DECREASES DEBT (or updates note/tags with same amount & currency as creditor) -> IMMEDIATE UNILATERAL APPLICATION!
-        // Changing currency, confirmed dated request cashflows, and explicit Negotiation button requests ALWAYS require counterparty approval!
+        // CASE A: Single-party direct debts OR Creditor metadata-only updates (same amount & currency, not dated request cashflow) -> IMMEDIATE APPLICATION!
+        // ALL bilateral amount modifications (decreases AND increases, by Creditor OR Debtor), currency changes, and dated request cashflows ALWAYS require counterparty approval (Case B)!
         const isSinglePartyDirectDebt = Boolean(
           refTx.isDirectDebt &&
           !refTx.targetUsername &&
@@ -30356,10 +30356,10 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
         );
         const isCaseAEligible = isSinglePartyDirectDebt
           ? Boolean(actorTx && !forceRequireApproval && !isCurrencyChange && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow)
-          : Boolean(!forceRequireApproval && !isCurrencyChange && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow && ((isDecrease && actorRole === 'CREDITOR') || (metadataOnly && actorRole === 'CREDITOR')));
+          : Boolean(!forceRequireApproval && !isCurrencyChange && refTx.status !== 'PENDING_APPROVAL' && !isDatedRequestCashflow && metadataOnly && actorRole === 'CREDITOR');
 
         if (isCaseAEligible) {
-          const shouldApplyAmountChange = isDecrease || (isSinglePartyDirectDebt && !metadataOnly);
+          const shouldApplyAmountChange = isSinglePartyDirectDebt && !metadataOnly;
           let computedDirectModWalletCash: number | undefined;
           let directModWalletDelta: number | undefined;
           let directModWalletCurrency: string | undefined;
@@ -30621,40 +30621,6 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             } catch {}
           }
 
-          const effCounter =
-            cleanCounter ||
-            (() => {
-              const s = sanitizeUsername(refTx?.senderUsername);
-              const t = sanitizeUsername(refTx?.targetUsername);
-              if (s && s !== cleanActor) return s;
-              if (t && t !== cleanActor) return t;
-              return sanitizeUsername(refTx?.contactName);
-            })();
-          const isDirectTxMod = Boolean(refTx?.isDirectDebt || (refTx?.isDirectCashflow && !refTx?.isRequestCashflow));
-          if (!isDirectTxMod && isDecrease && effCounter && effCounter !== cleanActor) {
-            const { title: accTitle, message: accMsg } = buildServerUnifiedNotification({
-              kind: 'MODIFICATION',
-              phase: 'ACCEPTED',
-              actorUsername: cleanActor,
-              amount: normalizedNew,
-              currency: baseCurr,
-            });
-            await pushServerNotification(effCounter, {
-              id: `mod_direct_${cleanTxId}_${Date.now()}`,
-              type: 'DEBT_MODIFICATION_ACCEPTED',
-              title: accTitle,
-              message: accMsg,
-              transactionId: cleanTxId,
-              meta: {
-                amount: normalizedNew,
-                currency: baseCurr,
-                contactName: `@${cleanActor}`,
-                counterUsername: cleanActor,
-                requestKind: 'MODIFICATION',
-              },
-            });
-          }
-
           // Email notifications for financial transactions are disabled per policy (keeping only account security & OTP)
 
           return res.json({
@@ -30675,12 +30641,10 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             updatedCount,
             message: isSinglePartyDirectDebt
               ? '✓ تم تحديث مبلغ وتفاصيل الدين الشخصي ورصيد المحفظة بنجاح'
-              : isDecrease
-                ? `✓ تم تخفيض مبلغ الدين فوراً من ${currentEffective} إلى ${normalizedNew} ${baseCurr} دون الحاجة لطلب موافقة المدين`
-                : '✓ تم تحديث تفاصيل المعاملة بنجاح',
+              : '✓ تم تحديث تفاصيل المعاملة بنجاح',
           });
         }
-        // CASE B: DEBT INCREASE (by Creditor OR Debtor) OR DEBTOR DECREASE OR CURRENCY CHANGE OR ANY DATED REQUEST CASHFLOW MODIFICATION -> REQUIRES COUNTERPARTY APPROVAL!
+        // CASE B: ALL AMOUNT CHANGES (CREDITOR OR DEBTOR, INCREASE OR DECREASE) OR CURRENCY CHANGE OR ANY DATED REQUEST CASHFLOW MODIFICATION -> REQUIRES COUNTERPARTY APPROVAL!
         if (!isDatedRequestCashflow && !isCurrencyChange && metadataOnly && actorRole === 'DEBTOR') {
           return res.status(403).json({
             success: false,

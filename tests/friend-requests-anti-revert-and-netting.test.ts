@@ -11,7 +11,7 @@
 
 import request from 'supertest';
 import { app, txWriteRateLimitStore } from '../api/index';
-import { calculateContactDebtMetrics, cleanUsername } from '../src/utils/debtMatching';
+import { calculateContactDebtMetrics, cleanUsername, requiresPeerModificationApproval } from '../src/utils/debtMatching';
 
 const TEST_TIMEOUT_MS = 180_000;
 const OSCILLATION_ROUNDS = Number(process.env.OSCILLATION_ROUNDS || 6);
@@ -2208,6 +2208,369 @@ describe('Friend Requests Anti-Revert & Bilateral Netting Lifecycle', () => {
           },
         },
       ]);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    '7. ALL 8 literal bilateral types: Edit/Modify decrease OR increase ALWAYS requires counterparty approval, while Creditor Waiver (partial-repayment isCreditorWaiver) reduces unilaterally without permission',
+    async () => {
+      const actor = await registerVerifiedUser('ar_8_act', 'Eight Types Actor');
+      const peer1 = await registerVerifiedUser('ar_8_p1', 'Eight Types Peer 1');
+      const peer2 = await registerVerifiedUser('ar_8_p2', 'Eight Types Peer 2');
+      await linkMutualFriends(actor, peer1);
+      await linkMutualFriends(actor, peer2);
+
+      for (const u of [actor, peer1, peer2]) {
+        await request(app)
+          .post('/api/test/seed-wallet-cash')
+          .set('Authorization', `Bearer ${u.token}`)
+          .send({ userId: u.id, walletCash: 3000, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+      }
+
+      const ts = Date.now();
+      const nowIso = new Date(ts).toISOString();
+      const dueIso = new Date(ts + 5 * 86400000).toISOString();
+
+      const createBilateral = async (
+        senderU: StabilityUser,
+        targetU: StabilityUser,
+        txId: string,
+        txPartial: Record<string, any>
+      ) => {
+        txWriteRateLimitStore.delete(`txw:sub:${senderU.id.toLowerCase()}`);
+        const cr = await request(app)
+          .post('/api/transactions/create-online')
+          .set('Authorization', `Bearer ${senderU.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            senderUserId: senderU.id,
+            senderUsername: senderU.username,
+            targetUsername: targetU.username,
+            transaction: {
+              id: txId,
+              contactId: `c-online-${targetU.username}`,
+              contactName: `@${targetU.username}`,
+              senderUsername: senderU.username,
+              targetUsername: targetU.username,
+              originalCurrency: 'USD',
+              date: nowIso,
+              settled: false,
+              status: 'PENDING_APPROVAL',
+              mode: 'ONLINE',
+              ...txPartial,
+            },
+          });
+        expect(cr.status).toBe(200);
+        return cr;
+      };
+
+      const confirmBilateral = async (
+        senderU: StabilityUser,
+        targetU: StabilityUser,
+        txId: string,
+        amount: number
+      ) => {
+        const cf = await request(app)
+          .post('/api/transactions/respond-online')
+          .set('Authorization', `Bearer ${targetU.token}`)
+          .send({
+            responderUsername: targetU.username,
+            senderUsername: senderU.username,
+            actionType: 'CONFIRM',
+            transactionId: txId,
+            amount,
+            currency: 'USD',
+          });
+        expect(cf.status).toBe(200);
+      };
+
+      const assertEditDecreaseAndIncreaseRequireApproval = async (
+        credUser: StabilityUser,
+        debUser: StabilityUser,
+        credTxId: string,
+        debTxId: string,
+        origAmt: number,
+        decAmt: number,
+        incAmt: number,
+        txSampleForClientHelper: any
+      ) => {
+        expect(requiresPeerModificationApproval(txSampleForClientHelper, -(origAmt - decAmt), true, true)).toBe(true);
+        expect(requiresPeerModificationApproval(txSampleForClientHelper, incAmt - origAmt, true, true)).toBe(true);
+        expect(requiresPeerModificationApproval(txSampleForClientHelper, -(origAmt - decAmt), false, true)).toBe(true);
+
+        // 1) Creditor tries to DECREASE via Edit/Modify (even without requireApproval flag!) -> MUST require approval
+        const credDec = await request(app)
+          .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${credUser.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            transactionId: credTxId,
+            actorUsername: credUser.username,
+            counterpartyUsername: debUser.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: decAmt,
+            currency: 'USD',
+            reason: 'تخفيض عبر زر التعديل',
+          });
+        expect(credDec.status).toBe(200);
+        expect(credDec.body.appliedImmediately).toBe(false);
+        expect(credDec.body.requiresApproval).toBe(true);
+        expect(credDec.body.pendingAmountModification?.status).toBe('PENDING');
+
+        // Self-approval blocked
+        const selfApp = await request(app)
+          .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${credUser.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({ transactionId: credTxId, actorUsername: credUser.username, actionType: 'ACCEPT' });
+        expect(selfApp.status).toBe(403);
+
+        // Creditor withdraws so we can also test Creditor INCREASE cleanly on same tx
+        const cancDec = await request(app)
+          .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${credUser.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            transactionId: credTxId,
+            actorUsername: credUser.username,
+            counterpartyUsername: debUser.username,
+            actionType: 'CANCEL',
+          });
+        expect(cancDec.status).toBe(200);
+
+        // 2) Creditor tries to INCREASE via Edit/Modify -> MUST require approval, Debtor ACCEPTS
+        const credInc = await request(app)
+          .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${credUser.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            transactionId: credTxId,
+            actorUsername: credUser.username,
+            counterpartyUsername: debUser.username,
+            actionType: 'PROPOSE_OR_APPLY',
+            newAmount: incAmt,
+            currency: 'USD',
+            reason: 'ترفيع عبر زر التعديل',
+          });
+        expect(credInc.status).toBe(200);
+        expect(credInc.body.appliedImmediately).toBe(false);
+        expect(credInc.body.requiresApproval).toBe(true);
+
+        const debAccInc = await request(app)
+          .post('/api/transactions/modify-debt')
+          .set('Authorization', `Bearer ${debUser.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            transactionId: debTxId,
+            actorUsername: debUser.username,
+            counterpartyUsername: credUser.username,
+            actionType: 'ACCEPT',
+          });
+        expect(debAccInc.status).toBe(200);
+        expect(debAccInc.body.newAmount).toBe(incAmt);
+        expect(debAccInc.body.transaction?.remainingAmount).toBe(incAmt);
+
+        // 3) Debtor waiver attempt MUST be rejected 403
+        const debWaiveBlocked = await request(app)
+          .post('/api/transactions/partial-repayment')
+          .set('Authorization', `Bearer ${debUser.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            debtTransactionId: debTxId,
+            payerUsername: debUser.username,
+            recipientUsername: credUser.username,
+            actorUsername: debUser.username,
+            paymentAmount: 5,
+            currency: 'USD',
+            paymentCurrency: 'USD',
+            isCreditorWaiver: true,
+          });
+        expect(debWaiveBlocked.status).toBe(403);
+
+        // 4) Creditor Waiver (تنازل) MUST apply unilaterally without debtor approval and leave wallets untouched!
+        const [credSnapBefore, debSnapBefore] = await Promise.all([
+          fetchDomainSnapshot(credUser),
+          fetchDomainSnapshot(debUser),
+        ]);
+        const waiveAmt = 15;
+        const credWaive = await request(app)
+          .post('/api/transactions/partial-repayment')
+          .set('Authorization', `Bearer ${credUser.token}`)
+          .set('x-bypass-cooldown', 'true')
+          .send({
+            debtTransactionId: credTxId,
+            payerUsername: credUser.username,
+            recipientUsername: debUser.username,
+            actorUsername: credUser.username,
+            counterpartyUsername: debUser.username,
+            paymentAmount: waiveAmt,
+            currency: 'USD',
+            paymentCurrency: 'USD',
+            isCreditorWaiver: true,
+            note: 'تنازل أحادي من الدائن',
+          });
+        expect(credWaive.status).toBe(200);
+        expect(credWaive.body.remainingAmount).toBe(incAmt - waiveAmt);
+        const [credSnapAfter, debSnapAfter] = await Promise.all([
+          fetchDomainSnapshot(credUser),
+          fetchDomainSnapshot(debUser),
+        ]);
+        expect(credSnapAfter.restore.walletCash).toBe(credSnapBefore.restore.walletCash);
+        expect(debSnapAfter.restore.walletCash).toBe(debSnapBefore.restore.walletCash);
+      };
+
+      // --- Type 1: DEBT LEND undated (YOU_PAID_THEM, !dueDate) ---
+      const idLendU = `tx_8_lu_${ts}`;
+      await createBilateral(actor, peer1, idLendU, {
+        signedAmount: -100,
+        originalAmount: 100,
+        flowType: 'YOU_PAID_THEM',
+        category: 'Loan & Repayment',
+      });
+      await confirmBilateral(actor, peer1, idLendU, 100);
+      await assertEditDecreaseAndIncreaseRequireApproval(
+        actor, peer1, idLendU, `tx_mirror_${idLendU}`, 100, 80, 120,
+        { id: idLendU, senderUsername: actor.username, targetUsername: peer1.username, status: 'CONFIRMED', signedAmount: -100 }
+      );
+
+      // --- Type 2: DEBT LEND dated (YOU_PAID_THEM, dueDate) ---
+      const idLendD = `tx_8_ld_${ts}`;
+      await createBilateral(actor, peer1, idLendD, {
+        signedAmount: -100,
+        originalAmount: 100,
+        flowType: 'YOU_PAID_THEM',
+        category: 'Loan & Repayment',
+        dueDate: dueIso,
+      });
+      await confirmBilateral(actor, peer1, idLendD, 100);
+      await assertEditDecreaseAndIncreaseRequireApproval(
+        actor, peer1, idLendD, `tx_mirror_${idLendD}`, 100, 75, 115,
+        { id: idLendD, senderUsername: actor.username, targetUsername: peer1.username, status: 'CONFIRMED', signedAmount: -100, dueDate: dueIso }
+      );
+
+      // --- Type 3: DEBT BORROW undated (THEY_GAVE_YOU, !dueDate) -> peer1 is CREDITOR on mirror! ---
+      const idBorU = `tx_8_bu_${ts}`;
+      await createBilateral(actor, peer1, idBorU, {
+        signedAmount: 100,
+        originalAmount: 100,
+        flowType: 'THEY_GAVE_YOU',
+        category: 'Loan & Repayment',
+      });
+      await confirmBilateral(actor, peer1, idBorU, 100);
+      await assertEditDecreaseAndIncreaseRequireApproval(
+        peer1, actor, `tx_mirror_${idBorU}`, idBorU, 100, 80, 125,
+        { id: `tx_mirror_${idBorU}`, senderUsername: actor.username, targetUsername: peer1.username, status: 'CONFIRMED', signedAmount: -100 }
+      );
+
+      // --- Type 4: DEBT BORROW dated (THEY_GAVE_YOU, dueDate) -> peer1 is CREDITOR on mirror! ---
+      const idBorD = `tx_8_bd_${ts}`;
+      await createBilateral(actor, peer1, idBorD, {
+        signedAmount: 100,
+        originalAmount: 100,
+        flowType: 'THEY_GAVE_YOU',
+        category: 'Loan & Repayment',
+        dueDate: dueIso,
+      });
+      await confirmBilateral(actor, peer1, idBorD, 100);
+      await assertEditDecreaseAndIncreaseRequireApproval(
+        peer1, actor, `tx_mirror_${idBorD}`, idBorD, 100, 70, 130,
+        { id: `tx_mirror_${idBorD}`, senderUsername: actor.username, targetUsername: peer1.username, status: 'CONFIRMED', signedAmount: -100, dueDate: dueIso }
+      );
+
+      // --- Type 5: EXPENSE_REQ undated (!dueDate) -> Editable while PENDING_APPROVAL via edit-pending, locked after CONFIRM ---
+      const idExpU = `tx_8_eu_${ts}`;
+      await createBilateral(actor, peer2, idExpU, {
+        signedAmount: -40,
+        originalAmount: 40,
+        flowType: 'EXPENSE',
+        isRequestCashflow: true,
+        requestCashflowKind: 'EXPENSE',
+        category: 'General',
+      });
+      const editPendExpDec = await request(app)
+        .post('/api/transactions/edit-pending')
+        .set('Authorization', `Bearer ${actor.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ transactionId: idExpU, senderUsername: actor.username, targetUsername: peer2.username, newAmount: 30, currency: 'USD' });
+      expect(editPendExpDec.status).toBe(200);
+      await confirmBilateral(actor, peer2, idExpU, 30);
+      const lockedModExpU = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${peer2.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ transactionId: `tx_mirror_${idExpU}`, actorUsername: peer2.username, counterpartyUsername: actor.username, actionType: 'PROPOSE_OR_APPLY', newAmount: 20, currency: 'USD' });
+      expect(lockedModExpU.status).toBe(400);
+      const lockedWaiveExpU = await request(app)
+        .post('/api/transactions/partial-repayment')
+        .set('Authorization', `Bearer ${peer2.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ debtTransactionId: `tx_mirror_${idExpU}`, payerUsername: peer2.username, recipientUsername: actor.username, actorUsername: peer2.username, paymentAmount: 10, currency: 'USD', isCreditorWaiver: true });
+      expect([400, 403]).toContain(lockedWaiveExpU.status);
+
+      // --- Type 6: EXPENSE_REQ dated (dueDate) -> peer2 is CREDITOR (INCOME side on mirror)! ---
+      const idExpD = `tx_8_ed_${ts}`;
+      await createBilateral(actor, peer2, idExpD, {
+        signedAmount: -90,
+        originalAmount: 90,
+        flowType: 'EXPENSE',
+        isRequestCashflow: true,
+        requestCashflowKind: 'EXPENSE',
+        category: 'General',
+        dueDate: dueIso,
+      });
+      await confirmBilateral(actor, peer2, idExpD, 90);
+      await assertEditDecreaseAndIncreaseRequireApproval(
+        peer2, actor, `tx_mirror_${idExpD}`, idExpD, 90, 65, 110,
+        { id: `tx_mirror_${idExpD}`, senderUsername: actor.username, targetUsername: peer2.username, status: 'CONFIRMED', isRequestCashflow: true, requestCashflowKind: 'INCOME', flowType: 'INCOME', signedAmount: 90, dueDate: dueIso }
+      );
+
+      // --- Type 7: INCOME_REQ undated (!dueDate) -> Editable while PENDING_APPROVAL via edit-pending, locked after CONFIRM ---
+      const idIncU = `tx_8_iu_${ts}`;
+      await createBilateral(actor, peer2, idIncU, {
+        signedAmount: 50,
+        originalAmount: 50,
+        flowType: 'INCOME',
+        isRequestCashflow: true,
+        requestCashflowKind: 'INCOME',
+        category: 'General',
+      });
+      const editPendIncInc = await request(app)
+        .post('/api/transactions/edit-pending')
+        .set('Authorization', `Bearer ${actor.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ transactionId: idIncU, senderUsername: actor.username, targetUsername: peer2.username, newAmount: 60, currency: 'USD' });
+      expect(editPendIncInc.status).toBe(200);
+      await confirmBilateral(actor, peer2, idIncU, 60);
+      const lockedModIncU = await request(app)
+        .post('/api/transactions/modify-debt')
+        .set('Authorization', `Bearer ${actor.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ transactionId: idIncU, actorUsername: actor.username, counterpartyUsername: peer2.username, actionType: 'PROPOSE_OR_APPLY', newAmount: 45, currency: 'USD' });
+      expect(lockedModIncU.status).toBe(400);
+      const lockedWaiveIncU = await request(app)
+        .post('/api/transactions/partial-repayment')
+        .set('Authorization', `Bearer ${actor.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({ debtTransactionId: idIncU, payerUsername: actor.username, recipientUsername: peer2.username, actorUsername: actor.username, paymentAmount: 10, currency: 'USD', isCreditorWaiver: true });
+      expect([400, 403]).toContain(lockedWaiveIncU.status);
+
+      // --- Type 8: INCOME_REQ dated (dueDate) -> actor is CREDITOR (INCOME side)! ---
+      const idIncD = `tx_8_id_${ts}`;
+      await createBilateral(actor, peer2, idIncD, {
+        signedAmount: 90,
+        originalAmount: 90,
+        flowType: 'INCOME',
+        isRequestCashflow: true,
+        requestCashflowKind: 'INCOME',
+        category: 'General',
+        dueDate: dueIso,
+      });
+      await confirmBilateral(actor, peer2, idIncD, 90);
+      await assertEditDecreaseAndIncreaseRequireApproval(
+        actor, peer2, idIncD, `tx_mirror_${idIncD}`, 90, 70, 105,
+        { id: idIncD, senderUsername: actor.username, targetUsername: peer2.username, status: 'CONFIRMED', isRequestCashflow: true, requestCashflowKind: 'INCOME', flowType: 'INCOME', signedAmount: 90, dueDate: dueIso }
+      );
     },
     TEST_TIMEOUT_MS
   );

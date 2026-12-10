@@ -302,7 +302,7 @@ async function runTests() {
 
   // 6. Confirmed Debt Modification
   console.log('\n--- Step 6: Confirmed Debt Modification (Bilateral Negotiation) ---');
-  // User B (creditor) proposes to decrease debt from $100 to $60
+  // User B (creditor) proposes to decrease debt from $100 to $60 via Modify button -> requires User A approval!
   const modDebtRes = await req('/api/transactions/modify-debt', 'POST', {
     transactionId: txLoanId,
     actorUsername: userB,
@@ -311,8 +311,18 @@ async function runTests() {
     newAmount: 60,
   }, tokenB);
   assert(
-    modDebtRes.status === 200 && modDebtRes.body?.appliedImmediately,
-    'Creditor unilateral debt reduction ($100 -> $60) applied immediately without debtor friction'
+    modDebtRes.status === 200 && modDebtRes.body?.appliedImmediately === false && modDebtRes.body?.requiresApproval === true,
+    'Creditor debt reduction via edit ($100 -> $60) requires debtor approval'
+  );
+  const accDebtRes = await req('/api/transactions/modify-debt', 'POST', {
+    transactionId: txLoanId,
+    actorUsername: userA,
+    counterpartyUsername: userB,
+    actionType: 'ACCEPT',
+  }, tokenA);
+  assert(
+    accDebtRes.status === 200 && accDebtRes.body?.status === 'ACCEPTED',
+    'Debtor (User A) accepted modification ($100 -> $60)'
   );
   const restAfterModB = await req('/api/sync/restore', 'POST', { userId: userB_id, mode: 'ONLINE' }, tokenB);
   const restAfterModA = await req('/api/sync/restore', 'POST', { userId: userA_id, mode: 'ONLINE' }, tokenA);

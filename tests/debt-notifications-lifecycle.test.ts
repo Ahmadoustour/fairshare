@@ -7440,8 +7440,8 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           nowMs,
         })).toBe(1);
 
-        // Creditor decrease -> immediate (false); Creditor increase -> requires approval (true); Debtor reduction -> requires approval (true)
-        expect(requiresPeerModificationApproval(existingRecentDebt, -50, true, true)).toBe(false);
+        // Creditor decrease, Creditor increase, and Debtor reduction all require peer approval via Edit/Modify
+        expect(requiresPeerModificationApproval(existingRecentDebt, -50, true, true)).toBe(true);
         expect(requiresPeerModificationApproval(existingRecentDebt, 50, true, true)).toBe(true);
         expect(requiresPeerModificationApproval(existingRecentDebt, -50, false, true)).toBe(true);
       });
@@ -8217,7 +8217,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           mode: 'ONLINE',
           status: 'CONFIRMED',
         };
-        expect(requiresPeerModificationApproval(txObj, -80, true, true)).toBe(false);
+        expect(requiresPeerModificationApproval(txObj, -80, true, true)).toBe(true);
 
         const modRes = await request(app).post('/api/transactions/modify-debt').send({
           transactionId: txId,
@@ -8228,8 +8228,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           currency: 'USD',
         });
         expect(modRes.status).toBe(200);
-        expect(modRes.body.appliedImmediately).toBe(true);
-        expect(modRes.body.remainingAmount).toBe(200);
+        expect(modRes.body.appliedImmediately).toBe(false);
+        expect(modRes.body.requiresApproval).toBe(true);
+
+        const accW3Res = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txId,
+          actorUsername: s16SubB.username,
+          counterpartyUsername: s16RegA.username,
+          actionType: 'ACCEPT',
+        });
+        expect(accW3Res.status).toBe(200);
+        expect(accW3Res.body.newAmount).toBe(200);
+        expect(accW3Res.body.transaction?.remainingAmount).toBe(200);
       });
     });
 
@@ -8579,8 +8589,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           currency: 'USD',
         });
         expect(modRes.status).toBe(200);
-        expect(modRes.body.appliedImmediately).toBe(true);
-        expect(modRes.body.remainingAmount).toBe(400);
+        expect(modRes.body.appliedImmediately).toBe(false);
+        expect(modRes.body.requiresApproval).toBe(true);
+
+        const accW4Res = await request(app).post('/api/transactions/modify-debt').send({
+          transactionId: txId,
+          actorUsername: s16RegB.username,
+          counterpartyUsername: s16SubA.username,
+          actionType: 'ACCEPT',
+        });
+        expect(accW4Res.status).toBe(200);
+        expect(accW4Res.body.newAmount).toBe(400);
+        expect(accW4Res.body.transaction?.remainingAmount).toBe(400);
       });
     });
   });
@@ -11582,7 +11602,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confModRes.status).toBe(200);
 
-          // 1. CREDITOR DECREASES DEBT (200 -> 150 USD): Applied IMMEDIATELY without needing debtor approval!
+          // 1. CREDITOR DECREASES DEBT via Modify (200 -> 150 USD): Requires Debtor Approval!
           const decRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
             transactionId: txId,
             actorUsername: w.cred.username,
@@ -11594,9 +11614,18 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(decRes.status).toBe(200);
           expect(decRes.body.success).toBe(true);
-          expect(decRes.body.appliedImmediately).toBe(true);
-          expect(decRes.body.requiresApproval).toBe(false);
-          expect(decRes.body.newAmount).toBe(150);
+          expect(decRes.body.appliedImmediately).toBe(false);
+          expect(decRes.body.requiresApproval).toBe(true);
+
+          const acceptDec = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
+            transactionId: txId,
+            actorUsername: w.deb.username,
+            counterpartyUsername: w.cred.username,
+            actionType: 'ACCEPT',
+          });
+          expect(acceptDec.status).toBe(200);
+          expect(acceptDec.body.status).toBe('ACCEPTED');
+          expect(acceptDec.body.newAmount).toBe(150);
 
           // 2. CREDITOR INCREASES DEBT (150 -> 220 USD): Requires Debtor Approval!
           const incRes = await request(app).post('/api/transactions/modify-debt').set('x-forwarded-for', wayIp).set('x-bypass-cooldown', 'true').send({
@@ -13275,7 +13304,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           });
           expect(confRes.status).toBe(200);
 
-          // 2. Unilateral Creditor Reduction to 80 USD
+          // 2. Creditor Reduction proposal via modify-debt (100 -> 80 USD) requires Debtor approval
           const redRes = await request(app)
             .post('/api/transactions/modify-debt')
             .send({
@@ -13287,7 +13316,19 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
               reason: 'تخفيض تشجيعي للسداد من الدائن',
             });
           expect(redRes.status).toBe(200);
-          expect(redRes.body.appliedImmediately).toBe(true);
+          expect(redRes.body.appliedImmediately).toBe(false);
+          expect(redRes.body.requiresApproval).toBe(true);
+
+          const accRedRes = await request(app)
+            .post('/api/transactions/modify-debt')
+            .send({
+              transactionId: txAuditId,
+              actorUsername: aw.deb,
+              counterpartyUsername: aw.cred,
+              actionType: 'ACCEPT',
+            });
+          expect(accRedRes.status).toBe(200);
+          expect(accRedRes.body.newAmount).toBe(80);
 
           // 3. Partial repayment of 30 USD
           const repRes = await request(app)
@@ -13338,7 +13379,7 @@ describe('Debt Lifecycle, Deadlines, Extensions, Reminders & Notification Bell S
           expect(Array.isArray(auditedTx.amountModificationHistory)).toBe(true);
           expect(auditedTx.amountModificationHistory.length).toBe(2);
           expect(auditedTx.amountModificationHistory[0].modifiedByRole).toBe('CREDITOR');
-          expect(auditedTx.amountModificationHistory[0].status).toBe('APPLIED_DIRECTLY');
+          expect(auditedTx.amountModificationHistory[0].status).toBe('ACCEPTED');
           expect(auditedTx.amountModificationHistory[0].previousAmount).toBe(100);
           expect(auditedTx.amountModificationHistory[0].newAmount).toBe(80);
           expect(auditedTx.amountModificationHistory[1].modifiedByRole).toBe('DEBTOR');
