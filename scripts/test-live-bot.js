@@ -6310,14 +6310,20 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(way1RejRemRes.status === 400 && way1RejRemRes.body?.error?.includes('مرفوضة'), 'Way 1 Edge Case: Sending reminder for a rejected transaction strictly blocked with 400 Bad Request & correct error message');
 
-    // Edge Case: Reminder spamming rate-limit (Anti-Flood Protection)
-    await api('/api/transactions/send-debt-reminder', 'POST', {
+    // Edge Case: Reminder spamming rate-limit (Anti-Flood Protection: 24h after creation & once per 24h)
+    await api('/api/test/backdate-pending-request', 'POST', {
+      transactionId: debtTxId1,
+      hoursAgo: 25,
+      targetKind: 'CONFIRMED',
+    });
+    const way1Rem1 = await api('/api/transactions/send-debt-reminder', 'POST', {
       transactionId: debtTxId1,
       senderUsername: secRegA.username,
       targetUsername: secRegB.username,
       amount: 200,
       currency: 'USD',
     });
+    assert(way1Rem1.status === 200 && way1Rem1.body?.success === true, 'Way 1 Edge Case: First reminder after 24h from creation succeeds with 200');
     const way1Rem2 = await api('/api/transactions/send-debt-reminder', 'POST', {
       transactionId: debtTxId1,
       senderUsername: secRegA.username,
@@ -6325,7 +6331,7 @@ export async function runLiveBotSuite(options = {}) {
       amount: 200,
       currency: 'USD',
     });
-    assert(way1Rem2.status === 429 && way1Rem2.body?.error?.includes('تم بلوغ الحد الأقصى المسموح به'), 'Way 1 Edge Case: Rapid reminder spamming strictly blocked with 429 Too Many Requests & correct cooldown message');
+    assert(way1Rem2.status === 429 && way1Rem2.body?.error?.includes('يمكن إرسال تذكير واحد فقط كل ٢٤ ساعة'), 'Way 1 Edge Case: Rapid reminder spamming strictly blocked with 429 Too Many Requests & correct cooldown message');
 
     // =========================================================================
     // WAY 2: Accounts List Account <---> Accounts List Account (secSubA & secSubB)
@@ -6505,7 +6511,12 @@ export async function runLiveBotSuite(options = {}) {
     });
     assert(way3Direct.status === 200 && way3Direct.body?.success === true, 'Way 3: New Reg Creditor directly extends Sub Debtor without approval');
 
-    // Professional reminder test
+    // Professional reminder test (requires >= 24h since transaction creation)
+    await api('/api/test/backdate-pending-request', 'POST', {
+      transactionId: debtTxId3,
+      hoursAgo: 25,
+      targetKind: 'CONFIRMED',
+    });
     const reminderRes3 = await api('/api/transactions/send-debt-reminder', 'POST', {
       transactionId: debtTxId3,
       senderUsername: secRegA.username,
@@ -7435,6 +7446,11 @@ export async function runLiveBotSuite(options = {}) {
       }, { 'x-bypass-cooldown': 'true' });
       assert(crRem.status === 200, `Journey 8 ${rw.label}: Debt created for reminder cooldown check`);
       await confirmBilateralDebt(remindTxId, rw.credUser, rw.debUser);
+      await api('/api/test/backdate-pending-request', 'POST', {
+        transactionId: remindTxId,
+        hoursAgo: 25,
+        targetKind: 'CONFIRMED',
+      });
 
       // First reminder dispatch -> 200
       const remindRes1 = await api('/api/transactions/send-debt-reminder', 'POST', {
