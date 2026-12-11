@@ -60,8 +60,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
     bannedRemainingMinutes?: number;
     emailVerified?: boolean;
   }>({
-    remainingDailyQuota: 15,
-    dailyQuotaTotal: 15,
+    remainingDailyQuota: 30,
+    dailyQuotaTotal: 30,
     isBanned: false,
     emailVerified: isVerified,
   });
@@ -139,8 +139,8 @@ export const FriendRequestsModal: React.FC<FriendRequestsModalProps> = ({
       }
       if (statusData.success) {
         setQuotaStatus({
-          remainingDailyQuota: statusData.remainingDailyQuota ?? 15,
-          dailyQuotaTotal: statusData.dailyQuotaTotal ?? 15,
+          remainingDailyQuota: statusData.remainingDailyQuota ?? 30,
+          dailyQuotaTotal: statusData.dailyQuotaTotal ?? 30,
           isBanned: Boolean(statusData.isBanned),
           bannedRemainingMinutes: statusData.bannedRemainingMinutes,
           emailVerified: statusData.emailVerified !== undefined ? Boolean(statusData.emailVerified) : isVerified,

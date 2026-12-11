@@ -500,7 +500,7 @@ async function runLiveSuite() {
     // Re-friend -> preserves quota, mints fresh UUIDv4 card ID, keeps historical txs archived until explicit Restore/Merge
     await becomeMutualFriends(uA, uB, tokenA, tokenB);
     const quotaAfterRefriend = (await req(`/api/friends/status?username=${uA.username}&userId=${uA.id}`, 'GET', null, { token: tokenA })).body?.remainingDailyQuota;
-    assert(quotaAfterRefriend === quotaBeforeUf - 1, 'Daily 15/24h quota continued without reset after unfriend + re-friend');
+    assert(quotaAfterRefriend === quotaBeforeUf - 1, 'Daily 30/24h quota continued without reset after unfriend + re-friend');
 
     const restARefriend = await req('/api/sync/restore', 'POST', { userId: uA.id, accountId: uA.id, username: uA.username, mode: 'ONLINE' }, { token: tokenA });
     const newCardBAtA = (restARefriend.body.contacts || []).find((c) => !c.isOnlineLocal && String(c.username).toLowerCase() === uB.username);
@@ -1075,6 +1075,65 @@ async function runLiveSuite() {
       ecFrozenTx.contactName === `@${uEcName} (الحساب محذوف)`,
       'Live EC counterparty retains frozen immutable snapshot ("الحساب محذوف") isolated from both new accounts'
     );
+
+    // -----------------------------------------------------------------------
+    // 5. Friend Request Quotas: 30/24h Daily Cap & 3/24h Per-Friend Cycle Cap
+    // -----------------------------------------------------------------------
+    const uQ1Name = `live_q1_${sfx}`;
+    const uQ2Name = `live_q2_${sfx}`;
+    const uQ2Renamed = `live_q2r_${sfx}`;
+    const uQ3Name = `live_q3_${sfx}`;
+    const qPass = 'PassQ!2026#Live';
+    const { user: uQ1, token: tokenQ1 } = await registerVerifyAndLogin(uQ1Name, `${uQ1Name}@fairshare-test.org`, qPass, 'Quota One');
+    const { user: uQ2, token: tokenQ2 } = await registerVerifyAndLogin(uQ2Name, `${uQ2Name}@fairshare-test.org`, qPass, 'Quota Two');
+    const { user: uQ3, token: _tokenQ3 } = await registerVerifyAndLogin(uQ3Name, `${uQ3Name}@fairshare-test.org`, qPass, 'Quota Three');
+    createdUsers.push(uQ2Renamed);
+
+    const initQStatus = await req(`/api/friends/status?username=${uQ1.username}&userId=${uQ1.id}`, 'GET', null, { token: tokenQ1 });
+    assert(initQStatus.status === 200 && initQStatus.body?.dailyQuotaTotal === 30 && initQStatus.body?.remainingDailyQuota === 30, 'Initial friend quota reports 30/24h total and remaining');
+
+    // Cycle 1..3: Send friend request -> Accept -> Unfriend
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      await becomeMutualFriends(uQ1, uQ2, tokenQ1, tokenQ2);
+      const ufCycle = await req('/api/friends/remove', 'POST', {
+        userId: uQ1.id,
+        username: uQ1.username,
+        friendUsername: uQ2.username,
+        friendUserId: uQ2.id,
+      }, { botAuth: true, token: tokenQ1 });
+      assert(ufCycle.status === 200 && ufCycle.body?.removed === true, `Cycle ${cycle}/3 unfriend succeeded`);
+    }
+
+    // Rename uQ2 -> uQ2Renamed and confirm 4th friend request within 24h is STILL blocked by userId tracking (HTTP 429)
+    const renameQ2 = await req('/api/auth/update-profile', 'POST', {
+      userId: uQ2.id,
+      username: uQ2Renamed,
+      currentPassword: qPass,
+    }, { botAuth: true, token: tokenQ2 });
+    assert(renameQ2.status === 200 && renameQ2.body?.user?.username === uQ2Renamed, 'Target peer renamed username cleanly');
+
+    const fourthSamePeer = await req('/api/friends/send-request', 'POST', {
+      senderUserId: uQ1.id,
+      senderUsername: uQ1.username,
+      targetUsername: uQ2Renamed,
+      lang: 'ar',
+    }, { botAuth: true, token: tokenQ1 });
+    assert(
+      fourthSamePeer.status === 429 && fourthSamePeer.body?.peerDailyQuotaExceeded === true,
+      '4th friend request to same peer within 24h (even after peer username rename) strictly blocked with 429 peerDailyQuotaExceeded'
+    );
+
+    // Sending to a different peer uQ3 still succeeds (remainingDailyQuota: 27 -> 26 of 30)
+    const diffPeerSend = await req('/api/friends/send-request', 'POST', {
+      senderUserId: uQ1.id,
+      senderUsername: uQ1.username,
+      targetUsername: uQ3.username,
+      lang: 'ar',
+    }, { botAuth: true, token: tokenQ1 });
+    assert(diffPeerSend.status === 200 && diffPeerSend.body?.success === true, 'Friend request to a different peer uQ3 still succeeds while peer cap is active for uQ2');
+
+    const afterQStatus = await req(`/api/friends/status?username=${uQ1.username}&userId=${uQ1.id}`, 'GET', null, { token: tokenQ1 });
+    assert(afterQStatus.status === 200 && afterQStatus.body?.remainingDailyQuota === 26, `Remaining daily quota accurately reflects 30 - 4 = 26 (got ${afterQStatus.body?.remainingDailyQuota})`);
 
     console.log('\n==================================================================');
     console.log(boldGreenText('🎉 ALL LIVE PRIVACY, UNFRIEND & ACCOUNT DELETION CHECKS PASSED 100%!'));

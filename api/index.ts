@@ -756,6 +756,7 @@ export interface FriendRequestRecord {
 export interface UserFriendQuota {
   dailySentTimestamps: number[];
   phantomAttemptsTimestamps: number[];
+  perTargetSentTimestamps?: Record<string, number[]>;
   bannedUntil?: number;
 }
 
@@ -926,6 +927,36 @@ function recordContactCreationTimestamps(quotaKey: string, count: number, nowMs:
   void saveSingleContactQuota(quotaKey, recent);
 }
 
+function sanitizePerTargetTimestamps(raw: any): Record<string, number[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number[]> = {};
+  for (const [k, arr] of Object.entries(raw)) {
+    const cleanK = String(k || '').trim().toLowerCase();
+    if (!cleanK || !Array.isArray(arr)) continue;
+    const nums = arr.filter((t) => typeof t === 'number' && !isNaN(t) && isFinite(t));
+    if (nums.length > 0) out[cleanK] = nums;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function mergePerTargetTimestamps(
+  a?: Record<string, number[]>,
+  b?: Record<string, number[]>
+): Record<string, number[]> | undefined {
+  const merged: Record<string, number[]> = {};
+  for (const src of [a, b]) {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+    for (const [tk, arr] of Object.entries(src)) {
+      const ck = String(tk || '').trim().toLowerCase();
+      if (!ck || !Array.isArray(arr)) continue;
+      const valid = arr.filter((n) => typeof n === 'number' && !isNaN(n) && isFinite(n));
+      if (valid.length === 0) continue;
+      merged[ck] = Array.from(new Set([...(merged[ck] || []), ...valid]));
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function ensureFriendQuotasLoaded() {
   if (friendQuotasHydratedFromDisk) return;
   friendQuotasHydratedFromDisk = true;
@@ -936,6 +967,7 @@ function ensureFriendQuotasLoaded() {
       memoryUserFriendQuotas.set(owner, {
         dailySentTimestamps: Array.isArray(q.dailySentTimestamps) ? q.dailySentTimestamps : [],
         phantomAttemptsTimestamps: Array.isArray(q.phantomAttemptsTimestamps) ? q.phantomAttemptsTimestamps : [],
+        perTargetSentTimestamps: sanitizePerTargetTimestamps(q.perTargetSentTimestamps),
         bannedUntil: typeof q.bannedUntil === 'number' ? q.bannedUntil : undefined,
       });
     }
@@ -951,6 +983,7 @@ function ensureFriendQuotasLoaded() {
               const rec: UserFriendQuota = {
                 dailySentTimestamps: Array.isArray(q.dailySentTimestamps) ? q.dailySentTimestamps : [],
                 phantomAttemptsTimestamps: Array.isArray(q.phantomAttemptsTimestamps) ? q.phantomAttemptsTimestamps : [],
+                perTargetSentTimestamps: sanitizePerTargetTimestamps(q.perTargetSentTimestamps),
                 bannedUntil: typeof q.bannedUntil === 'number' ? q.bannedUntil : undefined,
               };
               memoryUserFriendQuotas.set(k, rec);
@@ -3516,6 +3549,15 @@ function getUserFriendQuota(userIdOrUsername: string): UserFriendQuota {
   const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
   quota.dailySentTimestamps = quota.dailySentTimestamps.filter((t) => t > oneDayAgo);
   quota.phantomAttemptsTimestamps = quota.phantomAttemptsTimestamps.filter((t) => t > oneDayAgo);
+  if (quota.perTargetSentTimestamps && typeof quota.perTargetSentTimestamps === 'object') {
+    const prunedPerTarget: Record<string, number[]> = {};
+    for (const [tk, arr] of Object.entries(quota.perTargetSentTimestamps)) {
+      if (!Array.isArray(arr)) continue;
+      const valid = arr.filter((t) => typeof t === 'number' && !isNaN(t) && isFinite(t) && t > oneDayAgo);
+      if (valid.length > 0) prunedPerTarget[tk] = valid;
+    }
+    quota.perTargetSentTimestamps = Object.keys(prunedPerTarget).length > 0 ? prunedPerTarget : undefined;
+  }
   return quota;
 }
 
@@ -8082,6 +8124,7 @@ async function hydrateUserStorage(userKeys: string[], forceRefresh: boolean = fa
                 memoryUserFriendQuotas.set(owner, {
                   dailySentTimestamps: Array.from(new Set([...(prev?.dailySentTimestamps || []), ...(Array.isArray(data.dailySentTimestamps) ? data.dailySentTimestamps : [])])),
                   phantomAttemptsTimestamps: Array.from(new Set([...(prev?.phantomAttemptsTimestamps || []), ...(Array.isArray(data.phantomAttemptsTimestamps) ? data.phantomAttemptsTimestamps : [])])),
+                  perTargetSentTimestamps: mergePerTargetTimestamps(prev?.perTargetSentTimestamps, sanitizePerTargetTimestamps(data.perTargetSentTimestamps)),
                   bannedUntil: maxBan > 0 ? maxBan : undefined,
                 });
               }
@@ -8107,6 +8150,7 @@ async function hydrateUserStorage(userKeys: string[], forceRefresh: boolean = fa
               memoryUserFriendQuotas.set(uk, {
                 dailySentTimestamps: Array.from(new Set([...(prev?.dailySentTimestamps || []), ...(Array.isArray(fQ.dailySentTimestamps) ? fQ.dailySentTimestamps : [])])),
                 phantomAttemptsTimestamps: Array.from(new Set([...(prev?.phantomAttemptsTimestamps || []), ...(Array.isArray(fQ.phantomAttemptsTimestamps) ? fQ.phantomAttemptsTimestamps : [])])),
+                perTargetSentTimestamps: mergePerTargetTimestamps(prev?.perTargetSentTimestamps, sanitizePerTargetTimestamps(fQ.perTargetSentTimestamps)),
                 bannedUntil: maxBan > 0 ? maxBan : undefined,
               });
             }
@@ -16295,6 +16339,7 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
       }
 
       let usernameChanged = false;
+      const previousUsernameBeforeUpdate = sanitizeUsername(users[userIdx].username);
       if (cleanUsername) {
         const targetUser = cleanUsername.replace(/^@+/, '');
         const currentUser = (users[userIdx].username || '').trim().toLowerCase().replace(/^@+/, '');
@@ -16433,8 +16478,25 @@ app.post(['/api/auth/update-profile', '/auth/update-profile'], async (req, res) 
 
       await saveUserRecord(users[userIdx]);
 
-      // Propagate validated avatarImage, avatarColor and name to affected ledgers and friend requests
+      // Migrate friend request quota if username changed so daily/per-friend caps cannot be reset by renaming
       const userUName = sanitizeUsername(users[userIdx].username);
+      if (usernameChanged && previousUsernameBeforeUpdate && userUName && previousUsernameBeforeUpdate !== userUName) {
+        try {
+          const oldQuota = getUserFriendQuota(previousUsernameBeforeUpdate);
+          const newQuota = getUserFriendQuota(userUName);
+          const maxBan = Math.max(oldQuota.bannedUntil || 0, newQuota.bannedUntil || 0);
+          memoryUserFriendQuotas.set(userUName, {
+            dailySentTimestamps: Array.from(new Set([...(newQuota.dailySentTimestamps || []), ...(oldQuota.dailySentTimestamps || [])])),
+            phantomAttemptsTimestamps: Array.from(new Set([...(newQuota.phantomAttemptsTimestamps || []), ...(oldQuota.phantomAttemptsTimestamps || [])])),
+            perTargetSentTimestamps: mergePerTargetTimestamps(newQuota.perTargetSentTimestamps, oldQuota.perTargetSentTimestamps),
+            bannedUntil: maxBan > 0 ? maxBan : undefined,
+          });
+          memoryUserFriendQuotas.delete(previousUsernameBeforeUpdate);
+          await saveFriendQuotas([previousUsernameBeforeUpdate, userUName]);
+        } catch {}
+      }
+
+      // Propagate validated avatarImage, avatarColor and name to affected ledgers and friend requests
       if (userUName) {
         const propKeys = Array.from(new Set([userUName, String(users[userIdx].id || '').toLowerCase()].filter(Boolean)));
         let requests: FriendRequestRecord[] = [];
@@ -21515,8 +21577,8 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       });
     }
 
-    // 2. Check Daily Quota (Max 15 requests per 24 hours)
-    if (quota.dailySentTimestamps.length >= 15) {
+    // 2. Check Daily Quota (Max 30 requests per 24 hours)
+    if (quota.dailySentTimestamps.length >= 30) {
       return res.status(429).json({
         success: false,
         dailyQuotaExceeded: true,
@@ -21551,6 +21613,16 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       (u) => String(u.username || '').trim().toLowerCase().replace(/^@+/, '') === cleanTarget
     );
 
+    const peerQuotaKey = targetUser?.id
+      ? `uid:${String(targetUser.id).trim().toLowerCase()}`
+      : `uname:${cleanTarget}`;
+    const recordPeerFriendRequestSent = (ts: number) => {
+      if (!quota.perTargetSentTimestamps) quota.perTargetSentTimestamps = {};
+      const list = quota.perTargetSentTimestamps[peerQuotaKey] || [];
+      list.push(ts);
+      quota.perTargetSentTimestamps[peerQuotaKey] = list;
+    };
+
     const toPublicFriendRequest = (r: FriendRequestRecord) => ({
       id: r.id,
       senderId: r.senderId,
@@ -21566,6 +21638,16 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
     // HONEYPOT & ANTI-ENUMERATION:
     // If target user DOES NOT EXIST or is UNVERIFIED in the server, behave externally identically to a real pending request:
     if (!targetUser || !targetUser.emailVerified) {
+      const peerSentCount = (quota.perTargetSentTimestamps?.[peerQuotaKey] || []).length;
+      if (peerSentCount >= 3) {
+        return res.status(429).json({
+          success: false,
+          peerDailyQuotaExceeded: true,
+          error: isAr
+            ? 'لقد بلغت الحد الأقصى (٣ طلبات كل ٢٤ ساعة) لهذا الصديق، يرجى المحاولة بعد ٢٤ ساعة.'
+            : 'You have reached the limit of 3 friend requests per 24 hours for this friend. Please try again after 24 hours.',
+        });
+      }
       if (!targetUser) {
         quota.phantomAttemptsTimestamps.push(now);
         if (quota.phantomAttemptsTimestamps.length >= 5) {
@@ -21573,6 +21655,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
         }
       }
       quota.dailySentTimestamps.push(now);
+      recordPeerFriendRequestSent(now);
 
       const phantomRequest: FriendRequestRecord = {
         id: generateCsprngToken('freq'),
@@ -21676,6 +21759,18 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       }
     }
 
+    // 5. Check Per-Friend Daily Quota (Max 3 requests per 24 hours to the same friend)
+    const peerSentCount = (quota.perTargetSentTimestamps?.[peerQuotaKey] || []).length;
+    if (peerSentCount >= 3) {
+      return res.status(429).json({
+        success: false,
+        peerDailyQuotaExceeded: true,
+        error: isAr
+          ? 'لقد بلغت الحد الأقصى (٣ طلبات كل ٢٤ ساعة) لهذا الصديق، يرجى المحاولة بعد ٢٤ ساعة.'
+          : 'You have reached the limit of 3 friend requests per 24 hours for this friend. Please try again after 24 hours.',
+      });
+    }
+
     // Check if reverse pending request exists (target sent to sender) -> auto accept!
     const reversePending = requests.find(
       (r) =>
@@ -21688,6 +21783,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
       reversePending.status = 'ACCEPTED';
       await saveFriendRequestRecords([reversePending]);
       quota.dailySentTimestamps.push(now);
+      recordPeerFriendRequestSent(now);
       await saveFriendQuotas([quotaKey]);
 
       // Ensure mutual contacts exist in server ledgers upon mutual auto-accept
@@ -21855,6 +21951,7 @@ app.post(['/api/friends/send-request', '/friends/send-request', '/api/friends/re
 
     await saveFriendRequestRecords([newRequest]);
     quota.dailySentTimestamps.push(now);
+    recordPeerFriendRequestSent(now);
     await saveFriendQuotas([quotaKey]);
 
     // Persist instant online notification for recipient
@@ -22438,7 +22535,7 @@ app.post(['/api/friends/remove', '/friends/remove', '/api/friends/unfriend', '/f
     // Ensure async yield while holding activeUnfriendLocks so concurrent requests hit 409 inProgress cleanly
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
 
-    // 1. Remove active mutual friendship records (do NOT refund/reset daily 15/24h friend request quotas!)
+    // 1. Remove active mutual friendship records (do NOT refund/reset daily 30/24h friend request quotas!)
     const requests = await getUserFriendRequests(bilateralUserKeys);
     const removedReqIds: string[] = [];
     for (const r of requests) {
@@ -22607,7 +22704,7 @@ app.get(['/api/friends/status', '/friends/status'], async (req, res) => {
     const now = Date.now();
     const isBanned = Boolean(quota.bannedUntil && quota.bannedUntil > now);
     const bannedRemainingMinutes = isBanned ? Math.ceil((quota.bannedUntil! - now) / 60000) : 0;
-    const remainingDailyQuota = Math.max(0, 15 - quota.dailySentTimestamps.length);
+    const remainingDailyQuota = Math.max(0, 30 - quota.dailySentTimestamps.length);
 
     const fetchedUser = statusLookup.user || (rawUserId && (await getUserRecord(rawUserId))) || (rawUsername && (await getUserRecord(rawUsername))) || undefined;
     const matchedUser = fetchedUser || getUsers().find((u) => (rawUserId && u.id.toLowerCase() === rawUserId.toLowerCase()) || (rawUsername && sanitizeUsername(u.username) === rawUsername));
@@ -22616,7 +22713,7 @@ app.get(['/api/friends/status', '/friends/status'], async (req, res) => {
     return res.json({
       success: true,
       remainingDailyQuota,
-      dailyQuotaTotal: 15,
+      dailyQuotaTotal: 30,
       isBanned,
       bannedRemainingMinutes,
       phantomAttemptsCount: quota.phantomAttemptsTimestamps.length,

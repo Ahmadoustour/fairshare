@@ -4065,6 +4065,7 @@ export const apiService = {
     duplicatePending?: boolean;
     autoAccepted?: boolean;
     dailyQuotaExceeded?: boolean;
+    peerDailyQuotaExceeded?: boolean;
     isBanned?: boolean;
     bannedRemainingMinutes?: number;
     request?: any;
@@ -4192,8 +4193,8 @@ export const apiService = {
     } catch (err: any) {
       return {
         success: false,
-        remainingDailyQuota: 15,
-        dailyQuotaTotal: 15,
+        remainingDailyQuota: 30,
+        dailyQuotaTotal: 30,
         isBanned: false,
         error: err?.message,
       };

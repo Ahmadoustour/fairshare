@@ -381,6 +381,7 @@ export function translateServerMessage(msg: any, lang: Language): string {
     'لا يمكنك إرسال أو تسجيل معاملة مالية لنفسك.': 'You cannot send or record a financial transaction to yourself.',
     'لا يمكنك إرسال طلب صداقة لنفسك': 'You cannot send a friend request to yourself',
     'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.': 'Maximum limit reached. Please try again after 24 hours.',
+    'لقد بلغت الحد الأقصى (٣ طلبات كل ٢٤ ساعة) لهذا الصديق، يرجى المحاولة بعد ٢٤ ساعة.': 'You have reached the limit of 3 friend requests per 24 hours for this friend. Please try again after 24 hours.',
     'يمكن إرسال التذكير بعد مرور ٢٤ ساعة من إنشاء المعاملة': 'Reminder can only be sent 24 hours after transaction creation.',
     'يمكن إرسال تذكير واحد فقط كل ٢٤ ساعة': 'Only one reminder can be sent every 24 hours.',
     'تم تجاوز الحد المسموح من الطلبات، يرجى المحاولة بعد قليل': 'Too many requests, please try again shortly.',
