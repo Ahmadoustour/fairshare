@@ -9611,6 +9611,7 @@ export async function syncServerExchangeRates(force: boolean = false): Promise<b
         const data: any = await res.json().catch(() => null);
         const rawRates = data?.rates;
         if (!rawRates || typeof rawRates !== 'object') return false;
+        if (manualTestRateOverride && !force) return false;
 
         for (const code of Object.keys(DEFAULT_SERVER_CURRENCY_RATES)) {
           if (code === 'USD') {
@@ -11288,6 +11289,7 @@ app.post(['/api/test/set-rate', '/test/set-rate'], (req, res) => {
   manualTestRateOverride = true;
   SERVER_CURRENCY_RATES_FROM_USD[cleanCurr] = numRate;
   lastServerRatesUpdated = Date.now();
+  lastServerLiveSyncAt = lastServerRatesUpdated;
   return res.json({
     success: true,
     currency: cleanCurr,

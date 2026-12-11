@@ -80,7 +80,12 @@ async function initializeApp(): Promise<(req: http.IncomingMessage, res: http.Se
     isDev ? import(/* @vite-ignore */ vitePkg) : Promise.resolve(null),
   ]);
 
-  if (!process.env.JEST_WORKER_ID && typeof syncServerExchangeRates === 'function') {
+  if (
+    !process.env.JEST_WORKER_ID &&
+    process.env.NODE_ENV !== 'test' &&
+    process.env.ENABLE_TEST_ENDPOINTS !== 'true' &&
+    typeof syncServerExchangeRates === 'function'
+  ) {
     void syncServerExchangeRates().catch(() => {});
   }
 
