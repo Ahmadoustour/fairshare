@@ -7419,8 +7419,11 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
         const totalRepaid = mergedReps.length > 0
           ? getTotalRepaidServer({ ...baseWinner, repaymentHistory: mergedReps, remainingAmount: undefined }, curr)
           : 0;
-        const candidateRem = baseWinner.remainingAmount !== undefined ? Number(baseWinner.remainingAmount) : origAmt;
-        const reconciledRem = isUndatedCf
+        const hasExplicitRem = baseWinner.remainingAmount !== undefined || baseOther.remainingAmount !== undefined;
+        const candidateRem = baseWinner.remainingAmount !== undefined
+          ? Number(baseWinner.remainingAmount)
+          : (baseOther.remainingAmount !== undefined ? Number(baseOther.remainingAmount) : origAmt);
+        const reconciledRem = isUndatedCf || (!hasExplicitRem && mergedReps.length === 0)
           ? undefined
           : Math.max(0, roundServerCurrency(Math.min(candidateRem, origAmt - totalRepaid), curr));
         const mergedSettled = isUndatedCf || Boolean(baseWinner.settled || baseOther.settled || (reconciledRem !== undefined && reconciledRem <= 0));
@@ -7428,7 +7431,7 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
           ...baseWinner,
           settled: mergedSettled,
           ...(mergedSettled ? { settledAt: baseWinner.settledAt || baseOther.settledAt } : {}),
-          ...(!isUndatedCf ? { remainingAmount: mergedSettled ? 0 : reconciledRem } : {}),
+          ...(!isUndatedCf && (mergedSettled || reconciledRem !== undefined) ? { remainingAmount: mergedSettled ? 0 : reconciledRem } : {}),
           ...(mergedReps.length > 0 ? { repaymentHistory: mergedReps } : {}),
           amountModificationHistory: modRec.amountModificationHistory,
           pendingAmountModification: mergedSettled ? undefined : modRec.pendingAmountModification,
@@ -20918,8 +20921,9 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
                 const mergedTotalRepaid = bestReps.length > 0
                   ? getTotalRepaidServer({ ...effectiveTx, repaymentHistory: bestReps, remainingAmount: undefined }, effDebtCurr)
                   : 0;
+                const hasExplicitRemCand = effectiveTx.remainingAmount !== undefined || prev.remainingAmount !== undefined;
                 const baseRemAmt = effectiveTx.remainingAmount !== undefined ? Number(effectiveTx.remainingAmount) : (prev.remainingAmount !== undefined ? Number(prev.remainingAmount) : effOrigAmt);
-                const reconciledRemAmt = isUndatedCfCand
+                const reconciledRemAmt = isUndatedCfCand || (!hasExplicitRemCand && bestReps.length === 0)
                   ? undefined
                   : Math.max(0, roundServerCurrency(bestReps.length > 0 ? Math.min(baseRemAmt, effOrigAmt - mergedTotalRepaid) : baseRemAmt, effDebtCurr));
                 const isSettled = isUndatedCfCand || Boolean(effectiveTx.settled || prev.settled || (reconciledRemAmt !== undefined && reconciledRemAmt <= 0 && bestReps.length > 0));
@@ -21372,10 +21376,11 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
             const chosenTotalRepaid = bestReps.length > 0
               ? getTotalRepaidServer({ ...chosen, repaymentHistory: bestReps, remainingAmount: undefined }, chosenDebtCurr)
               : 0;
+            const hasExplicitRemChosen = chosen.remainingAmount !== undefined || prev.remainingAmount !== undefined || t.remainingAmount !== undefined;
             const rawChosenRem = chosen.remainingAmount !== undefined
               ? Number(chosen.remainingAmount)
               : (prev.remainingAmount !== undefined ? Number(prev.remainingAmount) : (t.remainingAmount !== undefined ? Number(t.remainingAmount) : chosenOrigAmt));
-            const reconciledChosenRem = isUndatedCfChosen
+            const reconciledChosenRem = isUndatedCfChosen || (!hasExplicitRemChosen && bestReps.length === 0)
               ? undefined
               : Math.max(0, roundServerCurrency(bestReps.length > 0 ? Math.min(rawChosenRem, chosenOrigAmt - chosenTotalRepaid) : rawChosenRem, chosenDebtCurr));
             const isSettled = isUndatedCfChosen || Boolean(chosen.settled || prev.settled || t.settled || (reconciledChosenRem !== undefined && reconciledChosenRem <= 0 && bestReps.length > 0));
@@ -34399,10 +34404,24 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
         error: 'طلب تصفية متعدد متزامن قيد المعالجة بالفعل (409 Conflict)',
       });
     }
-    const userScopedKeys = [cleanPayer, cleanRecipient].filter(Boolean);
-    if (userScopedKeys.length > 0) {
-      await getUsersByKeys(userScopedKeys);
+    const rawUserScopedKeys = [cleanPayer, cleanRecipient].filter(Boolean);
+    const fetchedScopedUsers = rawUserScopedKeys.length > 0
+      ? await getUsersByKeys(rawUserScopedKeys)
+      : [];
+    const currentScopedUsers = getUsers();
+    const scopedUserKeySet = new Set<string>(rawUserScopedKeys);
+    for (const u of [...fetchedScopedUsers, ...currentScopedUsers]) {
+      const uidLow = String(u?.id || '').trim().toLowerCase();
+      const unameLow = sanitizeUsername(u?.username);
+      if (
+        (unameLow && (unameLow === cleanPayer || unameLow === cleanRecipient)) ||
+        (uidLow && (uidLow === cleanPayer || uidLow === cleanRecipient))
+      ) {
+        if (uidLow) scopedUserKeySet.add(uidLow);
+        if (unameLow) scopedUserKeySet.add(unameLow);
+      }
     }
+    const userScopedKeys = Array.from(scopedUserKeySet);
     let ledgers = userScopedKeys.length > 0
       ? await getUserLedgers(userScopedKeys, { forceRefresh: true, requireCloud: true })
       : {};
@@ -34453,7 +34472,6 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
     }
 
     const beforeSnap = snapshotLedgerEntries(ledgers);
-    await getUsersByKeys(userScopedKeys);
     const users = getUsers();
     const payerUserRecord = cleanPayer
       ? users.find((u) => sanitizeUsername(u.username) === cleanPayer || u.id.toLowerCase() === cleanPayer)
