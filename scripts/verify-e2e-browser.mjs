@@ -1927,7 +1927,7 @@ async function main() {
     await alicePage.getByRole('button', { name: 'تأكيد إلغاء الصداقة' }).click();
     await alicePage.getByText('إلغاء الصداقة المتبادل').waitFor({ state: 'hidden', timeout: 10000 });
 
-    await makeFriends(alice, bob);
+    await makeFriends(bob, alice);
     const restAfterRefriend3 = await restoreLedger(alice);
     const bobCard3 = (restAfterRefriend3.body?.contacts || []).find((c) => !c.isOnlineLocal && String(c.username).toLowerCase() === bob.user.username.toLowerCase());
     const mergeArchNewTxId = `tx-${crypto.randomUUID()}`;

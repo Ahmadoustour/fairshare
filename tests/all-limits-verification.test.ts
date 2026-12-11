@@ -1320,7 +1320,7 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       }
     });
 
-    it('4.4: Friend request daily quota (15/24h) resets cleanly after 24 hours elapse', async () => {
+    it('4.4: Friend request daily quota (30/24h) resets cleanly after 24 hours elapse', async () => {
       const sfx = String(baseNow).slice(-9);
       const senderName = `fr24_${sfx}`;
       const senderEmail = `${senderName}@example.com`;
@@ -1337,8 +1337,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
       const cSender = await request(app).post('/api/auth/confirm-verify-email-otp').set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: senderEmail, otp: await fetchTestOtp(senderEmail, sSender.body?.code) });
       expect(cSender.status).toBe(200);
 
-      // Register & verify 16 real target accounts so we test 15/24h quota (not phantom enumeration ban)
-      for (let i = 1; i <= 16; i++) {
+      // Register & verify 31 real target accounts so we test 30/24h quota (not phantom enumeration ban)
+      for (let i = 1; i <= 31; i++) {
         const tUser = `ft_${sfx}_${i}`;
         const tEmail = `${tUser}@example.com`;
         const rt = await request(app).post('/api/auth/register-init').set('x-fairshare-test', 'true').send({
@@ -1353,8 +1353,8 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         expect(ct.status).toBe(200);
       }
 
-      // Exhaust 15 friend requests in 24h
-      for (let i = 1; i <= 15; i++) {
+      // Exhaust 30 friend requests in 24h
+      for (let i = 1; i <= 30; i++) {
         const res = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
           senderUserId: uid,
           senderUsername: senderName,
@@ -1365,25 +1365,25 @@ describe('Comprehensive System & Daily Limits Verification (Zero-Duplication Cov
         baseNow += 50;
       }
 
-      // 16th within 24h MUST hit 429 dailyQuotaExceeded
-      const blocked16 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
+      // 31st within 24h MUST hit 429 dailyQuotaExceeded
+      const blocked31 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
         senderUserId: uid,
         senderUsername: senderName,
         senderName: 'Friend Quota 24h',
-        targetUsername: `ft_${sfx}_16`,
+        targetUsername: `ft_${sfx}_31`,
       });
-      expect(blocked16.status).toBe(429);
-      expect(blocked16.body.dailyQuotaExceeded).toBe(true);
+      expect(blocked31.status).toBe(429);
+      expect(blocked31.body.dailyQuotaExceeded).toBe(true);
 
-      // Advance +24 hours + 10 seconds -> quota rolls over -> 16th SUCCEEDS (200)!
+      // Advance +24 hours + 10 seconds -> quota rolls over -> 31st SUCCEEDS (200)!
       baseNow += 24 * 60 * 60 * 1000 + 10000;
-      const unlocked16 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
+      const unlocked31 = await request(app).post('/api/friends/send-request').set('Authorization', `Bearer ${tok}`).send({
         senderUserId: uid,
         senderUsername: senderName,
         senderName: 'Friend Quota 24h',
-        targetUsername: `ft_${sfx}_16`,
+        targetUsername: `ft_${sfx}_31`,
       });
-      expect(unlocked16.status).toBe(200);
+      expect(unlocked31.status).toBe(200);
     });
   });
 

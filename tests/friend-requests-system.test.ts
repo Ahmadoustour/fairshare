@@ -222,18 +222,18 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
     expect(incomingAfter.body.incoming.find((r: any) => r.id === reqItem.id)).toBeUndefined();
   });
 
-  test('6. Daily Quota: Enforces 15 daily requests limit', async () => {
+  test('6. Daily Quota: Enforces 30 daily requests limit', async () => {
     const quotaUser = `quota_user_${Date.now()}`;
     await registerUser(quotaUser, 'Quota User', true);
     const targetBase = `t_${Date.now()}`;
 
     // Register and verify target users
-    for (let i = 1; i <= 16; i++) {
+    for (let i = 1; i <= 31; i++) {
       await registerUser(`${targetBase}_${i}`, `Target ${i}`, true);
     }
 
-    // Send 15 valid requests
-    for (let i = 1; i <= 15; i++) {
+    // Send 30 valid requests
+    for (let i = 1; i <= 30; i++) {
       const res = await request(app)
         .post('/api/friends/send-request')
         .set('Authorization', authFor(quotaUser))
@@ -245,13 +245,13 @@ describe('Friend Requests & Social Security Invariants Suite', () => {
       expect(res.body.success).toBe(true);
     }
 
-    // 16th request must exceed daily quota and return HTTP 429
+    // 31st request must exceed daily quota and return HTTP 429
     const exceededRes = await request(app)
       .post('/api/friends/send-request')
       .set('Authorization', authFor(quotaUser))
       .send({
         senderUsername: quotaUser,
-        targetUsername: `${targetBase}_16`,
+        targetUsername: `${targetBase}_31`,
       });
 
     expect(exceededRes.status).toBe(429);

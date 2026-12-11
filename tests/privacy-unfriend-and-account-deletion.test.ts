@@ -526,7 +526,7 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       // Check A's quota BEFORE unfriend & record wallet before unfriend
       const statusBefore = await request(app).get(`/api/friends/status?username=${uA.username}&userId=${uA.id}`).set('Authorization', `Bearer ${tokFor(uA)}`);
       const quotaBeforeUnfriend = statusBefore.body.remainingDailyQuota;
-      expect(quotaBeforeUnfriend).toBe(14); // 1 friend request spent earlier
+      expect(quotaBeforeUnfriend).toBe(29); // 1 friend request spent earlier
 
       const restoreABefore = await request(app)
         .post('/api/sync/restore')
@@ -660,11 +660,11 @@ describe('Comprehensive Verification: Privacy UUIDv4 IDs, Mutual Unfriend, Local
       expect((verifyShield.body.contacts || []).some((c: any) => String(c.username).toLowerCase() === uB.username)).toBe(false);
       expect((verifyShield.body.transactions || []).some((t: any) => t.id === lockedTxA.id)).toBe(true);
 
-      // Re-friend same pair: daily quota decreases again (14 -> 13), new UUIDv4 card ID minted,
+      // Re-friend same pair: daily quota decreases again (29 -> 28), new UUIDv4 card ID minted,
       // historical archived txs stay in Friends Archive until user explicitly triggers Restore (Option 1 + Merge)!
       await becomeMutualFriends(uA, uB);
       const statusAfterRefriend = await request(app).get(`/api/friends/status?username=${uA.username}&userId=${uA.id}`).set('Authorization', `Bearer ${tokFor(uA)}`);
-      expect(statusAfterRefriend.body.remainingDailyQuota).toBe(13);
+      expect(statusAfterRefriend.body.remainingDailyQuota).toBe(28);
 
       const refriendedA = await request(app)
         .post('/api/sync/restore')
