@@ -2562,6 +2562,9 @@ export const apiService = {
     targetUserFound?: boolean;
     emailSent?: boolean;
     message?: string;
+    transaction?: any;
+    walletCash?: number;
+    walletCashUpdatedAt?: number;
     isIdempotentReplay?: boolean;
     payloadTooLarge?: boolean;
     error?: string;
