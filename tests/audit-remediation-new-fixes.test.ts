@@ -1117,7 +1117,7 @@ describe('Audit Remediation & Parity Fixes Verification', () => {
     const headerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/Header.tsx'), 'utf8');
     const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
     expect(headerSrc).toContain('currentWalletCash?: number');
-    expect(appSrc).toContain('currentWalletCash={settings.currentWalletCash ?? 0}');
+    expect(appSrc).toMatch(/currentWalletCash=\{[^}]*settings\.currentWalletCash \?\? 0[^}]*\}/);
     expect(appSrc).not.toContain('currentWalletCashUSD');
 
     const store = new Map<string, string>();

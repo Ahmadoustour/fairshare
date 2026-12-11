@@ -34383,6 +34383,24 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       ? Array.from(new Set(requestedDebtIds.flatMap((id) => expandTxLockAliases(id))))
       : [`multi_${[cleanPayer, cleanRecipient].filter(Boolean).sort().join('_')}`];
 
+    const preMultiRawKeys = [cleanPayer, cleanRecipient].filter(Boolean);
+    const preMultiFetched = preMultiRawKeys.length > 0
+      ? await getUsersByKeys(preMultiRawKeys)
+      : [];
+    const preMultiCached = getUsers();
+    const preMultiPartyKeys = new Set<string>(preMultiRawKeys);
+    for (const u of [...preMultiFetched, ...preMultiCached]) {
+      const uidLow = String(u?.id || '').trim().toLowerCase();
+      const unameLow = sanitizeUsername(u?.username);
+      if (
+        (unameLow && (unameLow === cleanPayer || unameLow === cleanRecipient)) ||
+        (uidLow && (uidLow === cleanPayer || uidLow === cleanRecipient))
+      ) {
+        if (uidLow) preMultiPartyKeys.add(uidLow);
+        if (unameLow) preMultiPartyKeys.add(unameLow);
+      }
+    }
+
     if (
       hasAnyActiveTxAlias(multiTxLockKeys) ||
       (requestedDebtIds.length > 0 && hasAnyRecentlySettledAlias(multiTxLockKeys))
@@ -34394,11 +34412,10 @@ app.post('/api/transactions/settle-multi-debt', async (req, res) => {
       });
     }
 
-    const multiLockKeys = Array.from(new Set([
-      cleanPayer,
-      cleanRecipient,
+    const multiLockKeys = normalizeLockKeyList([
+      ...Array.from(preMultiPartyKeys),
       ...multiTxLockKeys,
-    ].filter(Boolean)));
+    ]);
 
     return await withUserLocks(multiLockKeys, async () => {
     const acquiredMultiCandidateAliases: string[] = [];
@@ -35182,6 +35199,24 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
     const nettingLockId = `netting_${[cleanA, cleanB].sort().join('_')}_${requestedSingleCurrency || 'AUTO'}`;
     const lockIdsToCheck = [nettingLockId, ...expandedNettingDebtAliases];
 
+    const preNetRawKeys = [cleanA, cleanB].filter(Boolean);
+    const preNetFetched = preNetRawKeys.length > 0
+      ? await getUsersByKeys(preNetRawKeys)
+      : [];
+    const preNetCached = getUsers();
+    const preNetPartyKeys = new Set<string>(preNetRawKeys);
+    for (const u of [...preNetFetched, ...preNetCached]) {
+      const uidLow = String(u?.id || '').trim().toLowerCase();
+      const unameLow = sanitizeUsername(u?.username);
+      if (
+        (unameLow && (unameLow === cleanA || unameLow === cleanB)) ||
+        (uidLow && (uidLow === cleanA || uidLow === cleanB))
+      ) {
+        if (uidLow) preNetPartyKeys.add(uidLow);
+        if (unameLow) preNetPartyKeys.add(unameLow);
+      }
+    }
+
     if (
       hasAnyActiveTxAlias(lockIdsToCheck) ||
       (expandedNettingDebtAliases.length > 0 && hasAnyRecentlySettledAlias(expandedNettingDebtAliases))
@@ -35193,21 +35228,31 @@ app.post(['/api/debts/netting', '/api/transactions/netting'], async (req, res) =
       });
     }
 
-    return await withUserLocks([cleanA, cleanB, ...expandedNettingDebtAliases].filter(Boolean), async () => {
+    const netLockKeys = normalizeLockKeyList([
+      ...Array.from(preNetPartyKeys),
+      ...expandedNettingDebtAliases,
+    ]);
+    let netCloudLockAcquired = false;
+    return await withExpandedUserLocks(netLockKeys, async ({ requestRelock }) => {
     for (const lid of lockIdsToCheck) activeResolvingTransactions.add(lid);
     try {
-    if (!(await acquireCloudflareTxLocks([nettingLockId, ...expandedNettingDebtAliases], { action: 'NETTING' }))) {
-      return res.status(409).json({
-        success: false,
-        conflict: true,
-        error: 'تعارض لحظي: هناك عملية مقاصة متزامنة قيد التنفيذ (409 Conflict)',
-      });
-    }
     await getUsersByKeys([cleanA, cleanB]);
     const netUsers = getUsers();
     const userAObj = netUsers.find((u) => sanitizeUsername(u.username) === cleanA || String(u.id || '').toLowerCase() === cleanA);
     const userBObj = netUsers.find((u) => sanitizeUsername(u.username) === cleanB || String(u.id || '').toLowerCase() === cleanB);
-    const netQueryKeys = Array.from(new Set([cleanA, cleanB, userAObj?.id, userBObj?.id].filter(Boolean) as string[]));
+    const netQueryKeys = Array.from(new Set([cleanA, cleanB, userAObj?.id, userBObj?.id, userAObj?.username, userBObj?.username].filter(Boolean) as string[]));
+    const netRelock = requestRelock(netQueryKeys);
+    if (netRelock) return netRelock;
+    if (!netCloudLockAcquired) {
+      if (!(await acquireCloudflareTxLocks([nettingLockId, ...expandedNettingDebtAliases], { action: 'NETTING' }))) {
+        return res.status(409).json({
+          success: false,
+          conflict: true,
+          error: 'تعارض لحظي: هناك عملية مقاصة متزامنة قيد التنفيذ (409 Conflict)',
+        });
+      }
+      netCloudLockAcquired = true;
+    }
 
     await getUserFriendRequests(netQueryKeys);
     const acceptedFriendsA = getAcceptedFriendUsernamesSet(cleanA);
