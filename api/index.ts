@@ -11752,10 +11752,17 @@ app.post(['/api/test/backdate-pending-request', '/test/backdate-pending-request'
         (kind === 'ALL' || kind === 'TRANSACTION' || kind === 'SETTLEMENT' || kind === 'REJECTED' || kind === 'CONFIRMED') &&
         (txId === cleanId || txBareId === cleanBareId || origId === cleanId || origId === cleanBareId)
       ) {
+        const prevUpdatedMs = tx.updatedAt ? new Date(tx.updatedAt).getTime() : 0;
+        const safePrevUpdatedMs = Number.isFinite(prevUpdatedMs) ? prevUpdatedMs : 0;
         tx.serverQuotaAt = targetIso;
         tx.createdAt = targetIso;
         tx.date = targetIso;
-        tx.updatedAt = targetIso;
+        tx.updatedAt = kind === 'CONFIRMED'
+          ? new Date(Math.max(Date.now(), safePrevUpdatedMs + 1000)).toISOString()
+          : targetIso;
+        if (kind === 'CONFIRMED') {
+          entry.updatedAt = tx.updatedAt;
+        }
         matchedCount++;
         entryMatched = true;
       }
