@@ -7,6 +7,7 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 
 const SERVER_UNIFIED_LIMIT_AR = 'تم بلوغ الحد الأقصى المسموح به، يرجى المحاولة بعد ٢٤ ساعة.';
 const SERVER_UNIFIED_LIMIT_EN = 'Maximum limit reached. Please try again after 24 hours.';
@@ -617,14 +618,16 @@ function readSingleSplitJsonFile<T = any>(dirPath: string, rawKey: string): T | 
 // CONCURRENCY & DEADLOCK-FREE USER LOCKS (IN-PROCESS QUEUE + D1 DISTRIBUTED LOCKS)
 // ============================================================================
 const inProcessLockTails = new Map<string, Promise<void>>();
+const heldUserLocksStorage = new AsyncLocalStorage<Set<string>>();
 const DISTRIBUTED_LOCK_TTL_MS = 10000;
 
 export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>): Promise<T> {
+  const alreadyHeld = heldUserLocksStorage.getStore();
   const normalized = Array.from(
     new Set(
       (lockKeys || [])
         .map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, ''))
-        .filter(Boolean)
+        .filter((k) => Boolean(k) && (!alreadyHeld || !alreadyHeld.has(k)))
     )
   ).sort();
 
@@ -719,7 +722,11 @@ export async function withUserLocks<T>(lockKeys: string[], fn: () => Promise<T>)
         }
       }
     }
-    return await fn();
+    const nextHeld = new Set<string>(alreadyHeld ? Array.from(alreadyHeld) : []);
+    for (const key of normalized) {
+      nextHeld.add(key);
+    }
+    return await heldUserLocksStorage.run(nextHeld, fn);
   } finally {
     if (useD1Lock && acquiredD1Keys.length > 0) {
       for (const key of acquiredD1Keys) {
