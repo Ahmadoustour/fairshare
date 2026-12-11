@@ -520,6 +520,8 @@ export interface AuthUser {
   createdAt: string;
   emailVerified?: boolean;
   walletCash?: number;
+  walletCashUpdatedAt?: number;
+  walletCashVersion?: number;
   preferredCurrency?: CurrencyCode;
   walletCurrency?: CurrencyCode;
   secondaryCurrency?: CurrencyCode;
@@ -1014,6 +1016,8 @@ export interface SyncResponse {
   contacts?: Contact[];
   transactions?: Transaction[];
   walletCash?: number;
+  walletCashUpdatedAt?: number;
+  walletCashVersion?: number;
   hasManualBaseCash?: boolean;
   currency?: CurrencyCode;
   walletCurrency?: CurrencyCode;
@@ -2469,7 +2473,7 @@ export const apiService = {
     walletCurrency?: CurrencyCode;
     secondaryCurrency?: CurrencyCode;
     mode?: AppSyncMode;
-  }): Promise<{ success: boolean; walletCash?: number; walletCurrency?: CurrencyCode }> {
+  }): Promise<{ success: boolean; walletCash?: number; walletCashUpdatedAt?: number; walletCashVersion?: number; walletCurrency?: CurrencyCode }> {
     try {
       const res = await fetch('/api/sync/wallet-cash', {
         method: 'POST',
@@ -2482,6 +2486,8 @@ export const apiService = {
       return {
         success: Boolean(data?.success),
         ...(typeof data?.walletCash === 'number' ? { walletCash: data.walletCash } : {}),
+        ...(typeof data?.walletCashUpdatedAt === 'number' ? { walletCashUpdatedAt: data.walletCashUpdatedAt } : {}),
+        ...(typeof data?.walletCashVersion === 'number' ? { walletCashVersion: data.walletCashVersion } : {}),
         ...(data?.walletCurrency ? { walletCurrency: data.walletCurrency } : {}),
       };
     } catch {
@@ -2565,6 +2571,7 @@ export const apiService = {
     transaction?: any;
     walletCash?: number;
     walletCashUpdatedAt?: number;
+    walletCashVersion?: number;
     isIdempotentReplay?: boolean;
     payloadTooLarge?: boolean;
     error?: string;
@@ -2658,7 +2665,7 @@ export const apiService = {
     reason?: string;
     skipSenderRefund?: boolean;
     stepUpToken?: string;
-  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; transaction?: Transaction; updatedDebts?: Transaction[]; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; retryable?: boolean }> {
+  }): Promise<{ success: boolean; message?: string; finalStatus?: string; conflict?: boolean; error?: string; walletCash?: number; walletCashUpdatedAt?: number; walletCashVersion?: number; transaction?: Transaction; updatedDebts?: Transaction[]; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean; retryable?: boolean }> {
     const lang = getActiveAppLanguage();
     const isAr = lang !== 'en';
     const sanitizeRespondErr = (rawErr: unknown, statusCode: number): string => {

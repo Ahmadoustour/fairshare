@@ -421,6 +421,27 @@ export default function App() {
   const mutationCooldownUntilRef = useRef<number>(0);
   const currentWalletCashRef = useRef<number>(settings.currentWalletCash ?? 0);
   const lastLocalWalletCashMutationRef = useRef<number>(0);
+  const lastAppliedWalletCashUpdatedAtRef = useRef<number>(0);
+  const lastAppliedWalletCashVersionRef = useRef<number>(0);
+  const shouldAcceptServerWalletCash = (meta?: { walletCashUpdatedAt?: number; walletCashVersion?: number } | null): boolean => {
+    const incVer = typeof meta?.walletCashVersion === 'number' && Number.isFinite(meta.walletCashVersion) ? meta.walletCashVersion : 0;
+    const incAt = typeof meta?.walletCashUpdatedAt === 'number' && Number.isFinite(meta.walletCashUpdatedAt) ? meta.walletCashUpdatedAt : 0;
+    const lastVer = lastAppliedWalletCashVersionRef.current;
+    const lastAt = lastAppliedWalletCashUpdatedAtRef.current;
+    if (incVer > 0 && lastVer > 0) {
+      if (incVer < lastVer) return false;
+      if (incVer === lastVer && incAt > 0 && lastAt > 0 && incAt < lastAt) return false;
+      return true;
+    }
+    if (incAt > 0 && lastAt > 0 && incAt < lastAt) return false;
+    return true;
+  };
+  const recordAppliedServerWalletCash = (meta?: { walletCashUpdatedAt?: number; walletCashVersion?: number } | null): void => {
+    const incVer = typeof meta?.walletCashVersion === 'number' && Number.isFinite(meta.walletCashVersion) ? meta.walletCashVersion : 0;
+    const incAt = typeof meta?.walletCashUpdatedAt === 'number' && Number.isFinite(meta.walletCashUpdatedAt) ? meta.walletCashUpdatedAt : 0;
+    if (incVer > lastAppliedWalletCashVersionRef.current) lastAppliedWalletCashVersionRef.current = incVer;
+    if (incAt > lastAppliedWalletCashUpdatedAtRef.current) lastAppliedWalletCashUpdatedAtRef.current = incAt;
+  };
   const settingsRef = useRef<AppSettings>(settings);
   const initialRestoreCompletedRef = useRef<boolean>(!authUser);
   const pendingPostRestoreSyncRef = useRef<boolean>(false);
@@ -2460,7 +2481,8 @@ export default function App() {
           pendingVerificationCountRef.current === 0 &&
           inFlightVerifyTxIdsRef.current.size === 0 &&
           Date.now() >= mutationCooldownUntilRef.current &&
-          Date.now() - lastLocalWalletCashMutationRef.current >= 5000
+          Date.now() - lastLocalWalletCashMutationRef.current >= 5000 &&
+          shouldAcceptServerWalletCash(fresh)
         ) {
           const hasPendingUnloadFresh = Boolean(
             getPendingUnloadBackup(fresh.id, currentAcc.id) || getPendingUnloadBackup(fresh.id, 'acc_current')
@@ -2483,6 +2505,7 @@ export default function App() {
             (localDelTxs.length > 0 || localDelContacts.length > 0);
 
           if (isClearedState) {
+            recordAppliedServerWalletCash(fresh);
             storageService.saveWalletCash(0, fresh.id, 'ONLINE');
             if (currentAcc.mode === 'ONLINE') {
               currentWalletCashRef.current = 0;
@@ -2495,6 +2518,7 @@ export default function App() {
             !hasPendingOutboxFresh &&
             !(hasManualBaseFlag && fresh.walletCash === 0 && currentWalletCashRef.current > 0)
           ) {
+            recordAppliedServerWalletCash(fresh);
             storageService.saveWalletCash(fresh.walletCash, fresh.id, 'ONLINE');
             if (currentAcc.mode === 'ONLINE') {
               currentWalletCashRef.current = fresh.walletCash ?? 0;
@@ -3043,6 +3067,8 @@ export default function App() {
       inFlightMutationsRef.current = 0;
       mutationCooldownUntilRef.current = 0;
       lastLocalWalletCashMutationRef.current = 0;
+      lastAppliedWalletCashUpdatedAtRef.current = 0;
+      lastAppliedWalletCashVersionRef.current = 0;
       deletedTxIdsRef.current = new Set();
       pendingCancelTxIdsRef.current.clear();
     }
@@ -3504,37 +3530,44 @@ export default function App() {
             (pollAccId === authUser.id ? getPendingUnloadBackup(authUser.id, 'acc_current') : null)
           );
           const isRecentCashMutation = Date.now() - lastLocalWalletCashMutationRef.current < 5000;
+          const isPollWalletFresh = shouldAcceptServerWalletCash(res);
           if (
             typeof res.walletCash === 'number' &&
             !isNaN(res.walletCash) &&
             !hasPendingUnloadPoll &&
             !hasPendingOutboxForPoll &&
             !isRecentCashMutation &&
-            Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001
+            isPollWalletFresh
           ) {
-            const localDelTxs = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
-            const localDelContacts = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
-            const localTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
-            const localContacts = storageService.getContacts(activeAccount.id, activeAccount.mode);
-            const isClearedState =
-              res.walletCash <= 0.001 &&
-              !resolvedPollManualBase &&
-              localTxs.length === 0 &&
-              localContacts.length === 0 &&
-              (localDelTxs.length > 0 || localDelContacts.length > 0);
+            if (Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001) {
+              const localDelTxs = storageService.getDeletedTransactionKeys(activeAccount.id, activeAccount.mode);
+              const localDelContacts = storageService.getDeletedContactKeys(activeAccount.id, activeAccount.mode);
+              const localTxs = storageService.getTransactions(activeAccount.id, activeAccount.mode);
+              const localContacts = storageService.getContacts(activeAccount.id, activeAccount.mode);
+              const isClearedState =
+                res.walletCash <= 0.001 &&
+                !resolvedPollManualBase &&
+                localTxs.length === 0 &&
+                localContacts.length === 0 &&
+                (localDelTxs.length > 0 || localDelContacts.length > 0);
 
-            if (isClearedState) {
-              currentWalletCashRef.current = 0;
-              storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
-              const nextClearedPollSettings = { ...settingsRef.current, currentWalletCash: 0 };
-              settingsRef.current = nextClearedPollSettings;
-              setSettings(nextClearedPollSettings);
-            } else if (!(resolvedPollManualBase && res.walletCash === 0 && currentWalletCashRef.current > 0)) {
-              currentWalletCashRef.current = res.walletCash;
-              storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
-              const nextPollCashSettings = { ...settingsRef.current, currentWalletCash: res.walletCash! };
-              settingsRef.current = nextPollCashSettings;
-              setSettings(nextPollCashSettings);
+              if (isClearedState) {
+                recordAppliedServerWalletCash(res);
+                currentWalletCashRef.current = 0;
+                storageService.saveWalletCash(0, activeAccount.id, activeAccount.mode);
+                const nextClearedPollSettings = { ...settingsRef.current, currentWalletCash: 0 };
+                settingsRef.current = nextClearedPollSettings;
+                setSettings(nextClearedPollSettings);
+              } else if (!(resolvedPollManualBase && res.walletCash === 0 && currentWalletCashRef.current > 0)) {
+                recordAppliedServerWalletCash(res);
+                currentWalletCashRef.current = res.walletCash;
+                storageService.saveWalletCash(res.walletCash, activeAccount.id, activeAccount.mode);
+                const nextPollCashSettings = { ...settingsRef.current, currentWalletCash: res.walletCash! };
+                settingsRef.current = nextPollCashSettings;
+                setSettings(nextPollCashSettings);
+              }
+            } else {
+              recordAppliedServerWalletCash(res);
             }
           }
 
@@ -3615,7 +3648,7 @@ export default function App() {
               ) {
                 baseMerged = { ...st, ...local };
                 preferServerBilateral = false;
-              } else if (!isBilateralServerTx && localMs > stMs) {
+              } else if (stFinal === localFinal && localMs > 0 && stMs > 0 && localMs > stMs) {
                 baseMerged = { ...st, ...local };
                 preferServerBilateral = false;
               } else {
@@ -3671,15 +3704,36 @@ export default function App() {
                 }
               }
 
+              const mergedRepayments = mergeClientRepaymentHistories(local.repaymentHistory, st.repaymentHistory);
               const isUndatedCf = isUndatedConfirmedCashflow(baseMerged) || isUndatedConfirmedCashflow(st);
-              const resolvedSettled = Boolean(baseMerged.settled || isUndatedCf);
+              const rawBaseOrig = Number(baseMerged.originalAmount || Math.abs(baseMerged.signedAmount || 0) || 0);
+              const rawMergedRemaining =
+                baseMerged.remainingAmount !== undefined
+                  ? baseMerged.remainingAmount
+                  : (baseMerged.originalAmount || 0);
+              const txCurrUpper = String(baseMerged.originalCurrency || 'USD').toUpperCase();
+              const isZeroDecPoll = ['LBP', 'IRR', 'JPY', 'IQD'].includes(txCurrUpper);
+              let reconciledRepaidRem = rawMergedRemaining;
+              let totalMergedRepaid = 0;
+              if (!isUndatedCf && rawBaseOrig > 0 && Array.isArray(mergedRepayments) && mergedRepayments.length > 0) {
+                for (const r of mergedRepayments) {
+                  const rAmt = Number(r?.amount ?? r?.settledAmountInA ?? 0);
+                  if (Number.isFinite(rAmt) && rAmt > 0) totalMergedRepaid += rAmt;
+                }
+                if (totalMergedRepaid > 0) {
+                  const diff = rawBaseOrig - totalMergedRepaid;
+                  const roundedDiff = isZeroDecPoll ? Math.round(diff) : Math.round(diff * 100) / 100;
+                  reconciledRepaidRem = Math.min(rawMergedRemaining, Math.max(0, roundedDiff));
+                }
+              }
+              const resolvedSettled = Boolean(
+                baseMerged.settled ||
+                isUndatedCf ||
+                (totalMergedRepaid > 0 && reconciledRepaidRem <= 0.001)
+              );
               const mergedRemaining = isUndatedCf
                 ? undefined
-                : (resolvedSettled
-                    ? 0
-                    : (baseMerged.remainingAmount !== undefined
-                        ? baseMerged.remainingAmount
-                        : (baseMerged.originalAmount || 0)));
+                : (resolvedSettled ? 0 : Math.max(0, reconciledRepaidRem));
 
               const mergedPollTx: any = {
                 ...baseMerged,
@@ -3689,7 +3743,7 @@ export default function App() {
                 settled: resolvedSettled,
                 settledAt: resolvedSettled ? (baseMerged.settledAt || st.settledAt || local.settledAt) : undefined,
                 remainingAmount: mergedRemaining,
-                repaymentHistory: mergeClientRepaymentHistories(local.repaymentHistory, st.repaymentHistory),
+                repaymentHistory: mergedRepayments,
                 amountModificationHistory: modRec.amountModificationHistory,
                 pendingAmountModification: modRec.pendingAmountModification,
                 negotiationTimestamps: modRec.negotiationTimestamps,
@@ -3700,7 +3754,10 @@ export default function App() {
                 ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
               };
               if (!resolvedArchived) delete mergedPollTx.archivedAt;
-              if (preferServerBilateral) {
+              if (resolvedSettled) {
+                delete mergedPollTx.pendingExtension;
+                delete mergedPollTx.pendingSettlement;
+              } else if (preferServerBilateral && (stMs === 0 || stMs >= localMs)) {
                 if (!st.pendingExtension) delete mergedPollTx.pendingExtension;
                 if (!st.pendingSettlement) delete mergedPollTx.pendingSettlement;
               }
@@ -4643,27 +4700,36 @@ export default function App() {
             pendingVerificationCountRef.current === 0 &&
             inFlightVerifyTxIdsRef.current.size === 0 &&
             Date.now() - lastLocalWalletCashMutationRef.current >= 5000 &&
-            Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001
+            shouldAcceptServerWalletCash(res)
           ) {
-            const hasPendingOutboxBackup =
-              storageService.getOfflineDirectOutboxForAccount(effectiveAuthUser.id, targetAccId).length > 0 ||
-              (targetAccId === effectiveAuthUser.id && storageService.getOfflineDirectOutboxForAccount(effectiveAuthUser.id, 'acc_current').length > 0);
-            const hasPendingUnloadBackup = Boolean(
-              getPendingUnloadBackup(effectiveAuthUser.id, targetAccId) ||
-              (targetAccId === effectiveAuthUser.id ? getPendingUnloadBackup(effectiveAuthUser.id, 'acc_current') : null)
-            );
-            const isManualCashProtected = Boolean(effectiveSettings.hasManualBaseCash) && res.walletCash === 0 && currentWalletCashRef.current > 0;
-            if (!hasPendingOutboxBackup && !hasPendingUnloadBackup && !isManualCashProtected) {
-              currentWalletCashRef.current = res.walletCash;
-              storageService.saveWalletCash(res.walletCash, targetAccId, targetAccMode);
-              const syncedBackupSettings = { ...settingsRef.current, currentWalletCash: res.walletCash };
-              settingsRef.current = syncedBackupSettings;
-              setSettings(syncedBackupSettings);
-              storageService.saveSettings(syncedBackupSettings, targetAccId, targetAccMode);
-              if (targetAccMode === 'ONLINE') {
-                apiService.updateSessionUser({ walletCash: res.walletCash });
-                saveRegisteredUser({ ...effectiveAuthUser, walletCash: res.walletCash });
+            if (Math.abs(res.walletCash - currentWalletCashRef.current) > 0.001) {
+              const hasPendingOutboxBackup =
+                storageService.getOfflineDirectOutboxForAccount(effectiveAuthUser.id, targetAccId).length > 0 ||
+                (targetAccId === effectiveAuthUser.id && storageService.getOfflineDirectOutboxForAccount(effectiveAuthUser.id, 'acc_current').length > 0);
+              const hasPendingUnloadBackup = Boolean(
+                getPendingUnloadBackup(effectiveAuthUser.id, targetAccId) ||
+                (targetAccId === effectiveAuthUser.id ? getPendingUnloadBackup(effectiveAuthUser.id, 'acc_current') : null)
+              );
+              const isManualCashProtected = Boolean(effectiveSettings.hasManualBaseCash) && res.walletCash === 0 && currentWalletCashRef.current > 0;
+              if (!hasPendingOutboxBackup && !hasPendingUnloadBackup && !isManualCashProtected) {
+                recordAppliedServerWalletCash(res);
+                currentWalletCashRef.current = res.walletCash;
+                storageService.saveWalletCash(res.walletCash, targetAccId, targetAccMode);
+                const syncedBackupSettings = { ...settingsRef.current, currentWalletCash: res.walletCash };
+                settingsRef.current = syncedBackupSettings;
+                setSettings(syncedBackupSettings);
+                storageService.saveSettings(syncedBackupSettings, targetAccId, targetAccMode);
+                if (targetAccMode === 'ONLINE') {
+                  apiService.updateSessionUser({
+                    walletCash: res.walletCash,
+                    ...(typeof res.walletCashUpdatedAt === 'number' ? { walletCashUpdatedAt: res.walletCashUpdatedAt } : {}),
+                    ...(typeof res.walletCashVersion === 'number' ? { walletCashVersion: res.walletCashVersion } : {}),
+                  });
+                  saveRegisteredUser({ ...effectiveAuthUser, walletCash: res.walletCash });
+                }
               }
+            } else {
+              recordAppliedServerWalletCash(res);
             }
           }
         })

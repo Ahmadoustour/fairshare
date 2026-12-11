@@ -270,7 +270,25 @@ export async function getCloudflareKV<T = any>(key: string): Promise<T | null> {
     return null;
   }
 
-  // 1. Try Workers KV if kvNamespaceId is configured
+  // 1. Try strongly consistent D1 SQL storage first if d1DatabaseId is configured
+  if (cfg.d1DatabaseId) {
+    try {
+      await ensureD1Table();
+      const rows = await queryCloudflareD1('SELECT value FROM fairshare_kv WHERE key = ? LIMIT 1;', [key]);
+      if (Array.isArray(rows) && rows.length > 0 && rows[0]?.value !== undefined) {
+        const rawVal = rows[0].value;
+        try {
+          return JSON.parse(rawVal) as T;
+        } catch {
+          return rawVal as unknown as T;
+        }
+      }
+    } catch (err) {
+      console.warn(`[Cloudflare D1] Error reading key "${key}":`, err);
+    }
+  }
+
+  // 2. Fallback to Workers KV if kvNamespaceId is configured
   if (cfg.kvNamespaceId) {
     try {
       const url = `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/storage/kv/namespaces/${cfg.kvNamespaceId}/values/${encodeURIComponent(key)}`;
@@ -294,24 +312,6 @@ export async function getCloudflareKV<T = any>(key: string): Promise<T | null> {
       }
     } catch (err) {
       console.warn(`[Cloudflare KV] Error reading key "${key}":`, err);
-    }
-  }
-
-  // 2. Try D1 SQL storage fallback if d1DatabaseId is configured
-  if (cfg.d1DatabaseId) {
-    try {
-      await ensureD1Table();
-      const rows = await queryCloudflareD1('SELECT value FROM fairshare_kv WHERE key = ? LIMIT 1;', [key]);
-      if (Array.isArray(rows) && rows.length > 0 && rows[0]?.value !== undefined) {
-        const rawVal = rows[0].value;
-        try {
-          return JSON.parse(rawVal) as T;
-        } catch {
-          return rawVal as unknown as T;
-        }
-      }
-    } catch (err) {
-      console.warn(`[Cloudflare D1] Error reading key "${key}":`, err);
     }
   }
 
