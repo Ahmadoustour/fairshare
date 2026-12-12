@@ -1198,6 +1198,8 @@ async function runPlaywrightBilateralFriendsSuite() {
       await triggerAndWaitApi(ownPage, '/api/transactions/modify-debt', () => ownMod2Banner.getByRole('button', { name: 'قبول', exact: true }).click());
 
       // Round 3 (>2 edits!): F1 proposes 150, then withdraws ('سحب وإلغاء طلب التعديل')
+      await f1Page.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(f1Page);
       const f1MainCard3 = await ensureFeedCardExpanded(f1Page, mainDebtNote);
       await f1MainCard3.getByRole('button', { name: 'طلب تعديل المعاملة' }).click();
       negModal = f1Page.locator('div.fixed.inset-0').last();
@@ -1392,16 +1394,41 @@ async function runPlaywrightBilateralFriendsSuite() {
         await clickDesktopTab(ownPage, /سجل المعاملات/);
         const card = ownPage.locator('div.rounded-2xl', { hasText: noteTxt }).first();
         await card.waitFor({ state: 'visible', timeout: 8000 });
-        if ((await card.getByRole('button', { name: 'تأكيد السداد' }).count()) === 0) {
+        if ((await card.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).count()) === 0) {
           await card.locator('> div').first().click();
           await ownPage.waitForTimeout(150);
         }
-        const settleBtn = card.getByRole('button', { name: 'تأكيد السداد' });
+        const settleBtn = card.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ });
         if ((await settleBtn.count()) > 0 && (await settleBtn.first().isVisible().catch(() => false))) {
           await settleBtn.first().click();
           const modal = ownPage.locator('div.fixed.inset-0').last();
-          await triggerAndWaitApi(ownPage, '/api/transactions/partial-repayment', () => modal.getByRole('button', { name: 'تأكيد السداد' }).click());
-          await ownPage.waitForTimeout(160);
+          const settleRespPromise = ownPage.waitForResponse(
+            (r) =>
+              (r.url().includes('/api/transactions/create-online') || r.url().includes('/api/transactions/partial-repayment')) &&
+              [200, 201].includes(r.status()),
+            { timeout: 15000 }
+          );
+          await modal.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).click();
+          const settleResp = await settleRespPromise;
+          if (settleResp.url().includes('/api/transactions/create-online')) {
+            const settleBody = await settleResp.json().catch(() => null);
+            const preSettleRest = settleBody?.transaction?.id ? null : await restoreLedger(owner);
+            const settleId =
+              settleBody?.transaction?.id ||
+              (preSettleRest?.body?.transactions || []).find((t) => String(t.id || '').startsWith('tx-settle-') && t.status === 'PENDING_APPROVAL')?.id;
+            assert(Boolean(settleId), `4d: Created pending settlement tx for ${noteTxt}`);
+            const f1AccSettle = await apiReq('/api/transactions/respond-online', 'POST', {
+              transactionId: settleId,
+              senderUsername: owner.user.username,
+              responderUsername: f1.user.username,
+              actionType: 'ACCEPT',
+            }, { token: f1.token });
+            assert(f1AccSettle.status === 200 && f1AccSettle.body?.success, `4d: F1 accepted settlement for ${noteTxt} (${f1AccSettle.status})`);
+            await ownPage.reload({ waitUntil: 'domcontentloaded' });
+            await waitForAuthenticatedShell(ownPage);
+          } else {
+            await ownPage.waitForTimeout(160);
+          }
         }
       }
 
@@ -1441,6 +1468,8 @@ async function runPlaywrightBilateralFriendsSuite() {
         }
         assert(await card.getByRole('button', { name: /حذف المعاملة|إلغاء وحذف/ }).first().isDisabled(), `Owner UI delete disabled on settled ${sUiNote}`);
       }
+      await f1Page.reload({ waitUntil: 'domcontentloaded' });
+      await waitForAuthenticatedShell(f1Page);
       await clickDesktopTab(f1Page, /سجل المعاملات/);
       for (const sUiNote of settledNotesToLockCheck) {
         const card = f1Page.locator('div.rounded-2xl', { hasText: sUiNote }).first();
