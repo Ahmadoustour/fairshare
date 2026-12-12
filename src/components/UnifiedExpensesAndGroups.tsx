@@ -26,6 +26,8 @@ import {
   Plus,
   AlertCircle,
   Hourglass,
+  BellRing,
+  Undo2,
 } from 'lucide-react';
 import { Contact, Transaction, CurrencyCode, AppSyncMode } from '../types';
 import { getRemainingTimeText } from '../services/notificationService';
@@ -81,6 +83,9 @@ import {
   isRequestOrBilateralTransaction,
   computeDirectDeletionWalletCash,
   requiresPeerModificationApproval,
+  isSettlementTransaction,
+  reconcilePendingAmountModification,
+  mergeClientExtensionHistories,
 } from '../utils/debtMatching';
 import { DEFAULT_AVATAR_COLOR, getAvatarBgClass, resolveTransactionAvatar } from '../utils/avatarColors';
 import { matchesTransaction } from '../utils/searchUtils';
@@ -133,6 +138,7 @@ interface UnifiedExpensesAndGroupsProps {
     tx: Transaction,
     action: 'ACCEPT' | 'REJECT' | 'CANCEL'
   ) => void;
+  onVerifyTransaction?: (tx: Transaction, action: 'CONFIRM' | 'REJECT') => void;
   onOpenNegotiateModal?: (tx: Transaction) => void;
   externalEditingTx?: Transaction | null;
   onClearExternalEditingTx?: () => void;
@@ -161,6 +167,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   highlightedTxId,
   onEditPendingTransaction,
   onRespondDebtModification,
+  onVerifyTransaction,
   onOpenNegotiateModal,
   externalEditingTx,
   onClearExternalEditingTx,
@@ -201,14 +208,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
   type TxStatusFilter = 'ALL' | 'PENDING' | 'CONFIRMED' | 'REJECTED';
   const [txStatusFilter, setTxStatusFilter] = useState<TxStatusFilter>(() => {
     if (initialTxStatusFilter) return initialTxStatusFilter;
-    if (highlightedTxId) {
-      const matchedTx = (transactions || []).find(
-        (t) => t && (t.id === highlightedTxId || t.originalTxId === highlightedTxId)
-      );
-      if (matchedTx && isPendingTransactionRecord(matchedTx)) {
-        return 'PENDING';
-      }
-    }
     return 'ALL';
   });
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'DIRECT' | 'REQUEST'>('ALL');
@@ -296,8 +295,12 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       const matchedTx = (transactions || []).find(
         (t) => t && (t.id === highlightedTxId || t.originalTxId === highlightedTxId)
       );
-      if (matchedTx && isPendingTransactionRecord(matchedTx)) {
-        setTxStatusFilter('PENDING');
+      if (matchedTx) {
+        if (isPendingTransactionRecord(matchedTx) && txStatusFilter !== 'ALL' && txStatusFilter !== 'PENDING') {
+          setTxStatusFilter('ALL');
+        } else if (isCancelledOrRejectedTransaction(matchedTx) && txStatusFilter !== 'ALL' && txStatusFilter !== 'REJECTED') {
+          setTxStatusFilter('ALL');
+        }
       }
       const resolvedId = matchedTx?.id || highlightedTxId;
       setExpandedTxId(resolvedId);
@@ -376,23 +379,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       }
       if (isTxPending(t)) {
         pending++;
+      } else if (isCancelledOrRejectedTransaction(t)) {
+        rejected++;
       } else {
-        all++;
-        if (isCancelledOrRejectedTransaction(t)) rejected++;
-        else confirmed++;
+        confirmed++;
       }
+      all++;
     }
     return { all, pending, confirmed, rejected };
   }, [baseOnlineTransactions, activeSyncMode, sourceFilter, filterType, timingFilter, debtSettlementFilter, isOverdueOnly, selectedCurrencyFilter, currencyCode, searchQuery, lang]);
 
-  // Counts for filter pills (excluding archived records; pending approvals appear when txStatusFilter === 'PENDING')
+  // Counts for filter pills (ALL shows pending + confirmed + rejected together chronologically)
   const activeTransactions = useMemo(
     () =>
       baseOnlineTransactions.filter((t) => {
         if (txStatusFilter === 'PENDING') return isTxPending(t);
         if (txStatusFilter === 'CONFIRMED') return !isTxPending(t) && !isCancelledOrRejectedTransaction(t);
         if (txStatusFilter === 'REJECTED') return isCancelledOrRejectedTransaction(t);
-        return !isTxPending(t);
+        return true;
       }),
     [baseOnlineTransactions, txStatusFilter]
   );
@@ -1245,12 +1249,15 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                     <div
                       key={tx.id}
                       id={`tx-${tx.id}`}
+                      data-canonical-id={tx.originalTxId || tx.id}
                       onClick={() => toggleExpandTx(tx.id)}
                       className={`group relative bg-white dark:bg-[#121721]/80 hover:bg-slate-50/80 dark:hover:bg-[#121721] border rounded-2xl transition-all shadow-xs cursor-pointer overflow-hidden ${
                         pulsingTxId === tx.id
                           ? 'border-emerald-500 ring-2 ring-emerald-500/30'
                           : isExpanded
                           ? 'border-slate-300 dark:border-zinc-700 ring-1 ring-slate-200 dark:ring-zinc-700/30'
+                          : isTxPending(tx)
+                          ? 'border-amber-400/70 dark:border-amber-500/40 hover:border-amber-500 dark:hover:border-amber-400/60'
                           : 'border-slate-200/90 dark:border-zinc-800/80 hover:border-slate-300 dark:hover:border-zinc-700/80'
                       }`}
                     >
@@ -1647,37 +1654,43 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         const isCreditor = tx.isRequestCashflow
                           ? (getTransactionCashflowKind(tx) === 'INCOME' || tx.signedAmount > 0)
                           : tx.signedAmount < 0; // they owe you -> YOU are the creditor
+                        const cleanMyUserExt = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
+                        const cleanExtRequester = (tx.pendingExtension.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
+                        const isExtRequester =
+                          Boolean(cleanMyUserExt && cleanExtRequester && cleanMyUserExt === cleanExtRequester) ||
+                          (!cleanExtRequester && !isCreditor);
                         const requestedDateFormatted = new Date(tx.pendingExtension.newDueDate).toLocaleDateString(
                           isArabic ? 'ar-SA' : 'en-US',
                           { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
                         );
 
-                        if (isCreditor) {
-                          // Avoid rendering incoming pending extension twice when PendingOnlineBanner is already displaying it at the top of the page
-                          if ((activeSyncMode ?? 'ONLINE') === 'ONLINE' && tx.pendingExtension.requestedBy) {
-                            return null;
-                          }
+                        if (!isExtRequester) {
                           return (
-                            <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
-                              <div className="flex items-center gap-1.5 text-xs text-blue-700 dark:text-blue-300 font-semibold min-w-0">
-                                <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0" />
-                                <span className="break-words">
-                                  {isArabic
-                                    ? `طلب تمديد مهلة الدين حتى ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`
-                                    : `Debt extension requested until ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`}
-                                </span>
+                            <div className="mx-3.5 mb-3 p-3 rounded-xl bg-violet-500/10 border border-violet-500/30 flex flex-col gap-2.5 animate-in fade-in duration-150">
+                              <div className="flex items-start gap-2 text-xs text-violet-800 dark:text-violet-200 font-semibold min-w-0">
+                                <BellRing className="w-4 h-4 text-amber-500 dark:text-amber-400 animate-bell-shake flex-shrink-0 mt-0.5" />
+                                <div className="space-y-0.5 min-w-0">
+                                  <p className="font-bold">
+                                    {isArabic ? 'طلب منك تمديد مهلة الدين' : 'Requested Debt Deadline Extension'}
+                                  </p>
+                                  <p className="text-[11px] text-violet-700 dark:text-violet-300 break-words">
+                                    {isArabic
+                                      ? `حتى ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`
+                                      : `Until ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`}
+                                  </p>
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1.5 flex-shrink-0">
+                              <div className="grid grid-cols-2 gap-2">
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     onAcceptExtension?.(tx.id);
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all cursor-pointer active:scale-95"
+                                  className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-xs transition-all cursor-pointer active:scale-95"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'قبول التمديد' : 'Accept Extension'}</span>
+                                  <span>{isArabic ? 'قبول' : 'Accept'}</span>
                                 </button>
                                 <button
                                   type="button"
@@ -1685,7 +1698,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     e.stopPropagation();
                                     onRejectExtension?.(tx.id);
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer active:scale-95"
+                                  className="py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-bold text-xs flex items-center justify-center gap-1 transition-all cursor-pointer active:scale-95"
                                 >
                                   <XCircle className="w-3.5 h-3.5" />
                                   <span>{isArabic ? 'رفض' : 'Reject'}</span>
@@ -1696,13 +1709,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         }
 
                         return (
-                          <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
+                          <div className="mx-3.5 mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col gap-2 animate-in fade-in duration-150">
                             <div className="flex items-center gap-2 min-w-0">
                               <Hourglass className="w-3.5 h-3.5 text-amber-500 animate-hourglass-flip flex-shrink-0" />
-                              <span className="text-xs text-amber-800 dark:text-amber-200 font-medium break-words">
+                              <span className="text-xs text-amber-800 dark:text-amber-200 font-semibold break-words">
                                 {isArabic
-                                  ? `تم إرسال طلب تمديد الأجل حتى ${requestedDateFormatted} وبانتظار موافقة الدائن`
-                                  : `Deadline extension request sent until ${requestedDateFormatted} and awaiting creditor approval`}
+                                  ? `طلب تمديد مهلة الدين (بانتظار الموافقة) حتى ${requestedDateFormatted}`
+                                  : `Debt Extension Request (Awaiting Approval) until ${requestedDateFormatted}`}
                               </span>
                             </div>
                             {onCancelExtension && (
@@ -1712,10 +1725,10 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   e.stopPropagation();
                                   onCancelExtension(tx.id);
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer flex items-center gap-1 flex-shrink-0"
+                                className="w-full py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-bold text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
                               >
-                                <XCircle className="w-3 h-3" />
-                                <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
+                                <Undo2 className="w-3.5 h-3.5" />
+                                <span>{isArabic ? 'سحب وإلغاء طلب التمديد' : 'Withdraw & Cancel Extension Request'}</span>
                               </button>
                             )}
                           </div>
@@ -1729,16 +1742,19 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         const cleanRequester = (pm.requestedBy || '').toLowerCase().trim().replace(/^@+/, '');
                         const isRequester = Boolean(cleanMyUser && cleanRequester && cleanMyUser === cleanRequester);
                         const isIncrease = pm.deltaAmount > 0;
+                        const isDatedMod = hasDueDate(tx);
+                        const rounds = getNegotiationCountInLast24Hours(tx);
+                        const canNegotiate = rounds < 3;
 
                         if (isRequester) {
                           return (
-                            <div className="mx-3.5 mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap animate-in fade-in duration-150">
+                            <div className="mx-3.5 mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col gap-2 animate-in fade-in duration-150">
                               <div className="flex items-center gap-1.5 text-xs text-amber-800 dark:text-amber-200 font-semibold min-w-0">
                                 <Hourglass className="w-3.5 h-3.5 text-amber-500 animate-hourglass-flip flex-shrink-0" />
                                 <span className="break-words">
                                   {isArabic
-                                    ? `طلب تعديل المبلغ (${pm.previousAmount} ← ${pm.newAmount} ${pm.currency}) قيد انتظار موافقة الطرف الآخر`
-                                    : `Modification request (${pm.previousAmount} -> ${pm.newAmount} ${pm.currency}) awaiting counterparty approval`}
+                                    ? `${isIncrease ? 'طلب زيادة مبلغ الدين' : 'طلب تخفيض مبلغ الدين'} (${pm.previousAmount} ← ${pm.newAmount} ${pm.currency}) بانتظار موافقة الطرف الآخر`
+                                    : `${isIncrease ? 'Debt increase request' : 'Debt reduction request'} (${pm.previousAmount} -> ${pm.newAmount} ${pm.currency}) awaiting counterparty approval`}
                                 </span>
                               </div>
                               <button
@@ -1747,18 +1763,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   e.stopPropagation();
                                   onRespondDebtModification?.(tx, 'CANCEL');
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer flex items-center gap-1 flex-shrink-0"
+                                className="w-full py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-bold text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
                               >
-                                <XCircle className="w-3 h-3" />
-                                <span>{isArabic ? 'سحب الطلب' : 'Withdraw Request'}</span>
+                                <Undo2 className="w-3.5 h-3.5" />
+                                <span>{isArabic ? 'سحب وإلغاء طلب التعديل' : 'Withdraw & Cancel Modification Request'}</span>
                               </button>
                             </div>
                           );
-                        }
-
-                        // Avoid rendering incoming pending modification twice when PendingOnlineBanner is already displaying it at the top of the page
-                        if (activeSyncMode === 'ONLINE') {
-                          return null;
                         }
 
                         const acceptWalletCheck = evaluateIncomingDebtModificationWalletSufficiency(
@@ -1775,54 +1786,43 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         const requiredFormatted = formatRawInCurrency(acceptWalletCheck.requiredCashInWallet, effectiveWalletCurr, isArabic);
                         const availableFormatted = formatRawInCurrency(Math.max(0, walletCash), effectiveWalletCurr, isArabic);
 
+                        const modHeading = (() => {
+                          if (isArabic) {
+                            if (tx.isRequestCashflow) {
+                              return isIncrease
+                                ? (isDatedMod ? 'طلب منك زيادة مبلغ المعاملة بأجل' : 'طلب منك زيادة مبلغ المعاملة دون أجل')
+                                : (isDatedMod ? 'طلب منك تخفيض مبلغ المعاملة بأجل' : 'طلب منك تخفيض مبلغ المعاملة دون أجل');
+                            }
+                            return isIncrease
+                              ? (isDatedMod ? 'طلب منك زيادة مبلغ الدين بأجل' : 'طلب منك زيادة مبلغ الدين دون أجل')
+                              : (isDatedMod ? 'طلب منك تخفيض مبلغ الدين بأجل' : 'طلب منك تخفيض مبلغ الدين دون أجل');
+                          }
+                          if (tx.isRequestCashflow) {
+                            return isIncrease
+                              ? (isDatedMod ? 'Requested Dated Transaction Increase' : 'Requested Undated Transaction Increase')
+                              : (isDatedMod ? 'Requested Dated Transaction Reduction' : 'Requested Undated Transaction Reduction');
+                          }
+                          return isIncrease
+                            ? (isDatedMod ? 'Requested Dated Debt Increase' : 'Requested Undated Debt Increase')
+                            : (isDatedMod ? 'Requested Dated Debt Reduction' : 'Requested Undated Debt Reduction');
+                        })();
+
                         return (
                           <div className="mx-3.5 mb-3 p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 flex flex-col gap-2.5 animate-in fade-in duration-150">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                              <div className="flex items-start gap-2 text-xs text-blue-800 dark:text-blue-200 font-semibold min-w-0">
-                                <Edit2 className="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-                                <div className="space-y-0.5">
-                                  <p>
-                                    {isArabic
-                                      ? tx.isRequestCashflow
-                                        ? `طلب ${isIncrease ? 'زيادة' : 'تخفيض'} مبلغ المعاملة بأجل من @${cleanRequester}: (${pm.previousAmount} ← ${pm.newAmount} ${pm.currency})`
-                                        : `طلب ${isIncrease ? 'زيادة' : 'تخفيض'} مبلغ الدين من @${cleanRequester}: (${pm.previousAmount} ← ${pm.newAmount} ${pm.currency})`
-                                      : `${tx.isRequestCashflow ? 'Dated transaction' : 'Debt'} amount ${isIncrease ? 'increase' : 'decrease'} request from @${cleanRequester}: (${pm.previousAmount} -> ${pm.newAmount} ${pm.currency})`}
-                                  </p>
-                                  {pm.reason && (
-                                    <p className="text-[11px] font-normal text-slate-600 dark:text-zinc-400">
-                                      {isArabic ? `السبب/الملاحظة: "${pm.reason}"` : `Reason/Note: "${pm.reason}"`}
-                                    </p>
-                                  )}
+                            <div className="flex items-start gap-2 text-xs text-blue-800 dark:text-blue-200 font-semibold min-w-0">
+                              <BellRing className="w-4 h-4 text-amber-500 dark:text-amber-400 animate-bell-shake flex-shrink-0 mt-0.5" />
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <p className="font-bold">{modHeading}</p>
+                                  <span className="px-2 py-0.5 rounded-lg font-mono text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30">
+                                    {pm.previousAmount} {pm.currency} {isArabic ? '←' : '→'} {pm.newAmount} {pm.currency} ({isIncrease ? `+${pm.deltaAmount}` : `${pm.deltaAmount}`} {pm.currency})
+                                  </span>
                                 </div>
-                              </div>
-                              <div className="flex items-center gap-1.5 flex-shrink-0 self-end sm:self-center">
-                                <button
-                                  type="button"
-                                  disabled={isInsufficientWalletForAccept}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onRespondDebtModification?.(tx, 'ACCEPT');
-                                  }}
-                                  className={`px-2.5 py-1.5 rounded-lg text-white font-bold text-xs flex items-center gap-1 shadow-xs transition-all ${
-                                    isInsufficientWalletForAccept
-                                      ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
-                                      : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer active:scale-95'
-                                  }`}
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'قبول' : 'Accept'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onRespondDebtModification?.(tx, 'REJECT');
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold text-xs transition-all cursor-pointer active:scale-95"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" />
-                                  <span>{isArabic ? 'رفض' : 'Reject'}</span>
-                                </button>
+                                {pm.reason && (
+                                  <p className="text-[11px] font-normal text-slate-600 dark:text-zinc-400">
+                                    {isArabic ? `السبب/الملاحظة: "${translateServerMessage(pm.reason, lang)}"` : `Reason/Note: "${translateServerMessage(pm.reason, lang)}"`}
+                                  </p>
+                                )}
                               </div>
                             </div>
                             {isInsufficientWalletForAccept && (
@@ -1837,6 +1837,236 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                     ? `لا يوجد رصيد كافي في المحفظة لقبول هذا التخفيض (المطلوب: ${requiredFormatted} | المتاح: ${availableFormatted})`
                                     : `Insufficient wallet balance to accept this reduction (Required: ${requiredFormatted} | Available: ${availableFormatted})`}
                                 </span>
+                              </div>
+                            )}
+                            <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                              <button
+                                type="button"
+                                disabled={isInsufficientWalletForAccept}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRespondDebtModification?.(tx, 'ACCEPT');
+                                }}
+                                className={`py-2 px-1.5 sm:px-3 rounded-xl text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-xs transition-all whitespace-nowrap ${
+                                  isInsufficientWalletForAccept
+                                    ? 'bg-slate-400 dark:bg-zinc-700 opacity-50 cursor-not-allowed select-none pointer-events-none'
+                                    : 'bg-emerald-600 hover:bg-emerald-500 cursor-pointer active:scale-95'
+                                }`}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                                <span>{isArabic ? 'قبول' : 'Accept'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canNegotiate}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (canNegotiate) onOpenNegotiateModal?.(tx);
+                                }}
+                                title={
+                                  canNegotiate
+                                    ? (isArabic ? 'اقتراح تعديل المبلغ' : 'Negotiate amount')
+                                    : getUnifiedLimitReachedMessage(isArabic)
+                                }
+                                className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all whitespace-nowrap ${
+                                  canNegotiate
+                                    ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
+                                    : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
+                                }`}
+                              >
+                                <Scale className="w-3.5 h-3.5 flex-shrink-0" />
+                                <span>{isArabic ? 'مفاوضة' : 'Negotiate'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRespondDebtModification?.(tx, 'REJECT');
+                                }}
+                                className="py-2 px-1.5 sm:px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 transition-all cursor-pointer active:scale-95 whitespace-nowrap"
+                              >
+                                <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                                <span>{isArabic ? 'رفض' : 'Reject'}</span>
+                              </button>
+                            </div>
+                            {!canNegotiate && (
+                              <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                                <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* INLINE PENDING APPROVAL ACTION BAR (Incoming: Accept/Negotiate/Reject | Outgoing: Edit/Cancel) */}
+                      {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && !isCancelledOrRejectedTransaction(tx) && (tx.status === 'PENDING_APPROVAL' || tx.status === 'PENDING') && isRequestOrBilateralTransaction(tx) && (() => {
+                        const myCleanPend = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
+                        const isMirrorPend = Boolean(tx.id?.startsWith('tx_mirror_'));
+                        const senderCleanPend = (tx.senderUsername || '').toLowerCase().trim().replace(/^@+/, '');
+                        const targetCleanPend = (tx.targetUsername || '').toLowerCase().trim().replace(/^@+/, '');
+                        const isExplicitSenderPend =
+                          !isMirrorPend &&
+                          Boolean(
+                            myCleanPend &&
+                              ((senderCleanPend && senderCleanPend === myCleanPend) ||
+                                (!senderCleanPend && (!targetCleanPend || targetCleanPend !== myCleanPend)))
+                          );
+                        const isIncomingPend = isExplicitSenderPend
+                          ? false
+                          : Boolean(
+                              isMirrorPend ||
+                                (myCleanPend && targetCleanPend === myCleanPend) ||
+                                (senderCleanPend && senderCleanPend !== myCleanPend) ||
+                                (!senderCleanPend && tx.note && tx.note.includes('[من @'))
+                            );
+                        const isSettlementClaimPend = Boolean(
+                          isSettlementTransaction(tx) ||
+                            (tx.category === 'Loan & Repayment' && tx.note && /سداد|تصفية|settle|repay/i.test(tx.note)) ||
+                            (tx.note && /طلب تأكيد سداد|سداد وتصفية|تصفية كامل الحساب|repayment confirmation|settle|repay/i.test(tx.note))
+                        );
+
+                        if (isIncomingPend) {
+                          const rounds = getNegotiationCountInLast24Hours(tx);
+                          const canNegotiate = !isSettlementClaimPend && !tx.isRequestCashflow && rounds < 3;
+
+                          return (
+                            <div className="mx-3.5 mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col gap-2.5 animate-in fade-in duration-150">
+                              <div className="flex items-center justify-between gap-2 text-xs font-bold text-amber-800 dark:text-amber-200">
+                                <span className="flex items-center gap-1.5">
+                                  <BellRing className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 animate-bell-shake flex-shrink-0" />
+                                  <span>
+                                    {isSettlementClaimPend
+                                      ? (isArabic ? 'طلب منك سداد الدين' : 'Requested Debt Repayment')
+                                      : (isArabic ? 'بانتظار موافقتك على هذه المعاملة' : 'Awaiting your approval')}
+                                  </span>
+                                </span>
+                              </div>
+                              {isSettlementClaimPend || tx.isRequestCashflow ? (
+                                <div className="grid grid-cols-2 gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onVerifyTransaction?.(tx, 'CONFIRM');
+                                    }}
+                                    className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                                    <span>{isArabic ? 'قبول' : 'Accept'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onVerifyTransaction?.(tx, 'REJECT');
+                                    }}
+                                    className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
+                                  >
+                                    <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                                    <span>{isArabic ? 'رفض' : 'Reject'}</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onVerifyTransaction?.(tx, 'CONFIRM');
+                                    }}
+                                    className="py-2 px-1.5 sm:px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 shadow-xs transition-all cursor-pointer whitespace-nowrap"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                                    <span>{isArabic ? 'قبول' : 'Accept'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!canNegotiate}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (canNegotiate) onOpenNegotiateModal?.(tx);
+                                    }}
+                                    title={
+                                      canNegotiate
+                                        ? (isArabic ? 'اقتراح تعديل المبلغ' : 'Negotiate amount')
+                                        : getUnifiedLimitReachedMessage(isArabic)
+                                    }
+                                    className={`py-2 px-1.5 sm:px-3 rounded-xl font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border transition-all whitespace-nowrap ${
+                                      canNegotiate
+                                        ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
+                                        : 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
+                                    }`}
+                                  >
+                                    <Scale className="w-3.5 h-3.5 flex-shrink-0" />
+                                    <span>{isArabic ? 'مفاوضة' : 'Negotiate'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onVerifyTransaction?.(tx, 'REJECT');
+                                    }}
+                                    className="py-2 px-1.5 sm:px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-[11px] sm:text-xs flex items-center justify-center gap-1 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
+                                  >
+                                    <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                                    <span>{isArabic ? 'رفض' : 'Reject'}</span>
+                                  </button>
+                                </div>
+                              )}
+                              {!isSettlementClaimPend && !tx.isRequestCashflow && !canNegotiate && (
+                                <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                                  <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        const isPendingEditLimitReached = !isSettlementClaimPend && getPendingEditCountInLast24Hours(tx) >= 3;
+                        return (
+                          <div className="mx-3.5 mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col gap-2 animate-in fade-in duration-150">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
+                              <Hourglass className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 animate-hourglass-flip flex-shrink-0" />
+                              <span>{isArabic ? 'قيد انتظار موافقة الطرف الآخر' : 'Awaiting counterparty approval'}</span>
+                            </div>
+                            <div className={`grid gap-2 ${isSettlementClaimPend ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                              {!isSettlementClaimPend && (
+                                <button
+                                  type="button"
+                                  disabled={isPendingEditLimitReached}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!isPendingEditLimitReached) handleStartEditPending(tx);
+                                  }}
+                                  title={isPendingEditLimitReached ? getUnifiedLimitReachedMessage(isArabic) : undefined}
+                                  className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border transition-all whitespace-nowrap ${
+                                    isPendingEditLimitReached
+                                      ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800 dark:text-zinc-500 border-slate-200 dark:border-zinc-700 cursor-not-allowed opacity-60'
+                                      : 'bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/10 dark:hover:bg-blue-500/20 dark:text-blue-300 border-blue-200 dark:border-blue-500/30 cursor-pointer'
+                                  }`}
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                  <span>{isArabic ? 'تعديل' : 'Edit'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDeleteTransaction(tx.id);
+                                }}
+                                className="w-full py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 border border-rose-200 dark:border-rose-500/30 transition-all cursor-pointer whitespace-nowrap"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Request'}</span>
+                              </button>
+                            </div>
+                            {isPendingEditLimitReached && (
+                              <div className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1.5 leading-snug">
+                                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-rose-500" />
+                                <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
                               </div>
                             )}
                           </div>
@@ -1975,30 +2205,49 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
 
                           {/* Unified Modifications, Extensions & Payments Log ("سجل التعديلات وتمديد المهلة والدفع") - visible before & after full settlement across Direct & Requests */}
                           {(() => {
-                            const repItems = Array.isArray(tx.repaymentHistory)
-                              ? tx.repaymentHistory.map((rep, rIdx) => ({
-                                  kind: 'REPAYMENT' as const,
-                                  ts: new Date(rep.date || 0).getTime() || 0,
-                                  order: rIdx,
-                                  rep,
-                                }))
-                              : [];
-                            const modItems = Array.isArray(tx.amountModificationHistory)
-                              ? tx.amountModificationHistory.map((mod, mIdx) => ({
-                                  kind: 'MODIFICATION' as const,
-                                  ts: new Date(mod.modifiedAt || mod.requestedAt || 0).getTime() || 0,
-                                  order: mIdx,
-                                  mod,
-                                }))
-                              : [];
-                            const extItems = Array.isArray(tx.extensionHistory)
-                              ? tx.extensionHistory.map((ext, eIdx) => ({
-                                  kind: 'EXTENSION' as const,
-                                  ts: new Date(ext.extendedAt || 0).getTime() || 0,
-                                  order: eIdx,
-                                  ext,
-                                }))
-                              : [];
+                            const dedupedReps: any[] = [];
+                            const rawReps = Array.isArray(tx.repaymentHistory) ? tx.repaymentHistory : [];
+                            for (const rep of rawReps) {
+                              if (!rep) continue;
+                              const repAmt = Number(rep.amount || 0);
+                              const repTime = new Date(rep.date || 0).getTime();
+                              const isDup = dedupedReps.some((ex) => {
+                                if (rep.repaymentId && ex.repaymentId && rep.repaymentId === ex.repaymentId) return true;
+                                if (rep.settlementTxId && ex.settlementTxId && rep.settlementTxId === ex.settlementTxId) return true;
+                                const exTime = new Date(ex.date || 0).getTime();
+                                return (
+                                  String(ex.type || '') === String(rep.type || '') &&
+                                  Math.abs(Number(ex.amount || 0) - repAmt) < 0.001 &&
+                                  String(ex.currency || '') === String(rep.currency || '') &&
+                                  !isNaN(repTime) &&
+                                  !isNaN(exTime) &&
+                                  Math.abs(repTime - exTime) <= 30000
+                                );
+                              });
+                              if (!isDup) dedupedReps.push(rep);
+                            }
+                            const dedupedMods =
+                              reconcilePendingAmountModification({ amountModificationHistory: tx.amountModificationHistory }).amountModificationHistory || [];
+                            const dedupedExts = mergeClientExtensionHistories(tx.extensionHistory) || [];
+
+                            const repItems = dedupedReps.map((rep, rIdx) => ({
+                              kind: 'REPAYMENT' as const,
+                              ts: new Date(rep.date || 0).getTime() || 0,
+                              order: rIdx,
+                              rep,
+                            }));
+                            const modItems = dedupedMods.map((mod, mIdx) => ({
+                              kind: 'MODIFICATION' as const,
+                              ts: new Date(mod.modifiedAt || mod.requestedAt || 0).getTime() || 0,
+                              order: mIdx,
+                              mod,
+                            }));
+                            const extItems = dedupedExts.map((ext, eIdx) => ({
+                              kind: 'EXTENSION' as const,
+                              ts: new Date(ext.extendedAt || 0).getTime() || 0,
+                              order: eIdx,
+                              ext,
+                            }));
 
                             const unifiedLogItems = [...repItems, ...modItems, ...extItems].sort((a, b) => {
                               if (a.ts !== b.ts) return a.ts - b.ts;
@@ -2591,7 +2840,6 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               (tx.isDirectCashflow && !tx.isRequestCashflow) ||
                               (getTransactionCashflowKind(tx) !== null && !tx.isRequestCashflow) ||
                               Boolean(tx.isDirectDebt) ||
-                              isSenderOfPending ||
                               (isUnsettledDatedRequest && isDirectTx)
                             );
 
@@ -2698,6 +2946,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               (isReqOrBilateral && (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE'))
                             );
                             const isPending = txSt === 'PENDING_APPROVAL' || txSt === 'PENDING';
+                            if (isReqOrBilateral && !isClosedRejectedOrCancelled && isPending) {
+                              return null;
+                            }
                             const isDirectCashflow = Boolean(
                               !isReqOrBilateral &&
                               (tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') &&

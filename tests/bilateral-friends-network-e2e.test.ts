@@ -1647,6 +1647,11 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         expect(credAfterWaive.notifications.some((n) => n.transactionId === txId && n.type === 'DEBT_REDUCED')).toBe(false);
         expect(Number(credAfterWaive.restore.walletCash)).toBe(9875); // 10000 - 125
         expect(Number(debAfterWaive.restore.walletCash)).toBe(10125); // 10000 + 125
+        // Verify "أموال عند الناس" (contacts netBalanceUSD) decreased by 40 on BOTH creditor (-125 -> -85) and debtor (+125 -> +85)!
+        const credPeerAfterPartWaive = (credAfterWaive.restore.contacts || []).find((c: any) => String(c.username || '').toLowerCase() === deb.username.toLowerCase());
+        const debPeerAfterPartWaive = (debAfterWaive.restore.contacts || []).find((c: any) => String(c.username || '').toLowerCase() === cred.username.toLowerCase());
+        expect(credPeerAfterPartWaive?.netBalanceUSD).toBe(-85);
+        expect(debPeerAfterPartWaive?.netBalanceUSD).toBe(85);
 
         // Also verify Creditor FULL Waiver (100% forgiveness -> remaining=0, settled=true, zero fake cash) on a separate debt
         const fullWaiveId = `tx_scb_fwaive_${baseSeed}`;
@@ -1709,6 +1714,11 @@ describe('Bilateral Friends Online Network E2E (Multi-Friend, All Tx Forms, >2 E
         const [credAfterFullWaive, debAfterFullWaive] = await Promise.all([fetchUserSnapshot(cred), fetchUserSnapshot(deb)]);
         expect(Number(credAfterFullWaive.restore.walletCash)).toBe(9840);
         expect(Number(debAfterFullWaive.restore.walletCash)).toBe(10160);
+        // Full waiver (35 -> 0) dropped "أموال عند الناس" back to exact 85 remaining (cred -85, deb +85)!
+        const credPeerAfterFullWaive = (credAfterFullWaive.restore.contacts || []).find((c: any) => String(c.username || '').toLowerCase() === deb.username.toLowerCase());
+        const debPeerAfterFullWaive = (debAfterFullWaive.restore.contacts || []).find((c: any) => String(c.username || '').toLowerCase() === cred.username.toLowerCase());
+        expect(credPeerAfterFullWaive?.netBalanceUSD).toBe(-85);
+        expect(debPeerAfterFullWaive?.netBalanceUSD).toBe(85);
 
         // 4. Extension (Debtor requests -> Debtor CANCELS -> Debtor requests -> Reject -> Request -> Accept; plus Creditor direct extend)
         const due2 = new Date(Date.now() + 21 * 86_400_000).toISOString();

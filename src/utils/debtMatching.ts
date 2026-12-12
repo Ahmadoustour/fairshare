@@ -1005,6 +1005,88 @@ export interface ReconciledModificationResult {
   negotiationCount?: number;
 }
 
+export function mergeClientExtensionHistories(
+  histA?: any[] | null,
+  histB?: any[] | null
+): any[] | undefined {
+  const a = Array.isArray(histA) ? histA : [];
+  const b = Array.isArray(histB) ? histB : [];
+  if (a.length === 0 && b.length === 0) return undefined;
+
+  const deduped: any[] = [];
+  const seenExtIds = new Set<string>();
+  const seenExactKeys = new Set<string>();
+
+  for (const item of [...a, ...b]) {
+    if (!item) continue;
+    const normActor = String(item.extendedBy || '').replace(/^@+/, '').toLowerCase();
+    const normStatus = String(item.status || (item.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
+    const newDueStr = String(item.newDueDate || '');
+    const prevDueStr = String(item.previousDueDate || '');
+    const itemTime = new Date(item.extendedAt || 0).getTime();
+
+    if (item.extId && seenExtIds.has(item.extId)) {
+      const idx = deduped.findIndex((x) => x.extId === item.extId);
+      if (idx !== -1) {
+        const existing = deduped[idx];
+        deduped[idx] = {
+          ...existing,
+          ...item,
+          newDueDate: newDueStr || existing.newDueDate || '',
+          previousDueDate: prevDueStr || existing.previousDueDate,
+          reason:
+            item.reason && String(item.reason).length >= String(existing.reason || '').length
+              ? item.reason
+              : existing.reason,
+        };
+      }
+      continue;
+    }
+
+    const exactKey = `${item.extendedAt || ''}_${normActor}_${normStatus}_${newDueStr}`;
+    if (seenExactKeys.has(exactKey)) continue;
+
+    const fuzzyIdx = deduped.findIndex((existing) => {
+      const exActor = String(existing.extendedBy || '').replace(/^@+/, '').toLowerCase();
+      const exStatus = String(existing.status || (existing.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
+      const exTime = new Date(existing.extendedAt || 0).getTime();
+      return (
+        exActor === normActor &&
+        exStatus === normStatus &&
+        String(existing.newDueDate || '') === newDueStr &&
+        String(existing.previousDueDate || '') === prevDueStr &&
+        !isNaN(itemTime) &&
+        !isNaN(exTime) &&
+        Math.abs(itemTime - exTime) <= 30000
+      );
+    });
+
+    if (fuzzyIdx !== -1) {
+      const existing = deduped[fuzzyIdx];
+      deduped[fuzzyIdx] = {
+        ...existing,
+        ...item,
+        extId: existing.extId || item.extId,
+        newDueDate: newDueStr || existing.newDueDate || '',
+        previousDueDate: prevDueStr || existing.previousDueDate,
+        reason:
+          item.reason && String(item.reason).length >= String(existing.reason || '').length
+            ? item.reason
+            : existing.reason,
+      };
+      if (deduped[fuzzyIdx].extId) seenExtIds.add(deduped[fuzzyIdx].extId);
+      continue;
+    }
+
+    if (item.extId) seenExtIds.add(item.extId);
+    seenExactKeys.add(exactKey);
+    deduped.push(item);
+  }
+
+  deduped.sort((x, y) => new Date(x.extendedAt || 0).getTime() - new Date(y.extendedAt || 0).getTime());
+  return deduped.length > 0 ? deduped : undefined;
+}
+
 /**
  * Reconciles two transaction copies to strictly eliminate negotiation oscillation/flicker ("تموج"):
  * Prevents resurrecting a rejected/stale pending modification when merging local cache with remote sync.
@@ -1035,33 +1117,41 @@ export function reconcilePendingAmountModification(
       continue;
     }
     const normActor = String(h.modifiedBy || '').replace(/^@+/, '').toLowerCase();
-    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${normActor}_${h.newAmount ?? ''}_${h.status || ''}_${h.editKind || ''}`;
+    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${normActor}_${h.newAmount ?? ''}_${h.status || ''}_${h.editKind || ''}_${h.newNote || ''}_${h.newDueDate || ''}`;
     if (seenHistKeys.has(hKey)) continue;
 
-    // Fuzzy dedup if one copy lacks modId or timestamps differ by <=15s for the exact same edit event
+    // Fuzzy dedup if one copy lacks modId or client/server generated distinct modIds/timestamps within <=30s for the exact same edit event
     const hTime = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
     const fuzzyIdx = dedupedHistory.findIndex((existing) => {
-      if (h.modId && existing.modId && h.modId !== existing.modId) return false;
       const exActor = String(existing.modifiedBy || '').replace(/^@+/, '').toLowerCase();
       const exTime = new Date(existing.modifiedAt || existing.requestedAt || 0).getTime();
+      const sameActor =
+        exActor === normActor ||
+        ((existing.editKind === 'DIRECT_EDIT' || existing.editKind === 'PENDING_REQUEST_EDIT') &&
+          existing.editKind === h.editKind &&
+          existing.modifiedByRole === 'OWNER' &&
+          h.modifiedByRole === 'OWNER');
       return (
         existing.status === h.status &&
-        exActor === normActor &&
+        sameActor &&
         Number(existing.previousAmount) === Number(h.previousAmount) &&
         Number(existing.newAmount) === Number(h.newAmount) &&
         String(existing.currency || '') === String(h.currency || '') &&
         (existing.editKind || 'AMOUNT') === (h.editKind || 'AMOUNT') &&
+        String(existing.previousNote || '') === String(h.previousNote || '') &&
         String(existing.newNote || '') === String(h.newNote || '') &&
+        String(existing.previousDueDate || '') === String(h.previousDueDate || '') &&
+        String(existing.newDueDate || '') === String(h.newDueDate || '') &&
         !isNaN(hTime) &&
         !isNaN(exTime) &&
-        Math.abs(hTime - exTime) <= 15000
+        Math.abs(hTime - exTime) <= 30000
       );
     });
     if (fuzzyIdx !== -1) {
-      if (!dedupedHistory[fuzzyIdx].modId && h.modId) {
-        dedupedHistory[fuzzyIdx] = { ...h, ...dedupedHistory[fuzzyIdx], modId: h.modId };
-        seenModIds.add(h.modId);
-      }
+      const existing = dedupedHistory[fuzzyIdx];
+      const mergedEntry = { ...existing, ...h, modId: existing.modId || h.modId };
+      dedupedHistory[fuzzyIdx] = mergedEntry;
+      if (mergedEntry.modId) seenModIds.add(mergedEntry.modId);
       continue;
     }
 
@@ -3143,7 +3233,7 @@ export function filterLedgerTransactions(
     if (txStatusFilter === 'PENDING') return isPendingTransactionRecord(t);
     if (txStatusFilter === 'CONFIRMED') return !isPendingTransactionRecord(t) && !isCancelledOrRejectedTransaction(t);
     if (txStatusFilter === 'REJECTED') return isCancelledOrRejectedTransaction(t);
-    return !isPendingTransactionRecord(t);
+    return true;
   });
 
   const categoryTransactions = activeTransactions.filter((tx) => {
@@ -3221,7 +3311,13 @@ export function filterLedgerTransactions(
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
   const filteredNetBalance = filteredTransactions.reduce((acc, tx) => {
-    if (isCancelledOrRejectedTransaction(tx)) return acc;
+    if (
+      isCancelledOrRejectedTransaction(tx) ||
+      tx.status === 'PENDING_APPROVAL' ||
+      tx.status === 'PENDING'
+    ) {
+      return acc;
+    }
     if (isDebtTransaction(tx) || hasTransactionDueDate(tx)) {
       if (isTransactionSettled(tx)) return acc;
       const rem = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount || 0));

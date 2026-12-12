@@ -848,14 +848,14 @@ async function runPlaywrightBilateralFriendsSuite() {
 
       await clickDesktopTab(ownPage, /سجل المعاملات/);
       for (const cs of ownCancSpecs) {
-        const cancBanner = ownPage.locator('section div.rounded-2xl', { hasText: cs.note }).first();
+        const cancBanner = ownPage.locator('main div.rounded-2xl', { hasText: cs.note }).first();
         await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
         await triggerAndWaitApi(ownPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
         await ownPage.waitForTimeout(100);
       }
       await clickDesktopTab(f1Page, /سجل المعاملات/);
       for (const cs of f1CancSpecs) {
-        const cancBanner = f1Page.locator('section div.rounded-2xl', { hasText: cs.note }).first();
+        const cancBanner = f1Page.locator('main div.rounded-2xl', { hasText: cs.note }).first();
         await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
         await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
         await f1Page.waitForTimeout(100);
@@ -935,7 +935,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownRejCard = ownPage.locator('section div.rounded-2xl', { hasText: rejTxNote }).first();
+      const ownRejCard = ownPage.locator('main div.rounded-2xl', { hasText: rejTxNote }).first();
       await ownRejCard.waitFor({ state: 'visible', timeout: 8000 });
       await ownRejCard.getByRole('button', { name: 'رفض', exact: true }).click();
       await confirmVerificationModal(ownPage, 'REJECT');
@@ -954,7 +954,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await createBilateralTxViaUI(ownPage, { kind: 'DEBT', flow: 'LEND', friendUsername: f1.user.username, amount: '100', note: mainDebtNote });
       for (const nextAmt of ['110', '120', '125']) {
         await clickDesktopTab(ownPage, /سجل المعاملات/);
-        const pendingCard = ownPage.locator('section div.rounded-2xl', { hasText: mainDebtNote }).first();
+        const pendingCard = ownPage.locator('main div.rounded-2xl', { hasText: mainDebtNote }).first();
         await pendingCard.waitFor({ state: 'visible', timeout: 8000 });
         await pendingCard.getByRole('button', { name: 'تعديل' }).click();
         const modal = ownPage.locator('div.fixed.inset-0').last();
@@ -1008,14 +1008,14 @@ async function runPlaywrightBilateralFriendsSuite() {
       await waitForAuthenticatedShell(f1Page);
       await clickDesktopTab(f1Page, /سجل المعاملات/);
       for (const noteTxt of [mainDebtNote, datedDebtNote, borNote, waiveFullNote]) {
-        const c = f1Page.locator('section div.rounded-2xl', { hasText: noteTxt }).first();
+        const c = f1Page.locator('main div.rounded-2xl', { hasText: noteTxt }).first();
         await c.waitFor({ state: 'visible', timeout: 8000 });
         await c.getByRole('button', { name: 'قبول', exact: true }).click();
         await confirmVerificationModal(f1Page, 'CONFIRM');
         await f1Page.waitForTimeout(140);
       }
       for (const noteTxt of [expNote, incNote]) {
-        const c = f1Page.locator('section div.rounded-2xl', { hasText: noteTxt }).first();
+        const c = f1Page.locator('main div.rounded-2xl', { hasText: noteTxt }).first();
         await c.waitFor({ state: 'visible', timeout: 8000 });
         await c.getByRole('button', { name: 'قبول', exact: true }).click();
         await confirmVerificationModal(f1Page, 'CONFIRM');
@@ -1026,13 +1026,13 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownEurCard = ownPage.locator('section div.rounded-2xl', { hasText: eurDebtNote }).first();
+      const ownEurCard = ownPage.locator('main div.rounded-2xl', { hasText: eurDebtNote }).first();
       await ownEurCard.waitFor({ state: 'visible', timeout: 8000 });
       await ownEurCard.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
       await ownPage.waitForTimeout(140);
 
-      const ownDatedExpCard = ownPage.locator('section div.rounded-2xl', { hasText: datedExpNote }).first();
+      const ownDatedExpCard = ownPage.locator('main div.rounded-2xl', { hasText: datedExpNote }).first();
       await ownDatedExpCard.waitFor({ state: 'visible', timeout: 8000 });
       await ownDatedExpCard.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
@@ -1179,7 +1179,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await f1Page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(f1Page);
       await clickDesktopTab(f1Page, /سجل المعاملات/);
-      const f1Mod1Banner = f1Page.locator('section div.rounded-2xl', { hasText: 'طلب منك زيادة مبلغ الدين' }).filter({ hasText: '140' }).first();
+      const f1Mod1Banner = f1Page.locator('main div.rounded-2xl', { hasText: 'طلب منك زيادة مبلغ الدين' }).filter({ hasText: '140' }).first();
       await f1Mod1Banner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => f1Mod1Banner.getByRole('button', { name: 'رفض', exact: true }).click());
 
@@ -1193,7 +1193,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownMod2Banner = ownPage.locator('section div.rounded-2xl', { hasText: 'طلب منك زيادة مبلغ الدين' }).filter({ hasText: '130' }).first();
+      const ownMod2Banner = ownPage.locator('main div.rounded-2xl', { hasText: 'طلب منك زيادة مبلغ الدين' }).filter({ hasText: '130' }).first();
       await ownMod2Banner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(ownPage, '/api/transactions/modify-debt', () => ownMod2Banner.getByRole('button', { name: 'قبول', exact: true }).click());
 
@@ -1203,7 +1203,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       negModal = f1Page.locator('div.fixed.inset-0').last();
       await negModal.locator('input[type="number"]').fill('150');
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => negModal.locator('button[type="submit"]').click());
-      const f1CancelMod = f1Page.locator('section div.rounded-2xl', { hasText: 'طلب زيادة مبلغ الدين' }).filter({ hasText: '150' }).first();
+      const f1CancelMod = f1Page.locator('main div.rounded-2xl', { hasText: 'طلب زيادة مبلغ الدين' }).filter({ hasText: '150' }).first();
       await f1CancelMod.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => f1CancelMod.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }).click());
 
@@ -1248,7 +1248,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       let extModal = f1Page.locator('div.fixed.inset-0').last();
       await extModal.getByRole('button', { name: '+3 أيام', exact: true }).click();
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
-      const f1ExtCancelBanner = f1Page.locator('section div.rounded-2xl', { hasText: 'طلب تمديد مهلة الدين' }).first();
+      const f1ExtCancelBanner = f1Page.locator('main div.rounded-2xl', { hasText: 'طلب تمديد مهلة الدين' }).first();
       await f1ExtCancelBanner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => f1ExtCancelBanner.getByRole('button', { name: 'سحب وإلغاء طلب التمديد' }).click());
 
@@ -1262,7 +1262,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownExtRejBanner = ownPage.locator('section div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
+      const ownExtRejBanner = ownPage.locator('main div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
       await ownExtRejBanner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtRejBanner.getByRole('button', { name: 'رفض', exact: true }).click());
 
@@ -1278,7 +1278,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownExtAccBanner = ownPage.locator('section div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
+      const ownExtAccBanner = ownPage.locator('main div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
       await ownExtAccBanner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtAccBanner.getByRole('button', { name: 'قبول', exact: true }).click());
 
@@ -1350,7 +1350,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       let f1SettleModal = f1Page.locator('div.fixed.inset-0').last();
       await f1SettleModal.locator('input[type="number"]').fill('25');
       await triggerAndWaitApi(f1Page, '/api/transactions/create-online', () => f1SettleModal.getByRole('button', { name: 'طلب تأكيد السداد' }).click());
-      const f1SettleOutBanner = f1Page.locator('section div.rounded-2xl', { has: f1Page.getByRole('button', { name: 'إلغاء الطلب' }) }).first();
+      const f1SettleOutBanner = f1Page.locator('main div.rounded-2xl', { has: f1Page.getByRole('button', { name: 'إلغاء الطلب' }) }).first();
       await f1SettleOutBanner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/respond-online', () => f1SettleOutBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
 
@@ -1365,7 +1365,7 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const settleClaimBanner = ownPage.locator('section div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|40/ }).first();
+      const settleClaimBanner = ownPage.locator('main div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|40/ }).first();
       await settleClaimBanner.waitFor({ state: 'visible', timeout: 8000 });
       await settleClaimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');

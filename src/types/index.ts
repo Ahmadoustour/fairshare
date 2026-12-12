@@ -83,6 +83,7 @@ export interface Transaction {
   archivedAt?: string;
   unarchivedAt?: string;
   extensionHistory?: Array<{
+    extId?: string;
     extendedBy: string;
     previousDueDate?: string;
     newDueDate: string;
@@ -94,10 +95,12 @@ export interface Transaction {
   lastExtensionRejectedBy?: string;
   lastExtensionRejectedAt?: string;
   pendingExtension?: {
+    extId?: string;
     requestedBy: string;
     requestedByRole: 'DEBTOR' | 'CREDITOR';
     newDueDate: string;
     reason?: string;
+    isShortening?: boolean;
     status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
     requestedAt: string;
   };

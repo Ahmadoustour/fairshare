@@ -723,6 +723,145 @@ describe('Deep Verification: Records Filters Precision & Friends/Contacts Search
       expect(html).toContain('مسدد');
       expect(html).toContain('بنزين');
     });
+
+    it('Inline ALL feed includes PENDING, CONFIRMED, and REJECTED chronologically, excludes pending/rejected from filteredNetBalance, and renders inline pending/mod/ext controls', () => {
+      const makeOnlineTx = (overrides: Partial<Transaction> & Pick<Transaction, 'id' | 'signedAmount'>): Transaction => ({
+        contactName: '@peer_bob',
+        category: 'Loan & Repayment',
+        date: '2026-11-12T10:00:00Z',
+        mode: 'ONLINE',
+        originalCurrency: 'USD',
+        ...overrides,
+      });
+
+      const mixedStatusTxs: Transaction[] = [
+        makeOnlineTx({
+          id: 'tx_conf_mod',
+          signedAmount: 100,
+          originalAmount: 100,
+          remainingAmount: 100,
+          flowType: 'THEY_GAVE_YOU',
+          targetUsername: 'peer_bob',
+          status: 'CONFIRMED',
+          date: '2026-11-12T12:00:00Z',
+          note: 'ConfWithMod',
+          pendingAmountModification: {
+            requestedBy: 'peer_bob',
+            requestedByRole: 'CREDITOR',
+            previousAmount: 100,
+            newAmount: 40,
+            deltaAmount: -60,
+            currency: 'USD',
+            status: 'PENDING',
+            requestedAt: '2026-11-12T12:05:00Z',
+          },
+        }),
+        makeOnlineTx({
+          id: 'tx_in_pend',
+          signedAmount: 75,
+          originalAmount: 75,
+          remainingAmount: 75,
+          flowType: 'YOU_PAID_THEM',
+          senderUsername: 'peer_bob',
+          targetUsername: 'me_alice',
+          status: 'PENDING_APPROVAL',
+          date: '2026-11-12T11:30:00Z',
+          note: 'IncomingPendingDebt',
+        }),
+        makeOnlineTx({
+          id: 'tx_out_pend',
+          signedAmount: -55,
+          originalAmount: 55,
+          remainingAmount: 55,
+          flowType: 'YOU_PAID_THEM',
+          senderUsername: 'me_alice',
+          targetUsername: 'peer_bob',
+          status: 'PENDING_APPROVAL',
+          date: '2026-11-12T11:00:00Z',
+          note: 'OutgoingPendingDebt',
+        }),
+        makeOnlineTx({
+          id: 'tx_in_ext',
+          signedAmount: -90,
+          originalAmount: 90,
+          remainingAmount: 90,
+          flowType: 'YOU_PAID_THEM',
+          targetUsername: 'peer_bob',
+          dueDate: '2026-11-20T10:00:00Z',
+          status: 'CONFIRMED',
+          date: '2026-11-12T10:30:00Z',
+          note: 'ConfWithExt',
+          pendingExtension: {
+            requestedBy: 'peer_bob',
+            newDueDate: '2026-11-27T10:00:00Z',
+            status: 'PENDING',
+            requestedAt: '2026-11-12T10:40:00Z',
+          },
+        }),
+        makeOnlineTx({
+          id: 'tx_rej_1',
+          signedAmount: -40,
+          originalAmount: 40,
+          remainingAmount: 40,
+          flowType: 'YOU_PAID_THEM',
+          targetUsername: 'peer_bob',
+          status: 'REJECTED',
+          date: '2026-11-12T10:00:00Z',
+          note: 'RejectedRequest',
+        }),
+      ];
+
+      const allRes = filterLedgerTransactions(mixedStatusTxs, {
+        txStatusFilter: 'ALL',
+        activeSyncMode: 'ONLINE',
+        nowMs: now,
+      });
+
+      // All 5 transactions appear together in 'ALL' sorted newest-first, NOT excluding PENDING_APPROVAL
+      expect(allRes.filteredTransactions.map((t) => t.id)).toEqual([
+        'tx_conf_mod',
+        'tx_in_pend',
+        'tx_out_pend',
+        'tx_in_ext',
+        'tx_rej_1',
+      ]);
+      // Only confirmed active debts (+100 and -90 = +10) contribute to filteredNetBalance; pending (+75 / -55) & rejected (-40) do NOT
+      expect(allRes.filteredNetBalance).toBe(10);
+
+      // SSR render shows all three status groups inline with inline action bars and wallet sufficiency check
+      const inlineFeedHtml = renderToStaticMarkup(
+        React.createElement(UnifiedExpensesAndGroups, {
+          transactions: mixedStatusTxs,
+          contacts: [],
+          currencyCode: 'USD',
+          lang: 'ar',
+          onDeleteTransaction: () => {},
+          onVerifyTransaction: () => {},
+          onRespondDebtModification: () => {},
+          onAcceptExtension: () => {},
+          onRejectExtension: () => {},
+          onOpenNegotiateModal: () => {},
+          currentUsername: 'me_alice',
+          walletCash: 20,
+          walletCurrency: 'USD',
+          activeSyncMode: 'ONLINE',
+        })
+      );
+
+      expect(inlineFeedHtml).toContain('ConfWithMod');
+      expect(inlineFeedHtml).toContain('IncomingPendingDebt');
+      expect(inlineFeedHtml).toContain('OutgoingPendingDebt');
+      expect(inlineFeedHtml).toContain('ConfWithExt');
+      expect(inlineFeedHtml).toContain('RejectedRequest');
+      expect(inlineFeedHtml).toContain('بانتظار موافقتك على هذه المعاملة');
+      expect(inlineFeedHtml).toContain('قيد انتظار موافقة الطرف الآخر');
+      expect(inlineFeedHtml).toContain('إلغاء الطلب');
+      expect(inlineFeedHtml).toContain('طلب منك تخفيض مبلغ الدين دون أجل');
+      expect(inlineFeedHtml).toContain('لا يوجد رصيد كافي في المحفظة لقبول هذا التخفيض');
+      expect(inlineFeedHtml).toContain('طلب منك تمديد مهلة الدين');
+      expect(inlineFeedHtml).not.toContain('Invalid Date');
+      expect(inlineFeedHtml).toContain('مفاوضة');
+    });
   });
 
   describe('Part 2: Friends vs Local Contacts Search Isolation in ONLINE Mode', () => {

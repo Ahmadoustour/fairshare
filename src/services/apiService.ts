@@ -2882,6 +2882,7 @@ export const apiService = {
     success: boolean;
     updatedCount?: number;
     walletCash?: number;
+    transaction?: Transaction;
     message?: string;
     error?: string;
     stepUpRequired?: boolean;
@@ -3513,6 +3514,9 @@ export const apiService = {
     actionType: 'DIRECT_EXTEND' | 'REQUEST' | 'ACCEPT' | 'REJECT' | 'CANCEL';
     reason?: string;
     counterpartyUsername?: string;
+    extId?: string;
+    extendedAt?: string;
+    requestedAt?: string;
     stepUpToken?: string;
   }): Promise<{ success: boolean; message?: string; error?: string; transaction?: Transaction; deletedNotificationIds?: string[]; stepUpRequired?: boolean; accountDeleted?: boolean; sessionRevoked?: boolean }> {
     try {

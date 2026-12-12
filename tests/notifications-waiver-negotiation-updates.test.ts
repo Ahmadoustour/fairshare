@@ -749,4 +749,354 @@ describe('Extension Dates, Creditor Waiver (> $0.05 or Zero-Out), Negotiate Appr
     expect(credAfter.remainingAmount).toBe(120);
     expect(debtAfter.remainingAmount).toBe(120);
   });
+
+  test('9. Creditor Waiver succeeds with $0 debtor wallet, touches zero wallets, reduces contacts netBalanceUSD on both sides, and supports partial & full zero-out across Debt & Dated Income', async () => {
+    const test9Ip = { 'x-forwarded-for': '10.99.9.9' };
+    const ts9 = `${ts}_w0`;
+    const uC = `cred_w0_${ts9}`;
+    const uD = `debt_w0_${ts9}`;
+    const rC = await request(app).post('/api/auth/register-init').set(test9Ip).send({
+      username: uC,
+      email: `${uC}@example.com`,
+      password: 'Password123!',
+      name: 'Waive Cred',
+    });
+    const rD = await request(app).post('/api/auth/register-init').set(test9Ip).send({
+      username: uD,
+      email: `${uD}@example.com`,
+      password: 'Password123!',
+      name: 'Waive Debt',
+    });
+    const tokC = rC.body.token as string;
+    const tokD = rD.body.token as string;
+    const idC = rC.body.user.id as string;
+    const idD = rD.body.user.id as string;
+
+    for (const [uid, em, tok] of [
+      [idC, `${uC}@example.com`, tokC],
+      [idD, `${uD}@example.com`, tokD],
+    ]) {
+      const otp = await request(app).post('/api/auth/send-verification-otp').set(test9Ip).set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set(test9Ip).set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otp.body?.code });
+    }
+    await request(app).post('/api/friends/send-request').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({ senderUsername: uC, targetUsername: uD });
+    const reqs = await request(app).get(`/api/friends/requests?username=${uD}`).set(test9Ip).set('Authorization', `Bearer ${tokD}`);
+    const pend = (reqs.body.incoming || []).find((r: any) => r.senderUsername === uC);
+    await request(app).post('/api/friends/respond').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({ requestId: pend.id, action: 'ACCEPT', username: uD, userId: idD });
+
+    await request(app).post('/api/test/seed-wallet-cash').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({ userId: idC, walletCash: 500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    await request(app).post('/api/test/seed-wallet-cash').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, walletCash: 0, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+
+    // Create bilateral debt (100 USD) & dated income request (60 USD) -> debtor ends with 100 wallet (spend it down to $0 so debtor has literally $0 wallet!)
+    const debtId = `tx_w_debt_${ts9}`;
+    const datedIncId = `tx_w_dinc_${ts9}`;
+    const due = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    await request(app).post('/api/transactions/create-online').set(test9Ip).set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: idC,
+      senderUsername: uC,
+      senderName: 'Waive Cred',
+      targetUsername: uD,
+      transaction: {
+        id: debtId,
+        contactName: `@${uD}`,
+        signedAmount: -100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    expect(
+      (await request(app).post('/api/transactions/respond-online').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({ transactionId: debtId, responderUsername: uD, senderUsername: uC, actionType: 'CONFIRM' })).status
+    ).toBe(200);
+
+    // Spend debtor's 100 wallet to exact $0 via a direct local expense
+    await request(app).post('/api/transactions/create-direct').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({
+      userId: idD,
+      accountId: idD,
+      username: uD,
+      transaction: {
+        id: `tx_spend_zero_${ts9}`,
+        contactName: 'Store',
+        signedAmount: -100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        category: 'Food',
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        settled: true,
+      },
+    });
+
+    await request(app).post('/api/transactions/create-online').set(test9Ip).set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: idC,
+      senderUsername: uC,
+      senderName: 'Waive Cred',
+      targetUsername: uD,
+      transaction: {
+        id: datedIncId,
+        contactName: `@${uD}`,
+        signedAmount: 60,
+        originalAmount: 60,
+        originalCurrency: 'USD',
+        category: 'Services',
+        flowType: 'INCOME',
+        isDirectCashflow: false,
+        isRequestCashflow: true,
+        dueDate: due,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    expect(
+      (await request(app).post('/api/transactions/respond-online').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({ transactionId: datedIncId, responderUsername: uD, senderUsername: uC, actionType: 'CONFIRM' })).status
+    ).toBe(200);
+
+    // Pre-check: Cred wallet = 400, Debt wallet = 0, contacts netBalanceUSD = -160 / +160
+    let snapC = await request(app).post('/api/sync/restore').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({ userId: idC, accountId: idC, mode: 'ONLINE' });
+    let snapD = await request(app).post('/api/sync/restore').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, accountId: idD, mode: 'ONLINE' });
+    expect(Number(snapC.body.walletCash)).toBe(400);
+    expect(Number(snapD.body.walletCash)).toBe(0);
+    expect(snapC.body.contacts.find((c: any) => c.username === uD)?.netBalanceUSD).toBe(-160);
+    expect(snapD.body.contacts.find((c: any) => c.username === uC)?.netBalanceUSD).toBe(160);
+
+    // 1) Partial Waiver (100 -> 65, waive 35) with $0 debtor wallet!
+    const partWaive = await request(app).post('/api/transactions/partial-repayment').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({
+      debtTransactionId: debtId,
+      payerUsername: uC,
+      recipientUsername: uD,
+      paymentAmount: 35,
+      currency: 'USD',
+      isCreditorWaiver: true,
+      actorUsername: uC,
+      counterpartyUsername: uD,
+    });
+    expect(partWaive.status).toBe(200);
+    expect(partWaive.body.remainingAmount).toBe(65);
+    expect(partWaive.body.isSettled).toBe(false);
+
+    snapC = await request(app).post('/api/sync/restore').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({ userId: idC, accountId: idC, mode: 'ONLINE' });
+    snapD = await request(app).post('/api/sync/restore').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, accountId: idD, mode: 'ONLINE' });
+    expect(Number(snapC.body.walletCash)).toBe(400);
+    expect(Number(snapD.body.walletCash)).toBe(0);
+    expect(snapC.body.contacts.find((c: any) => c.username === uD)?.netBalanceUSD).toBe(-125);
+    expect(snapD.body.contacts.find((c: any) => c.username === uC)?.netBalanceUSD).toBe(125);
+    expect(snapC.body.transactions.find((t: any) => t.id === debtId)?.remainingAmount).toBe(65);
+    expect(snapD.body.transactions.find((t: any) => (t.originalTxId || t.id) === debtId)?.remainingAmount).toBe(65);
+
+    // 2) Full Waiver on remaining debt (65 -> 0) AND Full Waiver on dated INCOME (60 -> 0), both while debtor walletCash === 0
+    const fullDebtWaive = await request(app).post('/api/transactions/partial-repayment').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({
+      debtTransactionId: debtId,
+      payerUsername: uC,
+      recipientUsername: uD,
+      paymentAmount: 65,
+      currency: 'USD',
+      isCreditorWaiver: true,
+      actorUsername: uC,
+      counterpartyUsername: uD,
+    });
+    expect(fullDebtWaive.status).toBe(200);
+    expect(fullDebtWaive.body.remainingAmount).toBe(0);
+    expect(fullDebtWaive.body.isSettled).toBe(true);
+
+    const fullIncWaive = await request(app).post('/api/transactions/partial-repayment').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({
+      debtTransactionId: datedIncId,
+      payerUsername: uC,
+      recipientUsername: uD,
+      paymentAmount: 60,
+      currency: 'USD',
+      isCreditorWaiver: true,
+      actorUsername: uC,
+      counterpartyUsername: uD,
+    });
+    expect(fullIncWaive.status).toBe(200);
+    expect(fullIncWaive.body.remainingAmount).toBe(0);
+    expect(fullIncWaive.body.isSettled).toBe(true);
+
+    snapC = await request(app).post('/api/sync/restore').set(test9Ip).set('Authorization', `Bearer ${tokC}`).send({ userId: idC, accountId: idC, mode: 'ONLINE' });
+    snapD = await request(app).post('/api/sync/restore').set(test9Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, accountId: idD, mode: 'ONLINE' });
+    expect(Number(snapC.body.walletCash)).toBe(400);
+    expect(Number(snapD.body.walletCash)).toBe(0);
+    expect(snapC.body.contacts.find((c: any) => c.username === uD)?.netBalanceUSD).toBe(0);
+    expect(snapD.body.contacts.find((c: any) => c.username === uC)?.netBalanceUSD).toBe(0);
+  });
+
+  test('10. Negotiated reduction (modify-debt ACCEPT): Bilateral Debt requires debtor balance & refunds creditor wallet, while Dated Income skips wallet check & cash movement; both reduce contacts netBalanceUSD on both sides', async () => {
+    const test10Ip = { 'x-forwarded-for': '10.99.10.10' };
+    const ts10 = `${ts}_m0`;
+    const uC = `cred_m0_${ts10}`;
+    const uD = `debt_m0_${ts10}`;
+    const rC = await request(app).post('/api/auth/register-init').set(test10Ip).send({
+      username: uC,
+      email: `${uC}@example.com`,
+      password: 'Password123!',
+      name: 'Mod Cred',
+    });
+    const rD = await request(app).post('/api/auth/register-init').set(test10Ip).send({
+      username: uD,
+      email: `${uD}@example.com`,
+      password: 'Password123!',
+      name: 'Mod Debt',
+    });
+    const tokC = rC.body.token as string;
+    const tokD = rD.body.token as string;
+    const idC = rC.body.user.id as string;
+    const idD = rD.body.user.id as string;
+
+    for (const [uid, em, tok] of [
+      [idC, `${uC}@example.com`, tokC],
+      [idD, `${uD}@example.com`, tokD],
+    ]) {
+      const otp = await request(app).post('/api/auth/send-verification-otp').set(test10Ip).set('Authorization', `Bearer ${tok}`).send({ email: em, userId: uid });
+      await request(app).post('/api/auth/confirm-verify-email-otp').set(test10Ip).set('Authorization', `Bearer ${tok}`).send({ userId: uid, email: em, otp: otp.body?.code });
+    }
+    await request(app).post('/api/friends/send-request').set(test10Ip).set('Authorization', `Bearer ${tokC}`).send({ senderUsername: uC, targetUsername: uD });
+    const reqs = await request(app).get(`/api/friends/requests?username=${uD}`).set(test10Ip).set('Authorization', `Bearer ${tokD}`);
+    const pend = (reqs.body.incoming || []).find((r: any) => r.senderUsername === uC);
+    await request(app).post('/api/friends/respond').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({ requestId: pend.id, action: 'ACCEPT', username: uD, userId: idD });
+
+    await request(app).post('/api/test/seed-wallet-cash').set(test10Ip).set('Authorization', `Bearer ${tokC}`).send({ userId: idC, walletCash: 500, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    await request(app).post('/api/test/seed-wallet-cash').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, walletCash: 0, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+
+    // Confirmed Debt 100 + Confirmed Dated Income 100
+    const debtId = `tx_mod_debt_${ts10}`;
+    const datedIncId = `tx_mod_dinc_${ts10}`;
+    const due = new Date(Date.now() + 7 * 86_400_000).toISOString();
+
+    await request(app).post('/api/transactions/create-online').set(test10Ip).set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: idC,
+      senderUsername: uC,
+      senderName: 'Mod Cred',
+      targetUsername: uD,
+      transaction: {
+        id: debtId,
+        contactName: `@${uD}`,
+        signedAmount: -100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        category: 'Loan & Repayment',
+        flowType: 'YOU_PAID_THEM',
+        isDirectCashflow: false,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    await request(app).post('/api/transactions/respond-online').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({ transactionId: debtId, responderUsername: uD, senderUsername: uC, actionType: 'CONFIRM' });
+
+    // Spend debtor's 100 wallet cash to $0 so both wallets test exact boundaries (Cred=400, Debt=0)
+    await request(app).post('/api/transactions/create-direct').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({
+      userId: idD,
+      accountId: idD,
+      username: uD,
+      transaction: {
+        id: `tx_mspend_${ts10}`,
+        contactName: 'Store',
+        signedAmount: -100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        category: 'Food',
+        flowType: 'EXPENSE',
+        isDirectCashflow: true,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'CONFIRMED',
+        settled: true,
+      },
+    });
+
+    await request(app).post('/api/transactions/create-online').set(test10Ip).set('Authorization', `Bearer ${tokC}`).set('x-bypass-cooldown', 'true').send({
+      senderUserId: idC,
+      senderUsername: uC,
+      senderName: 'Mod Cred',
+      targetUsername: uD,
+      transaction: {
+        id: datedIncId,
+        contactName: `@${uD}`,
+        signedAmount: 100,
+        originalAmount: 100,
+        originalCurrency: 'USD',
+        category: 'Services',
+        flowType: 'INCOME',
+        isDirectCashflow: false,
+        isRequestCashflow: true,
+        dueDate: due,
+        date: new Date().toISOString(),
+        mode: 'ONLINE',
+        status: 'PENDING_APPROVAL',
+      },
+    });
+    await request(app).post('/api/transactions/respond-online').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({ transactionId: datedIncId, responderUsername: uD, senderUsername: uC, actionType: 'CONFIRM' });
+
+    // Case A: Confirmed Dated Income reduction (100 -> 60) succeeds even when debtor wallet === $0, moves ZERO wallet cash, updates both copies to 60 & reduces contacts netBalanceUSD by 40 on BOTH sides!
+    await request(app).post('/api/transactions/modify-debt').set(test10Ip).set('Authorization', `Bearer ${tokC}`).send({
+      transactionId: datedIncId,
+      actorUsername: uC,
+      counterpartyUsername: uD,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 60,
+      currency: 'USD',
+      requireApproval: true,
+    });
+    const accDatedInc = await request(app).post('/api/transactions/modify-debt').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({
+      transactionId: datedIncId,
+      actorUsername: uD,
+      counterpartyUsername: uC,
+      actionType: 'ACCEPT',
+    });
+    expect(accDatedInc.status).toBe(200);
+
+    let snapC = await request(app).post('/api/sync/restore').set(test10Ip).set('Authorization', `Bearer ${tokC}`).send({ userId: idC, accountId: idC, mode: 'ONLINE' });
+    let snapD = await request(app).post('/api/sync/restore').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, accountId: idD, mode: 'ONLINE' });
+    expect(Number(snapC.body.walletCash)).toBe(400);
+    expect(Number(snapD.body.walletCash)).toBe(0);
+    expect(snapC.body.contacts.find((c: any) => c.username === uD)?.netBalanceUSD).toBe(-160); // 100 + 60
+    expect(snapD.body.contacts.find((c: any) => c.username === uC)?.netBalanceUSD).toBe(160);
+
+    // Case B: Confirmed Bilateral Debt reduction (100 -> 60) BLOCKS when debtor has $0 < $40...
+    await request(app).post('/api/transactions/modify-debt').set(test10Ip).set('Authorization', `Bearer ${tokC}`).send({
+      transactionId: debtId,
+      actorUsername: uC,
+      counterpartyUsername: uD,
+      actionType: 'PROPOSE_OR_APPLY',
+      newAmount: 60,
+      currency: 'USD',
+      requireApproval: true,
+    });
+    const blockedDebtMod = await request(app).post('/api/transactions/modify-debt').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({
+      transactionId: debtId,
+      actorUsername: uD,
+      counterpartyUsername: uC,
+      actionType: 'ACCEPT',
+    });
+    expect(blockedDebtMod.status).toBe(400);
+    expect(blockedDebtMod.body.insufficientWalletCash).toBe(true);
+
+    // ...and once debtor deposits $100 cash, ACCEPT succeeds: creditor wallet INCREASES +40 (400 -> 440), debtor wallet DECREASES -40 (100 -> 60), both copies = 60, and contacts netBalanceUSD decreases by 40 on BOTH sides (-160 -> -120 / +160 -> +120)!
+    await request(app).post('/api/test/seed-wallet-cash').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, walletCash: 100, currency: 'USD', walletCurrency: 'USD', mode: 'ONLINE' });
+    const accDebtMod = await request(app).post('/api/transactions/modify-debt').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({
+      transactionId: debtId,
+      actorUsername: uD,
+      counterpartyUsername: uC,
+      actionType: 'ACCEPT',
+    });
+    expect(accDebtMod.status).toBe(200);
+
+    snapC = await request(app).post('/api/sync/restore').set(test10Ip).set('Authorization', `Bearer ${tokC}`).send({ userId: idC, accountId: idC, mode: 'ONLINE' });
+    snapD = await request(app).post('/api/sync/restore').set(test10Ip).set('Authorization', `Bearer ${tokD}`).send({ userId: idD, accountId: idD, mode: 'ONLINE' });
+    expect(Number(snapC.body.walletCash)).toBe(440);
+    expect(Number(snapD.body.walletCash)).toBe(60);
+    expect(snapC.body.contacts.find((c: any) => c.username === uD)?.netBalanceUSD).toBe(-120); // 60 + 60
+    expect(snapD.body.contacts.find((c: any) => c.username === uC)?.netBalanceUSD).toBe(120);
+    expect(snapC.body.transactions.find((t: any) => t.id === debtId)?.remainingAmount).toBe(60);
+    expect(snapD.body.transactions.find((t: any) => (t.originalTxId || t.id) === debtId)?.remainingAmount).toBe(60);
+  });
 });

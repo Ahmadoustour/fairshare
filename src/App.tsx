@@ -51,7 +51,6 @@ const loadArchiveView = () => import('./components/ArchiveView').then((m) => ({ 
 const loadAccountSecurityView = () => import('./components/AccountSecurityView').then((m) => ({ default: m.AccountSecurityView }));
 const loadQuickInputModal = () => import('./components/QuickInputModal').then((m) => ({ default: m.QuickInputModal }));
 const loadVerificationConfirmModal = () => import('./components/VerificationConfirmModal').then((m) => ({ default: m.VerificationConfirmModal }));
-const loadPendingOnlineBanner = () => import('./components/PendingOnlineBanner').then((m) => ({ default: m.PendingOnlineBanner }));
 const loadDebtExtensionModal = () => import('./components/DebtExtensionModal').then((m) => ({ default: m.DebtExtensionModal }));
 const loadDebtReductionModal = () => import('./components/DebtReductionModal').then((m) => ({ default: m.DebtReductionModal }));
 const loadNegotiateDebtModal = () => import('./components/NegotiateDebtModal').then((m) => ({ default: m.NegotiateDebtModal }));
@@ -66,7 +65,6 @@ const ArchiveView = lazy(loadArchiveView);
 const AccountSecurityView = lazy(loadAccountSecurityView);
 const QuickInputModal = lazy(loadQuickInputModal);
 const VerificationConfirmModal = lazy(loadVerificationConfirmModal);
-const PendingOnlineBanner = lazy(loadPendingOnlineBanner);
 const DebtExtensionModal = lazy(loadDebtExtensionModal);
 const DebtReductionModal = lazy(loadDebtReductionModal);
 const NegotiateDebtModal = lazy(loadNegotiateDebtModal);
@@ -1752,7 +1750,6 @@ export default function App() {
       loadDebtReductionModal(),
       loadNegotiateDebtModal(),
       loadNotificationCenterModal(),
-      loadPendingOnlineBanner(),
       loadVerificationConfirmModal(),
       loadStepUpBatchSyncModal(),
     ]);
@@ -14205,31 +14202,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Smart In-App Direct Notification Banner for Online Approvals - Displayed strictly on Transactions Log page */}
-        {activeTab === 'FEED' && (
-          <Suspense fallback={null}>
-            <PendingOnlineBanner
-              transactions={transactions}
-              contacts={contacts}
-              authUser={authUser}
-              activeAccount={activeAccount}
-              currencyCode={currencyCode}
-              walletCash={typeof currentWalletCashRef.current === 'number' ? currentWalletCashRef.current : (settings.currentWalletCash ?? 0)}
-              walletCurrency={settings.walletCurrency || 'USD'}
-              lang={lang}
-              highlightedTxId={deepLinkedTxId}
-              onVerifyTransaction={handleOpenVerifyModal}
-              onRespondDebtModification={handleRespondDebtModification}
-              onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
-              onStartEditPending={(tx) => setExternalEditPendingTx(tx)}
-              onCancelPendingTransaction={(tx) => handleDeleteTransaction(tx.id)}
-              onAcceptExtension={handleAcceptDebtExtension}
-              onRejectExtension={handleRejectDebtExtension}
-              onCancelExtension={handleCancelDebtExtension}
-            />
-          </Suspense>
-        )}
-
         {/* View Switcher: 3 Unified Screens */}
         <main className="space-y-4">
           {/* TAB 1: Contacts & Balances */}
@@ -14294,6 +14266,7 @@ export default function App() {
                 highlightedTxId={deepLinkedTxId}
                 onEditPendingTransaction={handleEditPendingTransaction}
                 onRespondDebtModification={handleRespondDebtModification}
+                onVerifyTransaction={handleOpenVerifyModal}
                 onOpenNegotiateModal={(tx) => setNegotiateModalTx(tx)}
                 externalEditingTx={externalEditPendingTx}
                 onClearExternalEditingTx={() => setExternalEditPendingTx(null)}

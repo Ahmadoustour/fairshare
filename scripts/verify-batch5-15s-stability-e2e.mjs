@@ -1702,7 +1702,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const sp of specs) {
-              const banner = bobObj.page.locator('section div.rounded-2xl', { hasText: sp.note }).first();
+              const banner = bobObj.page.locator('main div.rounded-2xl', { hasText: sp.note }).first();
               await banner.waitFor({ state: 'visible', timeout: 10000 });
               await banner.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
@@ -1826,7 +1826,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const n of notes) {
-              const card = bobObj.page.locator('section div.rounded-2xl', { hasText: n }).first();
+              const card = bobObj.page.locator('main div.rounded-2xl', { hasText: n }).first();
               await card.waitFor({ state: 'visible', timeout: 8000 });
               await card.getByRole('button', { name: 'رفض', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'REJECT');
@@ -1952,7 +1952,7 @@ async function main() {
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             for (const sp of specs) {
-              const banner = aliceObj.page.locator('section div.rounded-2xl', { hasText: sp.note }).first();
+              const banner = aliceObj.page.locator('main div.rounded-2xl', { hasText: sp.note }).first();
               await banner.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () =>
                 banner.getByRole('button', { name: 'إلغاء الطلب' }).click()
@@ -1966,9 +1966,9 @@ async function main() {
 
             await bobObj.page.waitForFunction(
               () =>
-                document.querySelectorAll(
-                  'section[aria-label="طلبات المعاملات المعلقة"], section[aria-label="Pending Transaction Requests"], div[id^="pending-tx-"]'
-                ).length === 0,
+                !Array.from(document.querySelectorAll('main button')).some((b) =>
+                  /قبول|رفض|إلغاء الطلب/.test(b.textContent || '')
+                ),
               null,
               { timeout: 10000 }
             );
@@ -2276,7 +2276,7 @@ async function main() {
             }
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             for (const pn of pendNotes) {
-              const pBanner = aliceObj.page.locator('section div.rounded-2xl', { hasText: pn }).first();
+              const pBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: pn }).first();
               await pBanner.waitFor({ state: 'visible', timeout: 8000 });
               await pBanner.getByRole('button', { name: 'تعديل' }).click();
               const modal = aliceObj.page.locator('div.fixed.inset-0').last();
@@ -2307,7 +2307,7 @@ async function main() {
                 const txB = sb.body.transactions.find((t) => t.id === txA?.id || t.originalTxId === txA?.id || String(t.note || '').includes(n));
                 assert(Math.abs(Number(txA?.originalAmount) - 25) <= 0.01, `U8: Alice pending ${n} amount=25`);
                 assert(Math.abs(Number(txB?.originalAmount) - 25) <= 0.01, `U8: Bob pending ${n} amount=25`);
-                const bobCard = bobObj.page.locator('section div.rounded-2xl', { hasText: n }).first();
+                const bobCard = bobObj.page.locator('main div.rounded-2xl', { hasText: n }).first();
                 await bobCard.waitFor({ state: 'visible', timeout: 8000 });
                 const bobCardTxt = await bobCard.evaluate((el) => (el.textContent || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
                 assert(bobCardTxt.includes('25'), `U8: Bob DOM pending card for ${n} shows edited amount 25 (got: ${bobCardTxt})`);
@@ -2414,7 +2414,7 @@ async function main() {
             }
 
             // Withdraw #5 (74) on Alice UI
-            const cancBanner = aliceObj.page.locator('section div.rounded-2xl', { hasText: '74' }).first();
+            const cancBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: '74' }).first();
             await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () =>
               cancBanner.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }).click()
@@ -2429,7 +2429,7 @@ async function main() {
               ['طلب منك زيادة مبلغ الدين', '72', 'رفض'],
               ['طلب منك تخفيض مبلغ الدين', '30', 'قبول'],
             ]) {
-              const b = bobObj.page.locator('section div.rounded-2xl', { hasText: hdrText }).filter({ hasText: amtStr }).first();
+              const b = bobObj.page.locator('main div.rounded-2xl', { hasText: hdrText }).filter({ hasText: amtStr }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
               await bobObj.page.waitForTimeout(80);
@@ -2444,7 +2444,7 @@ async function main() {
               ['طلب منك زيادة مبلغ الدين', '73', 'رفض'],
               ['طلب منك تخفيض مبلغ الدين', '35', 'قبول'],
             ]) {
-              const b = aliceObj.page.locator('section div.rounded-2xl', { hasText: hdrText }).filter({ hasText: amtStr }).first();
+              const b = aliceObj.page.locator('main div.rounded-2xl', { hasText: hdrText }).filter({ hasText: amtStr }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
               await aliceObj.page.waitForTimeout(80);
@@ -2636,7 +2636,7 @@ async function main() {
             }
 
             // Withdraw #5 on Bob UI
-            const bCanc = bobObj.page.locator('section div.rounded-2xl', { hasText: 'طلب تمديد مهلة الدين' }).last();
+            const bCanc = bobObj.page.locator('main div.rounded-2xl', { hasText: 'طلب تمديد مهلة الدين' }).last();
             await bCanc.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(bobObj.page, '/api/transactions/extend-debt', () =>
               bCanc.getByRole('button', { name: 'سحب وإلغاء طلب التمديد' }).click()
@@ -2647,7 +2647,7 @@ async function main() {
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             for (const act of ['قبول', 'قبول', 'رفض', 'رفض']) {
-              const b = aliceObj.page.locator('section div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
+              const b = aliceObj.page.locator('main div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(aliceObj.page, '/api/transactions/extend-debt', () => b.getByRole('button', { name: act, exact: true }).click());
               await aliceObj.page.waitForTimeout(80);
@@ -2680,7 +2680,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const bNote of [bilExpExtNote, bilIncExtNote]) {
-              const bBan = bobObj.page.locator('section div.rounded-2xl', { hasText: bNote }).first();
+              const bBan = bobObj.page.locator('main div.rounded-2xl', { hasText: bNote }).first();
               await bBan.waitFor({ state: 'visible', timeout: 8000 });
               await bBan.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
@@ -2867,19 +2867,19 @@ async function main() {
               await triggerAndWaitApi(bobObj.page, '/api/transactions/create-online', () => m.getByRole('button', { name: 'طلب تأكيد السداد' }).click());
 
               if (step.outcome === 'CANCEL') {
-                const bCancClaim = bobObj.page.locator('section div.rounded-2xl', { hasText: 'طلب سداد دين' }).first();
+                const bCancClaim = bobObj.page.locator('main div.rounded-2xl', { has: bobObj.page.getByRole('button', { name: 'إلغاء الطلب' }) }).first();
                 await bCancClaim.waitFor({ state: 'visible', timeout: 8000 });
                 await triggerAndWaitApi(bobObj.page, '/api/transactions/respond-online', () =>
                   bCancClaim.getByRole('button', { name: 'إلغاء الطلب' }).click()
                 );
               } else {
-                const sBan = aliceObj.page.locator('section div.rounded-2xl', { hasText: bob.user.username }).filter({ hasText: step.amt }).first();
+                const sBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: bob.user.username }).filter({ hasText: step.amt }).first();
                 await sBan.waitFor({ state: 'visible', timeout: 10000 });
                 await sBan.getByRole('button', { name: step.outcome === 'CONFIRM' ? 'قبول' : 'رفض', exact: true }).click();
                 await confirmVerificationModal(aliceObj.page, step.outcome);
                 // Wait for Bob's live poll to clear the resolved outgoing settlement claim before sending the next claim
                 await bobObj.page.waitForFunction(
-                  () => !(document.body.textContent || '').includes('طلب سداد دين'),
+                  () => !Array.from(document.querySelectorAll('main button')).some((b) => (b.textContent || '').includes('إلغاء الطلب')),
                   null,
                   { timeout: 10000 }
                 );
@@ -3572,7 +3572,7 @@ async function main() {
             await p0Obj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(p0Obj.page);
             await clickDesktopTab(p0Obj.page, /سجل المعاملات/);
-            const autoP0Ban = p0Obj.page.locator('section div.rounded-2xl', { hasText: autoBilNote }).first();
+            const autoP0Ban = p0Obj.page.locator('main div.rounded-2xl', { hasText: autoBilNote }).first();
             await autoP0Ban.waitFor({ state: 'visible', timeout: 8000 });
             await autoP0Ban.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(p0Obj.page, 'CONFIRM');
@@ -3591,7 +3591,7 @@ async function main() {
             assert(srvUnfBlk.status === 400 || srvUnfBlk.status === 409, `U15: server blocked unfriend during active pending request (${srvUnfBlk.status})`);
             aliceObj.controller.allowExpectedNetworkErrors = false;
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const blkCancBan = aliceObj.page.locator('section div.rounded-2xl', { hasText: blkUnfNote }).first();
+            const blkCancBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: blkUnfNote }).first();
             await blkCancBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/respond-online', () => blkCancBan.getByRole('button', { name: 'إلغاء الطلب' }).click());
 
@@ -4488,7 +4488,7 @@ async function main() {
             await bobFifoModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
 
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const claimBanner = aliceObj.page.locator('section div.rounded-2xl', { hasText: bob.user.username }).filter({ hasText: '60' }).first();
+            const claimBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: bob.user.username }).filter({ hasText: '60' }).first();
             await claimBanner.waitFor({ state: 'visible', timeout: 10000 });
             await claimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(aliceObj.page, 'CONFIRM');
@@ -4547,7 +4547,7 @@ async function main() {
               await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
               await waitForAuthenticatedShell(aliceObj.page);
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-              const fxBanner = aliceObj.page.locator('section div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
+              const fxBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
               await fxBanner.waitFor({ state: 'visible', timeout: 10000 });
               await fxBanner.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'CONFIRM');
@@ -4659,7 +4659,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const dn of [bilDatedExpNote, bilDatedIncNote]) {
-              const bBan = bobObj.page.locator('section div.rounded-2xl', { hasText: dn }).first();
+              const bBan = bobObj.page.locator('main div.rounded-2xl', { hasText: dn }).first();
               await bBan.waitFor({ state: 'visible', timeout: 8000 });
               await bBan.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
@@ -4679,7 +4679,7 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const expSettleBan = bobObj.page.locator('section div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
+            const expSettleBan = bobObj.page.locator('main div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
             await expSettleBan.waitFor({ state: 'visible', timeout: 10000 });
             await expSettleBan.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(bobObj.page, 'CONFIRM');
@@ -4810,7 +4810,7 @@ async function main() {
               await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
               await waitForAuthenticatedShell(aliceObj.page);
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-              const cBan = aliceObj.page.locator('section div.rounded-2xl', { hasText: charlie.user.username }).filter({ hasText: 'طلب منك سداد الدين' }).first();
+              const cBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: charlie.user.username }).filter({ hasText: 'طلب منك سداد الدين' }).first();
               await cBan.waitFor({ state: 'visible', timeout: 8000 });
               await cBan.getByRole('button', { name: 'رفض', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'REJECT');
@@ -4924,7 +4924,7 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const preNegBan = bobObj.page.locator('section div.rounded-2xl', { hasText: preNegNote }).first();
+            const preNegBan = bobObj.page.locator('main div.rounded-2xl', { hasText: preNegNote }).first();
             await preNegBan.waitFor({ state: 'visible', timeout: 8000 });
             await preNegBan.getByRole('button', { name: 'مفاوضة', exact: true }).click();
             const preNegModal = bobObj.page.locator('div.fixed.inset-0').last();
@@ -4936,7 +4936,7 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const accPreBan = aliceObj.page.locator('section div.rounded-2xl', { hasText: '65' }).first();
+            const accPreBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: '65' }).first();
             await accPreBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () =>
               accPreBan.getByRole('button', { name: 'قبول', exact: true }).click()
@@ -4967,7 +4967,7 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const aModBan = aliceObj.page.locator('section div.rounded-2xl', { hasText: '22' }).first();
+            const aModBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: '22' }).first();
             await aModBan.waitFor({ state: 'visible', timeout: 8000 });
             await aModBan.getByRole('button', { name: 'مفاوضة', exact: true }).click();
             const aM2 = aliceObj.page.locator('div.fixed.inset-0').last();
@@ -4987,7 +4987,7 @@ async function main() {
             await chReloadRestore;
             await waitForAuthenticatedShell(charlieObj.page);
             await clickDesktopTab(charlieObj.page, /سجل المعاملات/);
-            const cModBan = charlieObj.page.locator('section div.rounded-2xl', { hasText: '25' }).first();
+            const cModBan = charlieObj.page.locator('main div.rounded-2xl', { hasText: '25' }).first();
             await cModBan.waitFor({ state: 'visible', timeout: 8000 });
             await cModBan.getByRole('button', { name: 'مفاوضة', exact: true }).click();
             const cM3 = charlieObj.page.locator('div.fixed.inset-0').last();
@@ -4998,7 +4998,7 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const aModBan3 = aliceObj.page.locator('section div.rounded-2xl', { hasText: '23' }).first();
+            const aModBan3 = aliceObj.page.locator('main div.rounded-2xl', { hasText: '23' }).first();
             await aModBan3.waitFor({ state: 'visible', timeout: 8000 });
             assert(await aModBan3.getByRole('button', { name: 'مفاوضة', exact: true }).isDisabled(), 'U20: 4th counter-negotiation disabled by 3/24h limit');
             aliceObj.controller.allowExpectedNetworkErrors = true;
@@ -5028,7 +5028,7 @@ async function main() {
             await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(charlieObj.page);
             await clickDesktopTab(charlieObj.page, /سجل المعاملات/);
-            const chIncBan = charlieObj.page.locator('section div.rounded-2xl', { hasText: '30' }).first();
+            const chIncBan = charlieObj.page.locator('main div.rounded-2xl', { hasText: '30' }).first();
             await chIncBan.waitFor({ state: 'visible', timeout: 8000 });
             assert(await chIncBan.getByRole('button', { name: 'قبول', exact: true }).isDisabled(), 'U20: Charlie Accept disabled when increase +20 > wallet 5');
             charlieObj.controller.allowExpectedNetworkErrors = true;
@@ -5064,7 +5064,7 @@ async function main() {
             await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-            const aRedBan = aliceObj.page.locator('section div.rounded-2xl', { hasText: '5 USD' }).filter({ hasText: charlie.user.username }).first();
+            const aRedBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: '5 USD' }).filter({ hasText: charlie.user.username }).first();
             await aRedBan.waitFor({ state: 'visible', timeout: 8000 });
             aliceObj.controller.allowExpectedNetworkErrors = true;
             const aSrvRed = await apiReq('/api/transactions/modify-debt', 'POST', {
@@ -5081,7 +5081,7 @@ async function main() {
             await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(charlieObj.page);
             await clickDesktopTab(charlieObj.page, /سجل المعاملات/);
-            const chDecBan = charlieObj.page.locator('section div.rounded-2xl', { hasText: '5 USD' }).filter({ hasText: alice.user.username }).first();
+            const chDecBan = charlieObj.page.locator('main div.rounded-2xl', { hasText: '5 USD' }).filter({ hasText: alice.user.username }).first();
             await chDecBan.waitFor({ state: 'visible', timeout: 8000 });
             assert(await chDecBan.getByRole('button', { name: 'قبول', exact: true }).isDisabled(), 'U20: Charlie Accept disabled when debtor reduction -15 > wallet 5');
             charlieObj.controller.allowExpectedNetworkErrors = true;
@@ -5127,7 +5127,7 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const pUpBan = bobObj.page.locator('section div.rounded-2xl', { hasText: '120' }).first();
+            const pUpBan = bobObj.page.locator('main div.rounded-2xl', { hasText: '120' }).first();
             await pUpBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => pUpBan.getByRole('button', { name: 'قبول', exact: true }).click());
             // Alice: 4852 - 20 = 4832; Bob: 5135 + 20 = 5155; rem=80
@@ -5146,7 +5146,7 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const pDownBan = bobObj.page.locator('section div.rounded-2xl', { hasText: '70 USD' }).first();
+            const pDownBan = bobObj.page.locator('main div.rounded-2xl', { hasText: '70 USD' }).first();
             await pDownBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => pDownBan.getByRole('button', { name: 'قبول', exact: true }).click());
 
@@ -5159,7 +5159,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const dn of [dExpModNote, dIncModNote]) {
-              const ban = bobObj.page.locator('section div.rounded-2xl', { hasText: dn }).first();
+              const ban = bobObj.page.locator('main div.rounded-2xl', { hasText: dn }).first();
               await ban.waitFor({ state: 'visible', timeout: 8000 });
               await ban.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
@@ -5178,7 +5178,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const [hdr, amtStr] of [['طلب منك زيادة مبلغ المعاملة بأجل', '55'], ['طلب منك تخفيض مبلغ المعاملة بأجل', '45']]) {
-              const b = bobObj.page.locator('section div.rounded-2xl', { hasText: hdr }).filter({ hasText: amtStr }).first();
+              const b = bobObj.page.locator('main div.rounded-2xl', { hasText: hdr }).filter({ hasText: amtStr }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: 'قبول', exact: true }).click());
             }
@@ -5188,7 +5188,7 @@ async function main() {
             await createBilateralViaUI(aliceObj.page, { kind: 'EXPENSE_REQ', dated: false, friendUsername: bob.user.username, amount: '10', note: pendLimNote });
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             for (const editVal of ['11', '12', '13']) {
-              const pb = aliceObj.page.locator('section div.rounded-2xl', { hasText: pendLimNote }).first();
+              const pb = aliceObj.page.locator('main div.rounded-2xl', { hasText: pendLimNote }).first();
               await pb.waitFor({ state: 'visible', timeout: 8000 });
               await pb.getByRole('button', { name: 'تعديل', exact: true }).click();
               const pm = aliceObj.page.locator('div.fixed.inset-0').last();
@@ -5196,7 +5196,7 @@ async function main() {
               await triggerAndWaitApi(aliceObj.page, '/api/transactions/edit-pending', () => pm.locator('button[type="submit"]').click());
               await aliceObj.page.waitForTimeout(1200);
             }
-            const pb4 = aliceObj.page.locator('section div.rounded-2xl', { hasText: pendLimNote }).first();
+            const pb4 = aliceObj.page.locator('main div.rounded-2xl', { hasText: pendLimNote }).first();
             assert(await pb4.getByRole('button', { name: 'تعديل', exact: true }).isDisabled(), 'U20: 4th pending edit disabled in UI');
             const pendLimId = (await restoreLedger(alice)).body.transactions.find((t) => t.note === pendLimNote).id;
             aliceObj.controller.allowExpectedNetworkErrors = true;
@@ -5321,7 +5321,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const n of [borWaiveNote, datIncWaiveNote]) {
-              const ban = bobObj.page.locator('section div.rounded-2xl', { hasText: n }).first();
+              const ban = bobObj.page.locator('main div.rounded-2xl', { hasText: n }).first();
               await ban.waitFor({ state: 'visible', timeout: 8000 });
               await ban.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
@@ -5491,7 +5491,7 @@ async function main() {
 
             // Bob cancels RevExpCan in UI
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const bobCanBan = bobObj.page.locator('section div.rounded-2xl', { hasText: revExpCanNote }).first();
+            const bobCanBan = bobObj.page.locator('main div.rounded-2xl', { hasText: revExpCanNote }).first();
             await bobCanBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(bobObj.page, '/api/transactions/respond-online', () =>
               bobCanBan.getByRole('button', { name: 'إلغاء الطلب' }).click()
@@ -5502,14 +5502,14 @@ async function main() {
             await waitForAuthenticatedShell(aliceObj.page);
             await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
             for (const an of [revBorAccNote, revExpAccNote, revIncAccNote]) {
-              const b = aliceObj.page.locator('section div.rounded-2xl', { hasText: an }).first();
+              const b = aliceObj.page.locator('main div.rounded-2xl', { hasText: an }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await b.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'CONFIRM');
               await aliceObj.page.waitForTimeout(80);
             }
             for (const rn of [revBorRejNote, revIncRejNote]) {
-              const b = aliceObj.page.locator('section div.rounded-2xl', { hasText: rn }).first();
+              const b = aliceObj.page.locator('main div.rounded-2xl', { hasText: rn }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await b.getByRole('button', { name: 'رفض', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'REJECT');
@@ -5534,7 +5534,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const fn of [fxFixNote, fxFltNote]) {
-              const b = bobObj.page.locator('section div.rounded-2xl', { hasText: fn }).first();
+              const b = bobObj.page.locator('main div.rounded-2xl', { hasText: fn }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await b.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
@@ -5564,11 +5564,15 @@ async function main() {
               await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
               await waitForAuthenticatedShell(aliceObj.page);
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-              const fxBanner = aliceObj.page.locator('section div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
+              const fxBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
               await fxBanner.waitFor({ state: 'visible', timeout: 10000 });
               await fxBanner.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'CONFIRM');
-              await bobObj.page.waitForFunction(() => !(document.body.textContent || '').includes('طلب سداد دين'), null, { timeout: 10000 }).catch(() => {});
+              await bobObj.page.waitForFunction(
+                () => !Array.from(document.querySelectorAll('main button')).some((b) => (b.textContent || '').includes('إلغاء الطلب')),
+                null,
+                { timeout: 10000 }
+              ).catch(() => {});
             }
             // Cash: Alice 4975 - 200 + 100 + 115 = 4990; Bob 5025 + 200 - 100 - 115 = 5010
 

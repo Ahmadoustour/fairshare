@@ -796,7 +796,7 @@ async function runCompactFloatingPlaywrightSuite() {
       // Pending Edit >2x (3 edits): 46 -> 50 -> 55 -> 60 EUR
       for (const nextAmt of ['50', '55', '60']) {
         await clickDesktopTab(ownPage, /سجل المعاملات/);
-        const pendingCard = ownPage.locator('section div.rounded-2xl', { hasText: r1Note }).first();
+        const pendingCard = ownPage.locator('main div.rounded-2xl', { hasText: r1Note }).first();
         await pendingCard.waitFor({ state: 'visible', timeout: 8000 });
         await pendingCard.getByRole('button', { name: 'تعديل' }).click();
         const modal = ownPage.locator('div.fixed.inset-0').last();
@@ -840,7 +840,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await waitForAuthenticatedShell(f1Page);
       await clickDesktopTab(f1Page, /سجل المعاملات/);
       for (const nTxt of [r1Note, r2Note, r3Note]) {
-        const c = f1Page.locator('section div.rounded-2xl', { hasText: nTxt }).first();
+        const c = f1Page.locator('main div.rounded-2xl', { hasText: nTxt }).first();
         await c.waitFor({ state: 'visible', timeout: 8000 });
         await c.getByRole('button', { name: 'قبول', exact: true }).click();
         await confirmVerificationModal(f1Page, 'CONFIRM');
@@ -852,7 +852,7 @@ async function runCompactFloatingPlaywrightSuite() {
       const cashOwnBeforeR5Rej = Number(ownPreR5Snap.body?.walletCash);
       const r5TxObj = (ownPreR5Snap.body?.transactions || []).find((t) => String(t.note || '').includes(r5Note));
       assert(Boolean(r5TxObj?.id), 'Found R5 transaction before reject');
-      const r5Banner = f1Page.locator('section div.rounded-2xl', { hasText: r5Note }).first();
+      const r5Banner = f1Page.locator('main div.rounded-2xl', { hasText: r5Note }).first();
       await r5Banner.waitFor({ state: 'visible', timeout: 8000 });
       await r5Banner.getByRole('button', { name: 'رفض', exact: true }).click();
       await confirmVerificationModal(f1Page, 'REJECT');
@@ -877,7 +877,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const r4Banner = ownPage.locator('section div.rounded-2xl', { hasText: r4Note }).first();
+      const r4Banner = ownPage.locator('main div.rounded-2xl', { hasText: r4Note }).first();
       await r4Banner.waitFor({ state: 'visible', timeout: 8000 });
       await r4Banner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
@@ -1055,7 +1055,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const claimBanner = ownPage.locator('section div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|300/ }).first();
+      const claimBanner = ownPage.locator('main div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|300/ }).first();
       await claimBanner.waitFor({ state: 'visible', timeout: 8000 });
       await claimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
@@ -1070,7 +1070,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await f1Page.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(f1Page);
       await clickDesktopTab(f1Page, /سجل المعاملات/);
-      const f1ModRej = f1Page.locator('section div.rounded-2xl', { hasText: 'طلب منك' }).filter({ hasText: '180' }).first();
+      const f1ModRej = f1Page.locator('main div.rounded-2xl', { hasText: 'طلب منك' }).filter({ hasText: '180' }).first();
       await f1ModRej.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => f1ModRej.getByRole('button', { name: 'رفض', exact: true }).click());
 
@@ -1083,7 +1083,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownModAcc = ownPage.locator('section div.rounded-2xl', { hasText: 'طلب منك' }).filter({ hasText: '225' }).first();
+      const ownModAcc = ownPage.locator('main div.rounded-2xl', { hasText: 'طلب منك' }).filter({ hasText: '225' }).first();
       await ownModAcc.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(ownPage, '/api/transactions/modify-debt', () => ownModAcc.getByRole('button', { name: 'قبول', exact: true }).click());
 
@@ -1092,7 +1092,7 @@ async function runCompactFloatingPlaywrightSuite() {
       negModal = f1Page.locator('div.fixed.inset-0').last();
       await negModal.locator('input[type="number"]').fill('300');
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => negModal.locator('button[type="submit"]').click());
-      const f1CancelMod = f1Page.locator('section div.rounded-2xl', { hasText: '300' }).filter({ has: f1Page.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }) }).first();
+      const f1CancelMod = f1Page.locator('main div.rounded-2xl', { hasText: '300' }).filter({ has: f1Page.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }) }).first();
       await f1CancelMod.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/modify-debt', () => f1CancelMod.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }).click());
 
@@ -1109,7 +1109,7 @@ async function runCompactFloatingPlaywrightSuite() {
       let extModal = f1Page.locator('div.fixed.inset-0').last();
       await extModal.getByRole('button', { name: '+3 أيام' }).click();
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extModal.locator('button[type="submit"]').click());
-      const extBanner = f1Page.locator('section div.rounded-2xl', { hasText: 'طلب تمديد مهلة الدين' }).first();
+      const extBanner = f1Page.locator('main div.rounded-2xl', { hasText: 'طلب تمديد مهلة الدين' }).first();
       await extBanner.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(f1Page, '/api/transactions/extend-debt', () => extBanner.getByRole('button', { name: 'سحب وإلغاء طلب التمديد' }).click());
 
@@ -1122,7 +1122,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownExtRej = ownPage.locator('section div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
+      const ownExtRej = ownPage.locator('main div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
       await ownExtRej.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtRej.getByRole('button', { name: 'رفض', exact: true }).click());
 
@@ -1136,7 +1136,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const ownExtAcc = ownPage.locator('section div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
+      const ownExtAcc = ownPage.locator('main div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
       await ownExtAcc.waitFor({ state: 'visible', timeout: 8000 });
       await triggerAndWaitApi(ownPage, '/api/transactions/extend-debt', () => ownExtAcc.getByRole('button', { name: 'قبول', exact: true }).click());
 
@@ -1322,7 +1322,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const appFltCardBanner = ownPage.locator('section div.rounded-2xl', { hasText: appReqFltNote }).first();
+      const appFltCardBanner = ownPage.locator('main div.rounded-2xl', { hasText: appReqFltNote }).first();
       await appFltCardBanner.waitFor({ state: 'visible', timeout: 8000 });
       await appFltCardBanner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');

@@ -1008,12 +1008,12 @@ async function main() {
       'Spec 1: Unfriend & Archive hidden while PENDING_APPROVAL exists'
     );
 
-    // Bob accepts the 25 USD debt in Bob's real Chromium UI (PendingOnlineBanner on FEED tab -> VerificationConfirmModal)
+    // Bob accepts the 25 USD debt in Bob's real Chromium UI (inline card in FEED tab -> VerificationConfirmModal)
     await bobPage.bringToFront();
     await bobPage.reload({ waitUntil: 'domcontentloaded' });
     await clickDesktopTab(bobPage, /سجل المعاملات/);
     await bobPage.getByText('UI Debt Dinner Split').first().waitFor({ state: 'visible', timeout: 10000 });
-    await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: 'قبول', exact: true }).first().click();
+    await bobPage.locator('main div.rounded-2xl', { hasText: 'UI Debt Dinner Split' }).getByRole('button', { name: 'قبول', exact: true }).first().click();
     const bobVerifyModal = bobPage.locator('div.fixed.inset-0').last();
     await bobVerifyModal.locator('input[type="checkbox"]').waitFor({ state: 'visible', timeout: 5000 });
     await bobVerifyModal.locator('input[type="checkbox"]').check();
@@ -1059,10 +1059,10 @@ async function main() {
       'Spec 1: Unfriend hidden while pendingSettlement exists'
     );
 
-    // Alice confirms the settlement receipt via PendingOnlineBanner on FEED tab -> VerificationConfirmModal!
+    // Alice confirms the settlement receipt via inline FEED card -> VerificationConfirmModal!
     await clickDesktopTab(alicePage, /سجل المعاملات/);
     const settleConfirmBtn = alicePage
-      .locator('section[aria-label="طلبات المعاملات المعلقة"] div.rounded-2xl', { hasText: 'طلب منك سداد الدين' })
+      .locator('main div.rounded-2xl', { hasText: 'طلب منك سداد الدين' })
       .getByRole('button', { name: 'قبول', exact: true })
       .first();
     await settleConfirmBtn.waitFor({ state: 'visible', timeout: 8000 });

@@ -888,8 +888,8 @@ async function main() {
           await page.locator('form').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 
           await clickDesktopTab(page, /سجل المعاملات/);
-          const banner = page.locator('section[aria-label="طلبات المعاملات المعلقة"]');
-          await banner.getByText('S2a_Cancel_Pending').first().waitFor({ state: 'visible', timeout: 10000 });
+          const banner = page.locator('main div.rounded-2xl', { hasText: 'S2a_Cancel_Pending' }).first();
+          await banner.waitFor({ state: 'visible', timeout: 10000 });
           await triggerAndWaitApi(page, '/api/transactions/respond-online', () =>
             banner.getByRole('button', { name: /إلغاء الطلب/ }).first().click()
           );
@@ -966,9 +966,9 @@ async function main() {
             bobPage.getByRole('button', { name: 'طلب تأكيد السداد' }).click()
           );
           await clickDesktopTab(bobPage, /سجل المعاملات/);
-          await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء الطلب/ }).first().waitFor({ state: 'visible', timeout: 8000 });
+          await bobPage.locator('main div.rounded-2xl').getByRole('button', { name: /إلغاء الطلب/ }).first().waitFor({ state: 'visible', timeout: 8000 });
           await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () =>
-            bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء الطلب/ }).first().click()
+            bobPage.locator('main div.rounded-2xl').getByRole('button', { name: /إلغاء الطلب/ }).first().click()
           );
 
           await verifyMultiReload15s(bobPage, async (round) => {
@@ -976,7 +976,7 @@ async function main() {
             await clickDesktopTab(bobPage, /سجل المعاملات/);
             await bobPage.waitForTimeout(300);
             assert(
-              (await bobPage.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /إلغاء الطلب/ }).count()) === 0,
+              (await bobPage.locator('main div.rounded-2xl').getByRole('button', { name: /إلغاء الطلب/ }).count()) === 0,
               `S2b round ${round}: Cancelled settlement reappeared`
             );
           }, 'Scenario 2b: Cancelled settlement stayed cleared across 6 reloads / 15s', {
@@ -1016,9 +1016,9 @@ async function main() {
           await triggerAndWaitApi(page, '/api/transactions/modify-debt', () =>
             negModal.locator('button[type="submit"]').click()
           );
-          await page.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /سحب وإلغاء طلب التعديل/ }).first().waitFor({ state: 'visible', timeout: 8000 });
+          await page.locator('main div.rounded-2xl').getByRole('button', { name: /سحب وإلغاء طلب التعديل/ }).first().waitFor({ state: 'visible', timeout: 8000 });
           await triggerAndWaitApi(page, '/api/transactions/modify-debt', () =>
-            page.locator('section[aria-label="طلبات المعاملات المعلقة"]').getByRole('button', { name: /سحب وإلغاء طلب التعديل/ }).first().click()
+            page.locator('main div.rounded-2xl').getByRole('button', { name: /سحب وإلغاء طلب التعديل/ }).first().click()
           );
 
           await verifyMultiReload15s(page, async (round) => {
@@ -1110,7 +1110,7 @@ async function main() {
 
           aliceObj.errorState.allowExpectedNetworkErrors = true;
           await clickDesktopTab(alicePage, /سجل المعاملات/);
-          const pendingRaceCard = alicePage.locator(`#pending-tx-${raceTx.id}`);
+          const pendingRaceCard = alicePage.locator(`#tx-${raceTx.id}`);
           await pendingRaceCard.waitFor({ state: 'visible', timeout: 10000 });
           const raceCancelRes = await triggerAndWaitApi(
             alicePage,
@@ -1135,7 +1135,7 @@ async function main() {
           aliceObj.errorState.allowExpectedNetworkErrors = false;
 
           await clickDesktopTab(alicePage, /سجل المعاملات/);
-          const extBannerA = alicePage.locator('section[aria-label="طلبات المعاملات المعلقة"] div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
+          const extBannerA = alicePage.locator('main div.rounded-2xl', { hasText: 'طلب منك تمديد مهلة الدين' }).first();
           const rejectExtBtn = extBannerA.getByRole('button', { name: 'رفض', exact: true }).first();
           await rejectExtBtn.waitFor({ state: 'visible', timeout: 10000 });
           await triggerAndWaitApi(alicePage, '/api/transactions/extend-debt', () => rejectExtBtn.click());
@@ -2705,7 +2705,7 @@ async function main() {
           });
           await clickDesktopTab(bobPage, /سجل المعاملات/);
           for (const sp of bobCancSpecs) {
-            const cancBanner = bobPage.locator('section div.rounded-2xl', { hasText: sp.note }).first();
+            const cancBanner = bobPage.locator('main div.rounded-2xl', { hasText: sp.note }).first();
             await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(bobPage, '/api/transactions/respond-online', () => cancBanner.getByRole('button', { name: 'إلغاء الطلب' }).click());
             await bobPage.waitForTimeout(100);
@@ -2760,7 +2760,7 @@ async function main() {
           await waitForAuthenticatedShell(bobPage);
           await clickDesktopTab(bobPage, /سجل المعاملات/);
           for (const sp of all8Specs.filter((x) => x.peer === bob)) {
-            const card = bobPage.locator('section div.rounded-2xl', { hasText: sp.note }).first();
+            const card = bobPage.locator('main div.rounded-2xl', { hasText: sp.note }).first();
             await card.waitFor({ state: 'visible', timeout: 10000 });
             await card.getByRole('button', { name: 'قبول', exact: true }).click();
             const modal = bobPage.locator('div.fixed.inset-0').last();
