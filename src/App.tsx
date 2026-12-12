@@ -3761,6 +3761,13 @@ export default function App() {
                 if (!st.pendingExtension) delete mergedPollTx.pendingExtension;
                 if (!st.pendingSettlement) delete mergedPollTx.pendingSettlement;
               }
+              if (mergedPollTx.status === 'CONFIRMED') {
+                delete mergedPollTx.canceledBy;
+                delete mergedPollTx.rejectedBy;
+                delete mergedPollTx.rejectionReason;
+              } else if (mergedPollTx.status === 'REJECTED' || mergedPollTx.status === 'CANCELLED') {
+                delete mergedPollTx.confirmedBy;
+              }
               return mergedPollTx as Transaction;
             });
 
@@ -5851,7 +5858,23 @@ export default function App() {
           saveRegisteredUser({ ...authUser, walletCash: nextCash });
         }
         if (isPendingBilateralRequest) {
-          const counterUser = (tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@+/, '');
+          const myCleanDelUser = cleanUsername(authUser.username);
+          const delLinkedContact = (contactsRef.current || []).find(
+            (c) =>
+              (tx.contactId && c.id === tx.contactId) ||
+              (tx.targetUserId && c.userId === tx.targetUserId) ||
+              (tx.senderUserId && c.userId === tx.senderUserId) ||
+              isTransactionForContact(tx, c, authUser.username, authUser.id)
+          );
+          const delContactPeerU = resolveContactPeerUsername(delLinkedContact);
+          const delTargetCand = cleanUsername(tx.targetUsername);
+          const delSenderCand = cleanUsername(tx.senderUsername);
+          const resolvedCancelTargetUsername =
+            (delTargetCand && delTargetCand !== myCleanDelUser ? delTargetCand : '') ||
+            (delContactPeerU && delContactPeerU !== myCleanDelUser ? delContactPeerU : '') ||
+            (delSenderCand && delSenderCand !== myCleanDelUser ? delSenderCand : '') ||
+            '';
+          const counterUser = (resolvedCancelTargetUsername || tx.targetUsername || tx.senderUsername || tx.contactName || '').replace(/^@+/, '');
           const rollbackCancelledPending = async (isConflict: boolean, errMsg?: string) => {
             for (const da of delTrackingAliases) {
               pendingCancelTxIdsRef.current.delete(da);
@@ -5944,6 +5967,7 @@ export default function App() {
                   apiService.respondOnlineTransaction({
                     responderUsername: authUser.username,
                     senderUsername: (tx.senderUsername || authUser.username).replace(/^@+/, ''),
+                    targetUsername: resolvedCancelTargetUsername || undefined,
                     actionType: 'CANCEL',
                     transactionId: id,
                     amount: Math.abs(tx.originalAmount || tx.signedAmount || 0),
@@ -5959,6 +5983,9 @@ export default function App() {
               const isLastCancelInQueue = pendingVerificationCountRef.current <= 1;
               if (typeof resp.walletCash === 'number') {
                 verificationQueueLastServerCashRef.current = resp.walletCash;
+                if (isLastCancelInQueue) {
+                  recordAppliedServerWalletCash(resp);
+                }
               }
               verificationQueueAnyCommittedRef.current = true;
               const resolvedCancelCash =
@@ -5982,9 +6009,14 @@ export default function App() {
               if (srvCancelTx?.id) {
                 const srvCanAliases = new Set(expandClientTxAliases(srvCancelTx.id));
                 committedCancelTxs = deduplicateLedgerTransactions(
-                  committedCancelTxs.map((t) =>
-                    srvCanAliases.has(t.id) ? { ...t, ...srvCancelTx, signedAmount: t.signedAmount } : t
-                  )
+                  committedCancelTxs.map((t) => {
+                    if (!srvCanAliases.has(t.id)) return t;
+                    const mergedCancelTx: any = { ...t, ...srvCancelTx, signedAmount: t.signedAmount };
+                    if (mergedCancelTx.status === 'REJECTED' || mergedCancelTx.status === 'CANCELLED') {
+                      delete mergedCancelTx.confirmedBy;
+                    }
+                    return mergedCancelTx as Transaction;
+                  })
                 );
                 committedCancelContacts = recalculateContactBalances(committedCancelContacts, committedCancelTxs);
                 transactionsRef.current = committedCancelTxs;
@@ -11350,6 +11382,7 @@ export default function App() {
               apiService.respondOnlineTransaction({
                 responderUsername: authUser.username,
                 senderUsername: isSenderCancelling ? authUser.username : counterTarget,
+                targetUsername: isSenderCancelling ? (counterTarget || undefined) : (cleanUsername(targetTx?.targetUsername) || authUser.username),
                 actionType: isSenderCancelling ? 'CANCEL' : actionType,
                 transactionId: txId,
                 amount: Math.abs(targetTx?.originalAmount || targetTx?.signedAmount || 0),
@@ -11370,13 +11403,15 @@ export default function App() {
               const currentAccTxs = transactionsRef.current || storageService.getTransactions(activeAccount.id, activeAccount.mode);
               const revertedTxs = currentAccTxs.map((t) => {
                 if (expandClientTxAliases(t.id).some((a) => txAliasSet.has(a)) || (t.originalTxId && txAliasSet.has(t.originalTxId))) {
-                  return {
+                  const cleanedReverted: any = {
                     ...t,
                     status: 'REJECTED' as const,
                     isImmutable: false,
                     rejectionReason: isArabic ? 'ملغاة من قِبل الطرف الآخر قبل الموافقة' : 'Cancelled by counterparty before confirmation',
                     updatedAt: new Date().toISOString(),
                   };
+                  delete cleanedReverted.confirmedBy;
+                  return cleanedReverted as Transaction;
                 }
                 return t;
               });
@@ -11423,11 +11458,18 @@ export default function App() {
                   if (srvMatch) {
                     const latestNow = transactionsRef.current || [];
                     const reconciled = deduplicateLedgerTransactions(
-                      latestNow.map((t) =>
-                        txAliasSet.has(t.id) || (t.originalTxId && txAliasSet.has(t.originalTxId))
-                          ? { ...t, ...srvMatch, signedAmount: t.signedAmount }
-                          : t
-                      )
+                      latestNow.map((t) => {
+                        if (!(txAliasSet.has(t.id) || (t.originalTxId && txAliasSet.has(t.originalTxId)))) return t;
+                        const cleanedConflictTx: any = { ...t, ...srvMatch, signedAmount: t.signedAmount };
+                        if (cleanedConflictTx.status === 'CONFIRMED') {
+                          delete cleanedConflictTx.canceledBy;
+                          delete cleanedConflictTx.rejectedBy;
+                          delete cleanedConflictTx.rejectionReason;
+                        } else if (cleanedConflictTx.status === 'REJECTED' || cleanedConflictTx.status === 'CANCELLED') {
+                          delete cleanedConflictTx.confirmedBy;
+                        }
+                        return cleanedConflictTx as Transaction;
+                      })
                     );
                     const recContacts = recalculateContactBalances(contactsRef.current, reconciled);
                     contactsRef.current = recContacts;
@@ -11461,6 +11503,7 @@ export default function App() {
                 : nextWalletCash;
             let committedVerifySettings = settingsRef.current;
             if (typeof res.walletCash === 'number' && isLastInQueue) {
+              recordAppliedServerWalletCash(res);
               committedVerifyCash = res.walletCash;
               currentWalletCashRef.current = res.walletCash;
               lastLocalWalletCashMutationRef.current = Date.now();
@@ -11515,7 +11558,7 @@ export default function App() {
                       : undefined);
                 }
                 if (!patch) return t;
-                const merged: Transaction = {
+                const merged: any = {
                   ...t,
                   ...patch,
                   signedAmount: t.signedAmount,
@@ -11527,7 +11570,14 @@ export default function App() {
                 };
                 if (!patch.pendingSettlement) delete merged.pendingSettlement;
                 if (!patch.pendingExtension) delete merged.pendingExtension;
-                return merged;
+                if (merged.status === 'CONFIRMED') {
+                  delete merged.canceledBy;
+                  delete merged.rejectedBy;
+                  delete merged.rejectionReason;
+                } else if (merged.status === 'REJECTED' || merged.status === 'CANCELLED') {
+                  delete merged.confirmedBy;
+                }
+                return merged as Transaction;
               });
               for (const srvDebt of srvUpdatedDebts) {
                 if (

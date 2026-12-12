@@ -638,4 +638,213 @@ describe('Concurrent Multi-Transaction Accept/Reject & Sync Desync Fixes', () =>
     );
     expect(mergedB.transactions.find((t: any) => t.id === 'tx_merge_final_1')?.status).toBe('CONFIRMED');
   });
+
+  it('7. Double pending CANCEL + split-brain CANCELLED/canceledBy copy strictly blocks CONFIRM with 409 and keeps netBalanceUSD=0', async () => {
+    const sender = await quickAuthedUser('dcns');
+    const recipient = await quickAuthedUser('dcnr');
+    await linkMutualFriends(sender, recipient);
+
+    await request(app)
+      .post('/api/test/seed-wallet-cash')
+      .set('Authorization', `Bearer ${sender.token}`)
+      .set('x-fairshare-test', 'true')
+      .send({
+        userId: sender.id,
+        accountId: 'acc_current',
+        mode: 'ONLINE',
+        walletCash: 500,
+        hasManualBaseCash: true,
+      });
+
+    const txId1 = `tx_dbl_can_1_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const txId2 = `tx_dbl_can_2_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+
+    for (const id of [txId1, txId2]) {
+      const cr = await request(app)
+        .post('/api/transactions/create-online')
+        .set('Authorization', `Bearer ${sender.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          senderUsername: sender.username,
+          senderUserId: sender.id,
+          senderName: sender.name,
+          targetUsername: recipient.username,
+          targetUserId: recipient.id,
+          transaction: {
+            id,
+            contactId: `c-online-friend-${recipient.id}`,
+            contactName: `@${recipient.username}`,
+            senderUsername: sender.username,
+            targetUsername: recipient.username,
+            signedAmount: -40,
+            originalAmount: 40,
+            originalCurrency: 'USD',
+            flowType: 'YOU_PAID_THEM',
+            date: new Date().toISOString(),
+            status: 'PENDING_APPROVAL',
+            mode: 'ONLINE',
+          },
+        });
+      expect(cr.status).toBe(200);
+    }
+
+    // Cancel both concurrently with targetUsername hint
+    const [can1, can2] = await Promise.all([
+      request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${sender.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          responderUsername: sender.username,
+          senderUsername: sender.username,
+          targetUsername: recipient.username,
+          actionType: 'CANCEL',
+          transactionId: txId1,
+          amount: 40,
+          currency: 'USD',
+        }),
+      request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${sender.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          responderUsername: sender.username,
+          senderUsername: sender.username,
+          targetUsername: recipient.username,
+          actionType: 'CANCEL',
+          transactionId: txId2,
+          amount: 40,
+          currency: 'USD',
+        }),
+    ]);
+    expect(can1.status).toBe(200);
+    expect(can2.status).toBe(200);
+
+    // Simulate a legacy/split-brain scenario on txId2: counterparty ledger still has PENDING_APPROVAL
+    // while sender copy has status='CANCELLED' or canceledBy=sender.username
+    const ledgers = getLedgers();
+    const senderLedgerKey = Object.keys(ledgers).find(
+      (k) => k.endsWith('_ONLINE') && !k.endsWith('_accounts_list') && k.includes(sender.id)
+    )!;
+    const recipLedgerKey = Object.keys(ledgers).find(
+      (k) => k.endsWith('_ONLINE') && !k.endsWith('_accounts_list') && k.includes(recipient.id)
+    )!;
+    const senderCopy2 = ledgers[senderLedgerKey].transactions.find((t: any) => t.id === txId2 || t.originalTxId === txId2);
+    const recipCopy2 = ledgers[recipLedgerKey].transactions.find((t: any) => t.id === txId2 || t.originalTxId === txId2);
+    expect(senderCopy2).toBeDefined();
+    expect(recipCopy2).toBeDefined();
+    senderCopy2.status = 'CANCELLED';
+    senderCopy2.canceledBy = sender.username;
+    recipCopy2.status = 'PENDING_APPROVAL';
+    delete recipCopy2.canceledBy;
+    delete recipCopy2.rejectedBy;
+
+    // Recipient tries to CONFIRM both tx1 and split-brain tx2 -> BOTH MUST be rejected with 409!
+    const [conf1, conf2] = await Promise.all([
+      request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${recipient.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          responderUsername: recipient.username,
+          senderUsername: sender.username,
+          actionType: 'CONFIRM',
+          transactionId: txId1,
+          amount: 40,
+          currency: 'USD',
+        }),
+      request(app)
+        .post('/api/transactions/respond-online')
+        .set('Authorization', `Bearer ${recipient.token}`)
+        .set('x-bypass-cooldown', 'true')
+        .send({
+          responderUsername: recipient.username,
+          senderUsername: sender.username,
+          actionType: 'CONFIRM',
+          transactionId: txId2,
+          amount: 40,
+          currency: 'USD',
+        }),
+    ]);
+    expect(conf1.status).toBe(409);
+    expect(conf1.body.conflict).toBe(true);
+    expect(conf2.status).toBe(409);
+    expect(conf2.body.conflict).toBe(true);
+
+    const [sRestored, rRestored] = await Promise.all([
+      request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${sender.token}`)
+        .send({ userId: sender.id, accountId: 'acc_current', mode: 'ONLINE' }),
+      request(app)
+        .post('/api/sync/restore')
+        .set('Authorization', `Bearer ${recipient.token}`)
+        .send({ userId: recipient.id, accountId: 'acc_current', mode: 'ONLINE' }),
+    ]);
+
+    expect(sRestored.body.walletCash).toBe(500);
+    const sContact = (sRestored.body.contacts || []).find((c: any) => c.username === recipient.username);
+    const rContact = (rRestored.body.contacts || []).find((c: any) => c.username === sender.username);
+    expect(sContact?.netBalanceUSD || 0).toBe(0);
+    expect(rContact?.netBalanceUSD || 0).toBe(0);
+  });
+
+  it('8. mergeRemoteLedgerEntry strips contradictory canceledBy/rejectedBy on CONFIRMED and confirmedBy on REJECTED/CANCELLED', () => {
+    const nowIso = '2026-12-11T10:00:00.000Z';
+    const pollutedConfirmed: any = {
+      id: 'tx_polluted_conf_1',
+      signedAmount: -50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      status: 'CONFIRMED',
+      isImmutable: true,
+      confirmedBy: 'bob',
+      canceledBy: 'alice',
+      rejectedBy: 'alice',
+      rejectionReason: 'ملغاة بواسطة صاحب المعاملة',
+      date: nowIso,
+      updatedAt: nowIso,
+    };
+    const pollutedRejected: any = {
+      id: 'tx_polluted_rej_1',
+      signedAmount: -50,
+      originalAmount: 50,
+      originalCurrency: 'USD',
+      flowType: 'YOU_PAID_THEM',
+      status: 'REJECTED',
+      isImmutable: false,
+      confirmedBy: 'bob',
+      canceledBy: 'alice',
+      rejectedBy: 'alice',
+      date: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const merged = mergeRemoteLedgerEntry(
+      'u1_u1_ONLINE',
+      {
+        userId: 'u1',
+        contacts: [],
+        transactions: [pollutedConfirmed, pollutedRejected],
+        walletCash: 100,
+        currency: 'USD',
+        updatedAt: nowIso,
+      },
+      undefined
+    );
+
+    const conf = merged.transactions.find((t: any) => t.id === 'tx_polluted_conf_1');
+    const rej = merged.transactions.find((t: any) => t.id === 'tx_polluted_rej_1');
+    expect(conf?.status).toBe('CONFIRMED');
+    expect(conf?.canceledBy).toBeUndefined();
+    expect(conf?.rejectedBy).toBeUndefined();
+    expect(conf?.rejectionReason).toBeUndefined();
+    expect(conf?.confirmedBy).toBe('bob');
+
+    expect(rej?.status).toBe('REJECTED');
+    expect(rej?.confirmedBy).toBeUndefined();
+    expect(rej?.canceledBy).toBe('alice');
+  });
 });
+

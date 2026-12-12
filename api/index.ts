@@ -7376,8 +7376,37 @@ function getLedgers(): Record<string, ServerLedgerEntry> {
   return { ...loaded };
 }
 
+function sanitizeServerTxStatusMetadata(tx: any): any {
+  if (!tx || typeof tx !== 'object') return tx;
+  if (tx.status === 'CONFIRMED') {
+    if (tx.canceledBy !== undefined || tx.rejectedBy !== undefined || tx.rejectionReason !== undefined) {
+      const cleaned: any = { ...tx };
+      delete cleaned.canceledBy;
+      delete cleaned.rejectedBy;
+      delete cleaned.rejectionReason;
+      return cleaned;
+    }
+  } else if (tx.status === 'REJECTED' || tx.status === 'CANCELLED') {
+    const imm = isServerImmutableHistoryTx(tx);
+    if (tx.confirmedBy !== undefined || Boolean(tx.isImmutable) !== imm) {
+      const cleaned: any = { ...tx };
+      delete cleaned.confirmedBy;
+      cleaned.isImmutable = imm;
+      return cleaned;
+    }
+  }
+  return tx;
+}
+
 function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, localEntry?: ServerLedgerEntry): ServerLedgerEntry {
-  if (!localEntry) return remoteEntry;
+  if (!localEntry) {
+    return {
+      ...remoteEntry,
+      transactions: Array.isArray(remoteEntry?.transactions)
+        ? remoteEntry.transactions.map(sanitizeServerTxStatusMetadata)
+        : [],
+    };
+  }
 
   const txMap = new Map<string, any>();
   const remoteUpdatedMs = parseIsoMsServer(remoteEntry.updatedAt);
@@ -7388,7 +7417,7 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
 
   for (const tx of olderList) {
     if (tx && tx.id) {
-      txMap.set(getCanonicalTxKeyServer(tx) || tx.id, tx);
+      txMap.set(getCanonicalTxKeyServer(tx) || tx.id, sanitizeServerTxStatusMetadata(tx));
     }
   }
   for (const tx of newerList) {
@@ -7396,7 +7425,7 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
     const cKey = getCanonicalTxKeyServer(tx) || tx.id;
     const prev = txMap.get(cKey);
     if (!prev) {
-      txMap.set(cKey, tx);
+      txMap.set(cKey, sanitizeServerTxStatusMetadata(tx));
     } else {
       const prevFinal =
         prev.status === 'CONFIRMED' ||
@@ -7452,12 +7481,30 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
           pendingExtension: mergedSettled ? undefined : baseWinner.pendingExtension,
         };
         if (isUndatedCf) delete mergedConfirmed.remainingAmount;
+        delete mergedConfirmed.canceledBy;
+        delete mergedConfirmed.rejectedBy;
+        delete mergedConfirmed.rejectionReason;
         if (mergedConfirmed.pendingAmountModification === undefined) delete mergedConfirmed.pendingAmountModification;
         if (mergedConfirmed.pendingSettlement === undefined) delete mergedConfirmed.pendingSettlement;
         if (mergedConfirmed.pendingExtension === undefined) delete mergedConfirmed.pendingExtension;
         txMap.set(cKey, mergedConfirmed);
       } else if ((txFinal && prevPending) || !prevNewer) {
-        txMap.set(cKey, tx);
+        const chosenFinalTx: any = { ...tx };
+        if (chosenFinalTx.status === 'CONFIRMED') {
+          delete chosenFinalTx.canceledBy;
+          delete chosenFinalTx.rejectedBy;
+          delete chosenFinalTx.rejectionReason;
+        } else if (chosenFinalTx.status === 'REJECTED' || chosenFinalTx.status === 'CANCELLED') {
+          delete chosenFinalTx.confirmedBy;
+          chosenFinalTx.isImmutable = isServerImmutableHistoryTx(chosenFinalTx);
+        }
+        txMap.set(cKey, chosenFinalTx);
+      } else if (prev.status === 'CONFIRMED') {
+        const cleanPrev: any = { ...prev };
+        delete cleanPrev.canceledBy;
+        delete cleanPrev.rejectedBy;
+        delete cleanPrev.rejectionReason;
+        txMap.set(cKey, cleanPrev);
       }
     }
   }
@@ -8257,9 +8304,12 @@ function collectRelatedKeysFromEntryAndTx(entryKey: string, entry: ServerLedgerE
 
 async function loadLedgersByTxOrUserKeys(
   txId: string,
-  userKeys: string[] = []
+  userKeys: string[] = [],
+  options?: { requireCloud?: boolean; scanAllRemoteCopies?: boolean }
 ): Promise<Record<string, ServerLedgerEntry>> {
   const cleanTxId = String(txId || '').trim();
+  const requireCloud = Boolean(options?.requireCloud);
+  const scanAllRemoteCopies = Boolean(options?.scanAllRemoteCopies);
   const initialCleanKeys = Array.from(
     new Set((userKeys || []).map((k) => String(k || '').trim().toLowerCase().replace(/^@+/, '')).filter(Boolean))
   );
@@ -8273,7 +8323,7 @@ async function loadLedgersByTxOrUserKeys(
   const uniqueInitialKeys = Array.from(new Set(initialCleanKeys.filter(Boolean)));
   const loadedKeys = new Set<string>(uniqueInitialKeys);
   const result: Record<string, ServerLedgerEntry> =
-    uniqueInitialKeys.length > 0 ? await getUserLedgers(uniqueInitialKeys) : {};
+    uniqueInitialKeys.length > 0 ? await getUserLedgers(uniqueInitialKeys, { forceRefresh: true, requireCloud }) : {};
 
   const matchedTxIds = new Set<string>();
   if (cleanTxId) {
@@ -8311,50 +8361,57 @@ async function loadLedgersByTxOrUserKeys(
 
   scanIntoDiscovered(result, false);
 
-  // If tx wasn't found in the scoped keys (or caller didn't pass keys), check split disk cache and D1 by txId
+  // If tx wasn't found in the scoped keys (or caller didn't pass keys / requested full remote copy scan), check split disk cache and D1 by txId
   const foundInResult = Object.values(result).some(
     (entry) => Array.isArray(entry?.transactions) && entry.transactions.some(txMatchesId)
   );
-  if (!foundInResult || uniqueInitialKeys.length === 0) {
+  if (!foundInResult || uniqueInitialKeys.length === 0 || scanAllRemoteCopies) {
     const diskMap = getLedgers();
     scanIntoDiscovered(diskMap, true);
 
     if (cleanTxId && isCloudflareConfigured()) {
-      try {
-        const cfg = getCloudflareConfig();
-        if (cfg.d1DatabaseId) {
-          await ensureD1Table();
-          const escapedLike = cleanTxId.replace(/[\\%_]/g, '\\$&');
-          const rows = await queryCloudflareD1(
-            `SELECT ledger_key, data FROM ledgers WHERE data LIKE ? ESCAPE '\\';`,
-            [`%${escapedLike}%`]
-          );
-          if (Array.isArray(rows)) {
-            const baseLedgers = ensureLedgersLoadedFromSplitDisk();
-            for (const row of rows) {
-              const lk = String(row?.ledger_key || '');
-              if (!lk || !row?.data) continue;
-              try {
-                const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
-                const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
-                baseLedgers[lk] = merged;
-                result[lk] = merged;
-                writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
-                persistedLedgerHashes.set(lk, JSON.stringify(merged));
-                if (Array.isArray(merged.transactions)) {
-                  for (const tx of merged.transactions) {
-                    if (txMatchesId(tx)) {
-                      for (const rk of collectRelatedKeysFromEntryAndTx(lk, merged, tx)) {
-                        if (!loadedKeys.has(rk)) discoveredExtraKeys.add(rk);
-                      }
+      const cfg = getCloudflareConfig();
+      if (cfg.d1DatabaseId) {
+        await ensureD1Table();
+        const likeSearchIds = Array.from(new Set([cleanTxId, cleanTxId.replace(/^tx_mirror_/, '')].filter(Boolean)));
+        const whereSql = likeSearchIds.map(() => `data LIKE ? ESCAPE '\\'`).join(' OR ');
+        const likeParams = likeSearchIds.map((id) => `%${id.replace(/[\\%_]/g, '\\$&')}%`);
+        const rows = await queryCloudflareD1(
+          `SELECT ledger_key, data FROM ledgers WHERE ${whereSql};`,
+          likeParams
+        );
+        if (rows === null && requireCloud) {
+          const cloudErr: any = new Error('Cloudflare D1 query failed while loading bilateral transaction ledgers');
+          cloudErr.statusCode = 503;
+          cloudErr.retryable = true;
+          cloudErr.safeClientMessage = 'تعذر الوصول إلى قاعدة البيانات السحابية حالياً، يرجى المحاولة بعد لحظات';
+          throw cloudErr;
+        }
+        if (Array.isArray(rows)) {
+          const baseLedgers = ensureLedgersLoadedFromSplitDisk();
+          for (const row of rows) {
+            const lk = String(row?.ledger_key || '');
+            if (!lk || !row?.data) continue;
+            try {
+              const remoteEntry = JSON.parse(row.data) as ServerLedgerEntry;
+              const merged = mergeRemoteLedgerEntry(lk, remoteEntry, baseLedgers[lk]);
+              baseLedgers[lk] = merged;
+              result[lk] = merged;
+              writeSplitJsonFile(LEDGERS_SPLIT_DIR, lk, merged);
+              persistedLedgerHashes.set(lk, JSON.stringify(merged));
+              if (Array.isArray(merged.transactions)) {
+                for (const tx of merged.transactions) {
+                  if (txMatchesId(tx)) {
+                    for (const rk of collectRelatedKeysFromEntryAndTx(lk, merged, tx)) {
+                      if (!loadedKeys.has(rk)) discoveredExtraKeys.add(rk);
                     }
                   }
                 }
-              } catch {}
-            }
+              }
+            } catch {}
           }
         }
-      } catch {}
+      }
     }
   }
 
@@ -8366,7 +8423,7 @@ async function loadLedgersByTxOrUserKeys(
       if (u?.id) expandedExtraKeys.add(String(u.id).trim().toLowerCase());
       if (u?.username) expandedExtraKeys.add(String(u.username).trim().toLowerCase().replace(/^@+/, ''));
     }
-    const extraLedgers = await getUserLedgers(Array.from(expandedExtraKeys));
+    const extraLedgers = await getUserLedgers(Array.from(expandedExtraKeys), { forceRefresh: true, requireCloud });
     Object.assign(result, extraLedgers);
     for (const ek of expandedExtraKeys) discoveredExtraKeys.add(ek);
   }
@@ -19387,7 +19444,13 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             delete mergedPeerSafe.fixedRateFromUSD;
             delete mergedPeerSafe.fixedRatesFromUSD;
           }
-          if (serverConfirmed && serverMatch.rejectionReason === undefined) delete mergedPeerSafe.rejectionReason;
+          if (serverConfirmed) {
+            delete mergedPeerSafe.canceledBy;
+            delete mergedPeerSafe.rejectedBy;
+            delete mergedPeerSafe.rejectionReason;
+          } else if (serverClosedRejCan) {
+            delete mergedPeerSafe.confirmedBy;
+          }
           if (serverMatch.dueDate === undefined) delete mergedPeerSafe.dueDate;
           if (serverMatch.pendingSettlement === undefined) delete mergedPeerSafe.pendingSettlement;
           if (serverMatch.pendingExtension === undefined) delete mergedPeerSafe.pendingExtension;
@@ -19721,6 +19784,7 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
         mergedTransactions.push(oldTx);
       }
     }
+    mergedTransactions = mergedTransactions.map(sanitizeServerTxStatusMetadata);
 
     const callerUsernameClean = String(user?.username || '').trim().toLowerCase().replace(/^@+/, '');
     const backupOwnerKeys = new Set<string>(
@@ -21006,6 +21070,13 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
                 };
                 if (!finalTxArchived) delete restoredEntry.archivedAt;
                 if (isUndatedCfCand) delete restoredEntry.remainingAmount;
+                if (restoredStatus === 'CONFIRMED') {
+                  delete restoredEntry.canceledBy;
+                  delete restoredEntry.rejectedBy;
+                  delete restoredEntry.rejectionReason;
+                } else if (restoredStatus === 'REJECTED' || restoredStatus === 'CANCELLED') {
+                  delete restoredEntry.confirmedBy;
+                }
                 mergedTxMap.set(canonicalTxKey, restoredEntry);
               }
             }
@@ -21340,7 +21411,7 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
     if (returnTxs.length > 0) {
       const confirmedRestoreKeys = new Set<string>();
       for (const t of returnTxs) {
-        if ((t.status === 'CONFIRMED' || t.status === 'REJECTED') && !t.isDirectCashflow) {
+        if ((t.status === 'CONFIRMED' || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy)) && !t.isDirectCashflow) {
           if (t.id) confirmedRestoreKeys.add(t.id);
           if (!isServerSettlementTx(t) && t.originalTxId) confirmedRestoreKeys.add(t.originalTxId);
           const cKey = getCanonicalTxKeyServer(t);
@@ -21419,6 +21490,13 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
               ...(bestReps.length > 0 ? { repaymentHistory: bestReps } : {}),
             };
             if (isUndatedCfChosen) delete seenRestoreEntry.remainingAmount;
+            if (seenRestoreEntry.status === 'CONFIRMED') {
+              delete seenRestoreEntry.canceledBy;
+              delete seenRestoreEntry.rejectedBy;
+              delete seenRestoreEntry.rejectionReason;
+            } else if (seenRestoreEntry.status === 'REJECTED' || seenRestoreEntry.status === 'CANCELLED') {
+              delete seenRestoreEntry.confirmedBy;
+            }
             seenConfirmedRestoreMap.set(canonicalKey, seenRestoreEntry);
           }
         } else if (t.status === 'PENDING_APPROVAL' && !t.isDirectCashflow) {
@@ -21444,12 +21522,13 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
         }
       }
       returnTxs = [...seenConfirmedRestoreMap.values(), ...seenPendingRestoreMap.values(), ...otherRestoreTxs].map((rt: any) => {
-        if (isServerUndatedConfirmedCashflow(rt)) {
-          const normalized = { ...rt, settled: true };
+        const cleanStatusRt = sanitizeServerTxStatusMetadata(rt);
+        if (isServerUndatedConfirmedCashflow(cleanStatusRt)) {
+          const normalized = { ...cleanStatusRt, settled: true };
           delete normalized.remainingAmount;
           return normalized;
         }
-        return rt;
+        return cleanStatusRt;
       });
     }
 
@@ -25530,12 +25609,12 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       const lockKeys = Array.from(new Set([...preLockKeys, ...respTxAliases])).filter(Boolean);
 
       return await withExpandedUserLocks(lockKeys, async ({ requestRelock }) => {
-        let ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys);
+        let ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys, { requireCloud: true, scanAllRemoteCopies: true });
         let users = getUsers();
         let senderUser = users.find((u) => u.username.toLowerCase() === cleanSender);
         let responderUser = users.find((u) => u.username.toLowerCase() === cleanResponder);
 
-        // 1. Guard against modifying / deleting / rejecting an already finalized (CONFIRMED or REJECTED) transaction
+        // 1. Guard against modifying / deleting / rejecting an already finalized (CONFIRMED, REJECTED, or CANCELLED) transaction
         let foundTargetTx: any = null;
     const targetLooksLikeSettle =
       cleanTxId.startsWith('tx-settle-') ||
@@ -25564,85 +25643,184 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
         (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`))
       );
     };
-    for (const entry of Object.values(ledgers)) {
-      if (Array.isArray(entry.transactions)) {
-        const found = entry.transactions.find(matchesInitialTx);
-        if (found) {
-          if (!foundTargetTx) foundTargetTx = found;
-          const isConfirmedTx = Boolean(found.isImmutable || found.status === 'CONFIRMED');
 
-          if (isConfirmedTx) {
-            const txSenderNorm = sanitizeUsername(found.senderUsername || '');
-            const isActualSender = !txSenderNorm || txSenderNorm === cleanResponder;
-            const cleanReason = typeof reason === 'string' ? reason.trim() : '';
-            const isDefaultCancelReason =
-              !cleanReason ||
-              cleanReason === 'ملغاة بواسطة صاحب المعاملة' ||
-              cleanReason === 'Cancelled by sender';
-            const isSenderWithdrawCancel =
-              actionType === 'CANCEL' &&
-              cleanSender === cleanResponder &&
-              isActualSender &&
-              isDefaultCancelReason;
-            const isImmutabilityProbe =
-              !isSenderWithdrawCancel && (
-                actionType === 'CANCEL' ||
-                actionType === 'DELETE' ||
-                actionType === 'REVOKE' ||
-                actionType === 'UNCONFIRM' ||
-                actionType === 'REJECT' ||
-                !isConfirmed
-              );
+    const inspectTargetLedgersForRespond = (targetLedgers: Record<string, ServerLedgerEntry>) => {
+      let primaryFound: any = null;
+      let confirmedCopy: any = null;
+      let closedRejCanCopy: any = null;
+      let immutableHistoryCopy: any = null;
 
-            if (isImmutabilityProbe) {
-              activeResolvingTransactions.delete(cleanTxId);
-              return res.status(403).json({
-                success: false,
-                error: 'لا يمكن تعديل أو إلغاء معاملة موثقة بالفعل بالسجل المالي (Immutable Transaction)',
-              });
-            }
-
-            activeResolvingTransactions.delete(cleanTxId);
-            return res.status(409).json({
-              success: false,
-              conflict: true,
-              error: 'تم البت في هذه المعاملة مسبقاً بالسجل المالي ولا يمكن إعادة الاستجابة لها (409 Conflict: Concurrent Transaction Resolution Detected)',
-            });
+      for (const entry of Object.values(targetLedgers || {})) {
+        if (!entry || !Array.isArray(entry.transactions)) continue;
+        for (const candidate of entry.transactions) {
+          if (!matchesInitialTx(candidate)) continue;
+          if (
+            !primaryFound ||
+            (String(primaryFound.id || '').startsWith('tx_mirror_') && !String(candidate.id || '').startsWith('tx_mirror_'))
+          ) {
+            primaryFound = candidate;
           }
-
-          if (found.status === 'REJECTED') {
-            if (isConfirmed) {
-              activeResolvingTransactions.delete(cleanTxId);
-              return res.status(409).json({
-                success: false,
-                conflict: true,
-                error: 'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن اعتمادها (409 Conflict: Transaction Already Rejected or Cancelled)',
-              });
-            }
-            // If action is CANCEL or REJECT, allow execution to proceed to universal sweep so all counterparty ledgers & mirror copies are cleanly updated to REJECTED!
+          if (isServerImmutableHistoryTx(candidate) && !immutableHistoryCopy) {
+            immutableHistoryCopy = candidate;
+          }
+          if ((candidate.isImmutable || candidate.status === 'CONFIRMED') && !confirmedCopy) {
+            confirmedCopy = candidate;
+          }
+          if (
+            (candidate.status === 'REJECTED' ||
+              candidate.status === 'CANCELLED' ||
+              Boolean(candidate.canceledBy)) &&
+            !closedRejCanCopy
+          ) {
+            closedRejCanCopy = candidate;
           }
         }
       }
+
+      return { primaryFound, confirmedCopy, closedRejCanCopy, immutableHistoryCopy };
+    };
+
+    const validateRespondTargetState = (targetLedgers: Record<string, ServerLedgerEntry>) => {
+      const inspection = inspectTargetLedgersForRespond(targetLedgers);
+      const { confirmedCopy, closedRejCanCopy } = inspection;
+
+      if (confirmedCopy) {
+        const txSenderNorm = sanitizeUsername(confirmedCopy.senderUsername || '');
+        const isActualSender = !txSenderNorm || txSenderNorm === cleanResponder;
+        const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+        const isDefaultCancelReason =
+          !cleanReason ||
+          cleanReason === 'ملغاة بواسطة صاحب المعاملة' ||
+          cleanReason === 'Cancelled by sender';
+        const isSenderWithdrawCancel =
+          actionType === 'CANCEL' &&
+          cleanSender === cleanResponder &&
+          isActualSender &&
+          isDefaultCancelReason;
+        const isImmutabilityProbe =
+          !isSenderWithdrawCancel && (
+            actionType === 'CANCEL' ||
+            actionType === 'DELETE' ||
+            actionType === 'REVOKE' ||
+            actionType === 'UNCONFIRM' ||
+            actionType === 'REJECT' ||
+            !isConfirmed
+          );
+
+        if (isImmutabilityProbe) {
+          return {
+            inspection,
+            errorResponse: {
+              status: 403,
+              body: {
+                success: false,
+                error: 'لا يمكن تعديل أو إلغاء معاملة موثقة بالفعل بالسجل المالي (Immutable Transaction)',
+              },
+            },
+          };
+        }
+
+        return {
+          inspection,
+          errorResponse: {
+            status: 409,
+            body: {
+              success: false,
+              conflict: true,
+              error: 'تم البت في هذه المعاملة مسبقاً بالسجل المالي ولا يمكن إعادة الاستجابة لها (409 Conflict: Concurrent Transaction Resolution Detected)',
+            },
+          },
+        };
+      }
+
+      if (closedRejCanCopy && isConfirmed) {
+        return {
+          inspection,
+          errorResponse: {
+            status: 409,
+            body: {
+              success: false,
+              conflict: true,
+              error: 'تم إلغاء أو رفض هذه المعاملة مسبقاً ولا يمكن اعتمادها (409 Conflict: Transaction Already Rejected or Cancelled)',
+            },
+          },
+        };
+      }
+
+      return { inspection, errorResponse: null };
+    };
+
+    const validateParticipantAndHistory = (targetTx: any, immutableCopy: any) => {
+      const txSenderNorm = sanitizeUsername(targetTx?.senderUsername);
+      const txTargetNorm = sanitizeUsername(targetTx?.targetUsername || targetTx?.contactName);
+      if (txSenderNorm && txTargetNorm) {
+        const responderIsSender = cleanResponder === txSenderNorm;
+        const responderIsTarget = cleanResponder === txTargetNorm;
+        if (!responderIsSender && !responderIsTarget) {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: 'لا تملك صلاحية الرد على معاملة لست طرفاً فيها',
+            },
+          };
+        }
+        if (actionType === 'CANCEL' && !responderIsSender) {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: 'يحق لمنشئ المعاملة فقط إلغاؤها',
+            },
+          };
+        }
+        if (isConfirmed && responderIsSender && !responderIsTarget) {
+          return {
+            status: 403,
+            body: {
+              success: false,
+              error: 'لا يمكن لمنشئ المعاملة اعتمادها نيابةً عن الطرف المستلم',
+            },
+          };
+        }
+      }
+
+      if (immutableCopy || isServerImmutableHistoryTx(targetTx)) {
+        return {
+          status: 403,
+          body: {
+            success: false,
+            immutableError: true,
+            error: 'هذه المعاملة جزء من سجل مالي تاريخي مغلق ولا يمكن تعديلها أو التلاعب بها.',
+          },
+        };
+      }
+
+      return null;
+    };
+
+    let initialValidation = validateRespondTargetState(ledgers);
+    if (initialValidation.errorResponse) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      return res.status(initialValidation.errorResponse.status).json(initialValidation.errorResponse.body);
     }
+    foundTargetTx = initialValidation.inspection.primaryFound;
 
     // Guard against nonexistent or cross-worker phantom transactions in race conditions
     if (!foundTargetTx) {
       // Re-scan ledgers one last time to ensure it's not a cross-ledger sync delay
-      const freshLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys);
+      const freshLedgers = await loadLedgersByTxOrUserKeys(cleanTxId, lockKeys, { requireCloud: true, scanAllRemoteCopies: true });
       Object.assign(ledgers, freshLedgers);
-      for (const entry of Object.values(freshLedgers)) {
-        if (Array.isArray(entry.transactions)) {
-          const found = entry.transactions.find(matchesInitialTx);
-          if (found) {
-            foundTargetTx = found;
-            break;
-          }
-        }
+      initialValidation = validateRespondTargetState(ledgers);
+      if (initialValidation.errorResponse) {
+        for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+        return res.status(initialValidation.errorResponse.status).json(initialValidation.errorResponse.body);
       }
+      foundTargetTx = initialValidation.inspection.primaryFound;
     }
 
     if (!foundTargetTx) {
-      activeResolvingTransactions.delete(cleanTxId);
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
       return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
     }
 
@@ -25658,47 +25836,14 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
     const respRelockToken = requestRelock(discoveredPartyLockKeys);
     if (respRelockToken) return respRelockToken;
 
-    // Participant authorization check on resolved transaction
-    {
-      const txSenderNorm = sanitizeUsername(foundTargetTx.senderUsername);
-      const txTargetNorm = sanitizeUsername(foundTargetTx.targetUsername || foundTargetTx.contactName);
-      if (txSenderNorm && txTargetNorm) {
-        const responderIsSender = cleanResponder === txSenderNorm;
-        const responderIsTarget = cleanResponder === txTargetNorm;
-        if (!responderIsSender && !responderIsTarget) {
-          activeResolvingTransactions.delete(cleanTxId);
-          return res.status(403).json({
-            success: false,
-            error: 'لا تملك صلاحية الرد على معاملة لست طرفاً فيها',
-          });
-        }
-        if (actionType === 'CANCEL' && !responderIsSender) {
-          activeResolvingTransactions.delete(cleanTxId);
-          return res.status(403).json({
-            success: false,
-            error: 'يحق لمنشئ المعاملة فقط إلغاؤها',
-          });
-        }
-        if (isConfirmed && responderIsSender && !responderIsTarget) {
-          activeResolvingTransactions.delete(cleanTxId);
-          return res.status(403).json({
-            success: false,
-            error: 'لا يمكن لمنشئ المعاملة اعتمادها نيابةً عن الطرف المستلم',
-          });
-        }
-      }
+    const initialParticipantErr = validateParticipantAndHistory(foundTargetTx, initialValidation.inspection.immutableHistoryCopy);
+    if (initialParticipantErr) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      return res.status(initialParticipantErr.status).json(initialParticipantErr.body);
     }
 
-    if (isServerImmutableHistoryTx(foundTargetTx)) {
-      activeResolvingTransactions.delete(cleanTxId);
-      return res.status(403).json({
-        success: false,
-        immutableError: true,
-        error: 'هذه المعاملة جزء من سجل مالي تاريخي مغلق ولا يمكن تعديلها أو التلاعب بها.',
-      });
-    }
-
-    const originalTargetStatus = String(foundTargetTx?.status || 'PENDING_APPROVAL');
+    let originalTargetStatus = String(foundTargetTx?.status || 'PENDING_APPROVAL');
+    let preservedExistingCanceledBy = String(initialValidation.inspection.closedRejCanCopy?.canceledBy || foundTargetTx?.canceledBy || '').trim();
 
     const safeReason = reason !== undefined && reason !== null && String(reason).trim() ? sanitizeSafeText(String(reason)) : undefined;
     let verifiedSettlementPayer: string | null = null;
@@ -25988,13 +26133,38 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
       )
     );
     await getUsersByKeys(postLockPartyKeys);
-    ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, postLockPartyKeys);
+    ledgers = await loadLedgersByTxOrUserKeys(cleanTxId, postLockPartyKeys, { requireCloud: true, scanAllRemoteCopies: true });
     const refreshedUsers = getUsers();
     users = refreshedUsers;
     const effectiveSenderUser = refreshedUsers.find((u) => u.username.toLowerCase() === cleanSender) || senderUser;
     const effectiveResponderUser = refreshedUsers.find((u) => u.username.toLowerCase() === cleanResponder) || responderUser;
     senderUser = effectiveSenderUser;
     responderUser = effectiveResponderUser;
+
+    // Re-run full finality & authorization checks inside the distributed lock after fresh cloud load
+    const postLockValidation = validateRespondTargetState(ledgers);
+    if (postLockValidation.errorResponse) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      return res.status(postLockValidation.errorResponse.status).json(postLockValidation.errorResponse.body);
+    }
+    foundTargetTx = postLockValidation.inspection.primaryFound || postLockValidation.inspection.closedRejCanCopy;
+    if (!foundTargetTx) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      return res.status(404).json({ success: false, error: 'المعاملة غير موجودة بالسجل المالي' });
+    }
+    const postLockParticipantErr = validateParticipantAndHistory(foundTargetTx, postLockValidation.inspection.immutableHistoryCopy);
+    if (postLockParticipantErr) {
+      for (const a of respTxAliases) activeResolvingTransactions.delete(a);
+      return res.status(postLockParticipantErr.status).json(postLockParticipantErr.body);
+    }
+    originalTargetStatus = String(foundTargetTx?.status || 'PENDING_APPROVAL');
+    preservedExistingCanceledBy = String(
+      postLockValidation.inspection.closedRejCanCopy?.canceledBy ||
+      foundTargetTx?.canceledBy ||
+      preservedExistingCanceledBy ||
+      ''
+    ).trim();
+
     const ledgerBeforeSnap = snapshotLedgerEntries(ledgers);
     const userWalletBefore = new Map<string, number | undefined>(
       refreshedUsers.filter((u) => u && u.id).map((u) => [u.id, u.walletCash])
@@ -26124,10 +26294,13 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             tx.status = finalStatus;
             if (isConfirmed) {
               tx.confirmedBy = cleanResponder;
+              delete tx.canceledBy;
+              delete tx.rejectedBy;
+              delete tx.rejectionReason;
             }
             tx.isImmutable = isConfirmed;
             tx.updatedAt = new Date().toISOString();
-            if (safeReason) tx.rejectionReason = safeReason;
+            if (!isConfirmed && safeReason) tx.rejectionReason = safeReason;
             if (Array.isArray(tx.amountModificationHistory) && originalTargetStatus === 'PENDING_APPROVAL') {
               tx.amountModificationHistory = tx.amountModificationHistory.map((h: any) =>
                 h && h.editKind === 'PENDING_REQUEST_EDIT' && h.status === 'APPLIED_DIRECTLY'
@@ -26291,11 +26464,15 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 cleanResponder === cleanSender ||
                 cleanResponder === txSenderClean;
 
+              delete tx.confirmedBy;
               if (isCanceller) {
                 tx.canceledBy = cleanResponder;
                 tx.rejectedBy = cleanResponder;
                 tx.rejectionReason = safeReason || 'ملغاة بواسطة صاحب المعاملة';
               } else {
+                if (!tx.canceledBy && preservedExistingCanceledBy) {
+                  tx.canceledBy = preservedExistingCanceledBy;
+                }
                 tx.rejectedBy = cleanResponder;
                 if (safeReason) {
                   tx.rejectionReason = safeReason;
@@ -26466,15 +26643,20 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
           if (
             isMatch &&
             (tx.status !== finalStatus ||
+              (isConfirmed && (Boolean(tx.canceledBy) || Boolean(tx.rejectedBy))) ||
+              (!isConfirmed && Boolean(tx.confirmedBy)) ||
               (isConfirmed && (String(tx.id || '').startsWith('tx-settle-') || isTxUndatedCashflow) && !tx.settled))
           ) {
             tx.status = finalStatus;
             if (isConfirmed) {
               tx.confirmedBy = cleanResponder;
+              delete tx.canceledBy;
+              delete tx.rejectedBy;
+              delete tx.rejectionReason;
             }
             tx.isImmutable = isConfirmed;
             tx.updatedAt = new Date().toISOString();
-            if (safeReason) tx.rejectionReason = safeReason;
+            if (!isConfirmed && safeReason) tx.rejectionReason = safeReason;
             if (isConfirmed && isTxUndatedCashflow) {
               tx.settled = true;
               if (!tx.settledAt) tx.settledAt = new Date().toISOString();
@@ -26582,11 +26764,15 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
             }
 
             if (!isConfirmed) {
+              delete tx.confirmedBy;
               if (isCancelledBySender) {
                 tx.canceledBy = cleanResponder;
                 tx.rejectedBy = cleanResponder;
                 tx.rejectionReason = safeReason || 'ملغاة بواسطة صاحب المعاملة';
               } else {
+                if (!tx.canceledBy && preservedExistingCanceledBy) {
+                  tx.canceledBy = preservedExistingCanceledBy;
+                }
                 tx.rejectedBy = cleanResponder;
                 if (safeReason) {
                   tx.rejectionReason = safeReason;

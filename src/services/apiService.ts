@@ -2658,6 +2658,7 @@ export const apiService = {
   async respondOnlineTransaction(params: {
     responderUsername: string;
     senderUsername: string;
+    targetUsername?: string;
     actionType: 'CONFIRM' | 'REJECT' | 'CANCEL';
     transactionId: string;
     amount?: number;
