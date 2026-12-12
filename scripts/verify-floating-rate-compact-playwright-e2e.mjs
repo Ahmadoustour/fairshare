@@ -1055,7 +1055,7 @@ async function runCompactFloatingPlaywrightSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const claimBanner = ownPage.locator('main div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|300/ }).first();
+      const claimBanner = ownPage.locator('main div.rounded-2xl', { hasText: /طلب منك (?:سداد الدين|الموافقة على سداد الدين)/ }).filter({ hasText: '300' }).first();
       await claimBanner.waitFor({ state: 'visible', timeout: 8000 });
       await claimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
