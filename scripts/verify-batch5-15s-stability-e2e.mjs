@@ -564,6 +564,19 @@ async function waitForAuthenticatedShell(page) {
   await page.locator('aside').getByText('سجل المعاملات').first().waitFor({ state: 'visible', timeout: 15000 });
 }
 
+async function reloadAndWaitRestore(page, opts = {}) {
+  const restorePromise = page
+    .waitForResponse(
+      (r) => r.url().includes('/api/sync/restore') && r.status() === 200,
+      { timeout: opts.timeout || 20000 }
+    )
+    .catch(() => null);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitForAuthenticatedShell(page);
+  await restorePromise;
+  await page.waitForTimeout(150);
+}
+
 async function unlockPinIfLocked(page, pinCode) {
   if (!pinCode) return;
   const lockHeading = page.getByText('حسابك مقفل بأمان').first();
@@ -4458,8 +4471,7 @@ async function main() {
             }
 
             // Creditor Alice initiates settlement confirmation on D1 (40 -> 15 partial -> 25 full) and Bob approves each!
-            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(aliceObj.page);
+            await reloadAndWaitRestore(aliceObj.page);
             for (const payAmt of ['15', '25']) {
               const c1 = await ensureFeedCardExpanded(aliceObj.page, dSpecs[0].note);
               await c1.getByRole('button', { name: 'تأكيد السداد' }).click();
@@ -4468,26 +4480,23 @@ async function main() {
               await triggerAndWaitApi(aliceObj.page, '/api/transactions/create-online', () => m1.getByRole('button', { name: 'تأكيد السداد' }).click());
               await m1.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
 
-              await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-              await waitForAuthenticatedShell(bobObj.page);
+              await reloadAndWaitRestore(bobObj.page);
               await clickDesktopTab(bobObj.page, /سجل المعاملات/);
               const d1BobBan = bobObj.page
                 .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
                 .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
                 .filter({ hasText: payAmt })
                 .first();
-              await d1BobBan.waitFor({ state: 'visible', timeout: 10000 });
+              await d1BobBan.waitFor({ state: 'visible', timeout: 15000 });
               await d1BobBan.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
 
-              await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-              await waitForAuthenticatedShell(aliceObj.page);
+              await reloadAndWaitRestore(aliceObj.page);
             }
 
             // Bob sends bulk FIFO claim (`تصفية الحساب` from Friends tab -> pays 60 for D2+D3), Alice approves
             // First settle D4+D5? No, settle 60 via Bob claim: D2(30)+D3(30)+D4+D5 = 120 open -> Bob edits amount to 60 in SettleConfirmModal!
-            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(bobObj.page);
+            await reloadAndWaitRestore(bobObj.page);
             await clickDesktopTab(bobObj.page, /الأشخاص والأرصدة/);
             await bobObj.page.getByRole('button', { name: /الأصدقاء/ }).first().click();
             const aliceCardOnBob = bobObj.page.locator('div.rounded-2xl', { hasText: alice.user.username }).first();
@@ -4507,11 +4516,10 @@ async function main() {
               .filter({ hasText: 'طلب منك سداد الدين' })
               .filter({ hasText: '60' })
               .first();
-            await claimBanner.waitFor({ state: 'visible', timeout: 10000 });
+            await claimBanner.waitFor({ state: 'visible', timeout: 15000 });
             await claimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(aliceObj.page, 'CONFIRM');
-            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(aliceObj.page);
+            await reloadAndWaitRestore(aliceObj.page);
 
             // Alice (creditor) initiates FIFO `طلب تصفية الحساب` for the remaining D4+D5 (60 USD) -> Bob approves!
             await clickDesktopTab(aliceObj.page, /الأشخاص والأرصدة/);
@@ -4526,15 +4534,14 @@ async function main() {
             );
             await aliceFifoModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
 
-            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(bobObj.page);
+            await reloadAndWaitRestore(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             const aliceFifoBanOnBob = bobObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
               .filter({ hasText: '60' })
               .first();
-            await aliceFifoBanOnBob.waitFor({ state: 'visible', timeout: 10000 });
+            await aliceFifoBanOnBob.waitFor({ state: 'visible', timeout: 15000 });
             await aliceFifoBanOnBob.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(bobObj.page, 'CONFIRM');
 
@@ -4555,8 +4562,7 @@ async function main() {
             }
             // Shift EUR rate from 0.92 -> 1.15
             await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 1.15 });
-            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(bobObj.page);
+            await reloadAndWaitRestore(bobObj.page);
             await triggerAndWaitApi(bobObj.page, '/api/rates/status', () =>
               bobObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
             ).catch(() => {});
@@ -4575,11 +4581,14 @@ async function main() {
               );
               await fxModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
 
-              await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-              await waitForAuthenticatedShell(aliceObj.page);
+              await reloadAndWaitRestore(aliceObj.page);
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
-              const fxBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
-              await fxBanner.waitFor({ state: 'visible', timeout: 10000 });
+              const fxBanner = aliceObj.page
+                .locator('main div.rounded-2xl', { hasText: new RegExp(`${bob.user.name}|${bob.user.username}`) })
+                .filter({ hasText: 'طلب منك سداد الدين' })
+                .filter({ hasText: expectedUsd })
+                .first();
+              await fxBanner.waitFor({ state: 'visible', timeout: 15000 });
               await fxBanner.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'CONFIRM');
               await bobObj.page.waitForFunction(() => !(document.body.textContent || '').includes('طلب سداد دين'), null, { timeout: 10000 }).catch(() => {});
@@ -4603,8 +4612,7 @@ async function main() {
             }
             // Shift EUR 0.92 -> 1.15 -> Alice wallet syncs rates and directly settles both EUR debts in USD!
             await apiReq('/api/test/set-rate', 'POST', { currency: 'EUR', rate: 1.15 });
-            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(aliceObj.page);
+            await reloadAndWaitRestore(aliceObj.page);
             await triggerAndWaitApi(aliceObj.page, '/api/rates/status', () =>
               aliceObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
             ).catch(() => {});
@@ -4621,20 +4629,18 @@ async function main() {
               );
               await mDirFx.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
 
-              await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-              await waitForAuthenticatedShell(bobObj.page);
+              await reloadAndWaitRestore(bobObj.page);
               await clickDesktopTab(bobObj.page, /سجل المعاملات/);
               const dfxBobBan = bobObj.page
                 .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
                 .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
                 .filter({ hasText: expectedUsd })
                 .first();
-              await dfxBobBan.waitFor({ state: 'visible', timeout: 10000 });
+              await dfxBobBan.waitFor({ state: 'visible', timeout: 15000 });
               await dfxBobBan.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
 
-              await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-              await waitForAuthenticatedShell(aliceObj.page);
+              await reloadAndWaitRestore(aliceObj.page);
               await triggerAndWaitApi(aliceObj.page, '/api/rates/status', () =>
                 aliceObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
               ).catch(() => {});
@@ -4682,8 +4688,7 @@ async function main() {
             assert(lbpSubMulti.status === 400 && lbpSubMulti.body?.belowMinimumAmount, `U19: settle-multi-debt rejected 0.5 LBP (${lbpSubMulti.status})`);
             aliceObj.controller.allowExpectedNetworkErrors = false;
 
-            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(aliceObj.page);
+            await reloadAndWaitRestore(aliceObj.page);
             const lbpCard = await ensureFeedCardExpanded(aliceObj.page, `${uid}_LbpZeroDec`);
             await lbpCard.getByRole('button', { name: 'تأكيد السداد' }).click();
             const lbpModal = aliceObj.page.locator('div.fixed.inset-0').last();
@@ -4694,18 +4699,16 @@ async function main() {
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/create-online', () => lbpModal.getByRole('button', { name: 'تأكيد السداد' }).click());
             await lbpModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
 
-            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(bobObj.page);
+            await reloadAndWaitRestore(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             const lbpBobBan = bobObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
               .first();
-            await lbpBobBan.waitFor({ state: 'visible', timeout: 10000 });
+            await lbpBobBan.waitFor({ state: 'visible', timeout: 15000 });
             await lbpBobBan.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(bobObj.page, 'CONFIRM');
-            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(aliceObj.page);
+            await reloadAndWaitRestore(aliceObj.page);
 
             // 3. Dated bilateral EXPENSE_REQ (45 USD, Alice owes Bob) & INCOME_REQ (55 USD, Bob owes Alice)
             const bilDatedExpNote = `${uid}_BilDatedExp`;
@@ -4717,12 +4720,11 @@ async function main() {
             const cashBeforeDatedAcceptA = Number(preAccA.body.walletCash);
             const cashBeforeDatedAcceptB = Number(preAccB.body.walletCash);
 
-            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(bobObj.page);
+            await reloadAndWaitRestore(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const dn of [bilDatedExpNote, bilDatedIncNote]) {
               const bBan = bobObj.page.locator('main div.rounded-2xl', { hasText: dn }).first();
-              await bBan.waitFor({ state: 'visible', timeout: 8000 });
+              await bBan.waitFor({ state: 'visible', timeout: 12000 });
               await bBan.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(bobObj.page, 'CONFIRM');
               await bobObj.page.waitForTimeout(100);
@@ -4732,36 +4734,36 @@ async function main() {
             assert(Math.abs(Number(postAccB.body.walletCash) - cashBeforeDatedAcceptB) <= 0.02, 'U19: dated bilateral acceptance moved 0 Bob cash');
 
             // Alice settles dated EXPENSE_REQ (claim -> Bob approves) AND collects dated INCOME_REQ directly (`تأكيد السداد`)!
-            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(aliceObj.page);
+            await reloadAndWaitRestore(aliceObj.page);
             const expCard = await ensureFeedCardExpanded(aliceObj.page, bilDatedExpNote);
             await expCard.getByRole('button', { name: 'طلب تأكيد السداد' }).click();
             const expModal = aliceObj.page.locator('div.fixed.inset-0').last();
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/create-online', () => expModal.getByRole('button', { name: 'طلب تأكيد السداد' }).click());
-            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(bobObj.page);
+            await reloadAndWaitRestore(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const expSettleBan = bobObj.page.locator('main div.rounded-2xl', { hasText: 'طلب منك سداد الدين' }).first();
-            await expSettleBan.waitFor({ state: 'visible', timeout: 10000 });
+            const expSettleBan = bobObj.page
+              .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
+              .filter({ hasText: 'طلب منك سداد الدين' })
+              .filter({ hasText: '45' })
+              .first();
+            await expSettleBan.waitFor({ state: 'visible', timeout: 15000 });
             await expSettleBan.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(bobObj.page, 'CONFIRM');
 
-            await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(aliceObj.page);
+            await reloadAndWaitRestore(aliceObj.page);
             const incCard = await ensureFeedCardExpanded(aliceObj.page, bilDatedIncNote);
             await incCard.getByRole('button', { name: 'تأكيد السداد' }).click();
             const incModal = aliceObj.page.locator('div.fixed.inset-0').last();
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/create-online', () => incModal.getByRole('button', { name: 'تأكيد السداد' }).click());
             await incModal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
-            await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(bobObj.page);
+            await reloadAndWaitRestore(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             const incSettleBan = bobObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
               .filter({ hasText: '55' })
               .first();
-            await incSettleBan.waitFor({ state: 'visible', timeout: 10000 });
+            await incSettleBan.waitFor({ state: 'visible', timeout: 15000 });
             await incSettleBan.getByRole('button', { name: 'قبول', exact: true }).click();
             await confirmVerificationModal(bobObj.page, 'CONFIRM');
 
@@ -4780,8 +4782,7 @@ async function main() {
             await createDirectViaUI(charlieObj.page, { kind: 'DEBT', flow: 'BORROW', dated: false, contactName: 'LocalBorGuard', amount: '30', note: `${uid}_GuardBor30` });
             await createDirectViaUI(charlieObj.page, { kind: 'EXPENSE', dated: false, amount: '130', note: `${uid}_GuardExp130` });
 
-            await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(charlieObj.page);
+            await reloadAndWaitRestore(charlieObj.page);
             // Guard 4a: Delete INCOME 40 AND direct BORROW 30 blocked when wallet=20 (< 40 and < 30)
             for (const gNote of [`${uid}_GuardInc40`, `${uid}_GuardBor30`]) {
               const gCard = await ensureFeedCardExpanded(charlieObj.page, gNote);
@@ -4831,12 +4832,11 @@ async function main() {
               userId: charlie.user.id, accountId: charlie.user.id, username: charlie.user.username, transactionId: chPartBorId, mode: 'ONLINE',
             }, { token: charlie.token });
             assert(srvDelPartOk.status === 200 && Math.abs(Number(srvDelPartOk.body?.walletCash) - 20) <= 0.05, `U19: partially-settled direct BORROW deleted once cash >= remaining (${JSON.stringify(srvDelPartOk.body)})`);
-            await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
-            await waitForAuthenticatedShell(charlieObj.page);
+            await reloadAndWaitRestore(charlieObj.page);
 
             // Guard 4b: Overpayment, <0.05 paid, <0.05 remaining, insufficient wallet in SettleConfirmModal
             const chCard = await ensureFeedCardExpanded(charlieObj.page, `${uid}_GuardDebt`);
-            await chCard.getByRole('button', { name: 'تأكيد السداد|طلب تأكيد السداد' }).first().click().catch(async () => {
+            await chCard.getByRole('button', { name: /تأكيد السداد|طلب تأكيد السداد/ }).first().click().catch(async () => {
               await chCard.getByRole('button', { name: 'طلب تأكيد السداد' }).click();
             });
             const sm = charlieObj.page.locator('div.fixed.inset-0').last();
@@ -4883,15 +4883,13 @@ async function main() {
               }
 
               // Alice rejects claim
-              await aliceObj.page.reload({ waitUntil: 'domcontentloaded' });
-              await waitForAuthenticatedShell(aliceObj.page);
+              await reloadAndWaitRestore(aliceObj.page);
               await clickDesktopTab(aliceObj.page, /سجل المعاملات/);
               const cBan = aliceObj.page.locator('main div.rounded-2xl', { hasText: new RegExp(`${charlie.user.name}|${charlie.user.username}`) }).filter({ hasText: 'طلب منك سداد الدين' }).first();
-              await cBan.waitFor({ state: 'visible', timeout: 8000 });
+              await cBan.waitFor({ state: 'visible', timeout: 12000 });
               await cBan.getByRole('button', { name: 'رفض', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'REJECT');
-              await charlieObj.page.reload({ waitUntil: 'domcontentloaded' });
-              await waitForAuthenticatedShell(charlieObj.page);
+              await reloadAndWaitRestore(charlieObj.page);
             }
 
             // 4th claim within 24h must be blocked in UI + Server (429)!

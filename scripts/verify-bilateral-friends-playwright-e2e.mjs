@@ -1367,7 +1367,11 @@ async function runPlaywrightBilateralFriendsSuite() {
       await ownPage.reload({ waitUntil: 'domcontentloaded' });
       await waitForAuthenticatedShell(ownPage);
       await clickDesktopTab(ownPage, /سجل المعاملات/);
-      const settleClaimBanner = ownPage.locator('main div.rounded-2xl', { hasText: f1.user.username }).filter({ hasText: /سداد|40/ }).first();
+      const settleClaimBanner = ownPage
+        .locator('main div.rounded-2xl', { hasText: new RegExp(`${f1.user.name}|${f1.user.username}`) })
+        .filter({ hasText: 'طلب منك سداد الدين' })
+        .filter({ hasText: '40' })
+        .first();
       await settleClaimBanner.waitFor({ state: 'visible', timeout: 8000 });
       await settleClaimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
       await confirmVerificationModal(ownPage, 'CONFIRM');
