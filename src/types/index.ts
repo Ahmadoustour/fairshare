@@ -37,6 +37,7 @@ export interface RepaymentRecord {
   exchangeRate?: number;
   date: string;
   note?: string;
+  isWaiver?: boolean;
 }
 
 export interface Transaction {
@@ -90,6 +91,7 @@ export interface Transaction {
     previousDueDate?: string;
     newDueDate: string;
     extendedAt: string;
+    requestedAt?: string;
     reason?: string;
     isShortening?: boolean;
     status?: 'ACCEPTED' | 'REJECTED' | 'DIRECT' | 'CANCELLED';
@@ -168,6 +170,8 @@ export interface Transaction {
   negotiationCount?: number; // Negotiation rounds count (max 3 per 24 hours)
   negotiationTimestamps?: string[]; // ISO timestamps of negotiation rounds for 24h rolling limit
   pendingEditTimestamps?: string[]; // ISO timestamps of pending transaction edits for 24h rolling limit (max 3 per 24h)
+  directEditTimestamps?: string[]; // ISO timestamps of direct transaction edits for 24h rolling limit (max 15 per 24h)
+  extensionTimestamps?: string[]; // ISO timestamps of extension/shortening operations for 24h rolling limit (10 direct / 5 request)
   settlementRequestTimestamps?: string[]; // ISO timestamps of settlement requests for 24h rolling limit (max 3 per 24h per transaction)
   settlementLimitResetAt?: string; // ISO timestamp when the daily settlement limit was last reset (e.g. upon an accepted modification)
   isDeletedPeerSnapshot?: boolean; // Frozen transaction snapshot preserved after counterparty deleted their account

@@ -1969,6 +1969,166 @@ function getPendingEditCountIn24h(tx: any): number {
   return Math.max(tsCount, histCount);
 }
 
+const MAX_DIRECT_WAIVERS_PER_24H_SERVER = 10;
+const MAX_REQUEST_WAIVERS_PER_24H_SERVER = 5;
+const MAX_DIRECT_EXTENSIONS_PER_24H_SERVER = 10;
+const MAX_REQUEST_EXTENSIONS_PER_24H_SERVER = 5;
+const MAX_DIRECT_EDITS_PER_24H_SERVER = 15;
+const MAX_DIRECT_SETTLEMENTS_PER_24H_SERVER = 15;
+
+function isDirectTxForLimitsServer(tx: any): boolean {
+  if (!tx || typeof tx !== 'object') return false;
+  if (tx.isRequestCashflow) return false;
+  if (tx.isDirectDebt || tx.isDirectCashflow || tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') {
+    return true;
+  }
+  const cid = String(tx.contactId || '').trim();
+  if (cid.startsWith('c-local-') || cid.startsWith('c-online-local-')) {
+    return true;
+  }
+  return !tx.targetUsername && !tx.senderUsername && !tx.targetUserId && !tx.senderUserId && tx.status !== 'PENDING_APPROVAL';
+}
+
+function isWaiverRepaymentRecordServer(r: any): boolean {
+  if (!r || typeof r !== 'object') return false;
+  if (r.isWaiver === true) return true;
+  const repId = String(r.repaymentId || '').trim().toLowerCase();
+  if (repId.startsWith('rep_waiver_')) return true;
+  const noteStr = String(r.note || '');
+  return /تنازل|إبراء ذمة|تخفيض من الدائن|waiver|reduction.*by creditor/i.test(noteStr);
+}
+
+function getWaiverCountIn24hServer(tx: any, now: number = Date.now()): number {
+  if (!tx || !Array.isArray(tx.repaymentHistory)) return 0;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const seenKeys = new Set<string>();
+  for (const r of tx.repaymentHistory) {
+    if (!isWaiverRepaymentRecordServer(r)) continue;
+    const t = r.date ? new Date(r.date).getTime() : NaN;
+    if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
+      const dedupKey = r.repaymentId ? String(r.repaymentId) : `${t}_${r.amount ?? ''}`;
+      seenKeys.add(dedupKey);
+    }
+  }
+  return seenKeys.size;
+}
+
+function getMaxWaiverCountAcrossTxsServer(txList: any[], now: number = Date.now()): number {
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const unionKeys = new Set<string>();
+  let maxSingle = 0;
+  for (const tx of txList || []) {
+    if (!tx || !Array.isArray(tx.repaymentHistory)) continue;
+    let singleCount = 0;
+    const singleSeen = new Set<string>();
+    for (const r of tx.repaymentHistory) {
+      if (!isWaiverRepaymentRecordServer(r)) continue;
+      const t = r.date ? new Date(r.date).getTime() : NaN;
+      if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
+        const dedupKey = r.repaymentId ? String(r.repaymentId) : `${t}_${r.amount ?? ''}`;
+        unionKeys.add(dedupKey);
+        if (!singleSeen.has(dedupKey)) {
+          singleSeen.add(dedupKey);
+          singleCount++;
+        }
+      }
+    }
+    if (singleCount > maxSingle) maxSingle = singleCount;
+  }
+  return Math.max(maxSingle, unionKeys.size);
+}
+
+function getDirectSettlementCountIn24hServer(tx: any, now: number = Date.now()): number {
+  if (!tx || !Array.isArray(tx.repaymentHistory)) return 0;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const seenKeys = new Set<string>();
+  for (const r of tx.repaymentHistory) {
+    if (!r || isWaiverRepaymentRecordServer(r)) continue;
+    const t = r.date ? new Date(r.date).getTime() : NaN;
+    if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
+      const dedupKey = r.repaymentId ? String(r.repaymentId) : `${t}_${r.amount ?? ''}_${r.paidAmount ?? ''}`;
+      seenKeys.add(dedupKey);
+    }
+  }
+  return seenKeys.size;
+}
+
+function getExtensionCountIn24hServer(tx: any, now: number = Date.now()): number {
+  if (!tx) return 0;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+  let tsCount = 0;
+  if (Array.isArray(tx.extensionTimestamps)) {
+    const validTs = Array.from(new Set(tx.extensionTimestamps.filter(Boolean))).filter((ts: any) => {
+      const t = new Date(ts).getTime();
+      return !isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000;
+    });
+    tsCount = validTs.length;
+  }
+
+  const seenExtKeys = new Set<string>();
+  if (Array.isArray(tx.extensionHistory)) {
+    for (const h of tx.extensionHistory) {
+      if (!h) continue;
+      const timeStr = h.requestedAt || h.extendedAt;
+      if (timeStr) {
+        const t = new Date(timeStr).getTime();
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
+          const k = h.extId ? String(h.extId) : `${t}_${h.newDueDate || ''}_${h.previousDueDate || ''}_${h.status || ''}`;
+          seenExtKeys.add(k);
+        }
+      }
+    }
+  }
+
+  let activePending = 0;
+  if (tx.pendingExtension?.status === 'PENDING' && tx.pendingExtension.requestedAt) {
+    const t = new Date(tx.pendingExtension.requestedAt).getTime();
+    if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
+      const pendId = tx.pendingExtension.extId ? String(tx.pendingExtension.extId) : '';
+      if (!pendId || !seenExtKeys.has(pendId)) {
+        activePending = 1;
+      }
+    }
+  }
+
+  return Math.max(tsCount, seenExtKeys.size + activePending);
+}
+
+function getDirectEditCountIn24hServer(tx: any, now: number = Date.now()): number {
+  if (!tx) return 0;
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+  let tsCount = 0;
+  if (Array.isArray(tx.directEditTimestamps)) {
+    const validTs = Array.from(new Set(tx.directEditTimestamps.filter(Boolean))).filter((ts: any) => {
+      const t = new Date(ts).getTime();
+      return !isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000;
+    });
+    tsCount = validTs.length;
+  }
+
+  let histCount = 0;
+  const isDir = isDirectTxForLimitsServer(tx);
+  if (Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (!h) continue;
+      const isDirectKind =
+        h.editKind === 'DIRECT_EDIT' ||
+        (isDir && (h.editKind === 'AMOUNT' || h.editKind === 'METADATA'));
+      if (!isDirectKind) continue;
+      const timeStr = h.modifiedAt || h.requestedAt;
+      if (timeStr) {
+        const t = new Date(timeStr).getTime();
+        if (!isNaN(t) && (now - t) < ONE_DAY_MS && t <= now + 60000) {
+          histCount++;
+        }
+      }
+    }
+  }
+  return Math.max(tsCount, histCount);
+}
+
 function isServerSettlementTx(tx: any): boolean {
   if (!tx) return false;
   const idStr = String(tx.id || '');
@@ -2648,6 +2808,7 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
       if (r.settlementTxId !== undefined) safeRep.settlementTxId = String(r.settlementTxId).trim().slice(0, 128);
       if (r.payerUsername !== undefined) safeRep.payerUsername = sanitizeUsername(r.payerUsername);
       if (r.note !== undefined) safeRep.note = sanitizeSafeText(r.note).slice(0, 500);
+      if (r.isWaiver === true) safeRep.isWaiver = true;
       if (r.paidAmount !== undefined && Number.isFinite(Number(r.paidAmount))) {
         safeRep.paidAmount = Math.min(Math.max(0, Number(r.paidAmount)), MAX_SAFE_FINANCIAL_AMOUNT);
       }
@@ -2661,6 +2822,7 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
     clean.extensionHistory = clean.extensionHistory.slice(0, 100).map((eh: any) => {
       if (!eh || typeof eh !== 'object') return null;
       const safeExt: any = {};
+      if (eh.extId !== undefined) safeExt.extId = String(eh.extId).trim().slice(0, 128);
       if (eh.extendedBy !== undefined) safeExt.extendedBy = sanitizeUsername(eh.extendedBy);
       if (eh.requestedBy !== undefined) safeExt.requestedBy = sanitizeUsername(eh.requestedBy);
       if (eh.respondedBy !== undefined) safeExt.respondedBy = sanitizeUsername(eh.respondedBy);
@@ -2676,7 +2838,8 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
       if (normReqAt) safeExt.requestedAt = normReqAt;
       const normRespAt = normalizeValidIsoDateServer(eh.respondedAt);
       if (normRespAt) safeExt.respondedAt = normRespAt;
-      if (eh.status === 'ACCEPTED' || eh.status === 'REJECTED' || eh.status === 'DIRECT') {
+      if (typeof eh.isShortening === 'boolean') safeExt.isShortening = eh.isShortening;
+      if (eh.status === 'ACCEPTED' || eh.status === 'REJECTED' || eh.status === 'DIRECT' || eh.status === 'CANCELLED') {
         safeExt.status = eh.status;
       }
       return safeExt;
@@ -2730,6 +2893,18 @@ function sanitizeDirectTxClientPayload(tx: any, existing?: any): any {
       }
       return safeMod;
     }).filter(Boolean);
+  }
+  if (Array.isArray(clean.directEditTimestamps)) {
+    clean.directEditTimestamps = clean.directEditTimestamps
+      .slice(0, 200)
+      .map((ts: any) => normalizeValidIsoDateServer(ts))
+      .filter(Boolean);
+  }
+  if (Array.isArray(clean.extensionTimestamps)) {
+    clean.extensionTimestamps = clean.extensionTimestamps
+      .slice(0, 200)
+      .map((ts: any) => normalizeValidIsoDateServer(ts))
+      .filter(Boolean);
   }
 
   if (existing) {
@@ -7484,6 +7659,8 @@ function mergeRemoteLedgerEntry(key: string, remoteEntry: ServerLedgerEntry, loc
           negotiationTimestamps: modRec.negotiationTimestamps,
           ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
           ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+          ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+          ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
           ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
           negotiationCount: modRec.negotiationCount,
           ...(mergedExt && mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
@@ -8507,6 +8684,7 @@ function mergeExtensionHistoriesServer(histA?: any[], histB?: any[]): any[] | un
     let matchIdx = keyToIdx.get(key);
     if (matchIdx === undefined) {
       matchIdx = mergedList.findIndex((ex) => {
+        if (item.extId && ex.extId && item.extId === ex.extId) return true;
         const exActor = String(ex.extendedBy || '').replace(/^@+/, '').toLowerCase();
         const exStatus = String(ex.status || (ex.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
         const exMs = new Date(ex.extendedAt || 0).getTime();
@@ -8529,6 +8707,8 @@ function mergeExtensionHistoriesServer(histA?: any[], histB?: any[]): any[] | un
       mergedList[matchIdx] = {
         ...existing,
         ...item,
+        extId: item.extId || existing.extId,
+        requestedAt: existing.requestedAt || item.requestedAt,
         newDueDate: item.newDueDate || existing.newDueDate || '',
         previousDueDate: item.previousDueDate || existing.previousDueDate,
         isShortening: item.isShortening ?? existing.isShortening,
@@ -8707,6 +8887,14 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
   const stsB = Array.isArray(txB?.settlementRequestTimestamps) ? txB.settlementRequestTimestamps : [];
   const mergedSettlementRequestTimestamps = Array.from(new Set([...stsA, ...stsB])).filter(Boolean).sort();
 
+  const detA = Array.isArray(txA?.directEditTimestamps) ? txA.directEditTimestamps : [];
+  const detB = Array.isArray(txB?.directEditTimestamps) ? txB.directEditTimestamps : [];
+  const mergedDirectEditTimestamps = Array.from(new Set([...detA, ...detB])).filter(Boolean).sort();
+
+  const etsA = Array.isArray(txA?.extensionTimestamps) ? txA.extensionTimestamps : [];
+  const etsB = Array.isArray(txB?.extensionTimestamps) ? txB.extensionTimestamps : [];
+  const mergedExtensionTimestamps = Array.from(new Set([...etsA, ...etsB])).filter(Boolean).sort();
+
   let bestResetMs = 0;
   let bestResetIso: string | undefined = undefined;
   const considerReset = (iso?: string) => {
@@ -8742,6 +8930,8 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
     negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
     pendingEditTimestamps: mergedPendingEditTimestamps.length > 0 ? mergedPendingEditTimestamps : undefined,
     settlementRequestTimestamps: mergedSettlementRequestTimestamps.length > 0 ? mergedSettlementRequestTimestamps : undefined,
+    directEditTimestamps: mergedDirectEditTimestamps.length > 0 ? mergedDirectEditTimestamps : undefined,
+    extensionTimestamps: mergedExtensionTimestamps.length > 0 ? mergedExtensionTimestamps : undefined,
     settlementLimitResetAt: bestResetIso,
     negotiationCount: count,
   };
@@ -19463,6 +19653,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+            ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
@@ -19535,6 +19727,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+            ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
@@ -19572,6 +19766,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+            ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
@@ -19602,6 +19798,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+            ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
@@ -19646,6 +19844,8 @@ app.post(['/api/sync/backup', '/sync/backup', '/api/sync-ledgers', '/sync-ledger
           negotiationTimestamps: modRec.negotiationTimestamps,
           ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
           ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+          ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+          ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
           ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
           negotiationCount: modRec.negotiationCount,
           ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
@@ -21112,6 +21312,8 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
                   negotiationTimestamps: modRec.negotiationTimestamps,
                   ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
                   ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+                  ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+                  ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
                   ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
                   negotiationCount: modRec.negotiationCount,
                   ...(mergedExtHist && mergedExtHist.length > 0 ? { extensionHistory: mergedExtHist } : {}),
@@ -21533,6 +21735,8 @@ const handleSyncRestore = async (req: express.Request, res: express.Response) =>
               negotiationTimestamps: modRec.negotiationTimestamps,
               ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
               ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+              ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+              ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
               ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
               negotiationCount: modRec.negotiationCount,
               ...(mergedExtHist && mergedExtHist.length > 0 ? { extensionHistory: mergedExtHist } : {}),
@@ -27816,7 +28020,49 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     const prevDueDateSnapshot = matchedTargetTx?.dueDate || '';
     let capturedEffectiveNewDueDate = newDueDate || '';
     let updatedCount = 0;
-    const nowIso = new Date().toISOString();
+    const nowMsExt = Date.now();
+    const nowIso = new Date(nowMsExt).toISOString();
+
+    const isMatchedExtTxServer = (tx: any) =>
+      tx &&
+      (tx.id === cleanTxId ||
+        tx.originalTxId === cleanTxId ||
+        (matchedTargetTx?.originalTxId && (tx.id === matchedTargetTx.originalTxId || tx.originalTxId === matchedTargetTx.originalTxId)) ||
+        (matchedTargetTx?.id && (tx.id === matchedTargetTx.id || tx.originalTxId === matchedTargetTx.id)) ||
+        (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`)));
+
+    let maxExtensionsIn24h = 0;
+    const existingExtIsoSet = new Set<string>();
+    for (const entry of Object.values(ledgers)) {
+      if (!Array.isArray(entry.transactions)) continue;
+      for (const tx of entry.transactions) {
+        if (!isMatchedExtTxServer(tx)) continue;
+        maxExtensionsIn24h = Math.max(maxExtensionsIn24h, getExtensionCountIn24hServer(tx, nowMsExt));
+        if (Array.isArray(tx.extensionTimestamps)) {
+          for (const ts of tx.extensionTimestamps) {
+            if (ts) existingExtIsoSet.add(String(ts));
+          }
+        }
+      }
+    }
+
+    if (actionType === 'DIRECT_EXTEND' || actionType === 'REQUEST') {
+      const extLimit24h = isDirectTxExtEarly ? MAX_DIRECT_EXTENSIONS_PER_24H_SERVER : MAX_REQUEST_EXTENSIONS_PER_24H_SERVER;
+      if (maxExtensionsIn24h >= extLimit24h) {
+        return res.status(400).json({
+          success: false,
+          extensionLimitReached: true,
+          error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
+      }
+    }
+
+    let quotaExtMs = nowMsExt;
+    while (existingExtIsoSet.has(new Date(quotaExtMs).toISOString())) {
+      quotaExtMs += 1;
+    }
+    const quotaExtIso = new Date(quotaExtMs).toISOString();
+    const effExtId = generateCsprngToken('ext');
 
     let updatedActorExtTx: any = null;
     for (const entry of Object.values(ledgers)) {
@@ -27824,12 +28070,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       let ledgerModified = false;
 
       for (const tx of entry.transactions) {
-        const isMatch =
-          tx.id === cleanTxId ||
-          tx.originalTxId === cleanTxId ||
-          (matchedTargetTx?.originalTxId && (tx.id === matchedTargetTx.originalTxId || tx.originalTxId === matchedTargetTx.originalTxId)) ||
-          (matchedTargetTx?.id && (tx.id === matchedTargetTx.id || tx.originalTxId === matchedTargetTx.id)) ||
-          (cleanTxId && tx.id && (tx.id === `tx_mirror_${cleanTxId}` || cleanTxId === `tx_mirror_${tx.id}`));
+        const isMatch = isMatchedExtTxServer(tx);
 
         if (isMatch) {
           const pushUniqueExt = (extEntry: any) => {
@@ -27837,10 +28078,11 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             const exists = hist.some(
               (h: any) =>
                 h &&
-                h.extendedAt === extEntry.extendedAt &&
-                String(h.extendedBy || '') === String(extEntry.extendedBy || '') &&
-                String(h.newDueDate || '') === String(extEntry.newDueDate || '') &&
-                String(h.status || '') === String(extEntry.status || '')
+                ((extEntry.extId && h.extId === extEntry.extId && String(h.status || '') === String(extEntry.status || '')) ||
+                  (h.extendedAt === extEntry.extendedAt &&
+                    String(h.extendedBy || '') === String(extEntry.extendedBy || '') &&
+                    String(h.newDueDate || '') === String(extEntry.newDueDate || '') &&
+                    String(h.status || '') === String(extEntry.status || '')))
             );
             if (!exists) {
               hist.push(extEntry);
@@ -27853,20 +28095,26 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             tx.dueDate = newDueDate;
             capturedEffectiveNewDueDate = newDueDate || capturedEffectiveNewDueDate;
             pushUniqueExt({
+              extId: effExtId,
               extendedBy: cleanActor,
               previousDueDate: prevDue,
               newDueDate,
               extendedAt: nowIso,
+              requestedAt: nowIso,
               reason: safeExtReason,
               status: 'DIRECT',
               isShortening: isShorteningRequest,
             });
+            const extTs = Array.isArray(tx.extensionTimestamps) ? [...tx.extensionTimestamps] : [];
+            if (!extTs.includes(quotaExtIso)) extTs.push(quotaExtIso);
+            tx.extensionTimestamps = extTs;
             delete tx.pendingExtension;
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
           } else if (actionType === 'REQUEST') {
             tx.pendingExtension = {
+              extId: effExtId,
               requestedBy: cleanActor,
               requestedByRole: extActorRole,
               newDueDate,
@@ -27875,6 +28123,9 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               requestedAt: nowIso,
               isShortening: isShorteningRequest,
             };
+            const extTs = Array.isArray(tx.extensionTimestamps) ? [...tx.extensionTimestamps] : [];
+            if (!extTs.includes(quotaExtIso)) extTs.push(quotaExtIso);
+            tx.extensionTimestamps = extTs;
             tx.updatedAt = nowIso;
             ledgerModified = true;
             updatedCount++;
@@ -27892,10 +28143,12 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             capturedEffectiveNewDueDate = effectiveNewDue || capturedEffectiveNewDueDate;
             const rawPendExtReason = tx.pendingExtension?.reason || sharedPendingExt?.reason;
             pushUniqueExt({
+              ...(tx.pendingExtension?.extId || sharedPendingExt?.extId ? { extId: tx.pendingExtension?.extId || sharedPendingExt?.extId } : {}),
               extendedBy: cleanActor,
               previousDueDate: prevDue,
               newDueDate: effectiveNewDue,
               extendedAt: nowIso,
+              requestedAt: tx.pendingExtension?.requestedAt || sharedPendingExt?.requestedAt || nowIso,
               reason: rawPendExtReason ? sanitizeSafeText(String(rawPendExtReason)) : safeExtReason,
               status: 'ACCEPTED',
               isShortening: entryShort,
@@ -27915,10 +28168,12 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               (!isNaN(prevMs) && !isNaN(pendMs) && pendMs < prevMs)
             );
             pushUniqueExt({
+              ...(tx.pendingExtension?.extId || sharedPendingExt?.extId ? { extId: tx.pendingExtension?.extId || sharedPendingExt?.extId } : {}),
               extendedBy: cleanActor,
               previousDueDate: tx.dueDate,
               newDueDate: entryPendNewDue,
               extendedAt: nowIso,
+              requestedAt: tx.pendingExtension?.requestedAt || sharedPendingExt?.requestedAt || nowIso,
               reason:
                 actionType === 'CANCEL'
                   ? (entryShort ? '[ملغى] تم سحب وإلغاء طلب تقصير المهلة بواسطة مقدمه' : '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه')
@@ -30293,6 +30548,7 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
 
       const nowIso = new Date().toISOString();
       let settledCount = 0;
+      const perTxSettleCountInBatch = new Map<string, number>();
 
       for (const item of rawItems) {
         const cleanTxId = String(item.transactionId).trim();
@@ -30331,6 +30587,30 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
         }
         if (locatedTx.settled === true || (typeof locatedTx.remainingAmount === 'number' && locatedTx.remainingAmount <= 0)) {
           return res.status(400).json({ success: false, error: isArSettle ? 'هذه المعاملة مسددة بالكامل بالفعل' : 'Transaction already fully settled' });
+        }
+        const canonicalDirectSettleId = String(locatedTx.originalTxId || locatedTx.id || cleanTxId).trim();
+        let existingDirectSettleCount = 0;
+        for (const [, entry] of scopeEntries) {
+          if (!Array.isArray(entry.transactions)) continue;
+          for (const stx of entry.transactions) {
+            if (!stx) continue;
+            if (
+              stx.id === cleanTxId ||
+              stx.originalTxId === cleanTxId ||
+              stx.id === canonicalDirectSettleId ||
+              stx.originalTxId === canonicalDirectSettleId
+            ) {
+              existingDirectSettleCount = Math.max(existingDirectSettleCount, getDirectSettlementCountIn24hServer(stx));
+            }
+          }
+        }
+        existingDirectSettleCount += perTxSettleCountInBatch.get(canonicalDirectSettleId) || 0;
+        if (existingDirectSettleCount >= MAX_DIRECT_SETTLEMENTS_PER_24H_SERVER) {
+          return res.status(400).json({
+            success: false,
+            directSettlementLimitReached: true,
+            error: isArSettle ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
         }
 
         const txCurr = String(locatedTx.originalCurrency || locatedTx.currency || 'USD').toUpperCase();
@@ -30418,6 +30698,7 @@ app.post('/api/transactions/settle-direct', async (req, res) => {
           }
         }
         settledCount++;
+        perTxSettleCountInBatch.set(canonicalDirectSettleId, (perTxSettleCountInBatch.get(canonicalDirectSettleId) || 0) + 1);
       }
 
       const settleCashNowMs = Date.now();
@@ -31217,6 +31498,29 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
           });
         }
+      } else if (!locatedTx.isRequestCashflow) {
+        let maxDirectEditsIn24h = getDirectEditCountIn24hServer(locatedTx);
+        for (const entry of Object.values(ledgers)) {
+          if (!Array.isArray(entry?.transactions)) continue;
+          for (const tx of entry.transactions) {
+            if (!tx || isServerSettlementTx(tx)) continue;
+            const isMatch =
+              tx.id === cleanTxId ||
+              tx.originalTxId === cleanTxId ||
+              (locatedTx?.originalTxId && (tx.id === locatedTx.originalTxId || tx.originalTxId === locatedTx.originalTxId)) ||
+              (locatedTx?.id && (tx.id === locatedTx.id || tx.originalTxId === locatedTx.id));
+            if (isMatch) {
+              maxDirectEditsIn24h = Math.max(maxDirectEditsIn24h, getDirectEditCountIn24hServer(tx));
+            }
+          }
+        }
+        if (maxDirectEditsIn24h >= MAX_DIRECT_EDITS_PER_24H_SERVER) {
+          return res.status(400).json({
+            success: false,
+            directEditLimitReached: true,
+            error: isArEdit ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+          });
+        }
       }
 
       if (locatedTx && (updates.originalAmount !== undefined || updates.originalCurrency !== undefined)) {
@@ -31510,6 +31814,16 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
               pts.push(stampIso);
             }
             tx.pendingEditTimestamps = pts;
+          } else if (!tx.isRequestCashflow) {
+            const det = Array.isArray(tx.directEditTimestamps) ? [...tx.directEditTimestamps] : [];
+            let stampIso = nowIso;
+            if (det.includes(stampIso)) {
+              stampIso = new Date(new Date(nowIso).getTime() + det.length + 1).toISOString();
+            }
+            if (!det.includes(stampIso)) {
+              det.push(stampIso);
+            }
+            tx.directEditTimestamps = det;
           }
         }
 
@@ -32058,6 +32372,31 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
             error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
           });
         }
+        const isSinglePartyDirectDebtEarly = Boolean(
+          refTx.isDirectDebt &&
+          !refTx.targetUsername &&
+          !refTx.targetUserId &&
+          !req.body?.requireApproval &&
+          !req.body?.fromNegotiation &&
+          !req.body?.isNegotiation
+        );
+        if (isSinglePartyDirectDebtEarly) {
+          let maxDirectEditsIn24h = getDirectEditCountIn24hServer(refTx);
+          for (const [, entry] of Object.entries(ledgers)) {
+            if (!Array.isArray(entry?.transactions)) continue;
+            for (const tx of entry.transactions) {
+              if (!isModTxIdMatch(tx, refTx)) continue;
+              maxDirectEditsIn24h = Math.max(maxDirectEditsIn24h, getDirectEditCountIn24hServer(tx));
+            }
+          }
+          if (maxDirectEditsIn24h >= MAX_DIRECT_EDITS_PER_24H_SERVER) {
+            return res.status(400).json({
+              success: false,
+              directEditLimitReached: true,
+              error: isAr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+            });
+          }
+        }
         let serverQuotaNegMs = serverNowMs;
         while (existingNegIsoSet.has(new Date(serverQuotaNegMs).toISOString())) {
           serverQuotaNegMs += 1;
@@ -32396,6 +32735,17 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                     reason: reason ? sanitizeSafeText(String(reason)).trim() : undefined,
                     status: 'APPLIED_DIRECTLY',
                   });
+                }
+                if (isSinglePartyDirectDebt) {
+                  const det = Array.isArray(tx.directEditTimestamps) ? [...tx.directEditTimestamps] : [];
+                  let stampIso = nowIso;
+                  if (det.includes(stampIso)) {
+                    stampIso = new Date(new Date(nowIso).getTime() + det.length + 1).toISOString();
+                  }
+                  if (!det.includes(stampIso)) {
+                    det.push(stampIso);
+                  }
+                  tx.directEditTimestamps = det;
                 }
               }
 
@@ -33745,6 +34095,29 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
       (debtTx.isDirectCashflow && !debtTx.isRequestCashflow) ||
       (!debtTx.targetUsername && !debtTx.senderUsername)
     );
+    if (isCreditorWaiver) {
+      const waiverLimit24h = isDirectPrEntry ? MAX_DIRECT_WAIVERS_PER_24H_SERVER : MAX_REQUEST_WAIVERS_PER_24H_SERVER;
+      const currentWaiversIn24h = getMaxWaiverCountAcrossTxsServer(matchingTxs);
+      if (currentWaiversIn24h >= waiverLimit24h) {
+        return res.status(400).json({
+          success: false,
+          waiverLimitReached: true,
+          error: isArPr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
+      }
+    } else if (isDirectPrEntry) {
+      let maxDirectSettlesIn24h = 0;
+      for (const mtx of matchingTxs) {
+        maxDirectSettlesIn24h = Math.max(maxDirectSettlesIn24h, getDirectSettlementCountIn24hServer(mtx));
+      }
+      if (maxDirectSettlesIn24h >= MAX_DIRECT_SETTLEMENTS_PER_24H_SERVER) {
+        return res.status(400).json({
+          success: false,
+          directSettlementLimitReached: true,
+          error: isArPr ? SERVER_UNIFIED_LIMIT_AR : SERVER_UNIFIED_LIMIT_EN,
+        });
+      }
+    }
     let prDebtorUser: ServerUser | undefined;
     let prDebtorKeySet = new Set<string>();
     let nextPrDebtorWalletCash: number | undefined;
@@ -33837,8 +34210,9 @@ app.post('/api/transactions/partial-repayment', async (req, res) => {
 
     const nowIso = new Date().toISOString();
     const repaymentRecord = {
-      repaymentId: clientRepaymentId || generateCsprngToken('rep'),
+      repaymentId: clientRepaymentId || generateCsprngToken(isCreditorWaiver ? 'rep_waiver' : 'rep'),
       payerUsername: cleanPayer,
+      ...(isCreditorWaiver ? { isWaiver: true } : {}),
       amount: settledInDebt,
       paidAmount: payAmt,
       paymentCurrency: activePaymentCurrency,
@@ -36822,6 +37196,8 @@ app.post('/api/sync/backup-merge', async (req, res) => {
               negotiationTimestamps: modRec.negotiationTimestamps,
               ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
               ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+              ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+              ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
               ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
               negotiationCount: modRec.negotiationCount,
               ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),
@@ -36851,6 +37227,8 @@ app.post('/api/sync/backup-merge', async (req, res) => {
               ...resolvedDirectArch,
               amountModificationHistory: modRecImm.amountModificationHistory,
               pendingAmountModification: modRecImm.pendingAmountModification,
+              ...(modRecImm.directEditTimestamps ? { directEditTimestamps: modRecImm.directEditTimestamps } : {}),
+              ...(modRecImm.extensionTimestamps ? { extensionTimestamps: modRecImm.extensionTimestamps } : {}),
             };
             if (!resolvedDirectArch.isArchived) delete mergedProtectedObj.archivedAt;
             mergedTransactionsMerge[existingIdx] = mergedProtectedObj;
@@ -36904,6 +37282,8 @@ app.post('/api/sync/backup-merge', async (req, res) => {
             negotiationTimestamps: modRec.negotiationTimestamps,
             ...(modRec.pendingEditTimestamps ? { pendingEditTimestamps: modRec.pendingEditTimestamps } : {}),
             ...(modRec.settlementRequestTimestamps ? { settlementRequestTimestamps: modRec.settlementRequestTimestamps } : {}),
+            ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+            ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
             ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
             negotiationCount: modRec.negotiationCount,
             ...(mergedRemCount > 0 ? { reminderCount: mergedRemCount } : {}),

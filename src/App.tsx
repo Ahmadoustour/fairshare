@@ -105,6 +105,13 @@ import {
   getNegotiationCountInLast24Hours,
   getPendingEditCountInLast24Hours,
   getSettlementRequestCountInLast24Hours,
+  getWaiverCountInLast24Hours,
+  isWaiverLimitReachedInLast24Hours,
+  isExtensionLimitReachedInLast24Hours,
+  isDirectEditLimitReachedInLast24Hours,
+  isDirectSettlementLimitReachedInLast24Hours,
+  isDirectTransactionForLimits,
+  mergeClientExtensionHistories,
   isDailyPeerRejectionShieldActive,
   getDailyGlobalOnlineRequestCount,
   getPendingRequestCountForPeer,
@@ -2651,30 +2658,7 @@ export default function App() {
                     const isLocalSettled = local.settled === true;
                     const isServerSettled = st.settled === true;
                     const modRec = reconcilePendingAmountModification(local, st);
-                    const extA = Array.isArray(local.extensionHistory) ? local.extensionHistory : [];
-                    const extB = Array.isArray(st.extensionHistory) ? st.extensionHistory : [];
-                    const extMap = new Map<string, any>();
-                    for (const item of [...extA, ...extB]) {
-                      if (!item) continue;
-                      const normActor = String(item.extendedBy || '').replace(/^@+/, '').toLowerCase();
-                      const normStatus = String(item.status || (item.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
-                      const k = `${item.extendedAt || ''}_${normActor}_${normStatus}`;
-                      const existing = extMap.get(k);
-                      if (!existing) {
-                        extMap.set(k, item);
-                      } else {
-                        extMap.set(k, {
-                          ...existing,
-                          ...item,
-                          newDueDate: item.newDueDate || existing.newDueDate || '',
-                          previousDueDate: item.previousDueDate || existing.previousDueDate,
-                          reason: (item.reason && item.reason.length >= (existing.reason || '').length) ? item.reason : existing.reason,
-                        });
-                      }
-                    }
-                    const mergedExt = Array.from(extMap.values()).sort(
-                      (a, b) => new Date(a.extendedAt || 0).getTime() - new Date(b.extendedAt || 0).getTime()
-                    );
+                    const mergedExt = mergeClientExtensionHistories(local.extensionHistory, st.extensionHistory) || [];
                     const localRemCount = local.reminderCount || 0;
                     const serverRemCount = st.reminderCount || 0;
                     const mergedReminderCount = Math.max(localRemCount, serverRemCount);
@@ -2770,6 +2754,8 @@ export default function App() {
                       negotiationTimestamps: modRec.negotiationTimestamps,
                       pendingEditTimestamps: modRec.pendingEditTimestamps,
                       settlementRequestTimestamps: modRec.settlementRequestTimestamps,
+                      ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+                      ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
                       ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
                       negotiationCount: modRec.negotiationCount,
                       ...(mergedReminderCount > 0 ? { reminderCount: mergedReminderCount } : {}),
@@ -3653,30 +3639,7 @@ export default function App() {
               }
 
               const modRec = reconcilePendingAmountModification(local, st);
-              const extA = Array.isArray(local.extensionHistory) ? local.extensionHistory : [];
-              const extB = Array.isArray(st.extensionHistory) ? st.extensionHistory : [];
-              const extMap = new Map<string, any>();
-              for (const item of [...extA, ...extB]) {
-                if (!item) continue;
-                const normActor = String(item.extendedBy || '').replace(/^@+/, '').toLowerCase();
-                const normStatus = String(item.status || (item.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
-                const k = `${item.extendedAt || ''}_${normActor}_${normStatus}`;
-                const existing = extMap.get(k);
-                if (!existing) {
-                  extMap.set(k, item);
-                } else {
-                  extMap.set(k, {
-                    ...existing,
-                    ...item,
-                    newDueDate: item.newDueDate || existing.newDueDate || '',
-                    previousDueDate: item.previousDueDate || existing.previousDueDate,
-                    reason: (item.reason && item.reason.length >= (existing.reason || '').length) ? item.reason : existing.reason,
-                  });
-                }
-              }
-              const mergedExt = Array.from(extMap.values()).sort(
-                (a, b) => new Date(a.extendedAt || 0).getTime() - new Date(b.extendedAt || 0).getTime()
-              );
+              const mergedExt = mergeClientExtensionHistories(local.extensionHistory, st.extensionHistory) || [];
 
               const localUnarchMs = local.isArchived === false && local.unarchivedAt ? new Date(local.unarchivedAt).getTime() : 0;
               const stArchMs = st.isArchived ? Math.max(st.archivedAt ? new Date(st.archivedAt).getTime() : 0, stMs) : 0;
@@ -3746,6 +3709,8 @@ export default function App() {
                 negotiationTimestamps: modRec.negotiationTimestamps,
                 pendingEditTimestamps: modRec.pendingEditTimestamps,
                 settlementRequestTimestamps: modRec.settlementRequestTimestamps,
+                ...(modRec.directEditTimestamps ? { directEditTimestamps: modRec.directEditTimestamps } : {}),
+                ...(modRec.extensionTimestamps ? { extensionTimestamps: modRec.extensionTimestamps } : {}),
                 ...(modRec.settlementLimitResetAt ? { settlementLimitResetAt: modRec.settlementLimitResetAt } : {}),
                 negotiationCount: modRec.negotiationCount,
                 ...(mergedExt.length > 0 ? { extensionHistory: mergedExt } : {}),
@@ -6956,6 +6921,56 @@ export default function App() {
     // =========================================================================
     // 2.B: Direct Debts / Local Contacts / Creditor Cash Inflow
     // =========================================================================
+    if (!isPeerFriend) {
+      const preCheckDirectDebts = transactions.filter((t) => {
+        if (
+          !t ||
+          t.settled ||
+          isTransactionImmutableHistoryRecord(t) ||
+          t.status === 'REJECTED' ||
+          t.status === 'CANCELLED' ||
+          Boolean(t.canceledBy) ||
+          t.status === 'PENDING_APPROVAL' ||
+          t.pendingAmountModification?.status === 'PENDING' ||
+          isSettlementTransaction(t)
+        ) return false;
+        if (t.isDirectCashflow && !t.isRequestCashflow) return false;
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+        const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+        if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
+        return (
+          isTransactionForContact(t, contact, authUser?.username, authUser?.id) ||
+          isTransactionAssociatedWithContact(t, contact, authUser?.username, authUser?.id)
+        );
+      });
+      if (preCheckDirectDebts.length > 0) {
+        if (!isPartial) {
+          if (preCheckDirectDebts.some((d) => isDirectTransactionForLimits(d) && isDirectSettlementLimitReachedInLast24Hours(d))) {
+            showToast(getUnifiedLimitReachedMessage(isArabic));
+            return;
+          }
+        } else {
+          const preDirectional = preCheckDirectDebts.filter((t) => {
+            const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+            const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+            const norm = isDatedExpense ? 1 : isDatedIncome ? -1 : getNormalizedSignedAmount(t, authUser?.username);
+            if (isDebtor) return norm > 0;
+            if (isCreditor) return norm < 0;
+            return true;
+          });
+          const preCandidates = preDirectional.length > 0 ? preDirectional : preCheckDirectDebts;
+          const eligiblePre = preCandidates.filter(
+            (d) => !(isDirectTransactionForLimits(d) && isDirectSettlementLimitReachedInLast24Hours(d))
+          );
+          if (eligiblePre.length === 0) {
+            showToast(getUnifiedLimitReachedMessage(isArabic));
+            return;
+          }
+        }
+      }
+    }
+
     // Guard: Debtor settling debt requires sufficient cash in wallet!
     if (isDebtor && deltaInWallet < 0) {
       const requiredCash = Math.abs(deltaInWallet);
@@ -7155,6 +7170,7 @@ export default function App() {
       });
 
       const candidatesToProcess = (directionalDebts.length > 0 ? directionalDebts : matchingDebts)
+        .filter((t) => isPeerFriend || !(isDirectTransactionForLimits(t) && isDirectSettlementLimitReachedInLast24Hours(t)))
         .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
 
       const partialAllocations: Array<{
@@ -7745,6 +7761,11 @@ export default function App() {
     // ==========================================
     // CASE B: CREDITOR SETTLES OR DIRECT SETTLEMENT
     // ==========================================
+    if (isDirectTransactionForLimits(tx) && isDirectSettlementLimitReachedInLast24Hours(tx)) {
+      showToast(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
+
     // If debtor settles a direct debt: physical cash leaves debtor's wallet (-payAmt).
     // If creditor confirms receipt: physical cash entered creditor's wallet (+payAmt).
     const actualRepayDelta = isDebtor ? -payAmt : payAmt;
@@ -7818,7 +7839,7 @@ export default function App() {
     storageService.saveWalletCash(updatedWalletCash, activeAccount.id, activeAccount.mode);
 
     const repaymentRecord = {
-      repaymentId: `rep_${Date.now()}`,
+      repaymentId: `rep_${Date.now()}_${generateSecureIdSuffix(6)}`,
       payerUsername: isDebtor ? activeAccount.name : tx.contactName,
       amount: payAmt,
       paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
@@ -8990,6 +9011,11 @@ export default function App() {
         return;
       }
 
+      if (isDirectTransactionForLimits(tx) && isDirectEditLimitReachedInLast24Hours(tx)) {
+        showToast(getUnifiedLimitReachedMessage(isArabic));
+        return;
+      }
+
       // Flow type (INCOME / EXPENSE) is strictly locked and cannot be reversed or flipped during edit
       const nextFlowType: 'INCOME' | 'EXPENSE' =
         tx.flowType === 'INCOME'
@@ -9093,6 +9119,7 @@ export default function App() {
             nextFlowType !== t.flowType;
 
           const modHist = Array.isArray(t.amountModificationHistory) ? [...t.amountModificationHistory] : [];
+          let nextDirectEditTimestamps = Array.isArray(t.directEditTimestamps) ? [...t.directEditTimestamps] : undefined;
           if (hasAnyChange) {
             modHist.push({
               modId: directModId,
@@ -9113,6 +9140,15 @@ export default function App() {
               modifiedAt: directNowIso,
               status: 'APPLIED_DIRECTLY',
             });
+            if (!isRequestCashflow) {
+              const det = nextDirectEditTimestamps ? [...nextDirectEditTimestamps] : [];
+              let stampIso = directNowIso;
+              if (det.includes(stampIso)) {
+                stampIso = new Date(new Date(directNowIso).getTime() + det.length + 1).toISOString();
+              }
+              det.push(stampIso);
+              nextDirectEditTimestamps = det;
+            }
           }
 
           return {
@@ -9137,6 +9173,7 @@ export default function App() {
             reasons: updatedReasons,
             category: nextCategory,
             amountModificationHistory: modHist.length > 0 ? modHist : t.amountModificationHistory,
+            ...(nextDirectEditTimestamps ? { directEditTimestamps: nextDirectEditTimestamps } : {}),
             updatedAt: directNowIso,
           };
         }
@@ -9364,6 +9401,10 @@ export default function App() {
       // ALL amount changes (increases AND decreases) on confirmed bilateral debts & dated request cashflows ALWAYS require counterparty approval!
       // (Unilateral reductions by Creditor must be done exclusively through the Creditor Waiver / "تنازل" button.)
       if (!isDatedRequestCashflow && (isSinglePartyDirect || (isCreditor && metadataOnly))) {
+        if (isSinglePartyDirect && isDirectEditLimitReachedInLast24Hours(tx)) {
+          showToast(getUnifiedLimitReachedMessage(isArabic));
+          return;
+        }
         if (!isSinglePartyDirect && !tx.isDirectDebt && (tx.targetUsername || tx.senderUsername) && !metadataOnly && activeAccount.mode === 'ONLINE') {
           if (getNegotiationCountInLast24Hours(tx) >= 3) {
             showToast(getUnifiedLimitReachedMessage(isArabic));
@@ -9480,6 +9521,16 @@ export default function App() {
               status: 'APPLIED_DIRECTLY',
             });
           }
+          const nextDirectEditTimestamps = (() => {
+            if (!(isSinglePartyDirect && (!metadataOnly || metaChanged))) return t.directEditTimestamps;
+            const det = Array.isArray(t.directEditTimestamps) ? [...t.directEditTimestamps] : [];
+            let stampIso = nowIso;
+            if (det.includes(stampIso)) {
+              stampIso = new Date(new Date(nowIso).getTime() + det.length + 1).toISOString();
+            }
+            det.push(stampIso);
+            return det;
+          })();
           const nextNegTimestamps =
             !isSinglePartyDirect && !metadataOnly
               ? [
@@ -9507,6 +9558,7 @@ export default function App() {
             reasons: updatedReasons,
             category: updatedReasons && updatedReasons.length > 0 ? updatedReasons[0] : t.category,
             amountModificationHistory: modHist,
+            ...(nextDirectEditTimestamps ? { directEditTimestamps: nextDirectEditTimestamps } : {}),
             ...(nextNegTimestamps ? { negotiationTimestamps: nextNegTimestamps } : {}),
             ...(nextNegCount !== undefined ? { negotiationCount: nextNegCount } : {}),
             updatedAt: nowIso,
@@ -11920,24 +11972,39 @@ export default function App() {
       handleRequestDebtExtension(txId, newDueDate, reason);
       return;
     }
+    if (targetTx && isExtensionLimitReachedInLast24Hours(targetTx)) {
+      showToast(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
 
+    const extNowIso = new Date().toISOString();
+    const extIdDirect = `ext_${Date.now()}_${generateSecureIdSuffix(6)}`;
     const updatedTxs = prevTxsExtDirect.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
         history.push({
+          extId: extIdDirect,
           extendedBy: authUser?.username || activeAccount.name,
           previousDueDate: t.dueDate,
           newDueDate,
-          extendedAt: new Date().toISOString(),
+          extendedAt: extNowIso,
+          requestedAt: extNowIso,
           reason,
           status: 'DIRECT',
           isShortening: isShort,
         });
+        const extTsList = Array.isArray(t.extensionTimestamps) ? [...t.extensionTimestamps] : [];
+        let quotaExtIso = extNowIso;
+        if (extTsList.includes(quotaExtIso)) {
+          quotaExtIso = new Date(new Date(extNowIso).getTime() + extTsList.length + 1).toISOString();
+        }
+        extTsList.push(quotaExtIso);
         const updated: Transaction = {
           ...t,
           dueDate: newDueDate,
           extensionHistory: history,
-          updatedAt: new Date().toISOString(),
+          extensionTimestamps: extTsList,
+          updatedAt: extNowIso,
         };
         delete updated.pendingExtension;
         return updated;
@@ -12056,6 +12123,10 @@ export default function App() {
       showToast(isArabic ? '⛔ هذا السجل مقفل ولا يمكن طلب تمديده' : '⛔ This locked record cannot be extended');
       return;
     }
+    if (targetTx && isExtensionLimitReachedInLast24Hours(targetTx)) {
+      showToast(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
     const prevDueMs = targetTx?.dueDate ? new Date(targetTx.dueDate).getTime() : NaN;
     const nextDueMs = newDueDate ? new Date(newDueDate).getTime() : NaN;
     const isShort = Boolean(!isNaN(prevDueMs) && !isNaN(nextDueMs) && nextDueMs < prevDueMs);
@@ -12064,20 +12135,30 @@ export default function App() {
           ? (targetTx.flowType === 'INCOME' || targetTx.requestCashflowKind === 'INCOME' || targetTx.signedAmount > 0)
           : targetTx.signedAmount < 0)
       : false;
+    const extReqIso = new Date().toISOString();
+    const extIdReq = `ext_${Date.now()}_${generateSecureIdSuffix(6)}`;
     const updatedTxs = prevTxsExtReq.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
+        const extTsList = Array.isArray(t.extensionTimestamps) ? [...t.extensionTimestamps] : [];
+        let quotaExtIso = extReqIso;
+        if (extTsList.includes(quotaExtIso)) {
+          quotaExtIso = new Date(new Date(extReqIso).getTime() + extTsList.length + 1).toISOString();
+        }
+        extTsList.push(quotaExtIso);
         return {
           ...t,
+          extensionTimestamps: extTsList,
           pendingExtension: {
+            extId: extIdReq,
             requestedBy: authUser?.username || activeAccount.name,
             requestedByRole: isCreditorRole ? ('CREDITOR' as const) : ('DEBTOR' as const),
             newDueDate,
             reason,
             status: 'PENDING' as const,
-            requestedAt: new Date().toISOString(),
+            requestedAt: extReqIso,
             isShortening: isShort,
           },
-          updatedAt: new Date().toISOString(),
+          updatedAt: extReqIso,
         };
       }
       return t;
@@ -12203,11 +12284,14 @@ export default function App() {
     const updatedTxs = prevTxsExtAccept.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
+        const extNow = new Date().toISOString();
         history.push({
+          ...(t.pendingExtension?.extId ? { extId: t.pendingExtension.extId } : {}),
           extendedBy: authUser?.username || activeAccount.name,
           previousDueDate: t.dueDate,
           newDueDate: newDue,
-          extendedAt: new Date().toISOString(),
+          extendedAt: extNow,
+          requestedAt: t.pendingExtension?.requestedAt || extNow,
           reason: t.pendingExtension?.reason,
           status: 'ACCEPTED',
           isShortening: isShort,
@@ -12343,11 +12427,14 @@ export default function App() {
     const updatedTxs = prevTxsExtReject.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
+        const extNow = new Date().toISOString();
         history.push({
+          ...(t.pendingExtension?.extId ? { extId: t.pendingExtension.extId } : {}),
           extendedBy: authUser?.username || activeAccount.name,
           previousDueDate: t.dueDate,
           newDueDate: t.pendingExtension?.newDueDate || '',
-          extendedAt: new Date().toISOString(),
+          extendedAt: extNow,
+          requestedAt: t.pendingExtension?.requestedAt || extNow,
           reason: isShort ? '[مرفوض] تم رفض طلب التقصير' : '[مرفوض] تم رفض طلب التمديد',
           status: 'REJECTED',
           isShortening: isShort,
@@ -12485,11 +12572,14 @@ export default function App() {
     const updatedTxs = prevTxsExtCancel.map((t) => {
       if (!isSettlementTransaction(t) && isSameDebt(t, targetTx)) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
+        const extNow = new Date().toISOString();
         history.push({
+          ...(t.pendingExtension?.extId ? { extId: t.pendingExtension.extId } : {}),
           extendedBy: authUser?.username || activeAccount.name,
           previousDueDate: t.dueDate,
           newDueDate: t.pendingExtension?.newDueDate || '',
-          extendedAt: new Date().toISOString(),
+          extendedAt: extNow,
+          requestedAt: t.pendingExtension?.requestedAt || extNow,
           reason: isShort ? '[ملغى] تم سحب وإلغاء طلب تقصير المهلة بواسطة مقدمه' : '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه',
           status: 'CANCELLED',
           isShortening: isShort,
@@ -12737,6 +12827,10 @@ export default function App() {
       showToast(isArabic ? '⛔ هذا السجل مقفل ولا يمكن تعديله أو التنازل عنه' : '⛔ This locked record cannot be modified or waived');
       return;
     }
+    if (isWaiverLimitReachedInLast24Hours(tx)) {
+      showToast(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
     const isOnline = activeAccount.mode === 'ONLINE';
     const activeCurrency = tx.originalCurrency || settings.currency || 'USD';
     const rawOrig = tx.remainingAmount !== undefined ? tx.remainingAmount : (tx.originalAmount || Math.abs(tx.signedAmount));
@@ -12787,7 +12881,7 @@ export default function App() {
     const currentReductionTxsSnap = transactionsRef.current || transactions;
     const currentReductionContactsSnap = contactsRef.current || contacts;
     const nowIso = new Date().toISOString();
-    const waiverRepId = `rep_waiver_${Date.now()}`;
+    const waiverRepId = `rep_waiver_${Date.now()}_${generateSecureIdSuffix(6)}`;
     let updatedTxs = currentReductionTxsSnap.map((t) => {
       const isMatch = t.id === tx.id || (tx.originalTxId && (t.id === tx.originalTxId || t.originalTxId === tx.originalTxId));
       if (isMatch) {
@@ -12801,6 +12895,7 @@ export default function App() {
             paymentCurrency: activeCurrency,
             debtCurrency: activeCurrency,
             date: nowIso,
+            isWaiver: true,
             note: isFull
               ? (isArabic ? 'تنازل وإبراء ذمة كامل من الدائن' : 'Full waiver by creditor')
               : (isArabic ? `تخفيض من الدائن بقيمة ${waiveAmt} ${activeCurrency}` : `Reduction of ${waiveAmt} ${activeCurrency} by creditor`),

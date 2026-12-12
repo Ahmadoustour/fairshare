@@ -1000,6 +1000,8 @@ export interface ReconciledModificationResult {
   pendingAmountModification?: any;
   negotiationTimestamps?: string[];
   pendingEditTimestamps?: string[];
+  directEditTimestamps?: string[];
+  extensionTimestamps?: string[];
   settlementRequestTimestamps?: string[];
   settlementLimitResetAt?: string;
   negotiationCount?: number;
@@ -1034,6 +1036,7 @@ export function mergeClientExtensionHistories(
           ...item,
           newDueDate: newDueStr || existing.newDueDate || '',
           previousDueDate: prevDueStr || existing.previousDueDate,
+          requestedAt: existing.requestedAt || item.requestedAt,
           isShortening: item.isShortening ?? existing.isShortening,
           reason:
             item.reason && String(item.reason).length >= String(existing.reason || '').length
@@ -1070,6 +1073,7 @@ export function mergeClientExtensionHistories(
         extId: existing.extId || item.extId,
         newDueDate: newDueStr || existing.newDueDate || '',
         previousDueDate: prevDueStr || existing.previousDueDate,
+        requestedAt: existing.requestedAt || item.requestedAt,
         isShortening: item.isShortening ?? existing.isShortening,
         reason:
           item.reason && String(item.reason).length >= String(existing.reason || '').length
@@ -1254,6 +1258,14 @@ export function reconcilePendingAmountModification(
   const ptsB = Array.isArray(txB?.pendingEditTimestamps) ? txB.pendingEditTimestamps : [];
   const mergedPendingEditTimestamps = Array.from(new Set([...ptsA, ...ptsB])).filter(Boolean).sort();
 
+  const detA = Array.isArray(txA?.directEditTimestamps) ? txA.directEditTimestamps : [];
+  const detB = Array.isArray(txB?.directEditTimestamps) ? txB.directEditTimestamps : [];
+  const mergedDirectEditTimestamps = Array.from(new Set([...detA, ...detB])).filter(Boolean).sort();
+
+  const extTsA = Array.isArray(txA?.extensionTimestamps) ? txA.extensionTimestamps : [];
+  const extTsB = Array.isArray(txB?.extensionTimestamps) ? txB.extensionTimestamps : [];
+  const mergedExtensionTimestamps = Array.from(new Set([...extTsA, ...extTsB])).filter(Boolean).sort();
+
   const stsA = Array.isArray(txA?.settlementRequestTimestamps) ? txA.settlementRequestTimestamps : [];
   const stsB = Array.isArray(txB?.settlementRequestTimestamps) ? txB.settlementRequestTimestamps : [];
   const mergedSettlementRequestTimestamps = Array.from(new Set([...stsA, ...stsB])).filter(Boolean).sort();
@@ -1292,6 +1304,8 @@ export function reconcilePendingAmountModification(
     pendingAmountModification: finalPendingMod,
     negotiationTimestamps: mergedTimestamps.length > 0 ? mergedTimestamps : undefined,
     pendingEditTimestamps: mergedPendingEditTimestamps.length > 0 ? mergedPendingEditTimestamps : undefined,
+    directEditTimestamps: mergedDirectEditTimestamps.length > 0 ? mergedDirectEditTimestamps : undefined,
+    extensionTimestamps: mergedExtensionTimestamps.length > 0 ? mergedExtensionTimestamps : undefined,
     settlementRequestTimestamps: mergedSettlementRequestTimestamps.length > 0 ? mergedSettlementRequestTimestamps : undefined,
     settlementLimitResetAt: bestResetIso,
     negotiationCount: count,
@@ -1691,6 +1705,223 @@ export function getTimeUntilNextPendingEditSlot(
     return isArabic ? `${hours} ساعة و ${mins} دقيقة` : `${hours}h ${mins}m`;
   }
   return isArabic ? `${mins} دقيقة` : `${mins}m`;
+}
+
+export const MAX_DIRECT_WAIVERS_PER_24H = 10;
+export const MAX_REQUEST_WAIVERS_PER_24H = 5;
+export const MAX_DIRECT_EXTENSIONS_PER_24H = 10;
+export const MAX_REQUEST_EXTENSIONS_PER_24H = 5;
+export const MAX_DIRECT_EDITS_PER_24H = 15;
+export const MAX_DIRECT_SETTLEMENTS_PER_24H = 15;
+
+export function isDirectTransactionForLimits(tx: Partial<Transaction> | null | undefined): boolean {
+  if (!tx) return false;
+  if (tx.isRequestCashflow) return false;
+  if (tx.isDirectDebt) return true;
+  if (tx.isDirectCashflow) return true;
+  if (tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') return true;
+  const contactIdStr = String(tx.contactId || '');
+  if (contactIdStr.startsWith('c-local-') || contactIdStr.startsWith('c-online-local-')) return true;
+  if (!tx.targetUsername && !tx.senderUsername && !tx.targetUserId && !tx.senderUserId && tx.status !== 'PENDING_APPROVAL') {
+    return true;
+  }
+  return false;
+}
+
+function isWaiverRepaymentRecord(r: any): boolean {
+  if (!r || typeof r !== 'object') return false;
+  const repId = String(r.repaymentId || r.id || '').trim();
+  const noteStr = String(r.note || '');
+  return Boolean(
+    r.isWaiver === true ||
+    repId.startsWith('rep_waiver_') ||
+    /تنازل|إبراء ذمة|تخفيض من الدائن|waiver|reduction.*by creditor/i.test(noteStr)
+  );
+}
+
+/**
+ * Counts how many creditor waivers/reductions were recorded on the transaction within the rolling last 24 hours.
+ */
+export function getWaiverCountInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!tx || !Array.isArray(tx.repaymentHistory) || tx.repaymentHistory.length === 0) {
+    return 0;
+  }
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  let count = 0;
+  const seenKeys = new Set<string>();
+  for (const r of tx.repaymentHistory) {
+    if (!isWaiverRepaymentRecord(r)) continue;
+    const rawAny = r as any;
+    const repId = String(r.repaymentId || rawAny.id || '').trim();
+    const tsRaw = r.date || rawAny.paidAt;
+    const t = tsRaw ? new Date(tsRaw).getTime() : NaN;
+    if (isNaN(t) || nowMs - t >= WINDOW_MS || t > nowMs + 60000) continue;
+
+    const dedupKey = repId || `${t}_${r.amount ?? ''}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    count++;
+  }
+  return count;
+}
+
+export function getWaiverLimitForTransaction(tx: Partial<Transaction> | null | undefined): number {
+  return isDirectTransactionForLimits(tx) ? MAX_DIRECT_WAIVERS_PER_24H : MAX_REQUEST_WAIVERS_PER_24H;
+}
+
+/**
+ * Checks whether the rolling 24-hour creditor waiver/reduction limit
+ * (10 for direct transactions, 5 for request transactions) has been reached.
+ */
+export function isWaiverLimitReachedInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  return getWaiverCountInLast24Hours(tx, nowMs) >= getWaiverLimitForTransaction(tx);
+}
+
+/**
+ * Counts how many due-date extension or shortening operations were performed on the transaction
+ * within the rolling last 24 hours (direct extensions + extension/shortening request rounds).
+ */
+export function getExtensionCountInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!tx) return 0;
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+
+  let tsCount = 0;
+  if (Array.isArray(tx.extensionTimestamps)) {
+    const validTs = Array.from(new Set(tx.extensionTimestamps.filter(Boolean))).filter((ts) => {
+      const t = new Date(ts).getTime();
+      return !isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000;
+    });
+    tsCount = validTs.length;
+  }
+
+  let histCount = 0;
+  const dedupedHist = mergeClientExtensionHistories(tx.extensionHistory) || [];
+  for (const h of dedupedHist) {
+    if (!h) continue;
+    const timeStr = h.requestedAt || h.extendedAt;
+    if (!timeStr) continue;
+    const t = new Date(timeStr).getTime();
+    if (!isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000) {
+      histCount++;
+    }
+  }
+
+  let pendingCount = 0;
+  if (tx.pendingExtension?.status === 'PENDING') {
+    const reqTs = tx.pendingExtension.requestedAt;
+    if (!reqTs) {
+      pendingCount = 1;
+    } else {
+      const t = new Date(reqTs).getTime();
+      if (!isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000) {
+        pendingCount = 1;
+      }
+    }
+  }
+
+  return Math.max(tsCount, histCount + pendingCount);
+}
+
+export function getExtensionLimitForTransaction(tx: Partial<Transaction> | null | undefined): number {
+  return isDirectTransactionForLimits(tx) ? MAX_DIRECT_EXTENSIONS_PER_24H : MAX_REQUEST_EXTENSIONS_PER_24H;
+}
+
+export function isExtensionLimitReachedInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  return getExtensionCountInLast24Hours(tx, nowMs) >= getExtensionLimitForTransaction(tx);
+}
+
+/**
+ * Counts direct transaction edits (direct cashflow or direct debt) within the rolling last 24 hours.
+ */
+export function getDirectEditCountInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!tx) return 0;
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+
+  let tsCount = 0;
+  if (Array.isArray(tx.directEditTimestamps)) {
+    const validTs = Array.from(new Set(tx.directEditTimestamps.filter(Boolean))).filter((ts) => {
+      const t = new Date(ts).getTime();
+      return !isNaN(t) && nowMs - t < WINDOW_MS && t <= nowMs + 60000;
+    });
+    tsCount = validTs.length;
+  }
+
+  let histCount = 0;
+  const seenModKeys = new Set<string>();
+  if (Array.isArray(tx.amountModificationHistory)) {
+    for (const h of tx.amountModificationHistory) {
+      if (!h || h.editKind !== 'DIRECT_EDIT') continue;
+      const t = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+      if (isNaN(t) || t <= 0 || nowMs - t >= WINDOW_MS || t > nowMs + 60000) continue;
+      const k = h.modId ? String(h.modId) : `${t}_${h.newAmount ?? ''}_${h.newNote ?? ''}`;
+      if (seenModKeys.has(k)) continue;
+      seenModKeys.add(k);
+      histCount++;
+    }
+  }
+
+  return Math.max(tsCount, histCount);
+}
+
+export function isDirectEditLimitReachedInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!tx || !isDirectTransactionForLimits(tx)) return false;
+  return getDirectEditCountInLast24Hours(tx, nowMs) >= MAX_DIRECT_EDITS_PER_24H;
+}
+
+/**
+ * Counts direct settlement/repayment operations (partial or full, excluding waivers)
+ * recorded on a direct transaction within the rolling last 24 hours.
+ */
+export function getDirectSettlementCountInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!tx || !Array.isArray(tx.repaymentHistory) || tx.repaymentHistory.length === 0) {
+    return 0;
+  }
+  const WINDOW_MS = 24 * 60 * 60 * 1000;
+  let count = 0;
+  const seenKeys = new Set<string>();
+  for (const r of tx.repaymentHistory) {
+    if (!r || isWaiverRepaymentRecord(r)) continue;
+    const rawAny = r as any;
+    const repId = String(r.repaymentId || rawAny.id || '').trim();
+    const tsRaw = r.date || rawAny.paidAt;
+    const t = tsRaw ? new Date(tsRaw).getTime() : NaN;
+    if (isNaN(t) || nowMs - t >= WINDOW_MS || t > nowMs + 60000) continue;
+
+    const dedupKey = repId || `${t}_${r.amount ?? ''}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    count++;
+  }
+  return count;
+}
+
+export function isDirectSettlementLimitReachedInLast24Hours(
+  tx: Partial<Transaction> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!tx || !isDirectTransactionForLimits(tx)) return false;
+  return getDirectSettlementCountInLast24Hours(tx, nowMs) >= MAX_DIRECT_SETTLEMENTS_PER_24H;
 }
 
 /**

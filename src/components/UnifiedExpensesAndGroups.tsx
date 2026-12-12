@@ -53,6 +53,9 @@ import { formatLocalDate, formatLocalDateTime } from '../utils/dateUtils';
 import {
   getNegotiationCountInLast24Hours,
   getPendingEditCountInLast24Hours,
+  getDirectEditCountInLast24Hours,
+  isDirectEditLimitReachedInLast24Hours,
+  isDirectTransactionForLimits,
   getUnifiedLimitReachedMessage,
   getNormalizedSignedAmount,
   cleanUsername,
@@ -571,6 +574,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       (!editingPendingTx.isRequestCashflow && (editingPendingTx.flowType === 'INCOME' || editingPendingTx.flowType === 'EXPENSE'))
     );
     const isPendingLimit = editingPendingTx.status === 'PENDING_APPROVAL' && getPendingEditCountInLast24Hours(editingPendingTx) >= 3;
+    const isDirectEditLimit =
+      isDirectTransactionForLimits(editingPendingTx) &&
+      (isDirectEditLimitReachedInLast24Hours(editingPendingTx) || getDirectEditCountInLast24Hours(editingPendingTx) >= 15);
     const isConfirmedOnlinePeer =
       !isEditingDirect &&
       editingPendingTx.status !== 'PENDING_APPROVAL' &&
@@ -591,7 +597,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
     const isAmountChange = !isNaN(parsedCheckAmt) && Math.abs(parsedCheckAmt - baseAmtForLimit) >= 0.001;
     const isConfirmedDatedReq = Boolean(editingPendingTx.isRequestCashflow && editingPendingTx.dueDate && editingPendingTx.status !== 'PENDING_APPROVAL');
     const isDatedNegLimit = isConfirmedOnlinePeer && (isConfirmedDatedReq || isAmountChange) && getNegotiationCountInLast24Hours(editingPendingTx) >= 3;
-    if (isPendingLimit || isDatedNegLimit) {
+    if (isPendingLimit || isDatedNegLimit || isDirectEditLimit) {
       setEditError(getUnifiedLimitReachedMessage(isArabic));
       return;
     }
@@ -2876,7 +2882,8 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             if (canEditDirect) {
                               const isCardEditLimitReached = Boolean(
                                 (isSenderOfPending && getPendingEditCountInLast24Hours(tx) >= 3) ||
-                                (isUnsettledDatedRequest && getNegotiationCountInLast24Hours(tx) >= 3)
+                                (isUnsettledDatedRequest && getNegotiationCountInLast24Hours(tx) >= 3) ||
+                                (isDirectTransactionForLimits(tx) && isDirectEditLimitReachedInLast24Hours(tx))
                               );
 
                               return (
@@ -3185,6 +3192,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
       {editingPendingTx && (() => {
         const isRequestCashflow = Boolean(editingPendingTx.isRequestCashflow);
         const isEditingDirect = Boolean(
+          (!isRequestCashflow && editingPendingTx.isDirectDebt) ||
           (!isRequestCashflow && editingPendingTx.isDirectCashflow) ||
           (!isRequestCashflow && (editingPendingTx.flowType === 'INCOME' || editingPendingTx.flowType === 'EXPENSE'))
         );
@@ -3250,9 +3258,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
           Boolean(editingPendingTx.targetUsername || editingPendingTx.senderUsername) &&
           (isConfirmedDatedRequest || Math.abs(previewDelta) >= 0.001) &&
           getNegotiationCountInLast24Hours(editingPendingTx) >= 3;
+        const isDirectEditModalLimit = Boolean(
+          isDirectTransactionForLimits(editingPendingTx) &&
+          isDirectEditLimitReachedInLast24Hours(editingPendingTx)
+        );
         const isEditModalLimitReached = Boolean(
           (editingPendingTx.status === 'PENDING_APPROVAL' && getPendingEditCountInLast24Hours(editingPendingTx) >= 3) ||
-          isConfirmedOnlineNegLimit
+          isConfirmedOnlineNegLimit ||
+          isDirectEditModalLimit
         );
         const isSaveDisabled =
           isEditModalLimitReached ||

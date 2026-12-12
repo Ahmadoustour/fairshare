@@ -3,6 +3,7 @@ import { X, Calendar, AlertCircle, CheckCircle2, Send } from 'lucide-react';
 import { Transaction } from '../types';
 import { Language } from '../utils/translations';
 import { addMonthsSmart } from '../utils/dateUtils';
+import { isExtensionLimitReachedInLast24Hours, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 
 interface DebtExtensionModalProps {
   isOpen: boolean;
@@ -72,6 +73,7 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
   const selectedTime = newDueDate ? new Date(newDueDate).getTime() : NaN;
   const isShortening = Boolean(!isNaN(currentDueTime) && !isNaN(selectedTime) && selectedTime < currentDueTime);
   const requiresApproval = !isDirect && isOnlineMode && (isDebtor || isShortening);
+  const isExtLimitReached = isExtensionLimitReachedInLast24Hours(transaction);
 
   const quickAddDays = (days: number) => {
     const currentDueMs = transaction.dueDate ? new Date(transaction.dueDate).getTime() : 0;
@@ -97,6 +99,10 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isExtLimitReached) {
+      setError(getUnifiedLimitReachedMessage(isArabic));
+      return;
+    }
     if (transaction.settled) {
       setError(isArabic ? 'لا يمكن تمديد أجل دين تم سداده وتصفيته بالفعل' : 'Cannot extend a debt that is already settled');
       return;
@@ -259,6 +265,13 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             </div>
           )}
 
+          {isExtLimitReached && (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+            </div>
+          )}
+
           {error && (
             <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
@@ -277,7 +290,8 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
             </button>
             <button
               type="submit"
-              className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-xs transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
+              disabled={isExtLimitReached}
+              className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-xs transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {requiresApproval ? (
                 <>

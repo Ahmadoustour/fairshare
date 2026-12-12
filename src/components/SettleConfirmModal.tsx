@@ -22,6 +22,7 @@ import {
   isFriendContact,
   isSettlementTransaction,
   getSettlementRequestCountInLast24Hours,
+  isDirectSettlementLimitReachedInLast24Hours,
   getUnifiedLimitReachedMessage,
   getTransactionCashflowKind,
   hasTransactionDueDate,
@@ -341,30 +342,58 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
   const requiresPeerApproval = isRequestTransaction && (activeSyncMode ?? 'ONLINE') === 'ONLINE';
 
   const isSettlementLimitReached = (() => {
-    if (!requiresPeerApproval || hasOpposingDebts) {
+    if (hasOpposingDebts) {
       return false;
     }
-    if (isSingleTx && transaction) {
-      return getSettlementRequestCountInLast24Hours(transaction, transactions) >= 3;
-    }
-    if (!isSingleTx && contact) {
-      const contactDebts = (transactions || []).filter((t) => {
-        if (!t || t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
-        if (t.isDirectCashflow && !t.isRequestCashflow) return false;
-        if (isSettlementTransaction(t)) return false;
-        const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
-        if (!isMatch) return false;
-        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-        const isDatedIncome = (t.flowType === 'INCOME' || (t.isRequestCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
-        const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
-        if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
-        if (isYouOwe) {
-          return isDatedExpense || (isRegularDebt && getNormalizedSignedAmount(t, myClean) > 0);
+    if (requiresPeerApproval) {
+      if (isSingleTx && transaction) {
+        return getSettlementRequestCountInLast24Hours(transaction, transactions) >= 3;
+      }
+      if (!isSingleTx && contact) {
+        const contactDebts = (transactions || []).filter((t) => {
+          if (!t || t.settled || t.isDirectDebt || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
+          if (t.isDirectCashflow && !t.isRequestCashflow) return false;
+          if (isSettlementTransaction(t)) return false;
+          const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
+          if (!isMatch) return false;
+          const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+          const isDatedIncome = (t.flowType === 'INCOME' || (t.isRequestCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+          const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+          if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
+          if (isYouOwe) {
+            return isDatedExpense || (isRegularDebt && getNormalizedSignedAmount(t, myClean) > 0);
+          }
+          return isDatedIncome || (isRegularDebt && getNormalizedSignedAmount(t, myClean) < 0);
+        });
+        if (contactDebts.length > 0 && contactDebts.every((d) => getSettlementRequestCountInLast24Hours(d, transactions) >= 3)) {
+          return true;
         }
-        return isDatedIncome || (isRegularDebt && getNormalizedSignedAmount(t, myClean) < 0);
-      });
-      if (contactDebts.length > 0 && contactDebts.every((d) => getSettlementRequestCountInLast24Hours(d, transactions) >= 3)) {
-        return true;
+      }
+      return false;
+    }
+    if (isDirectTx) {
+      if (isSingleTx && transaction) {
+        return isDirectSettlementLimitReachedInLast24Hours(transaction);
+      }
+      if (!isSingleTx && contact) {
+        const contactDirectDebts = (transactions || []).filter((t) => {
+          if (!t || t.settled || t.status === 'REJECTED' || t.status === 'CANCELLED' || Boolean(t.canceledBy) || t.status === 'PENDING_APPROVAL') return false;
+          if (t.isDirectCashflow && !t.dueDate) return false;
+          if (isSettlementTransaction(t)) return false;
+          const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
+          if (!isMatch) return false;
+          const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+          const isDatedIncome = (t.flowType === 'INCOME' || (t.isDirectCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+          const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+          if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
+          if (isYouOwe) {
+            return isDatedExpense || (isRegularDebt && getNormalizedSignedAmount(t, myClean) > 0);
+          }
+          return isDatedIncome || (isRegularDebt && getNormalizedSignedAmount(t, myClean) < 0);
+        });
+        if (contactDirectDebts.length > 0 && contactDirectDebts.every((d) => isDirectSettlementLimitReachedInLast24Hours(d))) {
+          return true;
+        }
       }
     }
     return false;
