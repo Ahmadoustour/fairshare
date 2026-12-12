@@ -1167,6 +1167,7 @@ async function main() {
         const bob = await registerVerifyAndLogin(`${uid}_b`, `${uid}_b@fairshare-test.org`, TEST_PASSWORD, 'Bob 3ab', `${uid}_d2`);
         await makeFriends(alice, bob);
         await seedWalletCash(alice);
+        await seedWalletCash(bob);
         await seedAcceptedOnlineDebt(alice, bob, 100, 'S3_Target_100');
 
         const aliceObj = await openAuthenticatedPage(browser, alice, uid);
@@ -1175,15 +1176,31 @@ async function main() {
           await clickDesktopTab(page, /سجل المعاملات/);
           const card1 = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
           await card1.waitFor({ state: 'visible', timeout: 10000 });
-          if ((await card1.getByRole('button', { name: 'تأكيد السداد' }).count()) === 0) {
+          if ((await card1.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).count()) === 0) {
             await card1.locator('> div').first().click();
           }
-          await card1.getByRole('button', { name: 'تأكيد السداد' }).click();
+          await card1.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).click();
           let modal = page.locator('div.fixed.inset-0').last();
           await modal.locator('input[type="number"], input[inputmode="decimal"]').first().fill('40');
-          await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
-            modal.getByRole('button', { name: 'تأكيد السداد' }).click()
+          const settle1Resp = await triggerAndWaitApi(page, '/api/transactions/create-online', () =>
+            modal.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).click()
           );
+          const settle1Body = await settle1Resp.json().catch(() => null);
+          const pre3aPendingRest = settle1Body?.transaction?.id ? null : await restoreLedger(alice);
+          const settle1Id =
+            settle1Body?.transaction?.id ||
+            (pre3aPendingRest?.body?.transactions || []).find((t) => String(t.id || '').startsWith('tx-settle-') && t.status === 'PENDING_APPROVAL')?.id;
+          assert(Boolean(settle1Id), 'S3a: Created pending partial settlement tx');
+          const accept1 = await apiReq('/api/transactions/respond-online', 'POST', {
+            transactionId: settle1Id,
+            senderUsername: alice.user.username,
+            responderUsername: bob.user.username,
+            actionType: 'ACCEPT',
+          }, { token: bob.token });
+          assert(accept1.status === 200 && accept1.body?.success, `S3a: Bob accepted partial settlement (${accept1.status})`);
+
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await waitForAuthenticatedShell(page);
 
           await verifyMultiReload15s(page, async (round) => {
             await waitForAuthenticatedShell(page);
@@ -1199,14 +1216,31 @@ async function main() {
           await clickDesktopTab(page, /سجل المعاملات/);
           const card2 = page.locator('div.rounded-2xl', { hasText: 'S3_Target_100' }).first();
           await card2.waitFor({ state: 'visible', timeout: 10000 });
-          if ((await card2.getByRole('button', { name: 'تأكيد السداد' }).count()) === 0) {
+          if ((await card2.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).count()) === 0) {
             await card2.locator('> div').first().click();
           }
-          await card2.getByRole('button', { name: 'تأكيد السداد' }).click();
+          await card2.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).click();
           modal = page.locator('div.fixed.inset-0').last();
-          await triggerAndWaitApi(page, '/api/transactions/partial-repayment', () =>
-            modal.getByRole('button', { name: 'تأكيد السداد' }).click()
+          const settle2Resp = await triggerAndWaitApi(page, '/api/transactions/create-online', () =>
+            modal.getByRole('button', { name: /طلب تأكيد السداد|تأكيد السداد/ }).click()
           );
+          const settle2Body = await settle2Resp.json().catch(() => null);
+          const pre3bPendingRest = settle2Body?.transaction?.id ? null : await restoreLedger(alice);
+          const settle2Id =
+            settle2Body?.transaction?.id ||
+            (pre3bPendingRest?.body?.transactions || []).find((t) => String(t.id || '').startsWith('tx-settle-') && t.status === 'PENDING_APPROVAL')?.id;
+          assert(Boolean(settle2Id), 'S3b: Created pending full settlement tx');
+          const accept2 = await apiReq('/api/transactions/respond-online', 'POST', {
+            transactionId: settle2Id,
+            senderUsername: alice.user.username,
+            responderUsername: bob.user.username,
+            actionType: 'ACCEPT',
+          }, { token: bob.token });
+          assert(accept2.status === 200 && accept2.body?.success, `S3b: Bob accepted full settlement (${accept2.status})`);
+
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await waitForAuthenticatedShell(page);
+          await clickDesktopTab(page, /سجل المعاملات/);
 
           // Rule 3 check: Settled bilateral tx locked (403 on BOTH parties + disabled Delete button in UI)
           const pre3b = await restoreLedger(alice);
