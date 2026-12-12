@@ -1150,8 +1150,10 @@ export function reconcilePendingAmountModification(
         (existing.editKind || 'AMOUNT') === (h.editKind || 'AMOUNT') &&
         String(existing.previousNote || '').trim() === hPrevNoteTrim &&
         String(existing.newNote || '').trim() === hNewNoteTrim &&
-        String(existing.previousDueDate || '') === String(h.previousDueDate || '') &&
-        String(existing.newDueDate || '') === String(h.newDueDate || '') &&
+        ((String(existing.previousDueDate || '') === String(h.previousDueDate || '') &&
+          String(existing.newDueDate || '') === String(h.newDueDate || '')) ||
+          (String(existing.previousDueDate || '') === String(existing.newDueDate || '') &&
+            String(h.previousDueDate || '') === String(h.newDueDate || ''))) &&
         !isNaN(hTime) &&
         !isNaN(exTime) &&
         Math.abs(hTime - exTime) <= 30000
