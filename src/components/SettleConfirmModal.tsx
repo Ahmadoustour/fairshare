@@ -153,8 +153,8 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
 
   const targetName = transaction?.contactName || contact?.name || '';
   const isSingleTx = !!transaction;
-  const isExpense = Boolean(transaction?.flowType === 'EXPENSE' || (transaction?.isDirectCashflow && (transaction?.signedAmount ?? 0) < 0));
-  const isIncome = Boolean(transaction?.flowType === 'INCOME' || (transaction?.isDirectCashflow && (transaction?.signedAmount ?? 0) > 0));
+  const isExpense = Boolean(transaction?.flowType === 'EXPENSE' || ((transaction?.isDirectCashflow || transaction?.isRequestCashflow) && (transaction?.signedAmount ?? 0) < 0));
+  const isIncome = Boolean(transaction?.flowType === 'INCOME' || ((transaction?.isDirectCashflow || transaction?.isRequestCashflow) && (transaction?.signedAmount ?? 0) > 0));
 
   const myClean = (currentUsername || '').replace(/^@+/, '').trim().toLowerCase();
   const isYouOwe = transaction
@@ -338,7 +338,7 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
       : !(contact && isFriendContact(contact) && (activeSyncMode ?? 'ONLINE') === 'ONLINE')
   );
   const isRequestTransaction = !isDirectTx;
-  const requiresPeerApproval = isRequestTransaction && isYouOwe && (activeSyncMode ?? 'ONLINE') === 'ONLINE';
+  const requiresPeerApproval = isRequestTransaction && (activeSyncMode ?? 'ONLINE') === 'ONLINE';
 
   const isSettlementLimitReached = (() => {
     if (!requiresPeerApproval || hasOpposingDebts) {
@@ -355,9 +355,13 @@ const SettleConfirmModalContent: React.FC<SettleConfirmModalProps> = ({
         const isMatch = isTransactionForContact(t, contact, myClean) || isTransactionAssociatedWithContact(t, contact, myClean);
         if (!isMatch) return false;
         const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isDatedIncome = (t.flowType === 'INCOME' || (t.isRequestCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
         const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
-        if (!isRegularDebt && !isDatedExpense) return false;
-        return isDatedExpense || getNormalizedSignedAmount(t, myClean) > 0;
+        if (!isRegularDebt && !isDatedExpense && !isDatedIncome) return false;
+        if (isYouOwe) {
+          return isDatedExpense || (isRegularDebt && getNormalizedSignedAmount(t, myClean) > 0);
+        }
+        return isDatedIncome || (isRegularDebt && getNormalizedSignedAmount(t, myClean) < 0);
       });
       if (contactDebts.length > 0 && contactDebts.every((d) => getSettlementRequestCountInLast24Hours(d, transactions) >= 3)) {
         return true;

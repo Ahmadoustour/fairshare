@@ -6682,24 +6682,26 @@ export default function App() {
     const deltaInWallet = convertForTransaction(singleContactRateTx, isDebtor ? -settleAmountUSD : settleAmountUSD, 'USD', walletCurr);
 
     // =========================================================================
-    // 2.A: Online Friend Settlement Request (Debtor must send request to Creditor)
+    // 2.A: Online Friend Settlement Request (BOTH Debtor and Creditor must request peer approval)
     // =========================================================================
-    if (isOnline && isDebtor && isPeerFriend) {
-      // Guard: Debtor must have sufficient cash in wallet to request settlement!
-      const requiredCash = Math.abs(deltaInWallet);
-      const currentCash = typeof currentWalletCashRef.current === 'number'
-        ? currentWalletCashRef.current
-        : (settingsRef.current.currentWalletCash ?? 0);
-      if (currentCash - requiredCash < -0.001) {
-        const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
-        const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
-        const formattedDeficit = formatRawInCurrency(Math.abs(currentCash - requiredCash), walletCurr, isArabic);
-        showToast(
-          isArabic
-            ? `⛔ لا يمكن إرسال طلب السداد بمبلغ (${formattedRequired}) لأن رصيد محفظتك (${formattedCurrent}) غير كافٍ، وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى شحن المحفظة أولاً.`
-            : `⛔ Cannot send settlement request of (${formattedRequired}) because your wallet balance (${formattedCurrent}) is insufficient and will become negative with a deficit of (${formattedDeficit}). Please top up wallet first.`
-        );
-        return;
+    if (isOnline && isPeerFriend) {
+      // Guard: If Debtor is initiating, Debtor must have sufficient cash in wallet!
+      if (isDebtor) {
+        const requiredCash = Math.abs(deltaInWallet);
+        const currentCash = typeof currentWalletCashRef.current === 'number'
+          ? currentWalletCashRef.current
+          : (settingsRef.current.currentWalletCash ?? 0);
+        if (currentCash - requiredCash < -0.001) {
+          const formattedCurrent = formatRawInCurrency(currentCash, walletCurr, isArabic);
+          const formattedRequired = formatRawInCurrency(requiredCash, walletCurr, isArabic);
+          const formattedDeficit = formatRawInCurrency(Math.abs(currentCash - requiredCash), walletCurr, isArabic);
+          showToast(
+            isArabic
+              ? `⛔ لا يمكن إرسال طلب السداد بمبلغ (${formattedRequired}) لأن رصيد محفظتك (${formattedCurrent}) غير كافٍ، وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى شحن المحفظة أولاً.`
+              : `⛔ Cannot send settlement request of (${formattedRequired}) because your wallet balance (${formattedCurrent}) is insufficient and will become negative with a deficit of (${formattedDeficit}). Please top up wallet first.`
+          );
+          return;
+        }
       }
 
       const pendingSettlementTx = transactions.find(
@@ -6750,11 +6752,16 @@ export default function App() {
         })
         .sort((a, b) => new Date(a.date || 0).getTime() - new Date(b.date || 0).getTime());
 
-      const debtsUserOwes = matchingDebts.filter((t) => {
-        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isDirectCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
-        return isDatedExpense || getNormalizedSignedAmount(t, authUser?.username) > 0;
+      const debtsMatchingDirection = matchingDebts.filter((t) => {
+        const isDatedExpense = (t.flowType === 'EXPENSE' || (t.isRequestCashflow && t.signedAmount < 0)) && Boolean(t.dueDate);
+        const isDatedIncome = (t.flowType === 'INCOME' || (t.isRequestCashflow && t.signedAmount > 0)) && Boolean(t.dueDate);
+        const isRegularDebt = !t.isDirectCashflow && t.flowType !== 'INCOME' && t.flowType !== 'EXPENSE';
+        if (isDebtor) {
+          return isDatedExpense || (isRegularDebt && getNormalizedSignedAmount(t, authUser?.username) > 0);
+        }
+        return isDatedIncome || (isRegularDebt && getNormalizedSignedAmount(t, authUser?.username) < 0);
       });
-      const candidatePool = debtsUserOwes.length > 0 ? debtsUserOwes : matchingDebts;
+      const candidatePool = debtsMatchingDirection.length > 0 ? debtsMatchingDirection : matchingDebts;
       const eligibleCandidates = candidatePool.filter(
         (d) => getSettlementRequestCountInLast24Hours(d, transactions) < 3
       );
@@ -6838,8 +6845,8 @@ export default function App() {
                   ? `Full debt payment and settlement confirmation request (${payAmtVal} ${payCurrVal} = ${settleAmountInDisplay} ${displayCurr})`
                   : 'Full debt payment and settlement confirmation request')),
         date: settleNowIso,
-        settled: false, // NOT settled until creditor approves!
-        flowType: 'YOU_PAID_THEM',
+        settled: false, // NOT settled until counterparty approves!
+        flowType: isDebtor ? 'YOU_PAID_THEM' : 'THEY_GAVE_YOU',
         subType: isPartial ? 'SETTLEMENT' : 'FULL_SETTLEMENT',
         fullSettlement: !isPartial,
         mode: 'ONLINE',
@@ -6936,8 +6943,12 @@ export default function App() {
 
       showToast(
         isArabic
-          ? `تم إرسال طلب سداد إلى الدائن (${contact.name}) وبانتظار تأكيد استلامه للمبلغ`
-          : `Settlement request sent to creditor (${contact.name}) and awaiting their confirmation of receiving the amount`
+          ? (isDebtor
+              ? `تم إرسال طلب سداد إلى الدائن (${contact.name}) وبانتظار تأكيد استلامه للمبلغ`
+              : `تم إرسال طلب تأكيد السداد إلى المدين (${contact.name}) وبانتظار موافقته على تسوية الدين`)
+          : (isDebtor
+              ? `Settlement request sent to creditor (${contact.name}) and awaiting their confirmation of receiving the amount`
+              : `Settlement confirmation request sent to debtor (${contact.name}) and awaiting their approval to settle the debt`)
       );
       return;
     }
@@ -7450,8 +7461,8 @@ export default function App() {
     const isOnline = activeAccount.mode === 'ONLINE';
     const myUserClean = (authUser?.username || activeAccount.username || activeAccount.name || '').replace(/^@+/, '').trim().toLowerCase();
     const normSigned = getNormalizedSignedAmount(tx, myUserClean);
-    const isDatedExpense = tx.flowType === 'EXPENSE' || (tx.isDirectCashflow && tx.signedAmount < 0);
-    const isDatedIncome = tx.flowType === 'INCOME' || (tx.isDirectCashflow && tx.signedAmount > 0);
+    const isDatedExpense = tx.flowType === 'EXPENSE' || ((tx.isDirectCashflow || tx.isRequestCashflow) && tx.signedAmount < 0);
+    const isDatedIncome = tx.flowType === 'INCOME' || ((tx.isDirectCashflow || tx.isRequestCashflow) && tx.signedAmount > 0);
     const isDebtor = isDatedExpense
       ? true
       : isDatedIncome
@@ -7495,26 +7506,43 @@ export default function App() {
       paymentMeta!.exchangeRate > 0;
 
     // ==========================================
-    // CASE A: ONLINE DEBTOR REQUESTS SETTLEMENT
+    // CASE A: ONLINE REQUEST TRANSACTION SETTLEMENT (BOTH DEBTOR & CREDITOR)
     // ==========================================
-    // The debtor CANNOT settle unilaterally with friend! A formal settlement request MUST be sent to the creditor for confirmation.
-    // Direct debts (!tx.isDirectDebt === false) settle immediately.
-    if (isOnline && isDebtor && authUser && !tx.isDirectCashflow && !tx.isDirectDebt && (tx.targetUsername || tx.senderUsername) && !tx.contactId?.startsWith('c-local-') && !tx.contactId?.startsWith('c-online-local-')) {
-      const claimWalletCurr = settingsRef.current.walletCurrency || 'USD';
-      const requiredCashForClaim = Math.abs(convertForTransaction(tx, payAmt, txCurr, claimWalletCurr));
-      const currentCashForClaim = typeof currentWalletCashRef.current === 'number'
-        ? currentWalletCashRef.current
-        : (settingsRef.current.currentWalletCash ?? 0);
-      if (currentCashForClaim - requiredCashForClaim < -0.001) {
-        const formattedCurrent = formatRawInCurrency(currentCashForClaim, claimWalletCurr, isArabic);
-        const formattedRequired = formatRawInCurrency(requiredCashForClaim, claimWalletCurr, isArabic);
-        const formattedDeficit = formatRawInCurrency(Math.abs(currentCashForClaim - requiredCashForClaim), claimWalletCurr, isArabic);
-        showToast(
-          isArabic
-            ? `⛔ لا يمكن إرسال طلب السداد بمبلغ (${formattedRequired}) لأن رصيد محفظتك (${formattedCurrent}) غير كافٍ، وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى شحن المحفظة أولاً.`
-            : `⛔ Cannot send settlement request of (${formattedRequired}) because your wallet balance (${formattedCurrent}) is insufficient and will become negative with a deficit of (${formattedDeficit}). Please top up wallet first.`
-        );
-        return;
+    // Neither Debtor nor Creditor settles a bilateral Request transaction unilaterally!
+    // A formal settlement request MUST be sent to the counterparty for confirmation.
+    // Direct debts (tx.isDirectDebt || local contacts) settle immediately in Case B.
+    const isBilateralDatedReqSingle = Boolean(
+      tx.isRequestCashflow &&
+      tx.dueDate &&
+      !tx.isDirectCashflow &&
+      (Boolean(tx.targetUsername) || Boolean(tx.senderUsername))
+    );
+    const isDirectSingleTx = Boolean(
+      tx.isDirectDebt ||
+      (tx.isDirectCashflow && !tx.isRequestCashflow) ||
+      ((tx.flowType === 'INCOME' || tx.flowType === 'EXPENSE') && !isBilateralDatedReqSingle) ||
+      (!tx.targetUsername && !tx.senderUsername) ||
+      tx.contactId?.startsWith('c-local-') ||
+      tx.contactId?.startsWith('c-online-local-')
+    );
+    if (isOnline && authUser && !isDirectSingleTx) {
+      if (isDebtor) {
+        const claimWalletCurr = settingsRef.current.walletCurrency || 'USD';
+        const requiredCashForClaim = Math.abs(convertForTransaction(tx, payAmt, txCurr, claimWalletCurr));
+        const currentCashForClaim = typeof currentWalletCashRef.current === 'number'
+          ? currentWalletCashRef.current
+          : (settingsRef.current.currentWalletCash ?? 0);
+        if (currentCashForClaim - requiredCashForClaim < -0.001) {
+          const formattedCurrent = formatRawInCurrency(currentCashForClaim, claimWalletCurr, isArabic);
+          const formattedRequired = formatRawInCurrency(requiredCashForClaim, claimWalletCurr, isArabic);
+          const formattedDeficit = formatRawInCurrency(Math.abs(currentCashForClaim - requiredCashForClaim), claimWalletCurr, isArabic);
+          showToast(
+            isArabic
+              ? `⛔ لا يمكن إرسال طلب السداد بمبلغ (${formattedRequired}) لأن رصيد محفظتك (${formattedCurrent}) غير كافٍ، وسيصبح سالباً بعجز قدره (${formattedDeficit}). يرجى شحن المحفظة أولاً.`
+              : `⛔ Cannot send settlement request of (${formattedRequired}) because your wallet balance (${formattedCurrent}) is insufficient and will become negative with a deficit of (${formattedDeficit}). Please top up wallet first.`
+          );
+          return;
+        }
       }
 
       const targetContactUsername = resolveContactPeerUsername(targetContact);
@@ -7569,7 +7597,7 @@ export default function App() {
       const settleNowIso = new Date(settleNowMs).toISOString();
       const repaymentRecord = {
         repaymentId: `rep_${Date.now()}`,
-        payerUsername: authUser.username,
+        payerUsername: isDebtor ? authUser.username : targetUserClean,
         amount: payAmt,
         paidAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
         paymentCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
@@ -7603,14 +7631,14 @@ export default function App() {
         ...(singleSettleLinkedIds.length > 0 ? { settledDebtIds: singleSettleLinkedIds } : {}),
         contactId: targetContact?.id || tx.contactId,
         contactName: tx.contactName,
-        signedAmount: -convertForTransaction(tx, payAmt, txCurr, 'USD'),
+        signedAmount: (isDebtor ? -1 : 1) * convertForTransaction(tx, payAmt, txCurr, 'USD'),
         originalAmount: isCrossCurrency ? paymentMeta!.paidAmount : payAmt,
         originalCurrency: isCrossCurrency ? paymentMeta!.paymentCurrency : txCurr,
         category: 'Loan & Repayment',
         note: repaymentRecord.note,
         date: settleNowIso,
-        settled: false, // NOT settled until creditor approves!
-        flowType: 'YOU_PAID_THEM',
+        settled: false, // NOT settled until counterparty approves!
+        flowType: isDebtor ? 'YOU_PAID_THEM' : 'THEY_GAVE_YOU',
         subType: isPartial ? 'SETTLEMENT' : 'FULL_SETTLEMENT',
         fullSettlement: !isPartial,
         mode: 'ONLINE',
@@ -7704,8 +7732,12 @@ export default function App() {
 
       showToast(
         isArabic
-          ? `✓ تم إرسال طلب السداد (${payAmt} ${txCurr}) إلى الدائن (${tx.contactName}) وبانتظار تأكيد استلامه للمبلغ لتصفية الدين`
-          : `✓ Settlement request (${payAmt} ${txCurr}) sent to creditor (${tx.contactName}) and awaiting their confirmation of receiving the amount to settle the debt`
+          ? (isDebtor
+              ? `✓ تم إرسال طلب السداد (${payAmt} ${txCurr}) إلى الدائن (${tx.contactName}) وبانتظار تأكيد استلامه للمبلغ لتصفية الدين`
+              : `✓ تم إرسال طلب تأكيد السداد (${payAmt} ${txCurr}) إلى المدين (${tx.contactName}) وبانتظار موافقته لتصفية الدين`)
+          : (isDebtor
+              ? `✓ Settlement request (${payAmt} ${txCurr}) sent to creditor (${tx.contactName}) and awaiting their confirmation of receiving the amount to settle the debt`
+              : `✓ Settlement confirmation request (${payAmt} ${txCurr}) sent to debtor (${tx.contactName}) and awaiting their approval to settle the debt`)
       );
       return;
     }
@@ -9193,7 +9225,7 @@ export default function App() {
               }),
             onForceLogout: (err) => forcedLogoutHandlerRef.current(err),
             onRollback: (err) => rollbackDirectEdit(err),
-            onCommit: (resWalletCash) => {
+            onCommit: (resWalletCash, res) => {
               const { serverCash, differsFromOptimistic } = resolveAuthoritativeDirectCash(
                 resWalletCash,
                 updatedWalletCash
@@ -9209,9 +9241,29 @@ export default function App() {
                 apiService.updateSessionUser({ walletCash: serverCash });
                 saveRegisteredUser({ ...authUser, walletCash: serverCash });
               }
+              let committedDirectTxs = transactionsRef.current || updatedTxs;
+              const srvDirectTx = (res as any)?.transaction as Transaction | undefined;
+              if (srvDirectTx?.id) {
+                const directAliases = new Set(expandClientTxAliases(srvDirectTx.id));
+                committedDirectTxs = deduplicateLedgerTransactions(
+                  committedDirectTxs.map((ct) => {
+                    if (!directAliases.has(ct.id)) return ct;
+                    const rec = reconcilePendingAmountModification(ct, srvDirectTx);
+                    return {
+                      ...ct,
+                      ...srvDirectTx,
+                      signedAmount: ct.signedAmount,
+                      amountModificationHistory: rec.amountModificationHistory,
+                    };
+                  })
+                );
+                transactionsRef.current = committedDirectTxs;
+                setTransactions(committedDirectTxs);
+                storageService.saveTransactions(committedDirectTxs, activeAccount.id, activeAccount.mode);
+              }
               syncCurrentLedger(
                 contactsRef.current || nextContacts,
-                transactionsRef.current || updatedTxs,
+                committedDirectTxs,
                 serverCash,
                 syncedSettings
               );
@@ -9424,7 +9476,7 @@ export default function App() {
               newReasons: updatedReasons,
               editKind: isSinglePartyDirect ? 'DIRECT_EDIT' : (metadataOnly ? 'METADATA' : 'AMOUNT'),
               modifiedAt: nowIso,
-              reason: updates.newNote,
+              reason: updates.newNote ? updates.newNote.trim() || undefined : undefined,
               status: 'APPLIED_DIRECTLY',
             });
           }
@@ -9532,7 +9584,7 @@ export default function App() {
               onCommit: (resWalletCash, res) => {
                 let finalCase2WalletCash = updatedWalletCash;
                 let finalCase2Settings = updatedSettings;
-                let finalCase2Txs = updatedTxs;
+                let finalCase2Txs = transactionsRef.current || updatedTxs;
                 if (typeof resWalletCash === 'number') {
                   finalCase2WalletCash = resWalletCash;
                   currentWalletCashRef.current = resWalletCash;
@@ -9545,8 +9597,26 @@ export default function App() {
                   apiService.updateSessionUser({ walletCash: resWalletCash });
                   saveRegisteredUser({ ...authUser, walletCash: resWalletCash });
                 }
-                if (isSinglePartyDirect && (res as any).serverWalletApplied) {
-                  finalCase2Txs = updatedTxs.map((ut) =>
+                const srvModTx = (res as any)?.transaction as Transaction | undefined;
+                if (srvModTx?.id) {
+                  finalCase2Txs = deduplicateLedgerTransactions(
+                    finalCase2Txs.map((ut) => {
+                      if (isSettlementTransaction(ut) || !isSameDebt(ut, tx)) return ut;
+                      const rec = reconcilePendingAmountModification(ut, srvModTx);
+                      return {
+                        ...ut,
+                        ...srvModTx,
+                        signedAmount: ut.signedAmount,
+                        amountModificationHistory: rec.amountModificationHistory,
+                        ...(isSinglePartyDirect && (res as any).serverWalletApplied ? { serverWalletApplied: true } : {}),
+                      };
+                    })
+                  );
+                  transactionsRef.current = finalCase2Txs;
+                  setTransactions(finalCase2Txs);
+                  storageService.saveTransactions(finalCase2Txs, activeAccount.id, activeAccount.mode);
+                } else if (isSinglePartyDirect && (res as any).serverWalletApplied) {
+                  finalCase2Txs = finalCase2Txs.map((ut) =>
                     !isSettlementTransaction(ut) && isSameDebt(ut, tx)
                       ? { ...ut, serverWalletApplied: true }
                       : ut
@@ -9555,7 +9625,7 @@ export default function App() {
                   setTransactions(finalCase2Txs);
                   storageService.saveTransactions(finalCase2Txs, activeAccount.id, activeAccount.mode);
                 }
-                syncCurrentLedger(updatedContacts, finalCase2Txs, finalCase2WalletCash, finalCase2Settings);
+                syncCurrentLedger(contactsRef.current || updatedContacts, finalCase2Txs, finalCase2WalletCash, finalCase2Settings);
                 if (Array.isArray((res as any)?.deletedNotificationIds) && (res as any).deletedNotificationIds.length > 0) {
                   notificationService.mergeServerNotifications([], activeAccount.id, (res as any).deletedNotificationIds);
                 }
@@ -10922,7 +10992,39 @@ export default function App() {
         verifyDebtIdSet.add(alias);
       }
     }
-    const payerUserClean = (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
+    const linkedDebtForVerify = isSettlementTx && verifyDebtIdSet.size > 0
+      ? verifyTxsSnap.find((d) => !isSettlementTransaction(d) && ((d.id && verifyDebtIdSet.has(d.id)) || (d.originalTxId && verifyDebtIdSet.has(d.originalTxId))))
+      : undefined;
+    const isResponderPayerForSettle = isSettlementTx && Boolean(
+      targetTx?.flowType === 'YOU_PAID_THEM' ||
+      (targetTx?.signedAmount ?? 0) < 0 ||
+      (linkedDebtForVerify && (
+        (linkedDebtForVerify.isRequestCashflow && (linkedDebtForVerify.flowType === 'EXPENSE' || linkedDebtForVerify.requestCashflowKind === 'EXPENSE' || (linkedDebtForVerify.signedAmount || 0) < 0)) ||
+        (!linkedDebtForVerify.isRequestCashflow && getNormalizedSignedAmount(linkedDebtForVerify, currentClean) > 0)
+      ))
+    );
+    const payerUserClean = isResponderPayerForSettle
+      ? currentClean
+      : (targetTx?.senderUsername || targetTx?.contactName || '').replace(/^@+/, '').trim().toLowerCase();
+    const counterpartyMatchClean = isResponderPayerForSettle
+      ? senderClean
+      : payerUserClean;
+
+    const cashBeforeVerify = typeof currentWalletCashRef.current === 'number'
+      ? currentWalletCashRef.current
+      : (settingsRef.current.currentWalletCash ?? 0);
+    if (isSettlementTx && actionType === 'CONFIRM' && isResponderPayerForSettle) {
+      const preCheckWalletCurr = settingsRef.current.walletCurrency || 'USD';
+      const preCheckCashDelta = convertForTransaction(linkedDebtForVerify || targetTx, settleAmt, targetTx?.originalCurrency || 'USD', preCheckWalletCurr);
+      if ((cashBeforeVerify - preCheckCashDelta) < -0.001) {
+        showToast(
+          isArabic
+            ? `⛔ رصيد المحفظة غير كافٍ للموافقة على السداد (${formatRawInCurrency(cashBeforeVerify, preCheckWalletCurr, true)}). المطلوب: ${formatRawInCurrency(preCheckCashDelta, preCheckWalletCurr, true)}`
+            : `⛔ Insufficient wallet balance to approve settlement (${formatRawInCurrency(cashBeforeVerify, preCheckWalletCurr, false)}). Required: ${formatRawInCurrency(preCheckCashDelta, preCheckWalletCurr, false)}`
+        );
+        return;
+      }
+    }
 
     // Pre-allocate FIFO multi-debt partial settlement updates before mapping
     const partialVerifyDebtUpdates = new Map<string, Transaction>();
@@ -10975,8 +11077,12 @@ export default function App() {
             exchangeRate: isCross && paidSliceInPayCurr > 0 ? settleInDebt / paidSliceInPayCurr : 1,
             date: verifyNowIso,
             note: isArabic
-              ? `تم تأكيد استلام سداد بقيمة ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`
-              : `Receipt of payment of ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`,
+              ? (isResponderPayerForSettle
+                  ? `تم تأكيد سداد بقيمة ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`
+                  : `تم تأكيد استلام سداد بقيمة ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`)
+              : (isResponderPayerForSettle
+                  ? `Payment of ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`
+                  : `Receipt of payment of ${roundCurrencyAmount(paidSliceInPayCurr, payCurr)} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`),
           });
           const updatedDebt: Transaction = {
             ...d,
@@ -11043,6 +11149,9 @@ export default function App() {
         );
 
         const isBelongingToFriend = Boolean(
+          (cleanUsername(tx.targetUsername) === counterpartyMatchClean) ||
+          (cleanUsername(tx.senderUsername) === counterpartyMatchClean) ||
+          (cleanUsername(tx.contactName) === counterpartyMatchClean) ||
           (cleanUsername(tx.targetUsername) === payerUserClean) ||
           (cleanUsername(tx.senderUsername) === payerUserClean) ||
           (cleanUsername(tx.contactName) === payerUserClean) ||
@@ -11070,8 +11179,12 @@ export default function App() {
                 amount: curRem,
                 date: verifyNowIso,
                 note: isArabic
-                  ? `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`
-                  : `Receipt of full debt payment and settlement confirmed by ${activeAccount.name} ✓`,
+                  ? (isResponderPayerForSettle
+                      ? `تم تأكيد سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`
+                      : `تم تأكيد استلام سداد وتصفية كامل الدين بواسطة ${activeAccount.name} ✓`)
+                  : (isResponderPayerForSettle
+                      ? `Full debt payment and settlement confirmed by ${activeAccount.name} ✓`
+                      : `Receipt of full debt payment and settlement confirmed by ${activeAccount.name} ✓`),
               });
               const updatedDebt: Transaction = {
                 ...tx,
@@ -11130,8 +11243,12 @@ export default function App() {
               exchangeRate: isCross && settleAmt > 0 ? settleInDebt / settleAmt : 1,
               date: new Date().toISOString(),
               note: isArabic
-                ? `تم تأكيد استلام سداد بقيمة ${settleAmt} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`
-                : `Receipt of payment of ${settleAmt} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`,
+                ? (isResponderPayerForSettle
+                    ? `تم تأكيد سداد بقيمة ${settleAmt} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`
+                    : `تم تأكيد استلام سداد بقيمة ${settleAmt} ${payCurr}${isCross ? ` (يعادل ${settleInDebt} ${debtCurr})` : ''} بواسطة ${activeAccount.name} ✓`)
+                : (isResponderPayerForSettle
+                    ? `Payment of ${settleAmt} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`
+                    : `Receipt of payment of ${settleAmt} ${payCurr}${isCross ? ` (equiv. ${settleInDebt} ${debtCurr})` : ''} confirmed by ${activeAccount.name} ✓`),
             });
             const updatedDebt: Transaction = {
               ...tx,
@@ -11158,10 +11275,7 @@ export default function App() {
       return tx;
     });
 
-    // Credit cash to creditor upon confirming receipt of payment, OR to borrower upon confirming received loan/debt
-    const cashBeforeVerify = typeof currentWalletCashRef.current === 'number'
-      ? currentWalletCashRef.current
-      : (settingsRef.current.currentWalletCash ?? 0);
+    // Credit cash to creditor upon confirming receipt of payment, deduct from debtor upon approving creditor's settlement claim
     let nextWalletCash = cashBeforeVerify;
     let walletCashDeltaApplied = 0;
     let nextSettingsForSync = settingsRef.current;
@@ -11171,11 +11285,10 @@ export default function App() {
       const isZeroDecWallet = ['LBP', 'IQD', 'JPY', 'IRR'].includes(walletCurr);
       const roundWallet = (val: number) => (isZeroDecWallet ? Math.round(val) : Math.round(val * 100) / 100);
       if (isSettlementTx) {
-        const linkedDebtForVerify = verifyDebtIdSet.size > 0
-          ? verifyTxsSnap.find((d) => !isSettlementTransaction(d) && ((d.id && verifyDebtIdSet.has(d.id)) || (d.originalTxId && verifyDebtIdSet.has(d.originalTxId))))
-          : undefined;
-        const cashReceived = convertForTransaction(linkedDebtForVerify || targetTx, settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
-        nextWalletCash = roundWallet(nextWalletCash + cashReceived);
+        const cashDelta = convertForTransaction(linkedDebtForVerify || targetTx, settleAmt, targetTx?.originalCurrency || 'USD', walletCurr);
+        nextWalletCash = isResponderPayerForSettle
+          ? Math.max(0, roundWallet(nextWalletCash - cashDelta))
+          : roundWallet(nextWalletCash + cashDelta);
         walletCashDeltaApplied = nextWalletCash - cashBeforeVerify;
         const updatedSettings = { ...settingsRef.current, currentWalletCash: nextWalletCash };
         nextSettingsForSync = updatedSettings;
@@ -11790,7 +11903,7 @@ export default function App() {
     );
   };
 
-  // Debt Due Date Extension & Professional Reminder Handlers
+  // Debt Due Date Extension / Shortening & Professional Reminder Handlers
   const handleExtendDebtDirect = (txId: string, newDueDate: string, reason?: string) => {
     if (!requireOnlineNetworkForAction()) return;
     const prevTxsExtDirect = transactionsRef.current || transactions;
@@ -11799,6 +11912,15 @@ export default function App() {
       showToast(isArabic ? '⛔ هذا السجل مقفل ولا يمكن تمديد مهلته' : '⛔ This locked record cannot be extended');
       return;
     }
+    const prevDueMs = targetTx?.dueDate ? new Date(targetTx.dueDate).getTime() : NaN;
+    const nextDueMs = newDueDate ? new Date(newDueDate).getTime() : NaN;
+    const isShort = Boolean(!isNaN(prevDueMs) && !isNaN(nextDueMs) && nextDueMs < prevDueMs);
+    const isDirectExt = isDirectOnlyTransaction(targetTx);
+    if (!isDirectExt && isShort) {
+      handleRequestDebtExtension(txId, newDueDate, reason);
+      return;
+    }
+
     const updatedTxs = prevTxsExtDirect.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -11809,6 +11931,7 @@ export default function App() {
           extendedAt: new Date().toISOString(),
           reason,
           status: 'DIRECT',
+          isShortening: isShort,
         });
         const updated: Transaction = {
           ...t,
@@ -11826,7 +11949,7 @@ export default function App() {
     transactionsRef.current = updatedTxs;
     storageService.saveTransactions(updatedTxs, activeAccount.id, activeAccount.mode);
 
-    if (activeAccount.mode === 'ONLINE' && authUser && isNetworkOnline && !isDirectOnlyTransaction(targetTx)) {
+    if (activeAccount.mode === 'ONLINE' && authUser && isNetworkOnline && !isDirectExt) {
       const myU = authUser.username.toLowerCase().replace(/^@+/, '');
       const sU = (targetTx?.senderUsername || '').toLowerCase().replace(/^@+/, '');
       const tU = (targetTx?.targetUsername || '').toLowerCase().replace(/^@+/, '');
@@ -11838,7 +11961,7 @@ export default function App() {
         syncCurrentLedger(contactsRef.current, prevTxsExtDirect);
         showToast(
           translateServerMessage(errMsg, settingsRef.current.language) ||
-            (isArabic ? '⚠️ تعذر تأكيد تمديد الأجل في السيرفر، تم التراجع' : '⚠️ Server rejected extension; local changes reverted')
+            (isArabic ? '⚠️ تعذر تأكيد تعديل الأجل في السيرفر، تم التراجع' : '⚠️ Server rejected deadline update; local changes reverted')
         );
       };
       runTrackedMutation(
@@ -11878,7 +12001,6 @@ export default function App() {
     }
 
     // Request-only notification for counterparty (never self-notify and never notify on Direct transactions)
-    const isDirectExt = isDirectOnlyTransaction(targetTx);
     if (!isDirectExt) {
       const myU = cleanUsername(authUser?.username || activeAccount.name);
       const sU = cleanUsername(targetTx?.senderUsername);
@@ -11898,6 +12020,7 @@ export default function App() {
           amount: extAmt,
           currency: extCurr,
           isArabic,
+          isShortening: isShort,
         });
         notificationService.addNotification({
           type: 'DEBT_EXTENDED',
@@ -11912,12 +12035,17 @@ export default function App() {
             contactName: activeAccount.name,
             counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
             requestKind: 'EXTENSION',
+            isShortening: isShort,
           },
         }, counterAccount.id);
       }
     }
 
-    showToast(isArabic ? '✓ تم تمديد مهلة الدين مباشرة بنجاح' : '✓ Debt due date extended directly successfully');
+    showToast(
+      isShort
+        ? (isArabic ? '✓ تم تقصير مهلة المعاملة مباشرة بنجاح' : '✓ Transaction due date shortened directly')
+        : (isArabic ? '✓ تم تمديد مهلة الدين مباشرة بنجاح' : '✓ Debt due date extended directly successfully')
+    );
   };
 
   const handleRequestDebtExtension = (txId: string, newDueDate: string, reason?: string) => {
@@ -11928,17 +12056,26 @@ export default function App() {
       showToast(isArabic ? '⛔ هذا السجل مقفل ولا يمكن طلب تمديده' : '⛔ This locked record cannot be extended');
       return;
     }
+    const prevDueMs = targetTx?.dueDate ? new Date(targetTx.dueDate).getTime() : NaN;
+    const nextDueMs = newDueDate ? new Date(newDueDate).getTime() : NaN;
+    const isShort = Boolean(!isNaN(prevDueMs) && !isNaN(nextDueMs) && nextDueMs < prevDueMs);
+    const isCreditorRole = targetTx
+      ? (targetTx.isRequestCashflow
+          ? (targetTx.flowType === 'INCOME' || targetTx.requestCashflowKind === 'INCOME' || targetTx.signedAmount > 0)
+          : targetTx.signedAmount < 0)
+      : false;
     const updatedTxs = prevTxsExtReq.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         return {
           ...t,
           pendingExtension: {
             requestedBy: authUser?.username || activeAccount.name,
-            requestedByRole: 'DEBTOR' as const,
+            requestedByRole: isCreditorRole ? ('CREDITOR' as const) : ('DEBTOR' as const),
             newDueDate,
             reason,
             status: 'PENDING' as const,
             requestedAt: new Date().toISOString(),
+            isShortening: isShort,
           },
           updatedAt: new Date().toISOString(),
         };
@@ -11962,7 +12099,7 @@ export default function App() {
         syncCurrentLedger(contactsRef.current, prevTxsExtReq);
         showToast(
           translateServerMessage(errMsg, settingsRef.current.language) ||
-            (isArabic ? '⚠️ تعذر إرسال طلب التمديد للسيرفر، تم التراجع' : '⚠️ Server rejected extension request; local changes reverted')
+            (isArabic ? '⚠️ تعذر إرسال طلب المهلة للسيرفر، تم التراجع' : '⚠️ Server rejected deadline request; local changes reverted')
         );
       };
       runTrackedMutation(
@@ -12001,7 +12138,7 @@ export default function App() {
       syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
-    // Notify ONLY receiver (creditor) if in local account list; never self-notify requester
+    // Notify ONLY counterparty if in local account list; never self-notify requester
     if (!isDirectOnlyTransaction(targetTx)) {
       const myU = cleanUsername(authUser?.username || activeAccount.name);
       const sU = cleanUsername(targetTx?.senderUsername);
@@ -12020,6 +12157,7 @@ export default function App() {
           amount: extAmt,
           currency: extCurr,
           isArabic,
+          isShortening: isShort,
         });
         notificationService.addNotification({
           type: 'DEBT_EXTENSION_REQUESTED',
@@ -12033,15 +12171,20 @@ export default function App() {
             contactName: activeAccount.name,
             counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
             requestKind: 'EXTENSION',
+            isShortening: isShort,
           },
         }, counterAccount.id);
       }
     }
 
     showToast(
-      isArabic
-        ? 'تم إرسال طلب تمديد المهلة إلى الدائن وبانتظار موافقته'
-        : 'Due date extension request sent to creditor and awaiting approval'
+      isShort
+        ? (isArabic
+            ? 'تم إرسال طلب تقصير المهلة إلى الطرف الآخر وبانتظار موافقته'
+            : 'Deadline shortening request sent to counterparty and awaiting approval')
+        : (isArabic
+            ? 'تم إرسال طلب تمديد المهلة إلى الدائن وبانتظار موافقته'
+            : 'Due date extension request sent to creditor and awaiting approval')
     );
   };
 
@@ -12051,6 +12194,12 @@ export default function App() {
     const targetTx = prevTxsExtAccept.find((t) => t.id === txId);
     if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) return;
     const newDue = targetTx?.pendingExtension?.newDueDate || new Date(Date.now() + 7 * 86400000).toISOString();
+    const prevDueMs = targetTx?.dueDate ? new Date(targetTx.dueDate).getTime() : NaN;
+    const newDueMs = newDue ? new Date(newDue).getTime() : NaN;
+    const isShort = Boolean(
+      targetTx?.pendingExtension?.isShortening ??
+      (!isNaN(prevDueMs) && !isNaN(newDueMs) && newDueMs < prevDueMs)
+    );
     const updatedTxs = prevTxsExtAccept.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -12061,6 +12210,7 @@ export default function App() {
           extendedAt: new Date().toISOString(),
           reason: t.pendingExtension?.reason,
           status: 'ACCEPTED',
+          isShortening: isShort,
         });
         const updated: Transaction = {
           ...t,
@@ -12087,7 +12237,7 @@ export default function App() {
         syncCurrentLedger(contactsRef.current, prevTxsExtAccept);
         showToast(
           translateServerMessage(errMsg, settingsRef.current.language) ||
-            (isArabic ? '⚠️ تعذر تأكيد قبول التمديد في السيرفر، تم التراجع' : '⚠️ Server rejected extension acceptance; local changes reverted')
+            (isArabic ? '⚠️ تعذر تأكيد قبول طلب المهلة في السيرفر، تم التراجع' : '⚠️ Server rejected deadline acceptance; local changes reverted')
         );
       };
       runTrackedMutation(
@@ -12128,7 +12278,7 @@ export default function App() {
       syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
-    // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
+    // Notify ONLY requester if in local account list; never self-notify responder
     if (!isDirectOnlyTransaction(targetTx)) {
       const myU = cleanUsername(authUser?.username || activeAccount.name);
       const reqU = cleanUsername(targetTx?.pendingExtension?.requestedBy);
@@ -12151,6 +12301,7 @@ export default function App() {
           amount: extAmt,
           currency: extCurr,
           isArabic,
+          isShortening: isShort,
         });
         notificationService.addNotification({
           type: 'DEBT_EXTENSION_ACCEPTED',
@@ -12165,12 +12316,17 @@ export default function App() {
             contactName: activeAccount.name,
             counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
             requestKind: 'EXTENSION',
+            isShortening: isShort,
           },
         }, counterAccount.id);
       }
     }
 
-    showToast(isArabic ? '✓ تمت الموافقة على تمديد المهلة بنجاح' : '✓ Due date extension approved successfully');
+    showToast(
+      isShort
+        ? (isArabic ? '✓ تمت الموافقة على تقصير المهلة بنجاح' : '✓ Deadline shortening approved successfully')
+        : (isArabic ? '✓ تمت الموافقة على تمديد المهلة بنجاح' : '✓ Due date extension approved successfully')
+    );
   };
 
   const handleRejectDebtExtension = (txId: string) => {
@@ -12178,6 +12334,12 @@ export default function App() {
     const prevTxsExtReject = transactionsRef.current || transactions;
     const targetTx = prevTxsExtReject.find((t) => t.id === txId);
     if (targetTx && isTransactionImmutableHistoryRecord(targetTx)) return;
+    const prevDueMs = targetTx?.dueDate ? new Date(targetTx.dueDate).getTime() : NaN;
+    const pendDueMs = targetTx?.pendingExtension?.newDueDate ? new Date(targetTx.pendingExtension.newDueDate).getTime() : NaN;
+    const isShort = Boolean(
+      targetTx?.pendingExtension?.isShortening ??
+      (!isNaN(prevDueMs) && !isNaN(pendDueMs) && pendDueMs < prevDueMs)
+    );
     const updatedTxs = prevTxsExtReject.map((t) => {
       if (!isSettlementTransaction(t) && (targetTx ? isSameDebt(t, targetTx) : expandClientTxAliases(t.id).includes(txId))) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -12186,8 +12348,9 @@ export default function App() {
           previousDueDate: t.dueDate,
           newDueDate: t.pendingExtension?.newDueDate || '',
           extendedAt: new Date().toISOString(),
-          reason: '[مرفوض] تم رفض طلب التمديد',
+          reason: isShort ? '[مرفوض] تم رفض طلب التقصير' : '[مرفوض] تم رفض طلب التمديد',
           status: 'REJECTED',
+          isShortening: isShort,
         });
         const updated: Transaction = {
           ...t,
@@ -12217,7 +12380,7 @@ export default function App() {
         syncCurrentLedger(contactsRef.current, prevTxsExtReject);
         showToast(
           translateServerMessage(errMsg, settingsRef.current.language) ||
-            (isArabic ? '⚠️ تعذر تأكيد رفض التمديد في السيرفر، تم التراجع' : '⚠️ Server rejected extension rejection; local changes reverted')
+            (isArabic ? '⚠️ تعذر تأكيد رفض الطلب في السيرفر، تم التراجع' : '⚠️ Server rejected deadline rejection; local changes reverted')
         );
       };
       runTrackedMutation(
@@ -12258,7 +12421,7 @@ export default function App() {
       syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
-    // Notify ONLY requester (debtor) if in local account list; never self-notify creditor
+    // Notify ONLY requester if in local account list; never self-notify responder
     if (!isDirectOnlyTransaction(targetTx)) {
       const myU = cleanUsername(authUser?.username || activeAccount.name);
       const reqU = cleanUsername(targetTx?.pendingExtension?.requestedBy);
@@ -12282,6 +12445,7 @@ export default function App() {
           amount: extAmt,
           currency: extCurr,
           isArabic,
+          isShortening: isShort,
         });
         notificationService.addNotification({
           type: 'DEBT_EXTENSION_REJECTED',
@@ -12294,12 +12458,17 @@ export default function App() {
             contactName: activeAccount.name,
             counterUsername: (authUser?.username || activeAccount.name).replace(/^@+/, ''),
             requestKind: 'EXTENSION',
+            isShortening: isShort,
           },
         }, counterAccount.id);
       }
     }
 
-    showToast(isArabic ? 'تم رفض طلب التمديد' : 'Extension request rejected');
+    showToast(
+      isShort
+        ? (isArabic ? 'تم رفض طلب تقصير المهلة' : 'Shortening request rejected')
+        : (isArabic ? 'تم رفض طلب التمديد' : 'Extension request rejected')
+    );
   };
 
   const handleCancelDebtExtension = (txId: string) => {
@@ -12307,6 +12476,12 @@ export default function App() {
     const prevTxsExtCancel = transactionsRef.current || transactions;
     const targetTx = prevTxsExtCancel.find((t) => t.id === txId);
     if (!targetTx || isTransactionImmutableHistoryRecord(targetTx)) return;
+    const prevDueMs = targetTx?.dueDate ? new Date(targetTx.dueDate).getTime() : NaN;
+    const pendDueMs = targetTx?.pendingExtension?.newDueDate ? new Date(targetTx.pendingExtension.newDueDate).getTime() : NaN;
+    const isShort = Boolean(
+      targetTx?.pendingExtension?.isShortening ??
+      (!isNaN(prevDueMs) && !isNaN(pendDueMs) && pendDueMs < prevDueMs)
+    );
     const updatedTxs = prevTxsExtCancel.map((t) => {
       if (!isSettlementTransaction(t) && isSameDebt(t, targetTx)) {
         const history = Array.isArray(t.extensionHistory) ? [...t.extensionHistory] : [];
@@ -12315,8 +12490,9 @@ export default function App() {
           previousDueDate: t.dueDate,
           newDueDate: t.pendingExtension?.newDueDate || '',
           extendedAt: new Date().toISOString(),
-          reason: '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه',
+          reason: isShort ? '[ملغى] تم سحب وإلغاء طلب تقصير المهلة بواسطة مقدمه' : '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه',
           status: 'CANCELLED',
+          isShortening: isShort,
         });
         const updated: Transaction = {
           ...t,
@@ -12345,7 +12521,7 @@ export default function App() {
         syncCurrentLedger(contactsRef.current, prevTxsExtCancel);
         showToast(
           translateServerMessage(errMsg, settingsRef.current.language) ||
-            (isArabic ? '⚠️ تعذر سحب طلب التمديد في السيرفر، تم التراجع' : '⚠️ Could not cancel extension request; local state reverted')
+            (isArabic ? '⚠️ تعذر سحب الطلب في السيرفر، تم التراجع' : '⚠️ Could not cancel deadline request; local state reverted')
         );
       };
       runTrackedMutation(
@@ -12391,7 +12567,11 @@ export default function App() {
       syncCurrentLedger(contactsRef.current, updatedTxs);
     }
 
-    showToast(isArabic ? '✓ تم سحب وإلغاء طلب التمديد بنجاح' : '✓ Extension request withdrawn and cancelled');
+    showToast(
+      isShort
+        ? (isArabic ? '✓ تم سحب وإلغاء طلب تقصير المهلة بنجاح' : '✓ Shortening request withdrawn and cancelled')
+        : (isArabic ? '✓ تم سحب وإلغاء طلب التمديد بنجاح' : '✓ Extension request withdrawn and cancelled')
+    );
   };
 
   const [inFlightReminderTxId, setInFlightReminderTxId] = useState<string | null>(null);

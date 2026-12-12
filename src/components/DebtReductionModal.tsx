@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { HeartHandshake, CheckCircle2, X } from 'lucide-react';
+import { HeartHandshake, CheckCircle2, X, AlertCircle } from 'lucide-react';
 import { Transaction, CurrencyCode } from '../types';
 import { formatRawInCurrency, convertForTransaction, roundCurrencyAmount, isZeroDecimalCurrency } from '../utils/currencyRates';
 import { Language, TRANSLATIONS } from '../utils/translations';
 import { parseSignedAmount } from '../utils/smartParser';
+import { isWaiverLimitReachedInLast24Hours, getUnifiedLimitReachedMessage } from '../utils/debtMatching';
 
 interface DebtReductionModalProps {
   isOpen: boolean;
@@ -53,6 +54,8 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
 
   if (!isOpen || !transaction) return null;
 
+  const isWaiveLimitReached = isWaiverLimitReachedInLast24Hours(transaction);
+
   const fullTol = isZeroDecimalCurrency(activeCurrency) ? 0.5 : 0.005;
   const parsedRed = parseSignedAmount(reductionInput);
   const validReduction = parsedRed.isValid && parsedRed.amount > 0 ? parsedRed.amount : 0;
@@ -63,7 +66,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || isWaiveLimitReached) return;
 
     if (!parsedRed.isValid || validReduction <= 0) {
       setError(
@@ -211,6 +214,13 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
             />
           </div>
 
+          {isWaiveLimitReached && (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-500" />
+              <span>{getUnifiedLimitReachedMessage(isArabic)}</span>
+            </div>
+          )}
+
           {error && (
             <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/40 text-rose-700 dark:text-rose-300 text-xs">
               {error}
@@ -229,7 +239,7 @@ export const DebtReductionModal: React.FC<DebtReductionModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isWaiveLimitReached}
               className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-4 h-4 stroke-[2.2]" />

@@ -28,8 +28,10 @@ export interface RepaymentRecord {
   repaymentId: string;
   settlementTxId?: string;
   payerUsername?: string;
+  type?: string;
   amount: number;
   paidAmount?: number;
+  currency?: CurrencyCode | string;
   paymentCurrency?: CurrencyCode | string;
   debtCurrency?: CurrencyCode | string;
   exchangeRate?: number;
@@ -89,6 +91,7 @@ export interface Transaction {
     newDueDate: string;
     extendedAt: string;
     reason?: string;
+    isShortening?: boolean;
     status?: 'ACCEPTED' | 'REJECTED' | 'DIRECT' | 'CANCELLED';
   }>;
   lastExtensionStatus?: 'ACCEPTED' | 'REJECTED';
@@ -259,6 +262,7 @@ export interface AppNotification {
     isWaiverReduction?: boolean;
     isDeletedPeerSnapshot?: boolean;
     isCancellation?: boolean;
+    isShortening?: boolean;
     role?: 'CREDITOR' | 'DEBTOR';
   };
 }

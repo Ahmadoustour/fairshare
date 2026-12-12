@@ -812,7 +812,7 @@ export const ContactCardList: React.FC<ContactCardListProps> = ({
                               const isOnlineFriend = activeSyncMode === 'ONLINE' && isFriendContact(contact);
                               const buttonLabel = hasOpposingDebts
                                 ? (isArabic ? 'تصفية المقاصة' : 'Offset Settlement')
-                                : isOnlineFriend && isYouOwe
+                                : isOnlineFriend
                                 ? (isArabic ? 'طلب تصفية الحساب' : 'Request Account Settlement')
                                 : (isArabic ? 'تصفية الحساب' : 'Settle Account');
 

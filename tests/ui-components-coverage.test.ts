@@ -351,7 +351,7 @@ describe('UI Components Render & Guard Verification Suite', () => {
       })
     );
     const logsIdx = friendFeedHtml.indexOf('سجل التعديلات وتمديد المهلة والدفع');
-    const settleBtnIdx = friendFeedHtml.indexOf('<span>تأكيد السداد</span>');
+    const settleBtnIdx = friendFeedHtml.indexOf('<span>طلب تأكيد السداد</span>');
     const extendBtnIdx = friendFeedHtml.indexOf('<span>تمديد المهلة</span>');
     const remindBtnIdx = friendFeedHtml.indexOf('<span>تذكير</span>');
     const waiveBtnIdx = friendFeedHtml.indexOf('<span>تنازل</span>');
@@ -386,7 +386,7 @@ describe('UI Components Render & Guard Verification Suite', () => {
     );
     expect(freshFeedHtml).toContain('يمكن إرسال التذكير بعد مرور 24 ساعة من إنشاء المعاملة');
 
-    // Local direct debt still keeps Waive button
+    // Local direct debt keeps direct settlement and Waive button
     const localContact: Contact = {
       id: 'c-online-local-1',
       name: 'Local Friend',
@@ -418,12 +418,14 @@ describe('UI Components Render & Guard Verification Suite', () => {
         currencyCode: 'USD',
         lang: 'ar',
         onDeleteTransaction: () => {},
+        onSettleSingleTransaction: () => {},
         onOpenDebtReductionModal: () => {},
         currentUsername: 'me_user',
         activeSyncMode: 'ONLINE',
         highlightedTxId: localDirectTx.id,
       })
     );
+    expect(localFeedHtml).toContain('<span>تأكيد السداد</span>');
     expect(localFeedHtml).toContain('تنازل');
     expect(localFeedHtml).not.toContain('<span>تذكير</span>');
 

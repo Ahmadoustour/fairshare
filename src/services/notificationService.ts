@@ -134,10 +134,14 @@ export function buildUnifiedRequestNotification(params: {
   amount?: number | string;
   currency?: string;
   isArabic?: boolean;
+  isShortening?: boolean;
 }): { title: string; message: string } {
   const isArabic = params.isArabic ?? true;
   const handle = formatNotificationActorHandle(params.actorUsername, isArabic);
-  const label = getRequestKindLabel(params.kind, isArabic);
+  const label =
+    params.kind === 'EXTENSION' && params.isShortening
+      ? (isArabic ? 'طلب تقصير مهلة' : 'deadline shortening request')
+      : getRequestKindLabel(params.kind, isArabic);
   const curr = params.currency || 'USD';
   const hasAmt = params.amount !== undefined && params.amount !== null && params.amount !== '' && !isNaN(Number(params.amount));
   const amtPartAr = hasAmt ? ` بمبلغ (${params.amount} ${curr})` : '';
@@ -188,6 +192,7 @@ export function buildExtensionAppliedNotification(params: {
   amount?: number | string;
   currency?: string;
   isArabic?: boolean;
+  isShortening?: boolean;
 }): { title: string; message: string } {
   const isArabic = params.isArabic ?? true;
   const handle = formatNotificationActorHandle(params.actorUsername, isArabic);
@@ -200,16 +205,23 @@ export function buildExtensionAppliedNotification(params: {
     params.amount !== '' &&
     !isNaN(Number(params.amount));
   const amtPart = hasAmt ? ` (${params.amount} ${curr})` : '';
+  const prevMs = params.previousDueDate ? new Date(params.previousDueDate).getTime() : NaN;
+  const newMs = params.newDueDate ? new Date(params.newDueDate).getTime() : NaN;
+  const isShort = Boolean(params.isShortening || (!isNaN(prevMs) && !isNaN(newMs) && newMs < prevMs));
 
   if (isArabic) {
     return {
-      title: 'تم تمديد مهلة المعاملة',
-      message: `قام ${handle} بتمديد مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`,
+      title: isShort ? 'تم تقصير مهلة المعاملة' : 'تم تمديد مهلة المعاملة',
+      message: isShort
+        ? `قام ${handle} بتقصير مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`
+        : `قام ${handle} بتمديد مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`,
     };
   }
   return {
-    title: 'Transaction Deadline Extended',
-    message: `${handle} extended the transaction deadline from ${oldStr} to ${newStr} for amount${amtPart}`,
+    title: isShort ? 'Transaction Deadline Shortened' : 'Transaction Deadline Extended',
+    message: isShort
+      ? `${handle} shortened the transaction deadline from ${oldStr} to ${newStr} for amount${amtPart}`
+      : `${handle} extended the transaction deadline from ${oldStr} to ${newStr} for amount${amtPart}`,
   };
 }
 

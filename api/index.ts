@@ -1848,10 +1848,14 @@ function buildServerUnifiedNotification(params: {
   actorUsername?: string;
   amount?: number | string;
   currency?: string;
+  isShortening?: boolean;
 }): { title: string; message: string } {
   const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
   const handle = cleanActor ? `@${cleanActor}` : 'الطرف الآخر';
-  const label = SERVER_REQUEST_LABELS_AR[params.kind];
+  const label =
+    params.kind === 'EXTENSION' && params.isShortening
+      ? 'طلب تقصير مهلة'
+      : SERVER_REQUEST_LABELS_AR[params.kind];
   const curr = params.currency || 'USD';
   const hasAmt = params.amount !== undefined && params.amount !== null && params.amount !== '' && !isNaN(Number(params.amount));
   const amtPart = hasAmt ? ` بمبلغ (${params.amount} ${curr})` : '';
@@ -1892,6 +1896,7 @@ function buildServerExtensionAppliedNotification(params: {
   newDueDate?: string | null;
   amount?: number | string;
   currency?: string;
+  isShortening?: boolean;
 }): { title: string; message: string } {
   const cleanActor = String(params.actorUsername || '').trim().replace(/^@+/, '');
   const handle = cleanActor ? `@${cleanActor}` : 'الطرف الآخر';
@@ -1904,9 +1909,14 @@ function buildServerExtensionAppliedNotification(params: {
     params.amount !== '' &&
     !isNaN(Number(params.amount));
   const amtPart = hasAmt ? ` (${params.amount} ${curr})` : '';
+  const prevMs = params.previousDueDate ? new Date(params.previousDueDate).getTime() : NaN;
+  const newMs = params.newDueDate ? new Date(params.newDueDate).getTime() : NaN;
+  const isShort = Boolean(params.isShortening || (!isNaN(prevMs) && !isNaN(newMs) && newMs < prevMs));
   return {
-    title: 'تم تمديد مهلة المعاملة',
-    message: `قام ${handle} بتمديد مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`,
+    title: isShort ? 'تم تقصير مهلة المعاملة' : 'تم تمديد مهلة المعاملة',
+    message: isShort
+      ? `قام ${handle} بتقصير مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`
+      : `قام ${handle} بتمديد مهلة المعاملة من ${oldStr} الى ${newStr} بمبلغ${amtPart}`,
   };
 }
 
@@ -8486,26 +8496,47 @@ function mergeExtensionHistoriesServer(histA?: any[], histB?: any[]): any[] | un
   const a = Array.isArray(histA) ? histA : [];
   const b = Array.isArray(histB) ? histB : [];
   if (a.length === 0 && b.length === 0) return undefined;
-  const mergedMap = new Map<string, any>();
+  const mergedList: any[] = [];
+  const keyToIdx = new Map<string, number>();
   for (const item of [...a, ...b]) {
     if (!item) continue;
     const normActor = String(item.extendedBy || '').replace(/^@+/, '').toLowerCase();
     const normStatus = String(item.status || (item.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
     const key = `${item.extendedAt || ''}_${normActor}_${normStatus}`;
-    const existing = mergedMap.get(key);
-    if (!existing) {
-      mergedMap.set(key, item);
+    const extMs = new Date(item.extendedAt || 0).getTime();
+    let matchIdx = keyToIdx.get(key);
+    if (matchIdx === undefined) {
+      matchIdx = mergedList.findIndex((ex) => {
+        const exActor = String(ex.extendedBy || '').replace(/^@+/, '').toLowerCase();
+        const exStatus = String(ex.status || (ex.reason?.includes('مرفوض') ? 'REJECTED' : 'ACCEPTED'));
+        const exMs = new Date(ex.extendedAt || 0).getTime();
+        return (
+          exActor === normActor &&
+          exStatus === normStatus &&
+          String(ex.newDueDate || '') === String(item.newDueDate || '') &&
+          String(ex.previousDueDate || '') === String(item.previousDueDate || '') &&
+          !isNaN(extMs) &&
+          !isNaN(exMs) &&
+          Math.abs(extMs - exMs) <= 30000
+        );
+      });
+    }
+    if (matchIdx === undefined || matchIdx === -1) {
+      keyToIdx.set(key, mergedList.length);
+      mergedList.push(item);
     } else {
-      mergedMap.set(key, {
+      const existing = mergedList[matchIdx];
+      mergedList[matchIdx] = {
         ...existing,
         ...item,
         newDueDate: item.newDueDate || existing.newDueDate || '',
         previousDueDate: item.previousDueDate || existing.previousDueDate,
+        isShortening: item.isShortening ?? existing.isShortening,
         reason: (item.reason && item.reason.length >= (existing.reason || '').length) ? item.reason : existing.reason,
-      });
+      };
     }
   }
-  const merged = Array.from(mergedMap.values());
+  const merged = mergedList;
   merged.sort((x, y) => new Date(x.extendedAt || 0).getTime() - new Date(y.extendedAt || 0).getTime());
   return merged.length > 0 ? merged : undefined;
 }
@@ -8532,32 +8563,50 @@ function reconcilePendingAmountModificationServer(txA?: any, txB?: any) {
       continue;
     }
     const normActor = String(h.modifiedBy || '').replace(/^@+/, '').toLowerCase();
-    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${normActor}_${h.newAmount ?? ''}_${h.status || ''}_${h.editKind || ''}`;
+    const normPrevNote = String(h.previousNote || '').trim();
+    const normNewNote = String(h.newNote || '').trim();
+    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${normActor}_${h.newAmount ?? ''}_${h.status || ''}_${h.editKind || ''}_${normNewNote}`;
     if (seenHistKeys.has(hKey)) continue;
 
     const hTime = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+    const hCurr = String(h.currency || h.newCurrency || '').toUpperCase();
+    const hPrevCurr = String(h.previousCurrency || '').toUpperCase();
     const fuzzyIdx = dedupedHistory.findIndex((existing) => {
-      if (h.modId && existing.modId && h.modId !== existing.modId) return false;
       const exActor = String(existing.modifiedBy || '').replace(/^@+/, '').toLowerCase();
       const exTime = new Date(existing.modifiedAt || existing.requestedAt || 0).getTime();
+      const exCurr = String(existing.currency || existing.newCurrency || '').toUpperCase();
+      const exPrevCurr = String(existing.previousCurrency || '').toUpperCase();
+      const sameActor =
+        exActor === normActor ||
+        ((existing.editKind === 'DIRECT_EDIT' || existing.editKind === 'PENDING_REQUEST_EDIT') &&
+          existing.editKind === h.editKind &&
+          existing.modifiedByRole === 'OWNER' &&
+          h.modifiedByRole === 'OWNER');
       return (
         existing.status === h.status &&
-        exActor === normActor &&
+        sameActor &&
         Number(existing.previousAmount) === Number(h.previousAmount) &&
         Number(existing.newAmount) === Number(h.newAmount) &&
-        String(existing.currency || '') === String(h.currency || '') &&
+        (exCurr === hCurr || !exCurr || !hCurr) &&
+        (exPrevCurr === hPrevCurr || !exPrevCurr || !hPrevCurr) &&
         (existing.editKind || 'AMOUNT') === (h.editKind || 'AMOUNT') &&
-        String(existing.newNote || '') === String(h.newNote || '') &&
+        String(existing.previousNote || '').trim() === normPrevNote &&
+        String(existing.newNote || '').trim() === normNewNote &&
+        String(existing.previousDueDate || '') === String(h.previousDueDate || '') &&
+        String(existing.newDueDate || '') === String(h.newDueDate || '') &&
         !isNaN(hTime) &&
         !isNaN(exTime) &&
-        Math.abs(hTime - exTime) <= 15000
+        Math.abs(hTime - exTime) <= 30000
       );
     });
     if (fuzzyIdx !== -1) {
-      if (!dedupedHistory[fuzzyIdx].modId && h.modId) {
-        dedupedHistory[fuzzyIdx] = { ...h, ...dedupedHistory[fuzzyIdx], modId: h.modId };
-        seenModIds.add(h.modId);
-      }
+      const mergedModId = dedupedHistory[fuzzyIdx].modId || h.modId;
+      dedupedHistory[fuzzyIdx] = {
+        ...h,
+        ...dedupedHistory[fuzzyIdx],
+        ...(mergedModId ? { modId: mergedModId } : {}),
+      };
+      if (mergedModId) seenModIds.add(mergedModId);
       continue;
     }
 
@@ -27583,11 +27632,52 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       }
     }
 
-    if (actionType === 'DIRECT_EXTEND' && extActorRole !== 'CREDITOR') {
-      return res.status(403).json({
-        success: false,
-        error: 'يحق للدائن فقط إجراء التمديد المباشر لموعد الاستحقاق',
-      });
+    let sharedPendingExt: any = matchedTargetTx.pendingExtension?.status === 'PENDING' ? matchedTargetTx.pendingExtension : null;
+    if (!sharedPendingExt) {
+      for (const entry of Object.values(ledgers)) {
+        if (!Array.isArray(entry?.transactions)) continue;
+        for (const tx of entry.transactions) {
+          const isM =
+            tx.id === cleanTxId ||
+            tx.originalTxId === cleanTxId ||
+            (matchedTargetTx?.originalTxId && (tx.id === matchedTargetTx.originalTxId || tx.originalTxId === matchedTargetTx.originalTxId)) ||
+            (matchedTargetTx?.id && (tx.id === matchedTargetTx.id || tx.originalTxId === matchedTargetTx.id));
+          if (isM && tx.pendingExtension?.status === 'PENDING') {
+            sharedPendingExt = tx.pendingExtension;
+            break;
+          }
+        }
+        if (sharedPendingExt) break;
+      }
+    }
+
+    const isDirectTxExtEarly = Boolean(
+      matchedTargetTx?.isDirectDebt ||
+      (matchedTargetTx?.isDirectCashflow && !matchedTargetTx?.isRequestCashflow)
+    );
+    const currentDueTimeEarly = matchedTargetTx.dueDate ? new Date(matchedTargetTx.dueDate).getTime() : NaN;
+    const parsedNewDueTimeEarly = newDueDate ? new Date(newDueDate).getTime() : NaN;
+    const isShorteningRequest = Boolean(
+      (actionType === 'DIRECT_EXTEND' || actionType === 'REQUEST')
+        ? (!isNaN(currentDueTimeEarly) && !isNaN(parsedNewDueTimeEarly) && parsedNewDueTimeEarly < currentDueTimeEarly)
+        : (
+            sharedPendingExt?.isShortening ||
+            matchedTargetTx?.pendingExtension?.isShortening ||
+            (() => {
+              const pendDue = sharedPendingExt?.newDueDate || matchedTargetTx?.pendingExtension?.newDueDate;
+              const pendMs = pendDue ? new Date(pendDue).getTime() : NaN;
+              return !isNaN(currentDueTimeEarly) && !isNaN(pendMs) && pendMs < currentDueTimeEarly;
+            })()
+          )
+    );
+
+    if (actionType === 'DIRECT_EXTEND') {
+      if (extActorRole !== 'CREDITOR' && !isDirectTxExtEarly) {
+        return res.status(403).json({
+          success: false,
+          error: 'يحق للدائن فقط إجراء التعديل المباشر لموعد الاستحقاق',
+        });
+      }
     }
 
     if (isServerImmutableHistoryTx(matchedTargetTx)) {
@@ -27624,25 +27714,6 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
         success: false,
         error: 'لا يمكن تمديد مهلة معاملة مالية مرفوضة بالسجل المالي',
       });
-    }
-
-    let sharedPendingExt: any = matchedTargetTx.pendingExtension?.status === 'PENDING' ? matchedTargetTx.pendingExtension : null;
-    if (!sharedPendingExt) {
-      for (const entry of Object.values(ledgers)) {
-        if (!Array.isArray(entry?.transactions)) continue;
-        for (const tx of entry.transactions) {
-          const isM =
-            tx.id === cleanTxId ||
-            tx.originalTxId === cleanTxId ||
-            (matchedTargetTx?.originalTxId && (tx.id === matchedTargetTx.originalTxId || tx.originalTxId === matchedTargetTx.originalTxId)) ||
-            (matchedTargetTx?.id && (tx.id === matchedTargetTx.id || tx.originalTxId === matchedTargetTx.id));
-          if (isM && tx.pendingExtension?.status === 'PENDING') {
-            sharedPendingExt = tx.pendingExtension;
-            break;
-          }
-        }
-        if (sharedPendingExt) break;
-      }
     }
 
     if (actionType === 'REQUEST' && sharedPendingExt?.status === 'PENDING') {
@@ -27713,10 +27784,17 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       }
       if (matchedTargetTx.dueDate) {
         const currentDueTime = new Date(matchedTargetTx.dueDate).getTime();
-        if (!isNaN(currentDueTime) && parsedTime <= currentDueTime) {
+        if (!isNaN(currentDueTime) && parsedTime === currentDueTime) {
           return res.status(400).json({
             success: false,
-            error: 'يجب أن يكون موعد الاستحقاق الجديد لاحقاً لتاريخ الاستحقاق الحالي للدين',
+            error: 'موعد الاستحقاق الجديد مطابق لموعد الاستحقاق الحالي',
+          });
+        }
+        if (actionType === 'DIRECT_EXTEND' && !isDirectTxExtEarly && !isNaN(currentDueTime) && parsedTime < currentDueTime) {
+          return res.status(400).json({
+            success: false,
+            shorteningRequiresRequest: true,
+            error: 'لا يمكن تقصير مهلة معاملة الطلب مباشرة (يجب أن يكون الموعد لاحقاً لتاريخ الاستحقاق الحالي أو إرسال طلب تقصير وموافقة الطرف الآخر)',
           });
         }
       }
@@ -27781,6 +27859,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               extendedAt: nowIso,
               reason: safeExtReason,
               status: 'DIRECT',
+              isShortening: isShorteningRequest,
             });
             delete tx.pendingExtension;
             tx.updatedAt = nowIso;
@@ -27789,11 +27868,12 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           } else if (actionType === 'REQUEST') {
             tx.pendingExtension = {
               requestedBy: cleanActor,
-              requestedByRole: 'DEBTOR',
+              requestedByRole: extActorRole,
               newDueDate,
               reason: safeExtReason,
               status: 'PENDING',
               requestedAt: nowIso,
+              isShortening: isShorteningRequest,
             };
             tx.updatedAt = nowIso;
             ledgerModified = true;
@@ -27801,6 +27881,13 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           } else if (actionType === 'ACCEPT') {
             const effectiveNewDue = tx.pendingExtension?.newDueDate || sharedPendingExt?.newDueDate || newDueDate;
             const prevDue = tx.dueDate;
+            const prevMs = prevDue ? new Date(prevDue).getTime() : NaN;
+            const effNewMs = effectiveNewDue ? new Date(effectiveNewDue).getTime() : NaN;
+            const entryShort = Boolean(
+              tx.pendingExtension?.isShortening ??
+              sharedPendingExt?.isShortening ??
+              (!isNaN(prevMs) && !isNaN(effNewMs) && effNewMs < prevMs)
+            );
             tx.dueDate = effectiveNewDue;
             capturedEffectiveNewDueDate = effectiveNewDue || capturedEffectiveNewDueDate;
             const rawPendExtReason = tx.pendingExtension?.reason || sharedPendingExt?.reason;
@@ -27811,6 +27898,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               extendedAt: nowIso,
               reason: rawPendExtReason ? sanitizeSafeText(String(rawPendExtReason)) : safeExtReason,
               status: 'ACCEPTED',
+              isShortening: entryShort,
             });
             delete tx.pendingExtension;
             tx.updatedAt = nowIso;
@@ -27818,16 +27906,25 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
             updatedCount++;
           } else if (actionType === 'REJECT' || actionType === 'CANCEL') {
             const rawPendRejReason = tx.pendingExtension?.reason || sharedPendingExt?.reason;
+            const entryPendNewDue = tx.pendingExtension?.newDueDate || sharedPendingExt?.newDueDate || '';
+            const prevMs = tx.dueDate ? new Date(tx.dueDate).getTime() : NaN;
+            const pendMs = entryPendNewDue ? new Date(entryPendNewDue).getTime() : NaN;
+            const entryShort = Boolean(
+              tx.pendingExtension?.isShortening ??
+              sharedPendingExt?.isShortening ??
+              (!isNaN(prevMs) && !isNaN(pendMs) && pendMs < prevMs)
+            );
             pushUniqueExt({
               extendedBy: cleanActor,
               previousDueDate: tx.dueDate,
-              newDueDate: tx.pendingExtension?.newDueDate || sharedPendingExt?.newDueDate || '',
+              newDueDate: entryPendNewDue,
               extendedAt: nowIso,
               reason:
                 actionType === 'CANCEL'
-                  ? '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه'
-                  : `[مرفوض] ${safeExtReason || (rawPendRejReason ? sanitizeSafeText(String(rawPendRejReason)) : 'تم رفض طلب تمديد المهلة')}`,
+                  ? (entryShort ? '[ملغى] تم سحب وإلغاء طلب تقصير المهلة بواسطة مقدمه' : '[ملغى] تم سحب وإلغاء طلب التمديد بواسطة مقدمه')
+                  : `[مرفوض] ${safeExtReason || (rawPendRejReason ? sanitizeSafeText(String(rawPendRejReason)) : (entryShort ? 'تم رفض طلب تقصير المهلة' : 'تم رفض طلب تمديد المهلة'))}`,
               status: actionType === 'CANCEL' ? 'CANCELLED' : 'REJECTED',
+              isShortening: entryShort,
             });
             if (actionType === 'REJECT') {
               tx.lastExtensionStatus = 'REJECTED';
@@ -27853,10 +27950,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
     await saveChangedLedgerKeys(ledgers, beforeSnap);
 
     // Push persistent in-app notification for Request debt extension ONLY (never for Direct transactions)
-    const isDirectTxExt = Boolean(
-      matchedTargetTx?.isDirectDebt ||
-      (matchedTargetTx?.isDirectCashflow && !matchedTargetTx?.isRequestCashflow)
-    );
+    const isDirectTxExt = isDirectTxExtEarly;
     const fallbackCounter = [
       matchedTargetTx?.pendingExtension?.requestedBy,
       sharedPendingExt?.requestedBy,
@@ -27868,6 +27962,12 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       .find((u) => u && u !== cleanActor) || '';
     const resolvedCounter = (cleanCounter && cleanCounter !== cleanActor) ? cleanCounter : fallbackCounter;
     const effectiveExtNewDue = capturedEffectiveNewDueDate || matchedTargetTx?.dueDate;
+    const prevExtMsFinal = prevDueDateSnapshot ? new Date(prevDueDateSnapshot).getTime() : NaN;
+    const newExtMsFinal = effectiveExtNewDue ? new Date(effectiveExtNewDue).getTime() : NaN;
+    const finalIsShortening = Boolean(
+      isShorteningRequest ||
+      (!isNaN(prevExtMsFinal) && !isNaN(newExtMsFinal) && newExtMsFinal < prevExtMsFinal)
+    );
     if (actionType !== 'CANCEL' && !isDirectTxExt && resolvedCounter && resolvedCounter !== cleanActor) {
       const extAmt = Math.abs(Number(matchedTargetTx?.remainingAmount ?? matchedTargetTx?.originalAmount ?? matchedTargetTx?.signedAmount ?? 0));
       const extCurr = matchedTargetTx?.originalCurrency || 'USD';
@@ -27887,6 +27987,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               newDueDate: effectiveExtNewDue,
               amount: extAmt,
               currency: extCurr,
+              isShortening: finalIsShortening,
             })
           : buildServerUnifiedNotification({
               kind: 'EXTENSION',
@@ -27899,6 +28000,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
               actorUsername: cleanActor,
               amount: extAmt,
               currency: extCurr,
+              isShortening: finalIsShortening,
             });
       await pushServerNotification(resolvedCounter, {
         id: `ext_${cleanTxId}_${actionType}_${Date.now()}`,
@@ -27915,6 +28017,7 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
           previousDueDate: prevDueDateSnapshot || undefined,
           dueDate: effectiveExtNewDue,
           reason: safeExtReason,
+          isShortening: finalIsShortening,
         },
       });
     }
@@ -27949,14 +28052,14 @@ app.post(['/api/transactions/extend-debt', '/transactions/extend-debt'], async (
       transaction: updatedTx,
       message:
         actionType === 'DIRECT_EXTEND'
-          ? 'تم تمديد مهلة الدين بنجاح وتحديث السجلات'
+          ? (finalIsShortening ? 'تم تقصير مهلة المعاملة بنجاح وتحديث السجلات' : 'تم تمديد مهلة الدين بنجاح وتحديث السجلات')
           : actionType === 'REQUEST'
-          ? 'تم إرسال طلب تمديد مهلة الدين للدائن وبانتظار موافقته'
+          ? (finalIsShortening ? 'تم إرسال طلب تقصير المهلة للطرف الآخر وبانتظار موافقته' : 'تم إرسال طلب تمديد مهلة الدين للدائن وبانتظار موافقته')
           : actionType === 'ACCEPT'
-          ? 'تم قبول واعتماد تمديد المهلة بنجاح'
+          ? (finalIsShortening ? 'تم قبول واعتماد تقصير المهلة بنجاح' : 'تم قبول واعتماد تمديد المهلة بنجاح')
           : actionType === 'CANCEL'
-          ? 'تم سحب وإلغاء طلب تمديد المهلة بنجاح وبقي الموعد الأصلي دون تغيير'
-          : 'تم رفض طلب تمديد المهلة',
+          ? (finalIsShortening ? 'تم سحب وإلغاء طلب تقصير المهلة بنجاح وبقي الموعد الأصلي دون تغيير' : 'تم سحب وإلغاء طلب تمديد المهلة بنجاح وبقي الموعد الأصلي دون تغيير')
+          : (finalIsShortening ? 'تم رفض طلب تقصير المهلة' : 'تم رفض طلب تمديد المهلة'),
     });
     });
   } catch (err: any) {
@@ -28550,7 +28653,10 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
         }
       }
 
-      const effModId = generateCsprngToken(`mod_pend_${cleanTxId}`);
+      const clientModIdRawPend = typeof req.body?.modId === 'string' ? req.body.modId.trim() : '';
+      const effModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawPend)
+        ? clientModIdRawPend
+        : generateCsprngToken(`mod_pend_${cleanTxId}`);
       const serverEditNowMs = Date.now();
       let serverQuotaEditMs = serverEditNowMs;
       while (existingPendingEditIsoSet.has(new Date(serverQuotaEditMs).toISOString())) {
@@ -28716,7 +28822,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
               tx.signedAmount = isNegative ? -Math.abs(baseUsd) : Math.abs(baseUsd);
             }
             if (newNote !== undefined) {
-              const sanitizedNewNote = newNote ? sanitizeSafeText(String(newNote)) : '';
+              const sanitizedNewNote = newNote ? sanitizeSafeText(String(newNote)).trim() : '';
               const isPeerMirrorCopy = String(tx.id || '').startsWith('tx_mirror_') || !isPreferredSenderMatch(lKey, entry, tx);
               if (isPeerMirrorCopy) {
                 const senderTag = `[من @${cleanSender}]`;
@@ -28769,7 +28875,7 @@ app.post('/api/transactions/edit-pending', async (req, res) => {
                   newReasons: tx.reasons,
                   editKind: 'PENDING_REQUEST_EDIT',
                   modifiedAt: effNowIso,
-                  reason: reason ? sanitizeSafeText(String(reason)) : undefined,
+                  reason: reason ? sanitizeSafeText(String(reason)).trim() : undefined,
                   status: 'APPLIED_DIRECTLY',
                 });
               }
@@ -31259,8 +31365,12 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     }
 
     let updatedCount = 0;
+    let updatedActorDirectTx: any = null;
     const nowIso = new Date().toISOString();
-    const effModId = generateCsprngToken(`mod_dir_${cleanTxId}`);
+    const clientModIdRawDir = typeof req.body?.modId === 'string' ? req.body.modId.trim() : '';
+    const effModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawDir)
+      ? clientModIdRawDir
+      : generateCsprngToken(`mod_dir_${cleanTxId}`);
     const effActor = cleanUsername || callerUser?.username || String(locatedTx?.senderUsername || locatedTx?.contactName || 'owner').replace(/^@+/, '');
 
     const editCallerSet = new Set(callerCandidatePrefixes);
@@ -31332,7 +31442,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           tx.settled = true;
           delete tx.remainingAmount;
         }
-        if (updates.note !== undefined) tx.note = updates.note ? sanitizeSafeText(String(updates.note)).slice(0, 1000) : undefined;
+        if (updates.note !== undefined) tx.note = updates.note ? sanitizeSafeText(String(updates.note)).trim().slice(0, 1000) || undefined : undefined;
         if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
           tx.reasons = updates.reasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r)).slice(0, 120)).filter(Boolean);
           tx.category = updates.category ? sanitizeSafeText(String(updates.category)).slice(0, 120) : tx.reasons[0];
@@ -31406,6 +31516,9 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
         tx.updatedAt = nowIso;
         modified = true;
         updatedCount++;
+        if (!updatedActorDirectTx || tx.id === cleanTxId) {
+          updatedActorDirectTx = { ...tx };
+        }
       }
 
       if (modified) {
@@ -31488,7 +31601,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
             tx.signedAmount = isPeerOutflow ? -Math.abs(absUsd) : Math.abs(absUsd);
           }
           if (updates.note !== undefined) {
-            const cleanPeerNote = updates.note ? sanitizeSafeText(String(updates.note)).slice(0, 1000) : '';
+            const cleanPeerNote = updates.note ? sanitizeSafeText(String(updates.note)).trim().slice(0, 1000) : '';
             tx.note = cleanPeerNote ? `[من @${cleanSenderUser}] ${cleanPeerNote}` : `[معاملة من @${cleanSenderUser}]`;
           }
           if (Array.isArray(updates.reasons) && updates.reasons.length > 0) {
@@ -31506,7 +31619,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
           const hasPeerChange =
             Math.abs(nextAmt - prevAmt) > 0.0001 ||
             nextCurr !== prevCurr ||
-            (updates.note !== undefined && (updates.note ? String(updates.note) : '') !== '') ||
+            (updates.note !== undefined && (updates.note ? String(updates.note).trim() : '') !== '') ||
             (tx.dueDate || '') !== (prevDueDate || '') ||
             JSON.stringify(tx.reasons || []) !== JSON.stringify(prevReasons || []);
 
@@ -31524,7 +31637,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
                 currency: nextCurr,
                 previousCurrency: prevCurr,
                 previousNote: prevNote,
-                newNote: updates.note !== undefined ? (updates.note ? sanitizeSafeText(String(updates.note)) : undefined) : tx.note,
+                newNote: updates.note !== undefined ? (updates.note ? sanitizeSafeText(String(updates.note)).trim() || undefined : undefined) : tx.note,
                 previousDueDate: prevDueDate,
                 newDueDate: tx.dueDate,
                 previousReasons: prevReasons,
@@ -31600,6 +31713,7 @@ app.post('/api/transactions/edit-direct', async (req, res) => {
     return res.json({
       success: true,
       updatedCount,
+      ...(updatedActorDirectTx ? { transaction: updatedActorDirectTx } : {}),
       walletCash: typeof computedEditWalletCash === 'number' ? computedEditWalletCash : undefined,
       message: 'تم تعديل معاملة العوائد/المصاريف وتحديث رصيد المحفظة بنجاح ✓',
     });
@@ -31867,7 +31981,10 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
     const serverNowMs = Date.now();
     const nowIso = new Date(serverNowMs).toISOString();
     const clampedReqMs = serverNowMs;
-    const effModId = generateCsprngToken(`mod_debt_${cleanTxId}`);
+    const clientModIdRawDebt = typeof req.body?.modId === 'string' ? req.body.modId.trim() : '';
+    const effModId = /^[a-zA-Z0-9_-]{8,96}$/.test(clientModIdRawDebt)
+      ? clientModIdRawDebt
+      : generateCsprngToken(`mod_debt_${cleanTxId}`);
     const baseCurr = String(currency || refTx.originalCurrency || 'USD').trim().toUpperCase();
     if (!isSupportedServerCurrency(baseCurr)) {
       return res.status(400).json({
@@ -32243,7 +32360,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                 }
               }
 
-              if (newNote !== undefined) tx.note = newNote ? sanitizeSafeText(String(newNote)) : undefined;
+              if (newNote !== undefined) tx.note = newNote ? sanitizeSafeText(String(newNote)).trim() || undefined : undefined;
               if (newDueDate !== undefined && newDueDate) tx.dueDate = newDueDate;
               if (Array.isArray(newReasons) && newReasons.length > 0) {
                 tx.reasons = newReasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean);
@@ -32276,7 +32393,7 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
                     newReasons: tx.reasons,
                     editKind: isSinglePartyDirectDebt ? 'DIRECT_EDIT' : (shouldApplyAmountChange ? 'AMOUNT' : 'METADATA'),
                     modifiedAt: nowIso,
-                    reason: reason ? sanitizeSafeText(String(reason)) : undefined,
+                    reason: reason ? sanitizeSafeText(String(reason)).trim() : undefined,
                     status: 'APPLIED_DIRECTLY',
                   });
                 }
@@ -32396,14 +32513,14 @@ app.post('/api/transactions/modify-debt', async (req, res) => {
           currency: baseCurr,
           previousCurrency: refOrigCurr,
           previousNote: refTx.note,
-          newNote: newNote !== undefined ? (newNote ? sanitizeSafeText(String(newNote)) : undefined) : undefined,
+          newNote: newNote !== undefined ? (newNote ? sanitizeSafeText(String(newNote)).trim() || undefined : undefined) : undefined,
           previousReasons: Array.isArray(refTx.reasons) ? [...refTx.reasons] : (refTx.category ? [refTx.category] : undefined),
           newReasons: Array.isArray(newReasons) && newReasons.length > 0
             ? newReasons.slice(0, 12).map((r: any) => sanitizeSafeText(String(r))).filter(Boolean)
             : undefined,
           previousDueDate: refTx.dueDate,
           newDueDate: newDueDate || undefined,
-          reason: reason ? sanitizeSafeText(String(reason)) : undefined,
+          reason: reason ? sanitizeSafeText(String(reason)).trim() : undefined,
           status: 'PENDING',
           requestedAt: reqIso,
         };

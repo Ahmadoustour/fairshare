@@ -1649,7 +1649,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                       </div>
 
 
-                      {/* PENDING DEBT EXTENSION ACTION BANNER */}
+                      {/* PENDING DEBT EXTENSION / SHORTENING ACTION BANNER */}
                       {!tx.isDirectCashflow && !isTransactionImmutableHistoryRecord(tx) && !isCancelledOrRejectedTransaction(tx) && tx.pendingExtension?.status === 'PENDING' && !isTransactionSettled(tx) && (() => {
                         const isCreditor = tx.isRequestCashflow
                           ? (getTransactionCashflowKind(tx) === 'INCOME' || tx.signedAmount > 0)
@@ -1659,6 +1659,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                         const isExtRequester =
                           Boolean(cleanMyUserExt && cleanExtRequester && cleanMyUserExt === cleanExtRequester) ||
                           (!cleanExtRequester && !isCreditor);
+                        const pendIsShortening = Boolean(
+                          tx.pendingExtension.isShortening ||
+                          (() => {
+                            const curMs = tx.dueDate ? new Date(tx.dueDate).getTime() : NaN;
+                            const pendMs = tx.pendingExtension?.newDueDate ? new Date(tx.pendingExtension.newDueDate).getTime() : NaN;
+                            return !isNaN(curMs) && !isNaN(pendMs) && pendMs < curMs;
+                          })()
+                        );
                         const requestedDateFormatted = new Date(tx.pendingExtension.newDueDate).toLocaleDateString(
                           isArabic ? 'ar-SA' : 'en-US',
                           { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
@@ -1671,12 +1679,14 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 <BellRing className="w-4 h-4 text-amber-500 dark:text-amber-400 animate-bell-shake flex-shrink-0 mt-0.5" />
                                 <div className="space-y-0.5 min-w-0">
                                   <p className="font-bold">
-                                    {isArabic ? 'طلب منك تمديد مهلة الدين' : 'Requested Debt Deadline Extension'}
+                                    {pendIsShortening
+                                      ? (isArabic ? 'طلب منك تقصير مهلة المعاملة' : 'Requested Deadline Shortening')
+                                      : (isArabic ? 'طلب منك تمديد مهلة الدين' : 'Requested Debt Deadline Extension')}
                                   </p>
                                   <p className="text-[11px] text-violet-700 dark:text-violet-300 break-words">
                                     {isArabic
-                                      ? `حتى ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`
-                                      : `Until ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`}
+                                      ? `${pendIsShortening ? 'إلى' : 'حتى'} ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`
+                                      : `${pendIsShortening ? 'To' : 'Until'} ${requestedDateFormatted}${tx.pendingExtension.reason ? ` ("${tx.pendingExtension.reason}")` : ''}`}
                                   </p>
                                 </div>
                               </div>
@@ -1713,9 +1723,13 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                             <div className="flex items-center gap-2 min-w-0">
                               <Hourglass className="w-3.5 h-3.5 text-amber-500 animate-hourglass-flip flex-shrink-0" />
                               <span className="text-xs text-amber-800 dark:text-amber-200 font-semibold break-words">
-                                {isArabic
-                                  ? `طلب تمديد مهلة الدين (بانتظار الموافقة) حتى ${requestedDateFormatted}`
-                                  : `Debt Extension Request (Awaiting Approval) until ${requestedDateFormatted}`}
+                                {pendIsShortening
+                                  ? (isArabic
+                                      ? `طلب تقصير مهلة المعاملة (بانتظار الموافقة) إلى ${requestedDateFormatted}`
+                                      : `Deadline Shortening Request (Awaiting Approval) to ${requestedDateFormatted}`)
+                                  : (isArabic
+                                      ? `طلب تمديد مهلة الدين (بانتظار الموافقة) حتى ${requestedDateFormatted}`
+                                      : `Debt Extension Request (Awaiting Approval) until ${requestedDateFormatted}`)}
                               </span>
                             </div>
                             {onCancelExtension && (
@@ -1728,7 +1742,11 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                 className="w-full py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-bold text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
                               >
                                 <Undo2 className="w-3.5 h-3.5" />
-                                <span>{isArabic ? 'سحب وإلغاء طلب التمديد' : 'Withdraw & Cancel Extension Request'}</span>
+                                <span>
+                                  {pendIsShortening
+                                    ? (isArabic ? 'سحب وإلغاء طلب التقصير' : 'Withdraw & Cancel Shortening Request')
+                                    : (isArabic ? 'سحب وإلغاء طلب التمديد' : 'Withdraw & Cancel Extension Request')}
+                                </span>
                               </button>
                             )}
                           </div>
@@ -1937,7 +1955,9 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                   <BellRing className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 animate-bell-shake flex-shrink-0" />
                                   <span>
                                     {isSettlementClaimPend
-                                      ? (isArabic ? 'طلب منك سداد الدين' : 'Requested Debt Repayment')
+                                      ? ((tx.flowType === 'YOU_PAID_THEM' || (tx.signedAmount ?? 0) < 0)
+                                          ? (isArabic ? 'طلب منك الموافقة على سداد الدين' : 'Requested Debt Payment Approval')
+                                          : (isArabic ? 'طلب منك سداد الدين' : 'Requested Debt Repayment'))
                                       : (isArabic ? 'بانتظار موافقتك على هذه المعاملة' : 'Awaiting your approval')}
                                   </span>
                                 </span>
@@ -2392,15 +2412,25 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                       const newDueFormatted = h.newDueDate
                                         ? formatLocalDateTime(h.newDueDate, isArabic)
                                         : '';
+                                      const prevExtItemMs = h.previousDueDate ? new Date(h.previousDueDate).getTime() : NaN;
+                                      const newExtItemMs = h.newDueDate ? new Date(h.newDueDate).getTime() : NaN;
+                                      const isShortExt = Boolean(
+                                        h.isShortening ||
+                                        (!isNaN(prevExtItemMs) && !isNaN(newExtItemMs) && newExtItemMs < prevExtItemMs)
+                                      );
 
                                       return (
                                         <div key={`ext-${h.extendedAt || uIdx}`} className={extRowClasses}>
                                           <div className="flex flex-col gap-0.5 min-w-0">
                                             <div className="flex items-center gap-1.5 flex-wrap">
                                               <span className={`font-bold ${extTextClasses}`}>
-                                                {isArabic
-                                                  ? `📅 ${isRej ? 'طلب تمديد المهلة' : 'تم تمديد المهلة'}${newDueFormatted ? ` إلى ${newDueFormatted}` : ''}`
-                                                  : `📅 ${isRej ? 'Extension request' : 'Deadline extended'}${newDueFormatted ? ` to ${newDueFormatted}` : ''}`}
+                                                {isShortExt
+                                                  ? (isArabic
+                                                      ? `📅 ${isRej ? 'طلب تقصير المهلة' : 'تم تقصير المهلة'}${newDueFormatted ? ` إلى ${newDueFormatted}` : ''}`
+                                                      : `📅 ${isRej ? 'Shortening request' : 'Deadline shortened'}${newDueFormatted ? ` to ${newDueFormatted}` : ''}`)
+                                                  : (isArabic
+                                                      ? `📅 ${isRej ? 'طلب تمديد المهلة' : 'تم تمديد المهلة'}${newDueFormatted ? ` إلى ${newDueFormatted}` : ''}`
+                                                      : `📅 ${isRej ? 'Extension request' : 'Deadline extended'}${newDueFormatted ? ` to ${newDueFormatted}` : ''}`)}
                                               </span>
                                               {showExtStatus && (
                                                 <span className={extBadgeClasses}>
@@ -2620,19 +2650,7 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                                         return isArabic ? 'تأكيد السداد' : 'Confirm Settlement';
                                       }
 
-                                      const myUserClean = (currentUsername || '').toLowerCase().trim().replace(/^@+/, '');
-                                      const normVal = getNormalizedSignedAmount(tx, myUserClean);
-                                      const isMoneyForMe = tx.isRequestCashflow
-                                        ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
-                                        : (normVal < 0 || (normVal === 0 && tx.flowType === 'YOU_PAID_THEM'));
-
-                                      return isArabic
-                                        ? isMoneyForMe
-                                          ? 'تأكيد السداد'
-                                          : 'طلب تأكيد السداد'
-                                        : isMoneyForMe
-                                        ? 'Confirm Settlement'
-                                        : 'Request Settlement Confirmation';
+                                      return isArabic ? 'طلب تأكيد السداد' : 'Request Settlement Confirmation';
                                     })()}
                                   </span>
                                 </button>
@@ -2662,12 +2680,24 @@ export const UnifiedExpensesAndGroups: React.FC<UnifiedExpensesAndGroupsProps> =
                               ? (tx.flowType === 'INCOME' || tx.requestCashflowKind === 'INCOME' || tx.signedAmount > 0)
                               : tx.signedAmount < 0;
 
-                            if (!isDirectTx && tx.pendingExtension?.status === 'PENDING' && !isCreditorSide) {
+                            if (!isDirectTx && tx.pendingExtension?.status === 'PENDING') {
+                              const isPendShort = Boolean(
+                                tx.pendingExtension?.isShortening ||
+                                (() => {
+                                  const curMs = tx.dueDate ? new Date(tx.dueDate).getTime() : NaN;
+                                  const pendMs = tx.pendingExtension?.newDueDate ? new Date(tx.pendingExtension.newDueDate).getTime() : NaN;
+                                  return !isNaN(curMs) && !isNaN(pendMs) && pendMs < curMs;
+                                })()
+                              );
                               return (
                                 <div className="pt-1">
                                   <div className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-bold text-xs flex items-center justify-center gap-1.5 opacity-80 cursor-not-allowed select-none">
                                     <Clock className="w-3.5 h-3.5" />
-                                    <span>{isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Request Pending ⏳'}</span>
+                                    <span>
+                                      {isPendShort
+                                        ? (isArabic ? 'طلب تقصير قيد الانتظار ⏳' : 'Shortening Request Pending ⏳')
+                                        : (isArabic ? 'طلب تمديد قيد الانتظار ⏳' : 'Extension Request Pending ⏳')}
+                                    </span>
                                   </div>
                                 </div>
                               );

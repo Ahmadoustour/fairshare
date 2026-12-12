@@ -65,11 +65,13 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
     : transaction.signedAmount < 0; // creditor / receiver of deferred income extends directly
   const isDebtor = !isCreditor; // debtor / payer of deferred expense must request extension
 
-  // User rule:
-  // "الذي له الدين او العائد المؤجل لا يطلب موافقة الاخر اما الذي عليه الدين او المصروف المؤجل يجب ان يطلب موافقة الاخر"
-  // If creditor or direct transaction: direct extension without approval.
-  // If debtor in online mode with peer counterparty: request extension requiring creditor approval.
-  const requiresApproval = !isDirect && isDebtor && isOnlineMode;
+  // Lengthening on Request tx: Creditor applies directly; Debtor must send approval request.
+  // Shortening (< current dueDate) on Request tx: ALWAYS requires counterparty approval (even for Creditor).
+  // Direct tx: Creditor/Owner may lengthen or shorten directly (>= 3h in future).
+  const currentDueTime = transaction.dueDate ? new Date(transaction.dueDate).getTime() : NaN;
+  const selectedTime = newDueDate ? new Date(newDueDate).getTime() : NaN;
+  const isShortening = Boolean(!isNaN(currentDueTime) && !isNaN(selectedTime) && selectedTime < currentDueTime);
+  const requiresApproval = !isDirect && isOnlineMode && (isDebtor || isShortening);
 
   const quickAddDays = (days: number) => {
     const currentDueMs = transaction.dueDate ? new Date(transaction.dueDate).getTime() : 0;
@@ -103,8 +105,8 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
       setError(isArabic ? 'لا يمكن تمديد معاملة مالية مرفوضة أو ملغاة' : 'Cannot extend a rejected or cancelled financial transaction');
       return;
     }
-    if (requiresApproval && transaction.pendingExtension?.status === 'PENDING') {
-      setError(isArabic ? 'يوجد طلب تمديد قيد الانتظار بالفعل، يرجى انتظار رد الدائن' : 'An extension request is already pending creditor response');
+    if (transaction.pendingExtension?.status === 'PENDING') {
+      setError(isArabic ? 'يوجد طلب مهلة قيد الانتظار بالفعل، يرجى انتظار رد الطرف الآخر' : 'A deadline request is already pending response');
       return;
     }
     if (!newDueDate) {
@@ -112,9 +114,9 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
       return;
     }
 
-    const selectedTime = new Date(newDueDate).getTime();
+    const submitTime = new Date(newDueDate).getTime();
     const minAllowedTime = Date.now() + 3 * 3600 * 1000 - 60000;
-    if (isNaN(selectedTime) || selectedTime < minAllowedTime) {
+    if (isNaN(submitTime) || submitTime < minAllowedTime) {
       setError(
         isArabic
           ? 'يجب أن يكون أجل سداد الدين بعد 3 ساعات على الأقل من الوقت الحالي'
@@ -123,16 +125,13 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
       return;
     }
 
-    if (transaction.dueDate) {
-      const currentDueTime = new Date(transaction.dueDate).getTime();
-      if (!isNaN(currentDueTime) && selectedTime <= currentDueTime) {
-        setError(
-          isArabic
-            ? 'يجب أن يكون موعد الاستحقاق الجديد لاحقاً لتاريخ الاستحقاق الحالي للدين'
-            : 'New extended due date must be later than the current due date'
-        );
-        return;
-      }
+    if (!isNaN(currentDueTime) && submitTime === currentDueTime) {
+      setError(
+        isArabic
+          ? 'موعد الاستحقاق الجديد مطابق لموعد الاستحقاق الحالي'
+          : 'New due date matches the current due date'
+      );
+      return;
     }
 
     const isoString = new Date(newDueDate).toISOString();
@@ -159,7 +158,9 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               <Calendar className="w-5 h-5" />
             </div>
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              {isArabic ? 'تمديد المهلة' : 'Extend Deadline'}
+              {isShortening
+                ? (isArabic ? 'تقصير المهلة' : 'Shorten Deadline')
+                : (isArabic ? 'تمديد المهلة' : 'Extend Deadline')}
             </h3>
           </div>
           <button
@@ -228,13 +229,17 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
           {/* Optional Reason / Message */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-              {isArabic ? 'ملاحظة أو سبب التمديد (اختياري):' : 'Reason / Note for Extension (Optional):'}
+              {isShortening
+                ? (isArabic ? 'ملاحظة أو سبب التقصير (اختياري):' : 'Reason / Note for Shortening (Optional):')
+                : (isArabic ? 'ملاحظة أو سبب التمديد (اختياري):' : 'Reason / Note for Extension (Optional):')}
             </label>
             <textarea
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder={
-                isCreditor
+                isShortening
+                  ? (isArabic ? 'مثال: تم الاتفاق على تقديم موعد السداد' : 'e.g. Agreed to bring the due date forward')
+                  : isCreditor
                   ? (isArabic ? 'مثال: تم التوافق على إمهال الطرف الآخر أسبوعاً إضافياً' : 'e.g. Agreed to grant the counterparty an additional week')
                   : (isArabic ? 'مثال: أرجو المعذرة وتمديد الأجل حتى نزول الراتب القادم' : 'e.g. Please excuse me and extend the deadline until next payday')
               }
@@ -242,6 +247,17 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121721] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:border-amber-500 transition-colors resize-none"
             />
           </div>
+
+          {!isDirect && isOnlineMode && isShortening && (
+            <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-700 dark:text-blue-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>
+                {isArabic
+                  ? 'تقصير مهلة معاملة الطلب يتطلب إرسال طلب وموافقة الطرف الآخر'
+                  : 'Shortening a request transaction deadline requires counterparty approval'}
+              </span>
+            </div>
+          )}
 
           {error && (
             <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
@@ -266,12 +282,20 @@ export const DebtExtensionModal: React.FC<DebtExtensionModalProps> = ({
               {requiresApproval ? (
                 <>
                   <Send className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'طلب تمديد المهلة' : 'Request Deadline Extension'}</span>
+                  <span>
+                    {isShortening
+                      ? (isArabic ? 'طلب تقصير المهلة' : 'Request Deadline Shortening')
+                      : (isArabic ? 'طلب تمديد المهلة' : 'Request Deadline Extension')}
+                  </span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'تمديد المهلة' : 'Extend Deadline'}</span>
+                  <span>
+                    {isShortening
+                      ? (isArabic ? 'تقصير المهلة' : 'Shorten Deadline')
+                      : (isArabic ? 'تمديد المهلة' : 'Extend Deadline')}
+                  </span>
                 </>
               )}
             </button>

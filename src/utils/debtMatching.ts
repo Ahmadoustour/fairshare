@@ -1034,6 +1034,7 @@ export function mergeClientExtensionHistories(
           ...item,
           newDueDate: newDueStr || existing.newDueDate || '',
           previousDueDate: prevDueStr || existing.previousDueDate,
+          isShortening: item.isShortening ?? existing.isShortening,
           reason:
             item.reason && String(item.reason).length >= String(existing.reason || '').length
               ? item.reason
@@ -1069,6 +1070,7 @@ export function mergeClientExtensionHistories(
         extId: existing.extId || item.extId,
         newDueDate: newDueStr || existing.newDueDate || '',
         previousDueDate: prevDueStr || existing.previousDueDate,
+        isShortening: item.isShortening ?? existing.isShortening,
         reason:
           item.reason && String(item.reason).length >= String(existing.reason || '').length
             ? item.reason
@@ -1117,14 +1119,18 @@ export function reconcilePendingAmountModification(
       continue;
     }
     const normActor = String(h.modifiedBy || '').replace(/^@+/, '').toLowerCase();
-    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${normActor}_${h.newAmount ?? ''}_${h.status || ''}_${h.editKind || ''}_${h.newNote || ''}_${h.newDueDate || ''}`;
+    const hPrevNoteTrim = String(h.previousNote || '').trim();
+    const hNewNoteTrim = String(h.newNote || '').trim();
+    const hKey = `${h.requestedAt || ''}_${h.modifiedAt || ''}_${normActor}_${h.newAmount ?? ''}_${h.status || ''}_${h.editKind || ''}_${hNewNoteTrim}_${h.newDueDate || ''}`;
     if (seenHistKeys.has(hKey)) continue;
 
     // Fuzzy dedup if one copy lacks modId or client/server generated distinct modIds/timestamps within <=30s for the exact same edit event
     const hTime = new Date(h.modifiedAt || h.requestedAt || 0).getTime();
+    const hCurr = String(h.currency || h.newCurrency || '').toUpperCase();
     const fuzzyIdx = dedupedHistory.findIndex((existing) => {
       const exActor = String(existing.modifiedBy || '').replace(/^@+/, '').toLowerCase();
       const exTime = new Date(existing.modifiedAt || existing.requestedAt || 0).getTime();
+      const exCurr = String(existing.currency || existing.newCurrency || '').toUpperCase();
       const sameActor =
         exActor === normActor ||
         ((existing.editKind === 'DIRECT_EDIT' || existing.editKind === 'PENDING_REQUEST_EDIT') &&
@@ -1136,10 +1142,10 @@ export function reconcilePendingAmountModification(
         sameActor &&
         Number(existing.previousAmount) === Number(h.previousAmount) &&
         Number(existing.newAmount) === Number(h.newAmount) &&
-        String(existing.currency || '') === String(h.currency || '') &&
+        (exCurr === hCurr || !exCurr || !hCurr) &&
         (existing.editKind || 'AMOUNT') === (h.editKind || 'AMOUNT') &&
-        String(existing.previousNote || '') === String(h.previousNote || '') &&
-        String(existing.newNote || '') === String(h.newNote || '') &&
+        String(existing.previousNote || '').trim() === hPrevNoteTrim &&
+        String(existing.newNote || '').trim() === hNewNoteTrim &&
         String(existing.previousDueDate || '') === String(h.previousDueDate || '') &&
         String(existing.newDueDate || '') === String(h.newDueDate || '') &&
         !isNaN(hTime) &&
