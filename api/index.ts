@@ -7619,6 +7619,7 @@ function resolveCanonicalOnlineWalletServer(
   type WalletCand = {
     source: 'user' | 'ledger';
     key?: string;
+    isGenericAlias?: boolean;
     cash: number;
     cashAt: number;
     cashVer: number;
@@ -7650,9 +7651,15 @@ function resolveCanonicalOnlineWalletServer(
     const leCurr = String(le.walletCurrency || le.currency || '').trim().toUpperCase();
     if (!fallbackLedgerCurr && leCurr) fallbackLedgerCurr = leCurr;
     if (typeof le.walletCash === 'number' && !isNaN(le.walletCash)) {
+      const lkLow = String(lk || '').trim().toLowerCase();
+      const isGenericAlias =
+        lkLow.endsWith('_acc_current_online') ||
+        lkLow.endsWith('_acc_main_online') ||
+        lkLow.endsWith('_acc_default_online');
       candidates.push({
         source: 'ledger',
         key: lk,
+        isGenericAlias,
         cash: le.walletCash,
         cashAt: typeof le.walletCashUpdatedAt === 'number' && Number.isFinite(le.walletCashUpdatedAt) ? le.walletCashUpdatedAt : 0,
         cashVer: typeof le.walletCashVersion === 'number' && Number.isFinite(le.walletCashVersion) ? le.walletCashVersion : 0,
@@ -7678,6 +7685,9 @@ function resolveCanonicalOnlineWalletServer(
       const aPref = a.key === options.preferredLedgerKey ? 1 : 0;
       const bPref = b.key === options.preferredLedgerKey ? 1 : 0;
       if (aPref !== bPref) return bPref - aPref;
+    }
+    if (Boolean(a.isGenericAlias) !== Boolean(b.isGenericAlias)) {
+      return a.isGenericAlias ? 1 : -1;
     }
     if (a.source !== b.source) return a.source === 'ledger' ? -1 : 1;
     return 0;
@@ -7720,6 +7730,9 @@ function applyCanonicalOnlineWalletDeltaServer(
     ownerUser.walletCash = nextCash;
     ownerUser.walletCashUpdatedAt = cashTs;
     ownerUser.walletCashVersion = cashVer;
+    if (isSupportedServerCurrency(wallet.currency)) {
+      ownerUser.walletCurrency = wallet.currency;
+    }
   }
   for (const [lk, le] of Object.entries(ledgers)) {
     if (!le || lk.endsWith('_accounts_list') || !lk.endsWith('_ONLINE')) continue;
@@ -7728,6 +7741,9 @@ function applyCanonicalOnlineWalletDeltaServer(
     le.walletCash = nextCash;
     le.walletCashUpdatedAt = cashTs;
     le.walletCashVersion = cashVer;
+    if (isSupportedServerCurrency(wallet.currency)) {
+      le.walletCurrency = wallet.currency;
+    }
     le.updatedAt = nowIso;
   }
   return { nextCash, walletCurrency: wallet.currency, cashUpdatedAt: cashTs, cashVersion: cashVer };
@@ -21002,6 +21018,14 @@ app.post(['/api/test/seed-wallet-cash', '/test/seed-wallet-cash'], async (req, r
       const user = await getUserRecord(targetUserId, { forceCloud: true });
       const genericSeedAccs = new Set(['', 'acc_current', 'acc_main', 'acc_default', 'default', 'current', 'main']);
       const seedAccLow = targetAccountId.toLowerCase();
+      const seedIsOwnSubUserRecord = Boolean(
+        user &&
+        isUserRecordSubAccountServer(user) &&
+        (!targetAccountId ||
+          genericSeedAccs.has(seedAccLow) ||
+          seedAccLow === String(user.id || '').toLowerCase() ||
+          seedAccLow === sanitizeUsername(user.username))
+      );
       const seedIsSubAccount = Boolean(
         (user && isUserRecordSubAccountServer(user)) ||
         (targetAccountId &&
@@ -21028,9 +21052,11 @@ app.post(['/api/test/seed-wallet-cash', '/test/seed-wallet-cash'], async (req, r
         if (!lEntry || key.endsWith('_accounts_list') || !key.endsWith(`_${targetMode}`)) continue;
         if (seedIsSubAccount) {
           const seedSubUname = user && isUserRecordSubAccountServer(user) ? user.username : undefined;
-          const matchesSub = targetAccountId
-            ? doesLedgerEntryMatchSubAccountOnlyServer(key, lEntry, targetAccountId, seedSubUname)
-            : (user && isUserRecordSubAccountServer(user) && doesLedgerKeyBelongToKeys(key, lEntry, seedOwnerKeySet, { includeSubAccounts: true }));
+          const matchesSub = seedIsOwnSubUserRecord
+            ? doesLedgerKeyBelongToKeys(key, lEntry, seedOwnerKeySet, { includeSubAccounts: true })
+            : (targetAccountId
+                ? doesLedgerEntryMatchSubAccountOnlyServer(key, lEntry, targetAccountId, seedSubUname)
+                : (user && isUserRecordSubAccountServer(user) && doesLedgerKeyBelongToKeys(key, lEntry, seedOwnerKeySet, { includeSubAccounts: true })));
           if (!matchesSub) continue;
         } else {
           if (!doesLedgerKeyBelongToKeys(key, lEntry, seedOwnerKeySet)) continue;
@@ -25201,6 +25227,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
       prevCash: number | undefined;
       prevCashAt: number | undefined;
       prevCashVer: number | undefined;
+      prevWalletCurrency: string | undefined;
     } | null = null;
     const resolveOwnerWalletForCreate = (
       uObj: ServerUser | undefined,
@@ -25464,8 +25491,12 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
             prevCash: sender.walletCash,
             prevCashAt: sender.walletCashUpdatedAt,
             prevCashVer: sender.walletCashVersion,
+            prevWalletCurrency: sender.walletCurrency,
           };
           senderDeductCashAt = setWalletCashUpdatedAtServer(sender, nextSenderCash, deductNowMs);
+          if (isSupportedServerCurrency(senderW.currency)) {
+            sender.walletCurrency = senderW.currency;
+          }
           senderDeductCashVer = typeof sender.walletCashVersion === 'number' ? sender.walletCashVersion : 0;
         }
         const deductNowIso = new Date(deductNowMs).toISOString();
@@ -25473,6 +25504,9 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           if (!sEntry || sKey.endsWith('_accounts_list') || !sKey.endsWith('_ONLINE')) continue;
           if (!doesCreateLedgerMatchSenderScope(sKey, sEntry)) continue;
           senderDeductCashAt = setWalletCashUpdatedAtServer(sEntry, nextSenderCash, senderDeductCashAt);
+          if (isSupportedServerCurrency(senderW.currency)) {
+            sEntry.walletCurrency = senderW.currency;
+          }
           if (senderDeductCashVer > 0) {
             sEntry.walletCashVersion = Math.max(sEntry.walletCashVersion || 0, senderDeductCashVer);
             senderDeductCashVer = sEntry.walletCashVersion;
@@ -25960,6 +25994,7 @@ app.post(['/api/transactions/create-online', '/transactions/create-online'], asy
           deferredPrepaidSenderSave.user.walletCash = deferredPrepaidSenderSave.prevCash;
           deferredPrepaidSenderSave.user.walletCashUpdatedAt = deferredPrepaidSenderSave.prevCashAt;
           deferredPrepaidSenderSave.user.walletCashVersion = deferredPrepaidSenderSave.prevCashVer;
+          deferredPrepaidSenderSave.user.walletCurrency = deferredPrepaidSenderSave.prevWalletCurrency;
         }
         throw ledgerSaveErr;
       }
@@ -27732,7 +27767,7 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
               'USD'
             ).toUpperCase();
             const nowRefundIso = new Date().toISOString();
-            const { nextCash: nextSenderCash, cashUpdatedAt: refundCashAt, cashVersion: refundCashVer } = applyCanonicalOnlineWalletDeltaServer(
+            const { nextCash: nextSenderCash, walletCurrency: refundWalletCurr, cashUpdatedAt: refundCashAt, cashVersion: refundCashVer } = applyCanonicalOnlineWalletDeltaServer(
               ledgers,
               effectiveSenderUser,
               senderPrefixSet,
@@ -27756,6 +27791,9 @@ app.post(['/api/transactions/respond-online', '/transactions/respond-online', '/
                 lEntry.walletCash = nextSenderCash;
                 lEntry.walletCashUpdatedAt = refundCashAt;
                 lEntry.walletCashVersion = refundCashVer;
+                if (isSupportedServerCurrency(refundWalletCurr)) {
+                  lEntry.walletCurrency = refundWalletCurr;
+                }
                 lEntry.updatedAt = nowRefundIso;
               }
             }
