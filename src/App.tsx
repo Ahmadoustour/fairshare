@@ -6801,14 +6801,14 @@ export default function App() {
                   : `طلب تأكيد سداد دفعة جزئية (${settleAmountInDisplay} ${displayCurr})`)
               : (isCrossCurrency
                   ? `طلب تأكيد سداد وتصفية كامل الدين (${payAmtVal} ${payCurrVal} = ${settleAmountInDisplay} ${displayCurr})`
-                  : 'طلب تأكيد سداد وتصفية كامل الدين'))
+                  : `طلب تأكيد سداد وتصفية كامل الدين (${settleAmountInDisplay} ${displayCurr})`))
           : (isPartial
               ? (isCrossCurrency
                   ? `Partial payment settlement confirmation request of ${payAmtVal} ${payCurrVal} (equiv. ${settleAmountInDisplay} ${displayCurr})`
                   : `Partial payment settlement confirmation request (${settleAmountInDisplay} ${displayCurr})`)
               : (isCrossCurrency
                   ? `Full debt payment and settlement confirmation request (${payAmtVal} ${payCurrVal} = ${settleAmountInDisplay} ${displayCurr})`
-                  : 'Full debt payment and settlement confirmation request')),
+                  : `Full debt payment and settlement confirmation request (${settleAmountInDisplay} ${displayCurr})`)),
         date: settleNowIso,
         settled: false, // NOT settled until counterparty approves!
         flowType: isDebtor ? 'YOU_PAID_THEM' : 'THEY_GAVE_YOU',

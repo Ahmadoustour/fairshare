@@ -90,6 +90,15 @@ function parseNumText(txt) {
   return m ? parseFloat(m[0]) : NaN;
 }
 
+function toAmountRegex(val) {
+  const raw = String(val || '').trim();
+  const eastern = raw
+    .replace(/[0-9]/g, (d) => '٠١٢٣٤٥٦٧٨٩'[Number(d)])
+    .replace(/\./g, '٫');
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return eastern === raw ? new RegExp(esc(raw)) : new RegExp(`${esc(raw)}|${esc(eastern)}`);
+}
+
 const uidRun = `${Date.now().toString(36).slice(-3)}${Math.random().toString(36).slice(2, 5)}`;
 let seqCounter = 0;
 function nextUid(prefix) {
@@ -2427,7 +2436,7 @@ async function main() {
             }
 
             // Withdraw #5 (74) on Alice UI
-            const cancBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: '74' }).first();
+            const cancBanner = aliceObj.page.locator('main div.rounded-2xl', { hasText: toAmountRegex('74') }).first();
             await cancBanner.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(aliceObj.page, '/api/transactions/modify-debt', () =>
               cancBanner.getByRole('button', { name: 'سحب وإلغاء طلب التعديل' }).click()
@@ -2442,7 +2451,7 @@ async function main() {
               ['طلب منك زيادة مبلغ الدين', '72', 'رفض'],
               ['طلب منك تخفيض مبلغ الدين', '30', 'قبول'],
             ]) {
-              const b = bobObj.page.locator('main div.rounded-2xl', { hasText: hdrText }).filter({ hasText: amtStr }).first();
+              const b = bobObj.page.locator('main div.rounded-2xl', { hasText: hdrText }).filter({ hasText: toAmountRegex(amtStr) }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: act, exact: true }).click());
               await bobObj.page.waitForTimeout(80);
@@ -4485,7 +4494,7 @@ async function main() {
               const d1BobBan = bobObj.page
                 .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
                 .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
-                .filter({ hasText: payAmt })
+                .filter({ hasText: toAmountRegex(payAmt) })
                 .first();
               await d1BobBan.waitFor({ state: 'visible', timeout: 15000 });
               await d1BobBan.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -4514,7 +4523,7 @@ async function main() {
             const claimBanner = aliceObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${bob.user.name}|${bob.user.username}`) })
               .filter({ hasText: 'طلب منك سداد الدين' })
-              .filter({ hasText: '60' })
+              .filter({ hasText: toAmountRegex('60') })
               .first();
             await claimBanner.waitFor({ state: 'visible', timeout: 15000 });
             await claimBanner.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -4539,7 +4548,7 @@ async function main() {
             const aliceFifoBanOnBob = bobObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
-              .filter({ hasText: '60' })
+              .filter({ hasText: toAmountRegex('60') })
               .first();
             await aliceFifoBanOnBob.waitFor({ state: 'visible', timeout: 15000 });
             await aliceFifoBanOnBob.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -4586,7 +4595,7 @@ async function main() {
               const fxBanner = aliceObj.page
                 .locator('main div.rounded-2xl', { hasText: new RegExp(`${bob.user.name}|${bob.user.username}`) })
                 .filter({ hasText: 'طلب منك سداد الدين' })
-                .filter({ hasText: expectedUsd })
+                .filter({ hasText: toAmountRegex(expectedUsd) })
                 .first();
               await fxBanner.waitFor({ state: 'visible', timeout: 15000 });
               await fxBanner.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -4634,7 +4643,7 @@ async function main() {
               const dfxBobBan = bobObj.page
                 .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
                 .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
-                .filter({ hasText: expectedUsd })
+                .filter({ hasText: toAmountRegex(expectedUsd) })
                 .first();
               await dfxBobBan.waitFor({ state: 'visible', timeout: 15000 });
               await dfxBobBan.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -4744,7 +4753,7 @@ async function main() {
             const expSettleBan = bobObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ hasText: 'طلب منك سداد الدين' })
-              .filter({ hasText: '45' })
+              .filter({ hasText: toAmountRegex('45') })
               .first();
             await expSettleBan.waitFor({ state: 'visible', timeout: 15000 });
             await expSettleBan.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -4761,7 +4770,7 @@ async function main() {
             const incSettleBan = bobObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
-              .filter({ hasText: '55' })
+              .filter({ hasText: toAmountRegex('55') })
               .first();
             await incSettleBan.waitFor({ state: 'visible', timeout: 15000 });
             await incSettleBan.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -5192,7 +5201,7 @@ async function main() {
             const partBobBan = bobObj.page
               .locator('main div.rounded-2xl', { hasText: new RegExp(`${alice.user.name}|${alice.user.username}`) })
               .filter({ hasText: 'طلب منك الموافقة على سداد الدين' })
-              .filter({ hasText: '40' })
+              .filter({ hasText: toAmountRegex('40') })
               .first();
             await partBobBan.waitFor({ state: 'visible', timeout: 10000 });
             await partBobBan.getByRole('button', { name: 'قبول', exact: true }).click();
@@ -5217,7 +5226,7 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const pUpBan = bobObj.page.locator('main div.rounded-2xl', { hasText: '120' }).first();
+            const pUpBan = bobObj.page.locator('main div.rounded-2xl', { hasText: toAmountRegex('120') }).first();
             await pUpBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => pUpBan.getByRole('button', { name: 'قبول', exact: true }).click());
             // Alice: 4852 - 20 = 4832; Bob: 5135 + 20 = 5155; rem=80
@@ -5236,7 +5245,7 @@ async function main() {
             await bobObj.page.reload({ waitUntil: 'domcontentloaded' });
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
-            const pDownBan = bobObj.page.locator('main div.rounded-2xl', { hasText: '70 USD' }).first();
+            const pDownBan = bobObj.page.locator('main div.rounded-2xl', { hasText: toAmountRegex('70 USD') }).first();
             await pDownBan.waitFor({ state: 'visible', timeout: 8000 });
             await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => pDownBan.getByRole('button', { name: 'قبول', exact: true }).click());
 
@@ -5268,7 +5277,7 @@ async function main() {
             await waitForAuthenticatedShell(bobObj.page);
             await clickDesktopTab(bobObj.page, /سجل المعاملات/);
             for (const [hdr, amtStr] of [['طلب منك زيادة مبلغ المعاملة بأجل', '55'], ['طلب منك تخفيض مبلغ المعاملة بأجل', '45']]) {
-              const b = bobObj.page.locator('main div.rounded-2xl', { hasText: hdr }).filter({ hasText: amtStr }).first();
+              const b = bobObj.page.locator('main div.rounded-2xl', { hasText: hdr }).filter({ hasText: toAmountRegex(amtStr) }).first();
               await b.waitFor({ state: 'visible', timeout: 8000 });
               await triggerAndWaitApi(bobObj.page, '/api/transactions/modify-debt', () => b.getByRole('button', { name: 'قبول', exact: true }).click());
             }
