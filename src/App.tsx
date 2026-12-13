@@ -347,6 +347,7 @@ export default function App() {
 
   const [authInitialMode, setAuthInitialMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const authModalOpenSeqRef = useRef<number>(0);
   const [authModalMode, setAuthModalMode] = useState<'LOGIN' | 'REGISTER'>('LOGIN');
 
   // Network Connectivity state: 4G / Wi-Fi detection
@@ -10638,6 +10639,7 @@ export default function App() {
     handleLogout();
     setAuthModalMode('LOGIN');
     setAuthInitialMode('LOGIN');
+    authModalOpenSeqRef.current += 1;
     setIsAuthModalOpen(true);
 
     showToast(isArabic ? 'تم إلغاء القفل وتسجيل الخروج. يرجى تسجيل الدخول مجدداً.' : 'Lock cancelled and logged out. Please sign in again.');
@@ -13596,6 +13598,7 @@ export default function App() {
   };
 
   const handleAuthSuccess = async (user: AuthUser, isNewRegistration: boolean = false) => {
+    const authModalSeqAtStart = authModalOpenSeqRef.current;
     interactiveAuthSessionRef.current = true;
     activeAccountEpochRef.current += 1;
     deletedAccountIdsRef.current.delete(user.id);
@@ -14091,7 +14094,9 @@ export default function App() {
       }, user.id);
     }
 
-    setIsAuthModalOpen(false);
+    if (authModalOpenSeqRef.current === authModalSeqAtStart) {
+      setIsAuthModalOpen(false);
+    }
     refreshOfflineDirectOutboxCount(user.id);
     if (storageService.getOfflineDirectOutbox(user.id).length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       void flushOfflineDirectOutboxRef.current();
@@ -14624,6 +14629,7 @@ export default function App() {
                 activeAccount={activeAccount}
                 onOpenAddAccount={(mode) => {
                   setAuthModalMode(mode || 'LOGIN');
+                  authModalOpenSeqRef.current += 1;
                   setIsAuthModalOpen(true);
                 }}
                 onUpdateAccount={handleUpdateAccount}
