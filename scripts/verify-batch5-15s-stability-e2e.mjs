@@ -3934,6 +3934,20 @@ async function main() {
             const alice2 = await registerVerifyAndLogin(alice.user.username, alice.user.email, TEST_PASSWORD, 'Alice Rereg U16', `${uid}_d2`);
             const alice2Obj = await openAuthenticatedPage(browser, alice2, `${uid}-rereg`);
             try {
+              await s0Obj.page.bringToFront().catch(() => {});
+              const s0SyncWait = s0Obj.page
+                .waitForResponse((r) => r.url().includes('/api/sync/restore') && r.status() === 200, { timeout: 6000 })
+                .catch(() => null);
+              await s0Obj.page.evaluate(() => window.dispatchEvent(new Event('focus'))).catch(() => {});
+              await s0SyncWait;
+              await s0Obj.page
+                .waitForFunction(
+                  (u) => !Array.from(document.querySelectorAll('div.rounded-2xl h4')).some((el) => (el.textContent || '').toLowerCase().includes(u)),
+                  alice.user.username.toLowerCase(),
+                  { timeout: 6000 }
+                )
+                .catch(() => {});
+              await alice2Obj.page.bringToFront().catch(() => {});
               await verifyDeepBatch15s(alice2Obj.page, async () => {
                 const [reregNotifs, reregSrv, reregFriends] = await Promise.all([
                   getServerNotifs(alice2),
@@ -4604,7 +4618,11 @@ async function main() {
               await fxBanner.waitFor({ state: 'visible', timeout: 15000 });
               await fxBanner.getByRole('button', { name: 'قبول', exact: true }).click();
               await confirmVerificationModal(aliceObj.page, 'CONFIRM');
-              await bobObj.page.waitForFunction(() => !(document.body.textContent || '').includes('طلب سداد دين'), null, { timeout: 10000 }).catch(() => {});
+              await reloadAndWaitRestore(bobObj.page);
+              await clickDesktopTab(bobObj.page, /الأشخاص والأرصدة/);
+              await triggerAndWaitApi(bobObj.page, '/api/rates/status', () =>
+                bobObj.page.locator('button[title="تحديث السعر الحي"]').first().click()
+              ).catch(() => {});
             }
 
             // 2b. Creditor (Alice) DIRECT cross-currency settle (`تأكيد السداد`) on Fixed (46 EUR -> 50 USD) & Floating (46 EUR @ 1.15 = 40 USD)!
